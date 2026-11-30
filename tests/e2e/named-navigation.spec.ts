@@ -9,6 +9,16 @@ test('named navigation opens the right tab, reviews unknown sites and obeys bloc
  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
  try{
   const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  // Attach Playwright to the background-created tab before its first network request.
+  await worker.evaluate(()=>{
+   const create=chrome.tabs.create.bind(chrome.tabs);
+   chrome.tabs.create=async options=>{
+    if(!options.url?.startsWith('https://mail.google.com/')&&!options.url?.startsWith('https://www.google.com/search?'))return create(options);
+    const tab=await create({...options,url:'about:blank'});
+    await new Promise(resolve=>setTimeout(resolve,500));
+    return chrome.tabs.update(tab.id!,{url:options.url});
+   };
+  });
   await context.route('https://example.com/**',r=>r.fulfill({contentType:'text/html',body:'<main>Original page</main>'}));
   await context.route('https://example.org/**',r=>r.fulfill({contentType:'text/html',body:'<main>Confirmed destination</main>'}));
   let mailVisits=0;
@@ -46,5 +56,22 @@ test('named navigation opens the right tab, reviews unknown sites and obeys bloc
   await expect(panel.locator('.result-message')).toContainText('website is blocked');
   expect(mailVisits).toBe(1);
   expect(context.pages()).toHaveLength(total);
+  await worker.evaluate(()=>chrome.storage.local.remove('assistant.blockedOrigins'));
+  await context.unroute('https://mail.google.com/**');
+  const subjects=Array.from({length:6},(_,i)=>'<tr class="zA"><td><span class="yP">Sender '+(i+1)+'</span><span class="bog">Subject '+(i+1)+'</span><span class="y2">Snippet '+(i+1)+'</span></td></tr>').join('');
+  await context.route('https://mail.google.com/**',r=>r.fulfill({contentType:'text/html',body:'<main><table>'+subjects+'</table></main>'}));
+  await run('Open Gmail in new tab and read first five mails');
+  const review=panel.getByRole('region',{name:'Website access review'});
+  await expect(review).toContainText('read first five mails');
+  await expect(review).toContainText('stay on this device');
+  await panel.evaluate(()=>{chrome.permissions.request=async()=>true});
+  await source.bringToFront();
+  await review.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
+  await expect(panel.locator('.result-message')).toContainText('Visible email previews (5 of 5 requested)');
+  await expect(panel.locator('.result-message')).toContainText('Subject 5');
+  await expect(panel.locator('.result-message')).not.toContainText('Subject 6');
+  const storage=await worker.evaluate(()=>chrome.storage.session.get(null));
+  expect(JSON.stringify(storage)).not.toContain('Subject 5');
+  await expect(source).toHaveURL('https://example.org/');
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });

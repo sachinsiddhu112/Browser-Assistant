@@ -5,6 +5,7 @@ export type SiteIntent={url:string;origin:string;goal?:string;tab?:TabPlacement}
 // search candidate may become an executable destination.
 const knownSites:Record<string,string>={
  'gmail':'https://mail.google.com/',
+ 'youtube':'https://www.youtube.com/',
  'google mail':'https://mail.google.com/',
  'github':'https://github.com/',
  'google drive':'https://drive.google.com/',
@@ -70,4 +71,21 @@ export function siteLandingAllowed(requested:SiteIntent,landed:string){
   if(actual.origin===requested.origin)return true;
   return requested.origin==='https://mail.google.com'&&actual.origin==='https://accounts.google.com';
  }catch{return false}
+}
+
+/** Split only an explicit navigation head and an independently requested next step.
+ * The follow-up is not itself an address or a new authorization to choose one. */
+export function parseSiteSequence(command:string){
+ for(const marker of command.matchAll(/(?:[,;]\s*|\s+)(?:and\s+then|followed\s+by|after\s+that|and|then)\s+|[,;]\s+/gi)){
+  const at=marker.index!;
+  const head=command.slice(0,at).trim();
+  const follow=command.slice(at+marker[0].length).trim();
+  if(!follow||follow.length>450||/[\x00-\x1f]/.test(follow)||
+   !/^(?:(?:please|could you|can you)\s+)*(?:read|list|show|summari[sz]e|inspect|review|find|tell|explain|check|describe|scroll|look|open|select|expand|play|compare|extract|identify|count|fill|type)\b/i.test(follow))continue;
+  const literal=parseSiteIntent(head);
+  if(literal&&!literal.goal)return {site:{...literal,goal:follow},name:null};
+  const named=parseNamedSite(head);
+  if(named)return {site:named.known?{...named.known,goal:follow}:null,name:named,goal:follow};
+ }
+ return null;
 }

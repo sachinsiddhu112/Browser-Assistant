@@ -1,3 +1,4 @@
+import {privateMailbox} from '../core/private-mail';
 import {assertOriginAllowed,assertTabOriginAllowed,readBlockedOrigins,UNKNOWN_HISTORY} from '../core/blocked-origins';
 import {clearNavigationReference,explicitNextGoal,requestedTab} from '../core/navigation-intent';
 import {pageCatalogKey,visiblePageLinks} from '../core/page-links';
@@ -310,6 +311,7 @@ export default defineBackground(()=>{
  async function verifyReviewedLink(s:Session,url:string,label:string,continueAfter:boolean,tabMode:'current'|'new'){
   try{
    const g=s.guided;
+   if(continueAfter&&privateMailbox(url))throw new Error('Inbox previews stay on this device.');
    if(!g)throw new Error('Missing previous page');
    const fresh=await waitFor(s,async()=>{
     if(Date.now()>=g.expiresAt)throw new Error('Time limit elapsed');
@@ -447,6 +449,7 @@ export default defineBackground(()=>{
      throw new Error('The active page changed. Start the task again.');
     }
     if(!tab.url?.startsWith('https:'))throw new Error('The reader is limited to HTTPS pages');
+    if(privateMailbox(tab.url))throw new Error('Inbox previews are available locally in the side panel only.');
     if(req.mode==='cloud'&&tab.incognito)throw new Error('Online assistance is disabled in incognito tabs.');
     const bound=req.resumePage;
     if(bound&&(bound.tabId!==tabId||bound.url!==tab.url))throw new Error('Return to the original tab to continue this request.');
@@ -570,6 +573,7 @@ export default defineBackground(()=>{
      if(g.visited?.includes(link.url))throw new Error('That page was already visited in this task');
      if(g.followed)throw new Error('The requested destination is already open. Start a new command to open another link.');
      const continueAfter=decision.type==='follow_link';
+     if(continueAfter&&privateMailbox(link.url))throw new Error('For privacy, open Gmail and request a local inbox preview separately.');
      if(continueAfter&&(g.steps>=MAX_GUIDED_STEPS-1||!explicitNextGoal(g.goal??'',decision.after)))
       throw new Error('No further link was authorized in this request.');
      const tabMode=decision.type==='play_link'?'current':requestedTab(g.goal??'',decision.tab);

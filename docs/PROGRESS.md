@@ -1,5 +1,9 @@
 # Browser Assistant status
 
+## 0.9.4 — Bind navigation follow-ups to the destination
+
+Explicit named or literal sites can be followed by a separately scoped instruction. The panel reviews the destination and next step, opens the selected tab, and verifies its ID, origin and document before processing the follow-up. Gmail previews read only visible sender, subject and snippet text, entirely on-device, without opening messages or putting those details into the working chat. Sign-in pages are not treated as the inbox. Other verified pages still use the existing guided planner.
+
 ## 0.9.3 — Open websites by name
 
 Single-site navigation recognizes common paraphrases and tab placement. Known destinations such as Gmail use a fixed official address without reading the active page or calling a planner. Other explicit named-site requests gather public Google candidates in a temporary background tab, then require user selection before opening one. Literal addresses support same-tab placement as well. The origin and payment checks remain in force, and no host permission is requested for a pure open.

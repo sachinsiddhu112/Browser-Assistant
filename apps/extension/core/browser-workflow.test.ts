@@ -1,5 +1,5 @@
 import {describe,it,expect} from 'vitest';
-import {parseNamedSite,parseSiteIntent,siteCommand,siteLandingAllowed} from './site-intent';
+import {parseNamedSite,parseSiteIntent,parseSiteSequence,siteCommand,siteLandingAllowed} from './site-intent';
 import {parseFormIntent} from './form-intent';
 import {parseGuidedDecision} from './guided-contract';
 import {cloudPayload} from './cloud-client';
@@ -26,6 +26,13 @@ describe('explicit user destinations',()=>{
    'Open this page in a new tab','Open Gmail or GitHub in a new tab','Open FAQ','Open https://example.org in a new tab']){
    expect(parseNamedSite(goal)).toBeNull();
   }
+ });
+ it('separates a named or literal navigation from a follow-up without binding it to the starting page',()=>{
+  expect(parseSiteSequence('Open Gmail in new tab and read first five mails')?.site).toMatchObject({origin:'https://mail.google.com',goal:'read first five mails'});
+  expect(parseSiteSequence('Bring up GitHub in the same tab, then find the documentation')?.site).toMatchObject({origin:'https://github.com',tab:'current',goal:'find the documentation'});
+  expect(parseSiteSequence('Open the Forgeworks website in the same tab and then describe the page')).toMatchObject({site:null,name:{name:'Forgeworks',tab:'current'},goal:'describe the page'});
+  expect(parseSiteSequence('Open https://example.org/docs; inspect the releases')?.site).toMatchObject({url:'https://example.org/docs',goal:'inspect the releases'});
+  for(const request of ['Don’t open Gmail and read the emails','Open the second result, then read it','Open Gmail or GitHub and read it','Open Gmail and delete all messages'])expect(parseSiteSequence(request)).toBeNull();
  });
  it.each(['Open javascript:alert(1)','Open http://example.com','Open https://trusted.com@other.com','Open https://example.com:8080','Open https://example.com/logout','Open https://x.local','Open 127.0.0.1','Open https://example.com/?q=one'])('refuses %s',command=>{
   expect(parseSiteIntent(command)).toBeNull();
