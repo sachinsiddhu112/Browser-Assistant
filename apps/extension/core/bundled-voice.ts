@@ -73,7 +73,7 @@ export function createBundledVoice():LocalSpeechFallback & {arm():void;dispose()
    if(turn!==generation)return;
    if(audio.state!=='running'){onError('not-allowed');return}
    if(!engine){
-    engine=fetch(browser.runtime.getURL('/voice/assistant-voice.wasm'))
+    engine=fetch(new URL('voice/assistant-voice.wasm',browser.runtime.getURL('/sidepanel.html')).href)
      .then(response=>{if(!response.ok)throw new Error('Offline voice asset missing');return response.arrayBuffer()})
      .then(loadOfflineVoice).catch(error=>{engine=undefined;throw error});
    }
