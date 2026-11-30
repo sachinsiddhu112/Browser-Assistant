@@ -69,6 +69,7 @@ export function siteLandingAllowed(requested:SiteIntent,landed:string){
   const actual=new URL(landed);
   if(actual.protocol!=='https:'||actual.username||actual.password)return false;
   if(actual.origin===requested.origin)return true;
+  if(requested.origin==='https://youtube.com'&&actual.origin==='https://www.youtube.com')return true;
   return requested.origin==='https://mail.google.com'&&actual.origin==='https://accounts.google.com';
  }catch{return false}
 }

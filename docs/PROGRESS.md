@@ -1,5 +1,9 @@
 # Browser Assistant status
 
+## 0.10.0 — LLM-first ordered command planning
+
+Run task sends every typed or dictated command to Chrome’s on-device model, falling back to the new ordered backend mode when available and permitted. The model returns up to eight typed ordered steps or a clarification. The executor validates the plan and prepares bounded browser skills, verifies each tab handoff, and stops on failed verification or a review-dependent workflow. Corrected service names from dictation require a destination review. Inbox previews remain local and do not enter the planner. This version requires a backend deploy for cloud planning; the previous endpoint modes remain available to older builds.
+
 ## 0.9.4 — Bind navigation follow-ups to the destination
 
 Explicit named or literal sites can be followed by a separately scoped instruction. The panel reviews the destination and next step, opens the selected tab, and verifies its ID, origin and document before processing the follow-up. Gmail previews read only visible sender, subject and snippet text, entirely on-device, without opening messages or putting those details into the working chat. Sign-in pages are not treated as the inbox. Other verified pages still use the existing guided planner.

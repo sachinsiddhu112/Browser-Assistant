@@ -1,3 +1,4 @@
+import {step,stubOrderedPlan} from './ordered-fixtures';
 import {test,expect,chromium} from '@playwright/test';
 import {resolve} from 'node:path';
 import {mkdtemp,rm} from 'node:fs/promises';
@@ -84,6 +85,7 @@ test('Speak results produces real offline audio without any Chrome voices',async
     return source;
    };
   });
+  await stubOrderedPlan(panel,{'Inspect page':[step('inspect')]});
   const toggler=panel.getByRole('button',{name:'Speak results'});
   await toggler.click();
   await panel.getByRole('textbox',{name:'Command'}).fill('Inspect page');

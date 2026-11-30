@@ -1,3 +1,4 @@
+import {step,stubOrderedPlan} from './ordered-fixtures';
 import {test,expect,chromium} from '@playwright/test';
 import {resolve} from 'node:path';
 import {mkdtemp,rm} from 'node:fs/promises';
@@ -19,6 +20,7 @@ test('plain search starts from Chrome New Tab without reading it or calling clou
    globalThis.fetch=async()=>{throw Error('Search must not call the planner')};
    Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{availability:async()=> 'unavailable'}});
   });
+  await stubOrderedPlan(panel,{'Inspect page':[step('inspect')],'search for agents-kart':[step('search_web','agents-kart')]});
   const run=async(text:string)=>{
    await panel.getByRole('textbox',{name:'Command'}).fill(text);
    await source.bringToFront();

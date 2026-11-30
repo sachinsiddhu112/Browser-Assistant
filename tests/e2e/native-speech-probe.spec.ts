@@ -1,3 +1,4 @@
+import {step,stubOrderedPlan} from './ordered-fixtures';
 import {test,expect,chromium,type Page} from '@playwright/test';
 import {resolve} from 'node:path';
 import {mkdtemp,readFile,rm} from 'node:fs/promises';
@@ -155,6 +156,7 @@ test('validate native setup and speech playback, and measure dictation capabilit
     nativeSpeak(utterance);
    };
   });
+  await stubOrderedPlan(panel,{'Scroll down':[step('scroll_down')]});
   await panel.getByRole('textbox',{name:'Command'}).fill('Scroll down');
   await site.bringToFront();
   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());

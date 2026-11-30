@@ -37,12 +37,10 @@ test('resolves regular page cards by title or position and verifies a reviewed Y
    chrome.permissions.request=async scope=>scope.origins?.join()==='https://example.org/*';
    globalThis.fetch=async(_input,init)=>{
     const body=JSON.parse(String(init?.body));
-    if(body.mode==='intent'){
-     const ctx=JSON.parse(body.workingChat), items=ctx.activePage?.visibleResults;
-     if(!items?.length)throw Error('Missing current item catalog');
-     if(body.goal.startsWith('Play')&&(!items[2]?.includes('Third song')||ctx.recent.at(-1).verified?.[0].action!=='search_results_opened'))
-      throw Error('Missing visible video or verified search');
-     return new Response('{"decision":{"intent":"guided"}}');
+    if(body.mode==='ordered'){
+     if(body.text||body.links)throw Error('The initial plan must not include page content');
+     const step=body.goal.startsWith('Search YouTube')?{action:'search_youtube',value:'example music',tab:'default'}:{action:'page_task',value:body.goal,tab:'default'};
+     return new Response(JSON.stringify({decision:{steps:[step],question:null,resume:false}}));
     }
     if(body.text.includes('Beta destination'))return new Response('{"decision":{"type":"finish","answer":"Opened Beta."}}');
     if(body.links.some((title:string)=>/Invisible|Hidden|Pay now/.test(title)))throw Error('Unexpected ineligible item');

@@ -82,6 +82,7 @@ export default defineBackground(()=>{
     if(operation.type==='new-tab'){
      const created=await browser.tabs.create({windowId:source.windowId,index:source.index+1,active:true});
      if(created.id===undefined||created.windowId!==source.windowId||!created.active)throw new Error('Could not verify the new tab.');
+     await write({...s,tabId:created.id,phase:'acting',message:'Verified the blank tab'});
      return 'Opened a blank new tab';
     }
     await assertTabOriginAllowed(source,true);
@@ -195,7 +196,7 @@ export default defineBackground(()=>{
    await finish(s,'success','Returned to previous page');return;
   }
   if(action.type==='switch_tab'){
-   await step(s,async()=>{const current=await browser.tabs.get(s.tabId);const tabs=(await browser.tabs.query({windowId:current.windowId})).sort((a,b)=>a.index-b.index);const i=tabs.findIndex(t=>t.id===s.tabId);if(i<0||tabs.length<2)throw new Error('No other tab');const target=tabs[(i+(action.direction==='next'?1:tabs.length-1))%tabs.length];if(target.id===undefined)throw new Error('Tab unavailable');await assertTabOriginAllowed(target,true);const updated=await browser.tabs.update(target.id,{active:true});if(!updated?.active)throw new Error('Tab switch not verified')});
+   await step(s,async()=>{const current=await browser.tabs.get(s.tabId);const tabs=(await browser.tabs.query({windowId:current.windowId})).sort((a,b)=>a.index-b.index);const i=tabs.findIndex(t=>t.id===s.tabId);if(i<0||tabs.length<2)throw new Error('No other tab');const target=tabs[(i+(action.direction==='next'?1:tabs.length-1))%tabs.length];if(target.id===undefined)throw new Error('Tab unavailable');await assertTabOriginAllowed(target,true);const updated=await browser.tabs.update(target.id,{active:true});if(!updated?.active)throw new Error('Tab switch not verified');await write({...s,tabId:target.id,phase:'acting',message:'Verified the tab switch'})});
    await finish(s,'success','Switched tab');return;
   }
   if(action.type==='type'){

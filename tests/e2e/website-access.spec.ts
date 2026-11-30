@@ -1,3 +1,4 @@
+import {step,stubOrderedPlan} from './ordered-fixtures';
 import {test,expect,chromium} from '@playwright/test';
 import {resolve} from 'node:path';
 import {mkdtemp,rm} from 'node:fs/promises';
@@ -59,6 +60,7 @@ test('broad access is optional and revocable; checkout content does not reach th
   await expect(panel.getByRole('heading',{name:'Choose how Browser Assistant can access websites'})).toHaveCount(0);
   await expect(panel.getByText('All HTTPS sites',{exact:true})).toBeVisible();
   expect((await state()).requests).toEqual([{origins:['https://*/*']}]);
+  await stubOrderedPlan(panel,{'Summarize this page':[step('page_task','Summarize this page')],'Inspect page':[step('inspect')]});
   const submit=async(input:string)=>{
    await panel.getByRole('textbox',{name:'Command'}).fill(input);
    await site.bringToFront();
@@ -107,6 +109,8 @@ test('blocked origins override broad site access and prevent local and guided op
   await add('https://EXAMPLE.ORG/secret?ignore=path');
   await expect(settings.getByText('https://example.org',{exact:true})).toBeVisible();
   await add('www.youtube.com');
+  const mock=()=>stubOrderedPlan(panel,{'Open https://example.org/secret':[step('open','#0')],'Open YouTube in a new tab':[step('open','YouTube','new')], 'Go back':[step('back')],'Inspect page':[step('inspect')]});
+  await mock();
   const run=async(command:string)=>{
    await panel.getByRole('textbox',{name:'Command'}).fill(command);
    await source.bringToFront();
@@ -127,6 +131,7 @@ test('blocked origins override broad site access and prevent local and guided op
   await run('Mute this tab');
   await expect(panel.getByRole('alert')).toContainText('website is blocked');
   await panel.reload();
+  await mock();
   await panel.getByRole('button',{name:'Website access',exact:true}).click();
   await settings.getByRole('button',{name:'Remove https://example.org from blocked websites'}).click();
   await expect(status).toContainText('removed');
