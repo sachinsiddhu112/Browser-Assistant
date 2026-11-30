@@ -6,7 +6,7 @@ import {addChatNote,beginChatTurn,chatKey,freshChat,taskKey,WorkingChat,type Ver
 import {inspectYouTubePlayer,readYouTubeChoices,sameYouTubeDestination} from '../core/youtube';
 import {inspectProfileForm,matchSavedDetails,Profile,ProfileTarget,ProfileValuesKey,emptyProfile} from '../core/profile';
 import {parseFormIntent} from '../core/form-intent';
-import {parseSiteIntent} from '../core/site-intent';
+import {parseSiteIntent,siteLandingAllowed} from '../core/site-intent';
 import {Request,Session,VideoApproval,cancel,terminal} from '../core/session';
 import {routeIntent,allowedNavigation,YOUTUBE_HOME} from '../core/intent';
 import {Action} from '@browser-assistant/shared';
@@ -108,25 +108,31 @@ export default defineBackground(()=>{
   const a=routeIntent(s.command);
   const site=!a&&parseSiteIntent(s.command);
   if(site){
-   await assertSiteAccess(site.url);
    const opened=await step(s,async()=>{
     const source=await browser.tabs.get(s.tabId);
     if(!source.active)throw new Error('The active tab changed before opening the site');
+    await assertTabOriginAllowed(source,site.tab==='current');
     await assertSiteAccess(site.url);
-    return browser.tabs.create({windowId:source.windowId,index:source.index+1,active:true,url:site.url});
+    return site.tab==='current'?browser.tabs.update(s.tabId,{url:site.url}):
+     browser.tabs.create({windowId:source.windowId,index:source.index+1,active:true,url:site.url});
    });
-   if(opened.id===undefined)throw new Error('The new tab could not be verified');
+   if(opened?.id===undefined)throw new Error('The requested tab could not be verified');
    const id=opened.id;
    await step(s,async()=>write({...s,tabId:id,phase:'acting',message:'Opening the requested site'}));
-   await waitFor(s,async()=>{
+   const verified=await waitFor(s,async()=>{
     const tab=await browser.tabs.get(id);
-    await assertTabOriginAllowed(tab,true);
-    if(tab.status!=='complete')return;
-    if(!tab.active||tab.url!==site.url)throw new Error('The site redirected or the active tab changed. Check the new tab before continuing.');
-    return true;
+    await assertTabOriginAllowed(tab);
+    if(tab.status!=='complete'||tab.pendingUrl)return;
+    if(!tab.active)throw new Error('The active tab changed. Check the destination tab.');
+    if(!tab.url)return {addressVerified:false};
+    await assertSiteAccess(tab.url);
+    if(!siteLandingAllowed(site,tab.url))throw new Error('The browser redirected to a different site. Check the tab before continuing.');
+    return {addressVerified:true};
    });
-   await step(s,async()=>write({...s,tabId:id,phase:'acting',message:'Verified the requested site',verifiedSteps:1}));
-   await finish(s,'success','Opened '+site.origin+' in a new tab');return;
+   await step(s,async()=>write({...s,tabId:id,phase:'acting',message:'The requested tab loaded',verifiedSteps:1}));
+   const placement=site.tab==='current'?' in this tab':' in a new tab';
+   await finish(s,'success',verified.addressVerified?'Opened '+site.origin+placement:
+    'Opened the requested address'+placement+'. Chrome did not share the final address.');return;
   }
   if(!a)throw new Error('Unsupported command; try Open YouTube, Search Google for ..., Play ... on YouTube, or Scroll down');
   const action=Action.parse(a);

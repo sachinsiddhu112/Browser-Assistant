@@ -1,5 +1,9 @@
 # Browser Assistant status
 
+## 0.9.3 — Open websites by name
+
+Single-site navigation recognizes common paraphrases and tab placement. Known destinations such as Gmail use a fixed official address without reading the active page or calling a planner. Other explicit named-site requests gather public Google candidates in a temporary background tab, then require user selection before opening one. Literal addresses support same-tab placement as well. The origin and payment checks remain in force, and no host permission is requested for a pure open.
+
 ## 0.9.2 — Blocked websites
 
 Website access includes a device-local list of exact HTTP/HTTPS origins. The assistant fails closed on blocked active pages and destinations, independently of Chrome host grants. With a nonempty list, browser history back is manual because Chrome does not expose its destination in advance. The feature does not block the user’s own browsing or third-party network requests made by websites; if an allowed destination redirects to a blocked origin, assistant processing stops without inspecting it. Existing payment checks remain in place.

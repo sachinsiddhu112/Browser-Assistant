@@ -4,7 +4,7 @@ import {createRoot} from 'react-dom/client';
 import {Session,terminal} from '../../core/session';
 import {DictationUnavailable,installEnglishSpeechPack,startLocalDictation,suggestOnDevice,MAX_DICTATION_CHARS,type DictationControls,type DictationStatus} from '../../core/on-device';
 import {parseFormIntent} from '../../core/form-intent';
-import {parseSiteIntent} from '../../core/site-intent';
+import {parseNamedSite,parseSiteIntent,siteCommand,type SiteIntent,type TabPlacement} from '../../core/site-intent';
 import {commandSites,intentInstructions,resolveIntent,resumesPending} from '../../core/command-intent';
 import {newTabSearchCommand,normalizePlatform,routeIntent} from '../../core/intent';
 import {tabOperation} from '../../core/tab-operations';
@@ -18,7 +18,7 @@ import {checkGuidedModel,createGuidedModel,createLocalTaskModel,GUIDE_TIMEOUT,ty
 import {askCloud,askCloudIntent,cloudPayload,UnsafeCloudRoutingReply} from '../../core/cloud-client';
 import {BUNDLED_VOICES,createResultSpeech,installedResultVoices,readVoicePreference} from '../../core/result-speech';
 import {createBundledVoice} from '../../core/bundled-voice';
-import {parseResearch} from '../../core/research';
+import {discoverResearchSources,parseResearch,validateResearchSources} from '../../core/research';
 import {ResearchCards,useResearch} from './research-ui';
 import {applicationIntent,isProfileCommand} from '../../core/application-intent';
 import {ApplicationCards,SavedDetails,useApplication} from './application-ui';
@@ -76,6 +76,61 @@ function App(){
  const [dictationNotice,setDictationNotice]=useState('');
  const [micSetupNeeded,setMicSetupNeeded]=useState(false);
  const [siteReview,setSiteReview]=useState<ReturnType<typeof parseSiteIntent>>(null);
+ const [siteChoices,setSiteChoices]=useState<{name:string;options:{label:string;site:SiteIntent}[];source:{id:number;url?:string}}|null>(null);
+ async function findNamedSite(name:string,tabMode:TabPlacement){
+  const ctl=new AbortController();
+  guidedAbort.current=ctl;setGuiding(true);
+  let temporary:number|undefined;
+  try{
+   const [source]=await browser.tabs.query({active:true,windowId:windowRef.current});
+   if(source?.id===undefined)throw new Error('Select the tab you want to start from.');
+   await assertTabOriginAllowed(source,tabMode==='current');
+   const url='https://www.google.com/search?q='+encodeURIComponent(name+' official website');
+   await assertSiteAccess(url);
+   ctl.signal.throwIfAborted();
+   temporary=(await browser.tabs.create({windowId:source.windowId,active:false,url})).id;
+   if(temporary===undefined)throw new Error('Could not start website lookup.');
+   let result:unknown;
+   for(let attempt=0;attempt<60;attempt++){
+    ctl.signal.throwIfAborted();
+    const tab=await browser.tabs.get(temporary);
+    await assertTabOriginAllowed(tab);
+    if(tab.status==='complete'&&tab.url===url){
+     const [capture]=await browser.scripting.executeScript({target:await pageTarget({tabId:temporary}),func:discoverResearchSources});
+     result=capture?.result;break;
+    }
+    if(tab.status==='complete'&&tab.url&&tab.url!=='about:blank'&&tab.url!==url)
+     throw new Error('Website lookup redirected. Paste the official address instead.');
+    await new Promise(resolve=>setTimeout(resolve,160));
+   }
+   const options:{label:string;site:SiteIntent}[]=[],seen=new Set<string>();
+   for(const item of validateResearchSources(result)){
+    const site=parseSiteIntent('Open '+item.url+' in '+(tabMode==='current'?'the same':'a new')+' tab');
+    if(!site||seen.has(site.origin))continue;
+    try{await assertSiteAccess(site.url)}catch{continue}
+    seen.add(site.origin);options.push({label:item.title,site});
+    if(options.length===4)break;
+   }
+   ctl.signal.throwIfAborted();
+   if(!options.length){setIntentQuestion('I couldn’t verify an address for '+name+'. Paste the official URL to open it.');return}
+   setSiteChoices({name,options,source:{id:source.id,url:source.url}});
+  }catch(e){if(!ctl.signal.aborted)setError(e instanceof Error?e.message:'Could not look up the website.')}
+  finally{
+   if(temporary!==undefined)await browser.tabs.remove(temporary).catch(()=>{});
+   if(guidedAbort.current===ctl){guidedAbort.current=null;setGuiding(false)}
+  }
+ }
+ async function chooseNamedSite(site:SiteIntent){
+  const source=siteChoices?.source;
+  if(!source||pending)return;
+  try{
+   const [active]=await browser.tabs.query({windowId:windowRef.current,active:true});
+   if(active&&active.id!==source.id)throw new Error('The active tab changed. Return to the original tab and try again.');
+   await assertSiteAccess(site.url);
+  }catch(e){setError(e instanceof Error?e.message:'Could not verify the selected website.');return}
+  setSiteChoices(null);
+  await send('START',{command:siteCommand(site),...(source.url?{expectedTab:source}:{})});
+ }
  const [intentQuestion,setIntentQuestion]=useState('');
  const [chat,setChat]=useState<WorkingChat|null>(null);
  const [resetting,setResetting]=useState(false);
@@ -244,7 +299,14 @@ function App(){
     await send('START',{command:goal});return;
    }
   }
-  const site=approvedSite??parseSiteIntent(goal);
+  const literal=parseSiteIntent(goal);
+  const named=!approvedSite&&!literal?parseNamedSite(goal):null;
+  if(named){
+   if(named.known)await send('START',{command:siteCommand(named.known)});
+   else await findNamedSite(named.name,named.tab);
+   return;
+  }
+  const site=approvedSite??literal;
   if(site&&!approvedSite){
    try{await assertSiteAccess(site.url);setSiteReview(site)}
    catch(e){setError(e instanceof Error?e.message:'Could not verify website access.')}
@@ -276,9 +338,9 @@ function App(){
    if(site){
     await assertSiteAccess(site.url);
     const origin=site.origin+'/*';
-    if(!await browser.permissions.request({origins:[origin]}))throw new Error('Chrome did not grant access to '+site.origin);
+    if(site.goal&&!await browser.permissions.request({origins:[origin]}))throw new Error('Chrome did not grant access to '+site.origin);
     controller.signal.throwIfAborted();
-    const opened=Session.parse((await message('START',{command:'Open '+site.url})).session);
+    const opened=Session.parse((await message('START',{command:siteCommand(site)})).session);
     const destination=await awaitPhase(opened.id,'success');
     if(!site.goal)return;
     const tab=await browser.tabs.get(destination.tabId);
@@ -413,7 +475,7 @@ function App(){
   await send('APPROVE_GUIDED',{sessionId:session.id});
  }
  function stop(){
-  if(siteReview){setSiteReview(null);return}
+  if(siteReview||siteChoices){setSiteReview(null);setSiteChoices(null);return}
   speaker.cancel();guidedAbort.current?.abort('stopped');
   if(research.busy)research.stop();
   if(application.busy)application.stop();
@@ -427,7 +489,7 @@ function App(){
   try{
    const r=await rawMessage('CHAT_RESET',{},false);
    setChat(WorkingChat.parse(r.chat));setSession(null);research.clear();application.clear();
-   setCommand('');setIntentQuestion('');setSiteReview(null);setError('');setDraftNotice('');
+   setCommand('');setIntentQuestion('');setSiteReview(null);setSiteChoices(null);setError('');setDraftNotice('');
   }catch(e){setError(e instanceof Error?e.message:'Could not clear the current chat.')}
   finally{setResetting(false)}
  }
@@ -454,11 +516,11 @@ function App(){
  },[research.result?.id]);
  const running=!!session&&!terminal(session);
  const busy=resetting||pending||running||guiding||preparing||listening||research.busy||!!research.review||application.busy||!!application.review;
- const changeCommand=(value:string)=>{setIntentQuestion('');setCommand(value);research.clear();application.clear();setSiteReview(null);setDraftNotice('');setError('')};
+ const changeCommand=(value:string)=>{setIntentQuestion('');setCommand(value);research.clear();application.clear();setSiteReview(null);setSiteChoices(null);setDraftNotice('');setError('')};
  const savedQuestion=chat?.turns.at(-1)?.note;
  const question=intentQuestion||(!session&&savedQuestion?.kind==='question'?savedQuestion.result:'');
- const phase=guiding&&!running?'thinking':siteReview?'waiting-confirmation':question?'needs-input':session?.phase??'idle';
- const result=guiding&&!running?'Preparing the task…':siteReview?'Review the destination below.':question||(session?.message??'Your result will appear here.');
+ const phase=guiding&&!running?'thinking':(siteReview||siteChoices)?'waiting-confirmation':question?'needs-input':session?.phase??'idle';
+ const result=guiding&&!running?'Preparing the task…':(siteReview||siteChoices)?'Review the destination below.':question||(session?.message??'Your result will appear here.');
  return <main className="panel">
   <header className="hero">
    <div className="brand-row"><span className="mark"><Icon name="brand"/></span><span className="eyebrow">CHROME EXTENSION</span></div>
@@ -473,14 +535,14 @@ function App(){
    <button className="quiet" type="button" onClick={()=>setNoticeHidden(true)} aria-label="Hide privacy note">Hide</button>
   </aside>
 
-  <form className="composer card" noValidate onSubmit={e=>{e.preventDefault();if(!siteReview)void run()}}>
+  <form className="composer card" noValidate onSubmit={e=>{e.preventDefault();if(!siteReview&&!siteChoices)void run()}}>
    <label htmlFor="command">Command</label>
    <textarea id="command" maxLength={MAX_DICTATION_CHARS} placeholder="Try Scroll down or Research a topic" value={command} disabled={preparing||listening||guiding||running||research.busy||application.busy} onChange={e=>changeCommand(e.target.value)}/>
    <div className="examples" aria-label="Example commands">
     {QUICK_COMMANDS.map(label=><button className="chip" key={label} type="button" disabled={busy} onClick={()=>changeCommand(label==='YouTube in new tab'?'Open YouTube in a new tab':label)}>{label}</button>)}
    </div>
    <div className="composer-actions">
-    {!siteReview&&<button className="primary" type="submit" disabled={busy||!command.trim()}>Run task <Icon name="arrow"/></button>}
+    {!siteReview&&!siteChoices&&<button className="primary" type="submit" disabled={busy||!command.trim()}>Run task <Icon name="arrow"/></button>}
     <button className="secondary mic" type="button" disabled={installingSpeechPack||pending||running||guiding||preparing||research.busy||application.busy||!!application.review} onClick={()=>void dictate()} title={listening?'Stop listening':'Dictate locally (English)'} aria-label={listening?'Stop listening':'Dictate locally (English)'}><Icon name="mic"/>{listening?'Stop listening':'Dictate'}</button>
    </div>
    {dictationNotice&&<p className="muted helper" role="status" aria-label="Dictation status">{dictationNotice}</p>}
@@ -491,11 +553,19 @@ function App(){
   </form>
 
   {siteReview&&<section className="card review" aria-label="Website access review">
-   <h2>Open this site in a new tab?</h2><p className="target">{siteReview.url}</p>
+   <h2>{siteReview.tab==='current'?'Open this site in the current tab?':'Open this site in a new tab?'}</h2><p className="target">{siteReview.url}</p>
    {siteReview.goal&&<p>After it loads: {siteReview.goal}</p>}
-   <p className="muted">Chrome may ask for access to this site only. You can revoke it in the extension’s settings.</p>
+   {siteReview.goal&&<p className="muted">Chrome may ask for access to this site for the follow-up task only.</p>}
    <button className="primary full" type="button" disabled={busy} onClick={()=>void run(siteReview)}>Open and continue <Icon name="arrow"/></button>
    <button className="quiet full" type="button" onClick={()=>setSiteReview(null)}>Cancel</button>
+  </section>}
+  {siteChoices&&<section className="card review" aria-label="Website choices">
+   <h2>Which website is {siteChoices.name}?</h2>
+   <p>Check the address before opening it. Search results may include unofficial sites.</p>
+   <ul className="choice-list">{siteChoices.options.map(({label,site})=><li key={site.origin}>
+    <button className="secondary full application-destination" type="button" disabled={busy} onClick={()=>void chooseNamedSite(site)}>{label}<small>{site.url}</small></button>
+   </li>)}</ul>
+   <button className="quiet" type="button" onClick={()=>setSiteChoices(null)}>Cancel</button>
   </section>}
   <section className="card result" aria-labelledby="result-title">
    <div className="result-head"><h2 id="result-title">Task result</h2>
