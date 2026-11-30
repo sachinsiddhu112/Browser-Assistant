@@ -163,7 +163,7 @@ test('validate native setup and speech playback, and measure dictation capabilit
   await expect(panel.locator('.result-message')).toHaveText('Page scrolled');
   const localVoices=await panel.evaluate(()=>speechSynthesis.getVoices().filter(v=>v.localService).length);
   const manual=panel.getByRole('button',{name:'Play result',exact:true});
-  if(fixture&&await manual.count())await manual.click();
+  if(fixture&&await panel.getByText('Playback needs a click.',{exact:false}).count())await manual.click();
   if(!fixture&&!localVoices)await expect(manual).toBeVisible(); // Offline audio itself is asserted in audio-recovery.spec.ts.
   if(fixture){
    expect(localVoices,'A local speech synthesis voice must be installed').toBeGreaterThan(0);
