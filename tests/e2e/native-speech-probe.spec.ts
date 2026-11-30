@@ -89,7 +89,9 @@ test('probe the production build against Chromium native speech capabilities',as
   ignoreDefaultArgs:['--disable-component-update','--disable-background-networking'],
   args:['--disable-extensions-except='+extension,'--load-extension='+extension,...(fixture?[
    '--enable-speech-dispatcher',
+   '--enable-blink-features=MediaStreamTrackWebSpeech',
    '--use-fake-device-for-media-stream',
+   '--use-fake-ui-for-media-stream',
    '--use-file-for-fake-audio-capture='+resolve(fixture),
   ]:[])]});
  try{
@@ -99,7 +101,6 @@ test('probe the production build against Chromium native speech capabilities',as
   await site.goto('https://www.google.com/browser-assistant-speech-test');
   const panel=await context.newPage();
   const extensionOrigin='chrome-extension://'+new URL(worker.url()).host;
-  if(fixture)await context.grantPermissions(['microphone'],{origin:extensionOrigin});
   await panel.goto(extensionOrigin+'/sidepanel.html');
   await panel.setViewportSize({width:410,height:890});
   const infoBefore=await panel.evaluate(async()=>{
