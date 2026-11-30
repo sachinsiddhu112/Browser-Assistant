@@ -6,15 +6,17 @@ import {execFile} from 'node:child_process';
 
 // Exercise the real recognition engine without claiming that Chrome granted
 // the extension's microphone permission. The app still uses start() normally.
-async function recognizeFixture(panel:Page,fixture:string){
+async function recognizeFixture(page:Page,fixture:string){
  const bytes=Array.from(await readFile(fixture));
- await panel.evaluate(bytes=>{
+ await page.evaluate(bytes=>{
   const start=document.createElement('button');
   start.textContent='Run prerecorded speech diagnostic';
   document.body.append(start);
   start.addEventListener('click',async()=>{
    const context=new AudioContext();
+   const events:string[]=[];
    const report=(status:string,text='')=>{
+    start.dataset.events=events.join(',');
     start.dataset.status=status;
     start.dataset.transcript=text;
    };
@@ -33,10 +35,12 @@ async function recognizeFixture(panel:Page,fixture:string){
     recognition.processLocally=true;
     recognition.interimResults=false;
     let finished=false;
+    let stopTimer:ReturnType<typeof setTimeout>|undefined;
     const finish=(status:string,text='')=>{
      if(finished)return;
      finished=true;
      clearTimeout(timeout);
+     clearTimeout(stopTimer);
      track.stop();
      void context.close().catch(()=>{});
      report(status,text);
@@ -45,24 +49,36 @@ async function recognizeFixture(panel:Page,fixture:string){
      finish('timeout');
      recognition.abort();
     },15_000);
-    recognition.onaudiostart=()=>source.start();
+    recognition.onstart=()=>events.push('start');
+    recognition.onaudiostart=()=>events.push('audiostart');
+    recognition.onsoundstart=()=>events.push('soundstart');
+    recognition.onspeechstart=()=>events.push('speechstart');
+    source.onended=()=>{
+     events.push('fixture-ended');
+     if(!finished)stopTimer=setTimeout(()=>recognition.stop(),1200);
+    };
     recognition.onresult=(event:any)=>{
      const result=event.results[event.resultIndex];
      if(result?.isFinal)finish('transcribed',result[0].transcript);
     };
     recognition.onerror=(event:any)=>finish(event.error);
     recognition.onend=()=>finish('ended-without-transcript');
-    try{recognition.start(track)}catch(error){finish(error instanceof Error?error.name:'start-error')}
+    // Start playback independently: Chromium may wait for incoming track
+    // samples before emitting audiostart, so don't use that event as a gate.
+    try{
+     recognition.start(track);
+     source.start(context.currentTime+0.35);
+    }catch(error){finish(error instanceof Error?error.name:'start-error')}
    }catch(error){
     void context.close().catch(()=>{});
     report(error instanceof Error?error.name:'audio-setup-error');
    }
   },{once:true});
  },bytes);
- const button=panel.getByRole('button',{name:'Run prerecorded speech diagnostic'});
+ const button=page.getByRole('button',{name:'Run prerecorded speech diagnostic'});
  await button.click();
  await expect(button).toHaveAttribute('data-status',/\S+/,{timeout:20_000});
- return {status:await button.getAttribute('data-status'),text:await button.getAttribute('data-transcript')};
+ return {status:await button.getAttribute('data-status'),text:await button.getAttribute('data-transcript'),events:await button.getAttribute('data-events')};
 }
 
 test('probe the production build against Chromium native speech capabilities',async({},info)=>{
@@ -152,18 +168,22 @@ test('probe the production build against Chromium native speech capabilities',as
   await expect(toggle).toHaveAttribute('aria-pressed','false');
   await panel.reload();
   await expect(toggle).toHaveAttribute('aria-pressed','false');
-  const packReady=await panel.evaluate(async()=>{
+  // Test native track support on a secure web page, as Chromium does in its
+  // own speech tests. The extension's actual mic path is measured separately.
+  await site.bringToFront();
+  const packReady=await site.evaluate(async()=>{
    const world=globalThis as any;
    const api=[world.SpeechRecognition,world.webkitSpeechRecognition].find(api=>typeof api?.available==='function');
    return !!api&&await api.available({langs:['en-US'],processLocally:true}).catch(()=>null)==='available';
   });
-  if(fixture&&packReady){
-   const outcome=await recognizeFixture(panel,fixture);
+  if(fixture){
+   expect(packReady,'The diagnostic requires the native English pack on its HTTPS fixture').toBe(true);
+   const outcome=await recognizeFixture(site,fixture);
    console.log('NATIVE TRACK RECOGNITION '+JSON.stringify(outcome));
    expect(outcome.status,'Native recognition of the test audio, not mic capture').toBe('transcribed');
    expect(outcome.text?.trim().toLowerCase().replace(/[.!?]+$/,'')).toBe('scroll down the page');
   }else{
-   info.annotations.push({type:'native-track-not-run',description:fixture?'English speech pack unavailable':'No prerecorded fixture configured'});
+   info.annotations.push({type:'native-track-not-run',description:'No prerecorded fixture configured'});
   }
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
