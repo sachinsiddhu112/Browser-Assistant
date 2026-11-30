@@ -1,5 +1,9 @@
 # Browser Assistant status
 
+## 0.8.3 — Toolbar access fix
+
+The toolbar click now opens the panel from the normal extension action, which preserves Chrome’s temporary current-tab grant. The previous automatic side-panel toggle skipped that grant. The panel distinguishes a missing grant from an unsupported page. Extension only; no new permission or backend deploy.
+
 ## 0.8.2 preview: verified task continuation and tab controls
 
 - Type or dictate commands to mute/unmute the active tab, zoom the page in/out/reset, or open a blank tab. These explicit commands are handled locally; dictate still creates an editable draft before Run.

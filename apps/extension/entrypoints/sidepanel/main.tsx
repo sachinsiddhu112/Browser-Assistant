@@ -9,7 +9,7 @@ import {commandSites,intentInstructions,resolveIntent,resumesPending} from '../.
 import {normalizePlatform,routeIntent} from '../../core/intent';
 import {tabOperation} from '../../core/tab-operations';
 import {sourceFollowup} from '../../core/source-followup';
-import {assertAllowedPageUrl,pageTarget} from '../../core/page-access';
+import {assertAllowedPageUrl,pageTarget,requireWebTab} from '../../core/page-access';
 import {WebsiteAccess} from './website-access';
 import {GuidedSnapshot} from '../../core/guided-contract';
 import {runGuided} from '../../core/guided-planner';
@@ -236,10 +236,9 @@ function App(){
    }
    const [selected]=await browser.tabs.query({active:true,windowId:windowRef.current});
    controller.signal.throwIfAborted();
-   if(selected?.id===undefined||!selected.url?.startsWith('https:'))throw new Error('Select an HTTPS page and open the extension from its toolbar icon.');
-   if(expectedSiteTab!==undefined&&(selected.id!==expectedSiteTab||selected.url!==site?.url))throw new Error('The opened page changed');
-   const expectedTab={id:selected.id,url:selected.url};
-   await pageTarget({tabId:selected.id});
+   const expectedTab=requireWebTab(selected,true);
+   if(expectedSiteTab!==undefined&&(expectedTab.id!==expectedSiteTab||expectedTab.url!==site?.url))throw new Error('The opened page changed');
+   await pageTarget({tabId:expectedTab.id});
    controller.signal.throwIfAborted();
    // Start the readiness probe on panel load; refresh non-ready results because
    // Chrome can finish a download while the panel is open.

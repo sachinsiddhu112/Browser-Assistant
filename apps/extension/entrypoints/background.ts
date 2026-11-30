@@ -1,4 +1,4 @@
-import {assertAllowedPageUrl,pageTarget} from '../core/page-access';
+import {assertAllowedPageUrl,pageTarget,requireWebTab} from '../core/page-access';
 import {addChatNote,beginChatTurn,chatKey,freshChat,taskKey,WorkingChat} from '../core/working-chat';
 import {inspectYouTubePlayer,readYouTubeChoices,sameYouTubeDestination} from '../core/youtube';
 import {inspectProfileForm,matchSavedDetails,Profile,ProfileTarget,ProfileValuesKey,emptyProfile} from '../core/profile';
@@ -43,8 +43,8 @@ export default defineBackground(()=>{
  }
  async function activeTab(windowId:number,needsPage=true){
   const [t]=await browser.tabs.query({active:true,windowId});
+  if(needsPage)requireWebTab(t);
   if(t?.id===undefined)throw new Error('No active Chrome tab is available');
-  if(needsPage&&!/^https?:/.test(t.url??''))throw new Error('Select a regular website and activate the extension');
   return t.id;
  }
  async function inject(tabId:number){await browser.scripting.executeScript({target:await pageTarget({tabId}),files:['/overlay.js']})}
@@ -277,7 +277,14 @@ export default defineBackground(()=>{
   }
  }).catch(()=>{});
  browser.windows.onRemoved.addListener(windowId=>{void serial(()=>browser.storage.session.remove([taskKey(windowId),chatKey(windowId)])).catch(()=>{})});
- browser.sidePanel.setPanelBehavior({openPanelOnActionClick:true}).catch(console.error);
+ // Chrome's automatic side-panel toggle intentionally skips the activeTab grant.
+ // Use the normal action click, then open the panel during that same gesture.
+ const canOpenPanel=typeof browser.sidePanel.open==='function';
+ if(canOpenPanel)browser.action.onClicked.addListener(tab=>{
+  void browser.sidePanel.open({windowId:tab.windowId}).catch(console.error);
+ });
+ // Clear the automatic toggle left by earlier versions. Keep a fallback for Chrome 114–115.
+ void browser.sidePanel.setPanelBehavior({openPanelOnActionClick:!canOpenPanel}).catch(console.error);
  browser.runtime.onMessage.addListener((raw,sender,respond)=>{
   if(sender.id!==browser.runtime.id||sender.url!==browser.runtime.getURL('/sidepanel.html'))return false;
   if(!raw||typeof raw!=='object')return false;
