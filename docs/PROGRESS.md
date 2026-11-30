@@ -1,5 +1,9 @@
 # Browser Assistant status
 
+## 0.9.1 — Longer dictation and voice choice
+
+Dictation shows live text and listens for up to three minutes, or until stopped, Chrome ends the session, or the command reaches 1,000 characters. Stop requests the final transcript for review rather than discarding it. The result panel offers Automatic, two bundled English voices, and available local system voices, with a preview and device-local preference. Website permissions, backend, and on-device microphone setup are unchanged.
+
 ## 0.9.0 — Microphone setup and offline result playback
 
 If Chrome blocks dictation from the side panel, a dedicated microphone tab can request its standard permission from an explicit click and immediately releases the test stream. Dictation still uses Chrome’s on-device English pack and creates a draft. Result playback prefers installed local voices, falling back to a packaged CMU Flite English voice without network calls; a Play result button replays the current answer. No backend or browser manifest permissions changed. The extension CSP allows WebAssembly, not JavaScript eval.

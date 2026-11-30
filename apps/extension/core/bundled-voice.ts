@@ -1,4 +1,4 @@
-import type {LocalSpeechFallback} from './result-speech';
+import type {BundledVoiceId,LocalSpeechFallback} from './result-speech';
 
 type Exports={
  memory:WebAssembly.Memory;
@@ -38,7 +38,7 @@ export async function loadOfflineVoice(bytes:ArrayBuffer){
 export function createBundledVoice():LocalSpeechFallback & {arm():void;dispose():void}{
  let context:AudioContext|undefined;
  let source:AudioBufferSourceNode|undefined;
- let engine:ReturnType<typeof loadOfflineVoice>|undefined;
+ const engines=new Map<BundledVoiceId,ReturnType<typeof loadOfflineVoice>>();
  let ready:Promise<void>|undefined;
  let generation=0;
  function arm(){
@@ -60,7 +60,7 @@ export function createBundledVoice():LocalSpeechFallback & {arm():void;dispose()
   context=undefined;
   ready=undefined;
  }
- async function play(text:string,onError:(code:SpeechSynthesisErrorCode)=>void){
+ async function play(text:string,onError:(code:SpeechSynthesisErrorCode)=>void,voice:BundledVoiceId){
   cancel();
   const turn=generation,audio=context;
   if(!audio){onError('not-allowed');return}
@@ -72,10 +72,13 @@ export function createBundledVoice():LocalSpeechFallback & {arm():void;dispose()
    }finally{clearTimeout(timer)}
    if(turn!==generation)return;
    if(audio.state!=='running'){onError('not-allowed');return}
+   let engine=engines.get(voice);
    if(!engine){
-    engine=fetch(new URL('voice/assistant-voice.wasm',browser.runtime.getURL('/sidepanel.html')).href)
+    const asset=voice==='bundled:rms'?'assistant-voice-rms.wasm':'assistant-voice.wasm';
+    engine=fetch(new URL('voice/'+asset,browser.runtime.getURL('/sidepanel.html')).href)
      .then(response=>{if(!response.ok)throw new Error('Offline voice asset missing');return response.arrayBuffer()})
-     .then(loadOfflineVoice).catch(error=>{engine=undefined;throw error});
+     .then(loadOfflineVoice).catch(error=>{engines.delete(voice);throw error});
+    engines.set(voice,engine);
    }
    const synth=await engine;
    if(turn!==generation)return;
@@ -92,5 +95,5 @@ export function createBundledVoice():LocalSpeechFallback & {arm():void;dispose()
    if(turn===generation){cancel();onError('synthesis-failed')}
   }
  }
- return {arm,play:(text,onError)=>void play(text,onError),cancel,dispose};
+ return {arm,play:(text,onError,voice='bundled:slt')=>void play(text,onError,voice),cancel,dispose};
 }

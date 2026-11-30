@@ -123,3 +123,8 @@ footer > svg { flex:none; }
 .draft-row .skip-field input { width:auto; }
 
 .replay-result { margin-top:5px; padding-inline:0; font-size:.8rem; }
+
+.voice-settings { display:grid; grid-template-columns:auto minmax(0,1fr) auto; gap:6px; align-items:center; margin:8px 0; }
+.voice-settings label { font-size:.8rem; }
+.voice-settings select { min-width:0; font:inherit; font-size:.8rem; color:var(--ink); background:var(--faint); border:1px solid var(--line); border-radius:7px; padding:5px; }
+.voice-settings button { min-height:28px; font-size:.8rem; padding-inline:5px; }

@@ -2,7 +2,7 @@ import {chatKey,chatSources,contextAfterNavigation,modelContext,pendingQuestion,
 import React,{useEffect,useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {Session,terminal} from '../../core/session';
-import {DictationUnavailable,installEnglishSpeechPack,startLocalDictation,suggestOnDevice,type DictationStatus} from '../../core/on-device';
+import {DictationUnavailable,installEnglishSpeechPack,startLocalDictation,suggestOnDevice,MAX_DICTATION_CHARS,type DictationControls,type DictationStatus} from '../../core/on-device';
 import {parseFormIntent} from '../../core/form-intent';
 import {parseSiteIntent} from '../../core/site-intent';
 import {commandSites,intentInstructions,resolveIntent,resumesPending} from '../../core/command-intent';
@@ -15,7 +15,7 @@ import {GuidedSnapshot} from '../../core/guided-contract';
 import {runGuided} from '../../core/guided-planner';
 import {checkGuidedModel,createGuidedModel,createLocalTaskModel,GUIDE_TIMEOUT,type LocalModelAvailability} from '../../core/guided-model';
 import {askCloud,askCloudIntent,cloudPayload,UnsafeCloudRoutingReply} from '../../core/cloud-client';
-import {createResultSpeech} from '../../core/result-speech';
+import {BUNDLED_VOICES,createResultSpeech,installedResultVoices,readVoicePreference} from '../../core/result-speech';
 import {createBundledVoice} from '../../core/bundled-voice';
 import {parseResearch} from '../../core/research';
 import {ResearchCards,useResearch} from './research-ui';
@@ -23,6 +23,7 @@ import {applicationIntent,isProfileCommand} from '../../core/application-intent'
 import {ApplicationCards,SavedDetails,useApplication} from './application-ui';
 import './style.css';
 const SPEAK_KEY='assistant.speakResults';
+const SPEAKER_VOICE_KEY='assistant.speakerVoice';
 const TOOL_SECTIONS=[['website','Website access'],['profile','Saved details'],['tools','More tools']] as const;
 type ToolSection=(typeof TOOL_SECTIONS)[number][0];
 const QUICK_COMMANDS=['Scroll down','Zoom in','Mute this tab','YouTube in new tab'];
@@ -43,6 +44,26 @@ function App(){
  const [speakingEnabled,setSpeakingEnabled]=useState(false),[speechNotice,setSpeechNotice]=useState('');
  const [offlineVoice]=useState(createBundledVoice);
  const [speaker]=useState(()=>createResultSpeech(offlineVoice));
+ const [preferredVoice,setPreferredVoice]=useState('auto');
+ const [installedVoices,setInstalledVoices]=useState(installedResultVoices);
+ const voiceTouched=useRef(false);
+ useEffect(()=>{
+  const refresh=()=>setInstalledVoices(installedResultVoices());
+  refresh();
+  const synthesis=globalThis.speechSynthesis;
+  synthesis?.addEventListener?.('voiceschanged',refresh);
+  return()=>synthesis?.removeEventListener?.('voiceschanged',refresh);
+ },[]);
+ function changeVoice(value:string){
+  speaker.cancel();setSpeechNotice('');
+  voiceTouched.current=true;setPreferredVoice(value);
+  void browser.storage.local.set({[SPEAKER_VOICE_KEY]:value}).catch(()=>{});
+ }
+ function previewVoice(){
+  offlineVoice.arm();setSpeechNotice('');
+  const queued=speaker.speak('Hello. This is how Browser Assistant will sound.',{voicePreference:preferredVoice,onError:()=>setSpeechNotice('Could not play the voice preview.')});
+  if(queued!=='queued')setSpeechNotice('Could not play the voice preview.');
+ }
  const lastSpoken=useRef(''),ignoredSession=useRef(''),speechArmed=useRef(false),speechPreferenceTouched=useRef(false);
  const [draftValues,setDraftValues]=useState<string[]>([]);
  const [draftSkipped,setDraftSkipped]=useState<number[]>([]);
@@ -79,22 +100,23 @@ function App(){
  const [guiding,setGuiding]=useState(false);
  const [noticeHidden,setNoticeHidden]=useState(false);
  const guidedAbort=useRef<AbortController|null>(null);
- const modelAbort=useRef<AbortController|null>(null),stopSpeech=useRef<(()=>void)|null>(null);
+ const modelAbort=useRef<AbortController|null>(null),stopSpeech=useRef<DictationControls|null>(null),dictationAbort=useRef<AbortController|null>(null);
  useEffect(()=>{
   initialAvailability.current=checkGuidedModel();
-  return()=>{modelAbort.current?.abort();guidedAbort.current?.abort();stopSpeech.current?.();speaker.cancel();offlineVoice.dispose()};
+  return()=>{modelAbort.current?.abort();guidedAbort.current?.abort();dictationAbort.current?.abort();speaker.cancel();offlineVoice.dispose()};
  },[speaker,offlineVoice]);
  useEffect(()=>{
   let mounted=true;
-  void browser.storage.local.get(SPEAK_KEY).then(values=>{
+  void browser.storage.local.get([SPEAK_KEY,SPEAKER_VOICE_KEY]).then(values=>{
    if(mounted&&!speechPreferenceTouched.current)setSpeakingEnabled(values[SPEAK_KEY]===true);
+   if(mounted&&!voiceTouched.current)setPreferredVoice(readVoicePreference(values[SPEAKER_VOICE_KEY]));
   }).catch(()=>{});
   return()=>{mounted=false};
  },[]);
  const answer=research.result?{id:research.result.id,text:research.result.answer}:
   (session?.phase==='success'||session?.phase==='answered')?{id:session.id,text:session.message}:null;
  function playResult(value:{id:string;text:string}){
-  const state=speaker.speak(value.text,{onError:code=>setSpeechNotice(code==='not-allowed'?'Playback needs a click. Use Play result.':'Could not play the offline voice. Retry with Play result.')});
+  const state=speaker.speak(value.text,{voicePreference:preferredVoice,onError:code=>setSpeechNotice(code==='not-allowed'?'Playback needs a click. Use Play result.':'Could not play the offline voice. Retry with Play result.')});
   if(state==='queued'){lastSpoken.current=value.id;setSpeechNotice('')}
   if(state==='unavailable')setSpeechNotice('Could not play this result.');
  }
@@ -127,17 +149,30 @@ function App(){
   finally{clearTimeout(timer);modelAbort.current=null;setPreparing(false)}
  }
  async function dictate(){
-  if(listening){stopSpeech.current?.();return}
-  speaker.cancel();setSiteReview(null);setListening(true);setError('');setMicSetupNeeded(false);setDraftNotice('');setDictationNotice('');setSpeechPack(null);
-  try{stopSpeech.current=await startLocalDictation(
+  if(listening){
+   setDictationNotice('Finishing dictation…');
+   if(stopSpeech.current)stopSpeech.current.stop();
+   else dictationAbort.current?.abort();
+   return;
+  }
+  speaker.cancel();setSiteReview(null);setListening(true);setError('');setMicSetupNeeded(false);setDraftNotice('');setDictationNotice('Starting the microphone…');setSpeechPack(null);
+  const controller=new AbortController();dictationAbort.current=controller;
+  try{
+   const controls=await startLocalDictation(
    text=>{setCommand(text);setDraftNotice('Dictated on this device. Review the draft before running it.')},
    (reason,code)=>{
-    stopSpeech.current=null;setListening(false);
+    if(dictationAbort.current!==controller)return;
+    dictationAbort.current=null;stopSpeech.current=null;setListening(false);
     if(code==='not-allowed'){setMicSetupNeeded(true);setDictationNotice('Allow microphone access once, then return here and click Dictate.')}
-    else if(reason)setDictationNotice(reason);
+    else setDictationNotice(reason??'');
    },
-  )}catch(e){
+   {signal:controller.signal,onAudioStart:()=>setDictationNotice('Listening… speak now. Stop when you’re done (up to 3 minutes).')},
+   );
+   if(dictationAbort.current===controller)stopSpeech.current=controls;
+  }catch(e){
+   if(dictationAbort.current===controller)dictationAbort.current=null;
    setListening(false);
+   if(controller.signal.aborted){setDictationNotice('');return}
    if(e instanceof DictationUnavailable){setSpeechPack(e.status);setDictationNotice(e.message)}
    else setError(e instanceof Error?e.message:'Could not start dictation.');
   }
@@ -373,7 +408,7 @@ function App(){
   if(resetting||startingChat.current)return;
   setResetting(true);
   guidedAbort.current?.abort('new chat');research.stop();application.stop();speaker.cancel();
-  modelAbort.current?.abort();stopSpeech.current?.();chatTurn.current=undefined;workingContextRef.current=undefined;
+  modelAbort.current?.abort();dictationAbort.current?.abort();chatTurn.current=undefined;workingContextRef.current=undefined;
   try{
    const r=await rawMessage('CHAT_RESET',{},false);
    setChat(WorkingChat.parse(r.chat));setSession(null);research.clear();application.clear();
@@ -425,7 +460,7 @@ function App(){
 
   <form className="composer card" noValidate onSubmit={e=>{e.preventDefault();if(!siteReview)void run()}}>
    <label htmlFor="command">Command</label>
-   <textarea id="command" maxLength={1000} placeholder="Try Scroll down or Research a topic" value={command} disabled={preparing||listening||guiding||running||research.busy||application.busy} onChange={e=>changeCommand(e.target.value)}/>
+   <textarea id="command" maxLength={MAX_DICTATION_CHARS} placeholder="Try Scroll down or Research a topic" value={command} disabled={preparing||listening||guiding||running||research.busy||application.busy} onChange={e=>changeCommand(e.target.value)}/>
    <div className="examples" aria-label="Example commands">
     {QUICK_COMMANDS.map(label=><button className="chip" key={label} type="button" disabled={busy} onClick={()=>changeCommand(label==='YouTube in new tab'?'Open YouTube in a new tab':label)}>{label}</button>)}
    </div>
@@ -451,6 +486,15 @@ function App(){
    <div className="result-head"><h2 id="result-title">Task result</h2>
     <button className="quiet speech-toggle" type="button" aria-label="Speak results" aria-pressed={speakingEnabled} onClick={toggleSpeech}>Speak results: {speakingEnabled?'On':'Off'}</button>
     {(running||guiding)&&<button className="quiet stop" type="button" onClick={stop}><Icon name="stop"/>Stop task</button>}
+   </div>
+   <div className="voice-settings">
+    <label htmlFor="speaker-voice">Voice</label>
+    <select id="speaker-voice" value={preferredVoice} onChange={e=>changeVoice(e.target.value)}>
+     <option value="auto">Automatic</option>
+     {[...BUNDLED_VOICES,...installedVoices].map(voice=><option key={voice.id} value={voice.id}>{voice.label}</option>)}
+     {preferredVoice.startsWith('local:')&&!installedVoices.some(voice=>voice.id===preferredVoice)&&<option value={preferredVoice}>Saved voice unavailable (automatic fallback)</option>}
+    </select>
+    <button type="button" className="quiet" disabled={listening} onClick={previewVoice}>Preview</button>
    </div>
    <div className="result-status" role="status"><span className="phase" data-phase={phase}>{phase}</span><p className="result-message" key={phase}>{result}</p></div>
    {!!session?.verifiedSteps&&<p className="muted helper">{session.verifiedSteps} verified browser {session.verifiedSteps===1?'step':'steps'}{phase==='error'?'. The next step did not finish.':'.'}</p>}

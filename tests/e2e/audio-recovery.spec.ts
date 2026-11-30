@@ -98,5 +98,13 @@ test('Speak results produces real offline audio without any Chrome voices',async
   await toggler.click();
   await expect(toggler).toHaveAttribute('aria-pressed','false');
   expect(await panel.evaluate(()=>(window as any).voiceStops)).toBeGreaterThan(before);
+  const choice=panel.getByLabel('Voice',{exact:true});
+  await choice.selectOption('bundled:rms');
+  await panel.getByRole('button',{name:'Preview',exact:true}).click();
+  await expect.poll(()=>panel.evaluate(()=>(window as any).voiceStarts.length)).toBe(3);
+  expect(await panel.evaluate(()=>(window as any).voiceFetches.at(-1))).toMatch(/assistant-voice-rms\.wasm$/);
+  await panel.reload();
+  await expect(choice).toHaveValue('bundled:rms');
+
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });

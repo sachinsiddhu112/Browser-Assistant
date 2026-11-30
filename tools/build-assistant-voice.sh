@@ -10,7 +10,12 @@ WASI_SDK="$(cd "$WASI_SDK" && pwd)"
 lib="$(dirname "$(find "$FLITE/build" -name libflite_cmu_us_slt.a -print -quit)")"
 out="$root/apps/extension/public/voice"
 mkdir -p "$out"
-"$WASI_SDK/bin/clang" --sysroot="$WASI_SDK/share/wasi-sysroot" -mexec-model=reactor -O2 -DDIE_ON_ERROR -DCST_NO_SOCKETS -DWASM32_WASI -I"$FLITE/include" \
- -Wl,--strip-all -Wl,--export=voice_text -Wl,--export=voice_synthesize -Wl,--export=voice_samples -Wl,--export=voice_rate -Wl,--export=voice_release \
- "$root/tools/assistant-voice.c" -L"$lib" -lflite_cmu_us_slt -lflite_usenglish -lflite_cmulex -lflite -lm -o "$out/assistant-voice.wasm"
+for voice in slt rms; do
+ asset=assistant-voice
+ [[ "$voice" == slt ]] || asset=assistant-voice-rms
+ "$WASI_SDK/bin/clang" --sysroot="$WASI_SDK/share/wasi-sysroot" -mexec-model=reactor -O2 -DDIE_ON_ERROR -DCST_NO_SOCKETS -DWASM32_WASI -DASSISTANT_VOICE="register_cmu_us_$voice" -I"$FLITE/include" \
+  -Wl,--strip-all -Wl,--export=voice_text -Wl,--export=voice_synthesize -Wl,--export=voice_samples -Wl,--export=voice_rate -Wl,--export=voice_release \
+  "$root/tools/assistant-voice.c" -L"$lib" "-lflite_cmu_us_$voice" -lflite_usenglish -lflite_cmulex -lflite -lm -o "$out/$asset.wasm.tmp"
+ mv "$out/$asset.wasm.tmp" "$out/$asset.wasm"
+done
 cp "$FLITE/COPYING" "$out/FLITE-LICENSE.txt"

@@ -14,6 +14,15 @@ describe('bundled English voice',()=>{
    expect(samples.some(sample=>Math.abs(sample)>.01)).toBe(true);
   }
  });
+ it('generates a distinct offline waveform for each available voice',async()=>{
+  const speak=async(name:string)=>{
+   const file=await readFile(new URL('../public/voice/'+name,import.meta.url));
+   return (await loadOfflineVoice(Uint8Array.from(file).buffer))('Preview this voice.').samples;
+  };
+  const [slt,rms]=await Promise.all([speak('assistant-voice.wasm'),speak('assistant-voice-rms.wasm')]);
+  expect(rms.some(sample=>Math.abs(sample)>.01)).toBe(true);
+  expect(rms.slice(0,8000)).not.toEqual(slt.slice(0,8000));
+ });
  it('uses the offline fallback without selecting a remote browser voice',()=>{
   const onError=vi.fn(), fallback={play:vi.fn(),cancel:vi.fn()};
   const remote=vi.fn();

@@ -1,7 +1,10 @@
 /* Browser Assistant's minimal offline bridge for CMU Flite. */
 #include "flite.h"
 
-extern cst_voice *register_cmu_us_slt(const char *directory);
+#ifndef ASSISTANT_VOICE
+#define ASSISTANT_VOICE register_cmu_us_slt
+#endif
+extern cst_voice *ASSISTANT_VOICE(const char *directory);
 static cst_voice *voice;
 static cst_wave *wave;
 static char text[8192];
@@ -10,7 +13,7 @@ char *voice_text(void) { return text; }
 int voice_synthesize(void) {
   if (!voice) {
     flite_init();
-    voice = register_cmu_us_slt(0);
+    voice = ASSISTANT_VOICE(0);
     if (!voice) return 0;
   }
   if (wave) delete_wave(wave);

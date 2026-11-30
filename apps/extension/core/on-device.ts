@@ -7,10 +7,11 @@ type ModelAPI={
 };
 type Recognition={
  processLocally:boolean;lang:string;continuous:boolean;interimResults:boolean;
- onresult:((event:{results:ArrayLike<ArrayLike<{transcript:string}>>})=>void)|null;
+ onresult:((event:{results:ArrayLike<ArrayLike<{transcript:string}>&{isFinal?:boolean}>})=>void)|null;
  onerror:((event:{error:string})=>void)|null;
+ onaudiostart:(()=>void)|null;
  onend:(()=>void)|null;
- start():void;abort():void;
+ start():void;stop?():void;abort():void;
 };
 type SpeechOptions={langs:string[];processLocally:true};
 type SpeechAPI={new():Recognition;available?(options:SpeechOptions):Promise<string>;install?(options:SpeechOptions):Promise<boolean>};
@@ -71,23 +72,64 @@ export function installEnglishSpeechPack(){
  return Speech.install(speechOptions);
 }
 
-export async function startLocalDictation(onText:(text:string)=>void,onEnd:(error?:string,code?:string)=>void){
+export const MAX_DICTATION_MS=180_000;
+export const MAX_DICTATION_CHARS=1000;
+export type DictationControls={stop():void;abort():void};
+
+export async function startLocalDictation(
+ onText:(text:string)=>void,onEnd:(error?:string,code?:string)=>void,
+ {signal,onAudioStart}:{signal?:AbortSignal;onAudioStart?:()=>void}={},
+):Promise<DictationControls>{
  const state=await checkLocalDictation();
+ signal?.throwIfAborted();
  if(state!=='available')throw new DictationUnavailable(state);
  const Speech=speechApi();
  if(!Speech)throw new DictationUnavailable('unsupported');
  const recognizer=new Speech();
- recognizer.lang='en-US';recognizer.processLocally=true;recognizer.continuous=false;recognizer.interimResults=false;
- recognizer.onresult=e=>{const text=e.results[0]?.[0]?.transcript;if(text)onText(text.slice(0,1000))};
- let ended=false;
- function finish(error?:string,code?:string){if(!ended){ended=true;onEnd(error,code)}}
- recognizer.onerror=e=>finish(
-  e.error==='not-allowed'?'Microphone access wasn’t allowed. Check Chrome’s microphone permission.':
-  e.error==='audio-capture'?'Chrome couldn’t find a working microphone.':
-  e.error==='no-speech'?'No speech was detected. Try again.':
-  e.error==='aborted'?undefined:'On-device dictation stopped: '+e.error, e.error
- );
+ recognizer.lang='en-US';recognizer.processLocally=true;recognizer.continuous=true;recognizer.interimResults=true;
+ let ended=false,stopping=false,transcript='';
+ let limit:ReturnType<typeof setTimeout>|undefined,flush:ReturnType<typeof setTimeout>|undefined;
+ let status:string|undefined;
+ function finish(error?:string,code?:string){
+  if(ended)return;
+  ended=true;clearTimeout(limit);clearTimeout(flush);
+  signal?.removeEventListener('abort',abort);
+  recognizer.onaudiostart=null;recognizer.onresult=null;recognizer.onerror=null;recognizer.onend=null;
+  onEnd(error??status??(!transcript&&code!=='aborted'?'No speech was detected. Try again.':undefined),code);
+ }
+ function stop(message?:string){
+  if(ended||stopping)return;
+  stopping=true;status=message;clearTimeout(limit);
+  // stop (not abort) asks Chrome to finalize any speech already captured.
+  try{if(recognizer.stop)recognizer.stop();else recognizer.abort()}
+  catch{try{recognizer.abort()}catch{}finish()}
+  if(!ended)flush=setTimeout(()=>{try{recognizer.abort()}finally{finish()}},2500);
+ }
+ function abort(){
+  if(ended)return;
+  finish(undefined,'aborted');
+  try{recognizer.abort()}catch{}
+ }
+ recognizer.onaudiostart=()=>{if(!stopping)onAudioStart?.()};
+ recognizer.onresult=e=>{
+  if(ended)return;
+  const combined=Array.from(e.results,result=>result[0]?.transcript?.trim()??'').filter(Boolean).join(' ');
+  if(!combined)return;
+  transcript=combined.slice(0,MAX_DICTATION_CHARS).replace(/[\uD800-\uDBFF]$/u,'');
+  onText(transcript);
+  if(combined.length>=MAX_DICTATION_CHARS)stop('Command reached 1,000 characters. Review the draft before running it.');
+ };
+ recognizer.onerror=e=>{
+  if(stopping&&e.error==='aborted'){finish();return}
+  finish(
+   e.error==='not-allowed'?'Microphone access wasn’t allowed. Check Chrome’s microphone permission.':
+   e.error==='audio-capture'?'Chrome couldn’t find a working microphone.':
+   e.error==='no-speech'?(transcript?'Dictation ended after a pause. Your draft is ready to review.':'No speech was detected. Try again.'):
+   e.error==='aborted'?undefined:'On-device dictation stopped: '+e.error,e.error);
+ };
  recognizer.onend=()=>finish();
- recognizer.start();
- return ()=>recognizer.abort();
+ signal?.addEventListener('abort',abort,{once:true});
+ limit=setTimeout(()=>stop('Three-minute dictation limit reached. Review your draft before running it.'),MAX_DICTATION_MS);
+ try{recognizer.start()}catch(error){abort();throw error}
+ return {stop:()=>stop(),abort};
 }

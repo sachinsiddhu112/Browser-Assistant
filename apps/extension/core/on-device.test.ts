@@ -1,5 +1,5 @@
 import {describe,it,expect,vi,afterEach} from 'vitest';
-import {validateSuggestion, checkLocalDictation, installEnglishSpeechPack, startLocalDictation} from './on-device';
+import {validateSuggestion, checkLocalDictation, installEnglishSpeechPack, startLocalDictation, MAX_DICTATION_MS} from './on-device';
 describe('untrusted on-device proposals',()=>{
  it('accepts a single supported local command for user review',()=>expect(validateSuggestion(' Open YouTube ')).toBe('Open YouTube'));
  it('denies unsupported, batched, scripted and generic data-entry commands',()=>{
@@ -45,4 +45,39 @@ describe('local microphone setup',()=>{
   expect(started).toHaveBeenCalledExactlyOnceWith(true);
   expect(onEnd).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('Microphone access wasn’t allowed'),'not-allowed');
  });
+ it('streams the cumulative draft, stops at three minutes, and flushes final words',async()=>{
+  vi.useFakeTimers();
+  type Results=Array<Array<{transcript:string}>>;
+  let selected:Speech|undefined;
+  class Speech{
+   static available(){return Promise.resolve('available')}
+   processLocally=false;continuous=false;interimResults=false;
+   onaudiostart:(()=>void)|null=null;
+   onresult:((e:{results:Results})=>void)|null=null;
+   onend:(()=>void)|null=null;
+   stop=vi.fn(()=>{
+    this.onresult?.({results:[[{transcript:'Scroll down'}],[{transcript:'then go back'}]]});
+    this.onend?.();
+   });
+   start(){selected=this;this.onaudiostart?.()}
+   abort=vi.fn();
+  }
+  vi.stubGlobal('SpeechRecognition',Speech);
+  try{
+   const onText=vi.fn(),onEnd=vi.fn(),onAudioStart=vi.fn();
+   await startLocalDictation(onText,onEnd,{onAudioStart});
+   expect(selected).toMatchObject({processLocally:true,continuous:true,interimResults:true});
+   expect(onAudioStart).toHaveBeenCalledOnce();
+   selected!.onresult?.({results:[[{transcript:'Scroll down'}],[{transcript:'then'}]]});
+   expect(onText).toHaveBeenLastCalledWith('Scroll down then');
+   await vi.advanceTimersByTimeAsync(MAX_DICTATION_MS-1);
+   expect(selected!.stop).not.toHaveBeenCalled();
+   await vi.advanceTimersByTimeAsync(1);
+   expect(selected!.stop).toHaveBeenCalledOnce();
+   expect(selected!.abort).not.toHaveBeenCalled();
+   expect(onText).toHaveBeenLastCalledWith('Scroll down then go back');
+   expect(onEnd).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('Three-minute'),undefined);
+  }finally{vi.useRealTimers()}
+ });
+
 });

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-if [[ -f apps/extension/public/voice/assistant-voice.wasm && -f apps/extension/public/voice/FLITE-LICENSE.txt ]]; then exit 0; fi
+if [[ -f apps/extension/public/voice/assistant-voice.wasm && -f apps/extension/public/voice/assistant-voice-rms.wasm && -f apps/extension/public/voice/FLITE-LICENSE.txt ]]; then exit 0; fi
 if [[ -n "${FLITE:-}" && -n "${WASI_SDK:-}" ]]; then exec bash tools/build-assistant-voice.sh; fi
 if [[ "$(uname -s)-$(uname -m)" != Linux-x86_64 ]]; then
  echo 'Set FLITE (pinned Flite checkout) and WASI_SDK (wasi-sdk 25.0), then run this command again.' >&2
