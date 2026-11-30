@@ -47,13 +47,15 @@ export const intentInstructions=[
  'Examples: "Could you pop YouTube into its own tab?" → youtube_tab; "keep this page and bring youtube up beside it" → youtube_tab; "does this page link to youtube?" → guided; "take me to the tab on the left" → previous_tab.',
 ].join('\n');
 
-export function resolveIntent(raw:unknown,command:string,sites=commandSites(command),contextSites:ReturnType<typeof commandSites>=[]):IntentOutcome{
+export function resolveIntent(raw:unknown,command:string,sites=commandSites(command),contextSites:(ReturnType<typeof parseSiteIntent>)[]=[]):IntentOutcome{
  const input=Decision.parse(raw);
  if(input.intent==='clarify'&&input.target===undefined&&input.args===undefined&&input.question)return {type:'clarify',message:input.question};
  if(input.intent==='open_site'&&input.question===undefined&&input.args===undefined&&input.target!==undefined&&sites[input.target])
   return {type:'site',site:sites[input.target]};
- if(input.intent==='context_source'&&input.question===undefined&&input.args===undefined&&input.target!==undefined&&contextSites[input.target])
-  return {type:'site',site:contextSites[input.target]};
+ if(input.intent==='context_source'&&input.question===undefined&&input.args===undefined&&input.target!==undefined){
+  const site=contextSites[input.target];
+  if(site)return {type:'site',site};
+ }
  if(input.target!==undefined||input.question!==undefined||input.intent==='clarify'||input.intent==='open_site'||input.intent==='context_source')
   throw new Error('The assistant did not return a usable browser intent.');
  if(parameterized.includes(input.intent)){

@@ -7,6 +7,8 @@ import {parseFormIntent} from '../../core/form-intent';
 import {parseSiteIntent} from '../../core/site-intent';
 import {commandSites,intentInstructions,resolveIntent,resumesPending} from '../../core/command-intent';
 import {normalizePlatform,routeIntent} from '../../core/intent';
+import {tabOperation} from '../../core/tab-operations';
+import {sourceFollowup} from '../../core/source-followup';
 import {GuidedSnapshot} from '../../core/guided-contract';
 import {runGuided} from '../../core/guided-planner';
 import {checkGuidedModel,createGuidedModel,createLocalTaskModel,GUIDE_TIMEOUT,type LocalModelAvailability} from '../../core/guided-model';
@@ -18,7 +20,7 @@ import {applicationIntent,isProfileCommand} from '../../core/application-intent'
 import {ApplicationCards,SavedDetails,useApplication} from './application-ui';
 import './style.css';
 const SPEAK_KEY='assistant.speakResults';
-const QUICK_COMMANDS=['Scroll down','Inspect page','YouTube in new tab'];
+const QUICK_COMMANDS=['Scroll down','Zoom in','Mute this tab','YouTube in new tab'];
 function Icon({name}:{name:'brand'|'mic'|'arrow'|'shield'|'settings'|'stop'}){
  const paths={
   brand:<><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18M11 9v11m4-6 2 2-2 2"/></>,
@@ -185,7 +187,15 @@ function App(){
    if(plan){setSiteReview(null);setError('');await research.start(plan,workingContextRef.current);return}
   }catch(e){setError(e instanceof Error?e.message:'Could not start research.');return}
   research.clear();
-  if(!approvedSite&&(routeIntent(goal)||parseFormIntent(goal))){await send('START',{command:goal});return}
+  if(!approvedSite&&(tabOperation(goal)||routeIntent(goal)||parseFormIntent(goal))){await send('START',{command:goal});return}
+  const source=!approvedSite?sourceFollowup(goal,past?chatSources(past):[]):null;
+  if(source){
+   if(source.type==='missing'){
+    const question='I can’t reopen source '+source.number+' from this chat. Give me a public link or run a new comparison.';
+    setIntentQuestion(question);await noteChat({kind:'status',result:question});return;
+   }
+   setSiteReview(source.site);return;
+  }
   const site=approvedSite??parseSiteIntent(goal);
   if(site&&!approvedSite){setSiteReview(site);return}
   setSiteReview(null);
@@ -236,10 +246,7 @@ function App(){
     const candidates=commandSites(goal);
     const waiting=past?pendingQuestion(past):undefined;
     const sources=past?chatSources(past):[];
-    const contextSites=sources.flatMap(source=>{
-     const site=parseSiteIntent('Open '+source.url);
-     return site?[site]:[];
-    });
+    const contextSites=sources.map(source=>parseSiteIntent('Open '+source.url));
     const workingChat=workingContextRef.current;
     const resolve=(proposal:unknown)=>{
      const resume=resumesPending(proposal);
@@ -393,6 +400,7 @@ function App(){
 
   {siteReview&&<section className="card review" aria-label="Website access review">
    <h2>Open this site in a new tab?</h2><p className="target">{siteReview.url}</p>
+   {siteReview.goal&&<p>After it loads: {siteReview.goal}</p>}
    <p className="muted">Chrome may ask for access to this site only. You can revoke it in the extension’s settings.</p>
    <button className="primary full" type="button" disabled={busy} onClick={()=>void run(siteReview)}>Open and continue <Icon name="arrow"/></button>
    <button className="quiet full" type="button" onClick={()=>setSiteReview(null)}>Cancel</button>
@@ -403,6 +411,7 @@ function App(){
     {(running||guiding)&&<button className="quiet stop" type="button" onClick={stop}><Icon name="stop"/>Stop task</button>}
    </div>
    <div className="result-status" role="status"><span className="phase" data-phase={phase}>{phase}</span><p className="result-message" key={phase}>{result}</p></div>
+   {!!session?.verifiedSteps&&<p className="muted helper">{session.verifiedSteps} verified browser {session.verifiedSteps===1?'step':'steps'}{phase==='error'?'. The next step did not finish.':'.'}</p>}
    {error&&<p className="error" role="alert">{error}</p>}
    {speechNotice&&<p className="muted helper" role="status">{speechNotice}</p>}
    {speakingEnabled&&answer&&speechNotice.startsWith('Playback needs')&&<button className="secondary" type="button" onClick={()=>playResult(answer)}>Play result</button>}

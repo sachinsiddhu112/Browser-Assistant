@@ -1,7 +1,6 @@
 import {z} from 'zod';
 import {maskCloudText} from './cloud-client';
 import {publicResearchUrl} from './research';
-import {parseSiteIntent} from './site-intent';
 
 export const taskKey=(windowId:number)=>'assistant.session.'+windowId;
 export const chatKey=(windowId:number)=>'assistant.chat.'+windowId;
@@ -32,7 +31,7 @@ export function addChatNote(chat:WorkingChat,turnId:string,note:ChatNote,resumes
  if(chat.turns.at(-1)?.id!==turnId)return chat;
  const sources=note.sources?.flatMap(s=>{
   const url=publicResearchUrl(s.url);
-  return url&&parseSiteIntent('Open '+url)?[{url,title:contextText(s.title).slice(0,110)}]:[];
+  return url?[{url,title:contextText(s.title).slice(0,110)}]:[];
  });
  return {...chat,turns:chat.turns.map(t=>t.id===turnId?{...t,...(resumes?{resumes}:{}),
   note:{result:contextText(note.result),kind:note.kind,...(note.page&&note.kind==='question'?{page:note.page}:{}),...(sources?.length?{sources}:{})}}:t)};

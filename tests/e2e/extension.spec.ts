@@ -408,6 +408,10 @@ test('research selects two sites, compares verified evidence and speaks the resu
    }});
    globalThis.fetch=async (_input,init)=>{
     const body=JSON.parse(String(init?.body));globals.fixture.requests.push(body);
+    if(body.goal==='find its accessibility guide'){
+     if(!JSON.stringify(body.text).includes('Framework two validation'))throw new Error('Unexpected destination');
+     return new Response(JSON.stringify({decision:{type:'finish',answer:'The second source was verified.'}}));
+    }
     if(body.mode==='intent'){
      if(body.goal!=='Could you look up the differences in request validation in two frameworks?'||body.text)throw new Error('Expected command-only intent');
      return new Response('{"decision":{"intent":"compare","args":["request validation in two frameworks"]}}');
@@ -443,6 +447,17 @@ test('research selects two sites, compares verified evidence and speaks the resu
   await panel.getByRole('button',{name:'Speak results'}).click();
   await expect(panel.getByRole('button',{name:'Speak results'})).toHaveAttribute('aria-pressed','false');
   expect((await get()).cancelled).toBe(1);
+  const beforeFollowup=(await get()).requests.length;
+  const command=panel.getByRole('textbox',{name:'Command'});
+  await command.fill('Open the second source, then find its accessibility guide.');
+  await panel.getByRole('button',{name:'Run task'}).click();
+  const continuation=panel.getByRole('region',{name:'Website access review'});
+  await expect(continuation).toContainText('https://example.org/framework');
+  await expect(continuation).toContainText('After it loads: find its accessibility guide');
+  expect((await get()).requests).toHaveLength(beforeFollowup);
+  await continuation.getByRole('button',{name:'Open and continue'}).click();
+  await expect(panel.locator('.result-message')).toHaveText('The second source was verified.');
+  await expect(panel.getByText('1 verified browser step.')).toBeVisible();
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
 
@@ -668,5 +683,51 @@ test('dictation offers a local language pack without starting the microphone dur
   await mic.click();
   await expect(status).toContainText('isn’t supported');
   await expect(panel.getByRole('button',{name:'Download English speech pack'})).toHaveCount(0);
+ }finally{await context.close();await rm(dir,{recursive:true,force:true})}
+});
+
+test('spoken drafts run verified local tab audio, zoom and new-tab operations',async()=>{
+ const dir=await mkdtemp(resolve(tmpdir(),'assistant-tab-tools-'));
+ const extension=resolve('apps/extension/.output/chrome-mv3-test');
+ const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
+  args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ try{
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  await context.route('https://example.com/**',r=>r.fulfill({contentType:'text/html',body:'<h1>Tab controls fixture</h1>'}));
+  const site=await context.newPage();await site.goto('https://example.com/');
+  const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  await panel.evaluate(()=>{
+   const g=globalThis as any;
+   class Recognizer{
+    static available(){return Promise.resolve('available')}
+    processLocally=false;
+    onresult?: (event:any)=>void;
+    onend?:()=>void;
+    start(){
+     if(!this.processLocally)throw Error('Expected offline dictation');
+     setTimeout(()=>{this.onresult?.({results:[[{transcript:g.spokenCommand}]]});this.onend?.()},15);
+    }
+    abort(){this.onend?.()}
+   }
+   Object.defineProperty(globalThis,'SpeechRecognition',{configurable:true,value:Recognizer});
+   globalThis.fetch=async()=>{throw new Error('These commands must not need the cloud')};
+  });
+  const run=async(command:string,expected:string)=>{
+   await panel.evaluate(command=>{(globalThis as any).spokenCommand=command},command);
+   await panel.getByRole('button',{name:'Dictate locally (English)'}).click();
+   await expect(panel.getByRole('textbox',{name:'Command'})).toHaveValue(command);
+   await site.bringToFront();
+   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+   await expect(panel.locator('.result-message')).toHaveText(expected);
+  };
+  await run('Could you mute this tab?','Tab muted');
+  await run('Unmute the current tab.','Tab unmuted');
+  await run('Zoom in on this page.','Page zoom is 110%');
+  await run('Zoom back to 100 percent.','Page zoom is 100%');
+  const existing=await worker.evaluate(async()=>(await chrome.tabs.query({currentWindow:true})).map(tab=>tab.id));
+  await run('Open a blank tab.','Opened a blank new tab');
+  const active=await worker.evaluate(async()=>{const [tab]=await chrome.tabs.query({active:true,currentWindow:true});return tab?.id});
+  expect(active).toBeDefined();
+  expect(existing).not.toContain(active);
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });

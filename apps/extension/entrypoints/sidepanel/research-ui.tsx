@@ -92,9 +92,9 @@ export function useResearch(){
    if(!await browser.permissions.request({origins}))throw new Error('Site access was not granted. Change the selected sources or try again.');
    ctl.signal.throwIfAborted();setReview(null);
    const evidence:NonNullable<ReturnType<typeof captureResult>>[]=[];
-   for(const source of chosen){
+   for(const [index,source] of chosen.entries()){
     ctl.signal.throwIfAborted();
-    setStatus('Reading '+new URL(source.url).hostname+'…');
+    setStatus('Checking page '+(index+1)+' of '+chosen.length+' ('+new URL(source.url).hostname+'). '+evidence.length+' verified so far.');
     try{
      const id=await openVerified(source.url,review.windowId,false,ctl.signal);
      const [first]=await browser.scripting.executeScript({target:{tabId:id},func:readResearchPage,args:[review.plan.query]});
@@ -106,7 +106,7 @@ export function useResearch(){
     }catch{ctl.signal.throwIfAborted()}
    }
    if(!evidence.length)throw new Error('None of the approved pages could be read. The tabs are open for you to check.');
-   setStatus('Comparing the available evidence…');
+   setStatus('Comparing '+evidence.length+' verified '+(evidence.length===1?'page':'pages')+'…');
    const goal=review.plan.goal.slice(0,480)+'\nAnswer using only the numbered source excerpts. Cite Source 1, Source 2, etc. State what is missing. Return a finish answer; do not navigate.';
    if(await checkGuidedModel()==='available'){
     try{model=await createGuidedModel(ctl.signal)}catch{ctl.signal.throwIfAborted()}

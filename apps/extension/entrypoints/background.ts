@@ -9,6 +9,7 @@ import {Action} from '@browser-assistant/shared';
 import {GUIDED_TIMEOUT_MS,splitCapture,MAX_GUIDED_STEPS,labelDraft} from '../core/guided-contract';
 import {readGuidedViewport} from '../core/guided-page';
 import {movePage} from '../core/scroll-motion';
+import {nextZoom,tabOperation} from '../core/tab-operations';
 export default defineBackground(()=>{
  // The restriction must succeed before serving any profile operation.
  const profileAccess=Promise.resolve().then(()=>Promise.all(
@@ -57,6 +58,37 @@ export default defineBackground(()=>{
   });await waitFor(s,async()=>{const t=await browser.tabs.get(s.tabId);return t.status==='complete'&&t.url===url?true:undefined})}
  async function execute(s:Session){
  try{
+  const operation=tabOperation(s.command);
+  if(operation){
+   await step(s,async()=>write({...s,phase:'acting',message:'Changing the active tab'}));
+   const message=await step(s,async()=>{
+    const source=await browser.tabs.get(s.tabId);
+    if(!source.active)throw new Error('The active tab changed. Run the command again.');
+    if(operation.type==='new-tab'){
+     const created=await browser.tabs.create({windowId:source.windowId,index:source.index+1,active:true});
+     if(created.id===undefined||created.windowId!==source.windowId||!created.active)throw new Error('Could not verify the new tab.');
+     return 'Opened a blank new tab';
+    }
+    if(operation.type==='audio'){
+     const tab=await browser.tabs.update(s.tabId,{muted:operation.muted});
+     if(tab?.mutedInfo?.muted!==operation.muted)throw new Error('Could not verify the tab audio setting.');
+     return operation.muted?'Tab muted':'Tab unmuted';
+    }
+    if(!/^https?:/.test(source.url??''))throw new Error('Select a regular website before zooming.');
+    const current=await browser.tabs.getZoom(s.tabId);
+    const target=nextZoom(current,operation.direction);
+    const active=await browser.tabs.get(s.tabId);
+    if(!active.active||active.url!==source.url)throw new Error('The active page changed before zooming.');
+    if(Math.abs(target-current)>0.001){
+     await browser.tabs.setZoomSettings(s.tabId,{mode:'automatic',scope:'per-tab'});
+     await browser.tabs.setZoom(s.tabId,target);
+    }
+    const actual=await browser.tabs.getZoom(s.tabId);
+    if(Math.abs(actual-target)>0.01)throw new Error('Could not verify the page zoom.');
+    return 'Page zoom is '+Math.round(actual*100)+'%';
+   });
+   await finish(s,'success',message);return;
+  }
   const a=routeIntent(s.command);
   const site=!a&&parseSiteIntent(s.command);
   if(site){
@@ -74,6 +106,7 @@ export default defineBackground(()=>{
     if(!tab.active||tab.url!==site.url)throw new Error('The site redirected or the active tab changed. Check the new tab before continuing.');
     return true;
    });
+   await step(s,async()=>write({...s,tabId:id,phase:'acting',message:'Verified the requested site',verifiedSteps:1}));
    await finish(s,'success','Opened '+site.origin+' in a new tab');return;
   }
   if(!a)throw new Error('Unsupported command; try Open YouTube, Search Google for ..., Play ... on YouTube, or Scroll down');
@@ -220,7 +253,7 @@ export default defineBackground(()=>{
     if(!after.active||after.url!==url||after.status!=='complete')throw new Error('Page changed while reading it');
     return {documentId:r.documentId,...splitCapture(r.result)};
    });
-   await step(s,async()=>write({...s,phase:'thinking',message:'Link opened. Checking the next page.',
+   await step(s,async()=>write({...s,phase:'thinking',message:'Link opened. Checking the next page.',verifiedSteps:(s.verifiedSteps??0)+1,
     guided:{...g,documentId:fresh.documentId,url,fields:fresh.fields,links:fresh.links,disclosures:fresh.disclosures,
      canScrollUp:fresh.snapshot.canScrollUp,canScrollDown:fresh.snapshot.canScrollDown}}));
   }catch{await finish(s,'error','Could not verify and read the reviewed destination. Check the tab before continuing.')}
@@ -339,7 +372,9 @@ export default defineBackground(()=>{
     if(!captured?.documentId||(bound&&captured.documentId!==bound.documentId)||!after.active||after.url!==tab.url)throw new Error('The page changed while reading it; start again');
     const {snapshot,fields,links,disclosures}=splitCapture(captured.result);
     const {canScrollDown,canScrollUp}=snapshot;
-    const session=await write({id:crypto.randomUUID(),windowId,turnId,tabId,command:'Guided task',phase:'thinking',message:'Reading this page',
+    const previous=await read(windowId);
+    const verifiedSteps=bound?.completedSteps??(turnId&&previous?.turnId===turnId&&previous?.tabId===tabId&&previous?.phase==='success'?previous.verifiedSteps:0)??0;
+    const session=await write({id:crypto.randomUUID(),windowId,turnId,tabId,command:'Guided task',phase:'thinking',message:bound?'Continuing from the verified page':'Reading this page',verifiedSteps,
      guided:{documentId:captured.documentId,url:tab.url,expiresAt:Date.now()+GUIDED_TIMEOUT_MS,steps:0,visited:[tab.url],fields,links,disclosures,mode:req.mode,canScrollDown,canScrollUp}});
     return {session,snapshot};
    }
@@ -369,7 +404,7 @@ export default defineBackground(()=>{
       if(g.mode!=='local')return failure('Only local mode can expand a disclosure');
       const [r]=await browser.scripting.executeScript({target,func:readGuidedViewport,args:[{type:'expand',...review.target}]});
       if(r?.result?.kind!=='expanded'||!r.result.opened)return failure('The reviewed disclosure did not open.');
-      return write({...s,review:undefined,phase:'thinking',message:'Disclosure opened. Checking what changed.',guided:{...g,steps:g.steps+1}});
+      return write({...s,review:undefined,phase:'thinking',message:'Disclosure opened. Checking what changed.',verifiedSteps:(s.verifiedSteps??0)+1,guided:{...g,steps:g.steps+1}});
      }
      if(review.type==='fill'||review.type==='profile'){
       if(g.mode!=='local')return failure('Cloud mode cannot enter form data');
@@ -424,7 +459,7 @@ export default defineBackground(()=>{
      const [next]=await browser.scripting.executeScript({target,func:readGuidedViewport});
      const {snapshot,fields,links,disclosures}=splitCapture(next?.result);
      const {canScrollUp,canScrollDown}=snapshot;
-     const session=await write({...s,phase:'thinking',message:'Checking the latest view',guided:{...g,steps:g.steps+1,fields,links,disclosures,canScrollUp,canScrollDown}});
+     const session=await write({...s,phase:'thinking',message:'Checking the latest view',verifiedSteps:(s.verifiedSteps??0)+1,guided:{...g,steps:g.steps+1,fields,links,disclosures,canScrollUp,canScrollDown}});
      return {session,snapshot};
     }
     // Verify the original document still exists before showing a model result.
@@ -449,7 +484,7 @@ export default defineBackground(()=>{
      return write({...s,phase:'waiting-confirmation',message:'Review the destination before opening it.',
       guided:g,review:{type:'link',target:link}});
     }
-    return write({...s,phase:decision.type==='ask'?'needs-input':'answered',message:decision.type==='ask'?decision.question:decision.answer,followupPage:decision.type==='ask'?{tabId:s.tabId,url:g.url,documentId:g.documentId,completedSteps:g.steps}:undefined,guided:undefined});
+    return write({...s,phase:decision.type==='ask'?'needs-input':'answered',message:decision.type==='ask'?decision.question:decision.answer,followupPage:decision.type==='ask'?{tabId:s.tabId,url:g.url,documentId:g.documentId,completedSteps:Math.min(s.verifiedSteps??0,5)}:undefined,guided:undefined});
    }
    if(req.type==='PLAY_VIDEO'){
     const s=await read(windowId);
@@ -466,7 +501,8 @@ export default defineBackground(()=>{
     return next;
    }
    const old=await read(windowId);if(old&&!terminal(old))throw new Error('Stop the current task first');
-   const tabId=await activeTab(windowId,routeIntent(req.command)?.type!=='open_youtube_tab'&&!parseSiteIntent(req.command));
+   const operation=tabOperation(req.command);
+   const tabId=await activeTab(windowId,!operation&&routeIntent(req.command)?.type!=='open_youtube_tab'&&!parseSiteIntent(req.command));
    if(req.expectedTab){
     const tab=await browser.tabs.get(tabId);
     if(req.expectedTab.id!==tabId||req.expectedTab.url!==tab.url||!tab.active)throw new Error('The active page changed. Run the command again.');
