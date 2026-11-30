@@ -1,4 +1,4 @@
-import {assertAllowedPageUrl,pageTarget} from '../../core/page-access';
+import {assertSiteAccess,pageTarget} from '../../core/page-access';
 import React,{useEffect,useRef,useState} from 'react';
 import {applicationIntent,inspectJobPage,jobMatches} from '../../core/application-intent';
 import {emptyProfile,Profile,type Profile as ContactProfile} from '../../core/profile';
@@ -42,7 +42,7 @@ export function useApplication(onDraft:(s:Session)=>void){
   if(!review||ctl.current||!review.choices.some(x=>x.url===selected.url))return;
   const controller=new AbortController();ctl.current=controller;setBusy(true);setError('');
   try{
-   assertAllowedPageUrl(selected.url);
+   await assertSiteAccess(selected.url);
    if(!await browser.permissions.request({origins:[new URL(selected.url).origin+'/*']}))throw new Error('Access to this site was not granted.');
    controller.signal.throwIfAborted();setMessage('Checking the selected page…');
    const id=await openVerified(selected.url,review.windowId,true,controller.signal);

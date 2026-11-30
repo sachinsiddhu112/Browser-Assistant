@@ -1,9 +1,19 @@
-import {describe,expect,it,vi} from 'vitest';
+import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import {askCloud,cloudPayload} from './cloud-client';
+import {BLOCKED_ORIGINS_KEY} from './blocked-origins';
 import {PLANNER_ORIGIN} from './cloud-config';
 const view={text:['Call +91 98765 43210 or me@example.com.','Closing Friday.'],fields:['Secret label'],canScrollUp:false,canScrollDown:true};
 const input=cloudPayload('Find the closing date.',view,[]);
 describe('cloud planner request',()=>{
+ const get=vi.fn();
+ beforeEach(()=>{get.mockReset().mockResolvedValue({});vi.stubGlobal('browser',{storage:{local:{get}}});});
+ afterEach(()=>vi.unstubAllGlobals());
+ it('never calls the planner when its origin is blocked',async()=>{
+  get.mockResolvedValue({[BLOCKED_ORIGINS_KEY]:[PLANNER_ORIGIN]});
+  const send=vi.fn();
+  await expect(askCloud(input,new AbortController().signal,send)).rejects.toThrow(/website is blocked/);
+  expect(send).not.toHaveBeenCalled();
+ });
  it('never sends field labels and masks common PII patterns',()=>{
   expect(input.text.join(' ')).not.toMatch(/98765|example\.com/);
   expect(JSON.stringify(input)).not.toContain('Secret label');

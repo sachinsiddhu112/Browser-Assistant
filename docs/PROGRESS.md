@@ -1,5 +1,9 @@
 # Browser Assistant status
 
+## 0.9.2 — Blocked websites
+
+Website access includes a device-local list of exact HTTP/HTTPS origins. The assistant fails closed on blocked active pages and destinations, independently of Chrome host grants. With a nonempty list, browser history back is manual because Chrome does not expose its destination in advance. The feature does not block the user’s own browsing or third-party network requests made by websites; if an allowed destination redirects to a blocked origin, assistant processing stops without inspecting it. Existing payment checks remain in place.
+
 ## 0.9.1 — Longer dictation and voice choice
 
 Dictation shows live text and listens for up to three minutes, or until stopped, Chrome ends the session, or the command reaches 1,000 characters. Stop requests the final transcript for review rather than discarding it. The result panel offers Automatic, two bundled English voices, and available local system voices, with a preview and device-local preference. Website permissions, backend, and on-device microphone setup are unchanged.

@@ -9,6 +9,7 @@ export default defineUnlistedScript(()=>{
   if(sender.id!==browser.runtime.id||sender.tab)return false;
   if(raw?.type!=='OBSERVE_PAGE'&&raw?.type!=='EXECUTE_ACTION')return false;
   void Promise.resolve().then(async()=>{
+   if(raw.expectedOrigin!==location.origin)throw new Error('The page changed before execution.');
    assertAllowedPageUrl(location.href);
    if(paymentMarkup())throw new Error(PAYMENT_BLOCKED);
    return raw.type==='OBSERVE_PAGE'?engine.observe():await engine.execute(raw.action);

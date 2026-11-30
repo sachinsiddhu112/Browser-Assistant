@@ -1,4 +1,5 @@
-import {assertAllowedPageUrl,pageTarget} from '../../core/page-access';
+import {assertTabOriginAllowed} from '../../core/blocked-origins';
+import {assertSiteAccess,pageTarget} from '../../core/page-access';
 import React,{useEffect,useRef,useState} from 'react';
 import {discoverResearchSources,parseResearch,publicResearchUrl,readResearchPage,researchSnapshot,validateResearchSources,type ResearchSource} from '../../core/research';
 import {parseGuidedDecision} from '../../core/guided-contract';
@@ -22,14 +23,16 @@ async function waitLoaded(id:number,url:string,signal:AbortSignal){
  throw new Error('A page did not finish loading.');
 }
 export async function openVerified(url:string,windowId:number,active:boolean,signal:AbortSignal){
- assertAllowedPageUrl(url);
+ await assertSiteAccess(url);
  signal.throwIfAborted();
  const tab=await browser.tabs.create({windowId,active,url:'about:blank'});
  if(tab.id===undefined)throw new Error('Could not open a research tab.');
  const id=tab.id;
  signal.throwIfAborted();
+ await assertSiteAccess(url);
  await browser.tabs.update(id,{url});
  const verified=await waitLoaded(id,url,signal);
+ await assertTabOriginAllowed(verified,true);
  if(verified.incognito)throw new Error('Research is unavailable in incognito tabs.');
  return id;
 }
@@ -89,7 +92,7 @@ export function useResearch(){
   const timer=setTimeout(()=>ctl.abort('timeout'),55_000);
   setBusy(true);setError('');setStatus('Waiting for website access…');
   try{
-   for(const source of chosen)assertAllowedPageUrl(source.url);
+   for(const source of chosen)await assertSiteAccess(source.url);
    const origins=[...new Set(chosen.map(x=>new URL(x.url).origin+'/*'))];
    // Must be requested directly from the user gesture. Never request wildcard access here.
    if(!await browser.permissions.request({origins}))throw new Error('Site access was not granted. Change the selected sources or try again.');
@@ -116,6 +119,7 @@ export function useResearch(){
    }
    ctl.signal.throwIfAborted();
    const snapshot=researchSnapshot(evidence);
+   for(const source of chosen)await assertSiteAccess(source.url);
    const raw=model?await model.propose(goal,{snapshot,previous:[],signal:ctl.signal,workingChat:review.workingChat}):await askCloud(cloudPayload(goal,snapshot,[],review.workingChat),ctl.signal);
    ctl.signal.throwIfAborted();
    const decision=parseGuidedDecision(raw);

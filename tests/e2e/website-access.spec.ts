@@ -78,3 +78,60 @@ test('broad access is optional and revocable; checkout content does not reach th
   expect((await state()).removals).toEqual([{origins:['https://*/*']}]);
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
+
+test('blocked origins override broad site access and prevent local and guided operations',async()=>{
+ const dir=await mkdtemp(resolve(tmpdir(),'assistant-origin-blocks-'));
+ const extension=resolve('apps/extension/.output/chrome-mv3-test');
+ const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
+  args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ try{
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  await context.route('https://example.com/**',r=>r.fulfill({contentType:'text/html',body:'<main><h1>Allowed source</h1><a href="https://example.org/secret">Blocked destination</a></main>'}));
+  let blockedVisits=0;
+  await context.route('https://example.org/**',r=>{blockedVisits++;return r.fulfill({contentType:'text/html',body:'<main><h1>Blocked page</h1></main>'})});
+  const source=await context.newPage();
+  await source.goto('https://example.com/');
+  const panel=await context.newPage();
+  await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  await panel.addInitScript(()=>{chrome.permissions.contains=async()=>true});
+  await panel.reload();
+  await panel.getByRole('button',{name:'Website access',exact:true}).click();
+  const settings=panel.getByRole('region',{name:'Blocked websites'});
+  const status=settings.getByRole('status',{name:'Blocked website status'});
+  const add=async (url:string)=>{
+   await settings.getByRole('textbox',{name:'Website address'}).fill(url);
+   await settings.getByRole('button',{name:'Block website'}).click();
+   await expect(status).toContainText('is blocked.');
+  };
+  await expect(panel.getByText('All HTTPS sites',{exact:true})).toBeVisible();
+  await add('https://EXAMPLE.ORG/secret?ignore=path');
+  await expect(settings.getByText('https://example.org',{exact:true})).toBeVisible();
+  await add('www.youtube.com');
+  const run=async(command:string)=>{
+   await panel.getByRole('textbox',{name:'Command'}).fill(command);
+   await source.bringToFront();
+   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  };
+  await run('Open https://example.org/secret');
+  await expect(panel.getByRole('alert')).toContainText('website is blocked');
+  expect(blockedVisits).toBe(0);
+  await run('Open YouTube in a new tab');
+  await expect(panel.locator('.result-message')).toContainText('website is blocked');
+  expect(context.pages().every(p=>!p.url().startsWith('https://www.youtube.com'))).toBe(true);
+  await run('Go back');
+  await expect(panel.locator('.result-message')).toContainText('Use Chrome’s Back button');
+  await source.goto('https://example.org/manual'); // The user can still navigate manually.
+  await panel.evaluate(()=>{globalThis.fetch=async()=>{throw Error('A blocked page must not be sent to the planner')}});
+  await run('Summarize this page');
+  await expect(panel.getByRole('alert')).toContainText('website is blocked');
+  await run('Mute this tab');
+  await expect(panel.getByRole('alert')).toContainText('website is blocked');
+  await panel.reload();
+  await panel.getByRole('button',{name:'Website access',exact:true}).click();
+  await settings.getByRole('button',{name:'Remove https://example.org from blocked websites'}).click();
+  await expect(status).toContainText('removed');
+  await run('Inspect page');
+  await expect(panel.locator('.result-message')).toContainText('Observed');
+  expect(blockedVisits).toBe(1);
+ }finally{await context.close();await rm(dir,{recursive:true,force:true})}
+});

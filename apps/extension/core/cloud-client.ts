@@ -1,5 +1,6 @@
 import {parseGuidedDecision,type GuidedDecision,type GuidedSnapshot} from './guided-contract';
 import {PLANNER_ORIGIN} from './cloud-config';
+import {assertOriginAllowed} from './blocked-origins';
 export function maskCloudText(value:string){
  return value
   .replace(/https?:\/\/\S+/gi,'[link]')
@@ -15,8 +16,8 @@ export function cloudPayload(goal:string,snapshot:GuidedSnapshot,previous:Guided
   previousDirections:previous.flatMap(e=>e.type==='scroll'?[e.direction]:[])};
 }
 export async function askCloud(input:ReturnType<typeof cloudPayload>,signal:AbortSignal,send:typeof fetch=fetch){
- const request=(body:unknown)=>send(PLANNER_ORIGIN+'/planner/next',{method:'POST',headers:{'Content-Type':'application/json'},
-  cache:'no-store',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',body:JSON.stringify(body),signal});
+ const request=async(body:unknown)=>{await assertOriginAllowed(PLANNER_ORIGIN);signal.throwIfAborted();return send(PLANNER_ORIGIN+'/planner/next',{method:'POST',headers:{'Content-Type':'application/json'},
+  cache:'no-store',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',body:JSON.stringify(body),signal})};
  let response=await request(input);
  if(response.status===400&&input.workingChat){
   const {workingChat,...legacy}=input;
@@ -45,8 +46,8 @@ export class UnsafeCloudRoutingReply extends Error {}
 // A separate mode on the same budgeted endpoint; no raw URLs.
 export async function askCloudIntent(goal:string,sites:{origin:string}[],signal:AbortSignal,send:typeof fetch=fetch,workingChat?:string){
  const payload={mode:'intent',goal:maskCloudText(goal),sites:sites.map(site=>new URL(site.origin).hostname)};
- const request=(body:unknown)=>send(PLANNER_ORIGIN+'/planner/next',{method:'POST',headers:{'Content-Type':'application/json'},
-  cache:'no-store',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',body:JSON.stringify(body),signal});
+ const request=async(body:unknown)=>{await assertOriginAllowed(PLANNER_ORIGIN);signal.throwIfAborted();return send(PLANNER_ORIGIN+'/planner/next',{method:'POST',headers:{'Content-Type':'application/json'},
+  cache:'no-store',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',body:JSON.stringify(body),signal})};
  let response=await request({...payload,...(workingChat?{workingChat}:{})});
  if(response.status===400&&workingChat)response=await request(payload);
  if(response.status===400)return undefined;

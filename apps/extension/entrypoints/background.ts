@@ -1,6 +1,7 @@
+import {assertOriginAllowed,assertTabOriginAllowed,readBlockedOrigins,UNKNOWN_HISTORY} from '../core/blocked-origins';
 import {clearNavigationReference,explicitNextGoal,requestedTab} from '../core/navigation-intent';
 import {pageCatalogKey,visiblePageLinks} from '../core/page-links';
-import {assertAllowedPageUrl,pageTarget,requireWebTab} from '../core/page-access';
+import {assertSiteAccess,pageTarget,requireWebTab} from '../core/page-access';
 import {addChatNote,beginChatTurn,chatKey,freshChat,taskKey,WorkingChat,type VerifiedOutcome} from '../core/working-chat';
 import {inspectYouTubePlayer,readYouTubeChoices,sameYouTubeDestination} from '../core/youtube';
 import {inspectProfileForm,matchSavedDetails,Profile,ProfileTarget,ProfileValuesKey,emptyProfile} from '../core/profile';
@@ -40,24 +41,33 @@ export default defineBackground(()=>{
    if(before!==after)update[chatKey(s.windowId)]=after;
   }
   await browser.storage.session.set(update);
-  await browser.tabs.sendMessage(s.tabId,{type:'STATE',phase:s.phase}).catch(()=>{});
+  try{await assertTabOriginAllowed(await browser.tabs.get(s.tabId),true);await browser.tabs.sendMessage(s.tabId,{type:'STATE',phase:s.phase});}catch{}
   return s;
  }
  async function activeTab(windowId:number,needsPage=true){
   const [t]=await browser.tabs.query({active:true,windowId});
   if(needsPage)requireWebTab(t);
   if(t?.id===undefined)throw new Error('No active Chrome tab is available');
+  await assertTabOriginAllowed(t,needsPage);
   return t.id;
  }
  async function inject(tabId:number){await browser.scripting.executeScript({target:await pageTarget({tabId}),files:['/overlay.js']})}
- async function step<T>(s:Session,fn:()=>Promise<T>):Promise<T>{return serial(async()=>{const c=await read(s.windowId!);if(c?.id!==s.id||terminal(c))throw new Error('Task stopped');if((await browser.tabs.get(c.tabId)).windowId!==s.windowId)throw new Error('The browser tab moved to another window. Start again.');return fn()})}
+ async function sendPage(tabId:number,documentId:string,message:Record<string,unknown>){
+  const tab=await browser.tabs.get(tabId);
+  const url=requireWebTab(tab).url;
+  await assertTabOriginAllowed(tab,true);
+  return browser.tabs.sendMessage(tabId,{...message,expectedOrigin:new URL(url).origin},{documentId});
+ }
+ async function step<T>(s:Session,fn:()=>Promise<T>):Promise<T>{return serial(async()=>{const c=await read(s.windowId!);if(c?.id!==s.id||terminal(c))throw new Error('Task stopped');const taskTab=await browser.tabs.get(c.tabId);await assertTabOriginAllowed(taskTab);if(taskTab.windowId!==s.windowId)throw new Error('The browser tab moved to another window. Start again.');return fn()})}
  async function finish(s:Session,phase:'success'|'error'|'needs-input',message:string,verified?:VerifiedOutcome[]){await serial(async()=>{const c=await read(s.windowId!);if(c?.id===s.id&&!terminal(c))await write({...c,phase,message,...(verified?{verified}:{}),videoApproval:undefined,guided:undefined,draft:undefined,review:undefined})})}
  async function waitFor<T>(s:Session,fn:()=>Promise<T|undefined>,polls=40):Promise<T>{for(let i=0;i<polls;i++){const r=await step(s,fn);if(r!==undefined)return r;await new Promise(r=>setTimeout(r,250))}throw new Error('Timed out verifying browser state')}
  async function navigate(s:Session,url:string,expectedSource?:string){
   if(!allowedNavigation(url))throw new Error('Navigation denied');
   await step(s,async()=>{
    const t=await browser.tabs.get(s.tabId);
+   await assertTabOriginAllowed(t,true);
    if(!t.active||(expectedSource&&t.url!==expectedSource))throw new Error('The active tab changed before navigation.');
+   await assertOriginAllowed(url);
    await browser.tabs.update(s.tabId,{url});
   });await waitFor(s,async()=>{const t=await browser.tabs.get(s.tabId);return t.active&&t.status==='complete'&&(t.url===url||sameYouTubeDestination(t.url,url))?true:undefined})}
  async function execute(s:Session){
@@ -73,6 +83,7 @@ export default defineBackground(()=>{
      if(created.id===undefined||created.windowId!==source.windowId||!created.active)throw new Error('Could not verify the new tab.');
      return 'Opened a blank new tab';
     }
+    await assertTabOriginAllowed(source,true);
     if(operation.type==='audio'){
      const tab=await browser.tabs.update(s.tabId,{muted:operation.muted});
      if(tab?.mutedInfo?.muted!==operation.muted)throw new Error('Could not verify the tab audio setting.');
@@ -82,6 +93,7 @@ export default defineBackground(()=>{
     const current=await browser.tabs.getZoom(s.tabId);
     const target=nextZoom(current,operation.direction);
     const active=await browser.tabs.get(s.tabId);
+    await assertTabOriginAllowed(active,true);
     if(!active.active||active.url!==source.url)throw new Error('The active page changed before zooming.');
     if(Math.abs(target-current)>0.001){
      await browser.tabs.setZoomSettings(s.tabId,{mode:'automatic',scope:'per-tab'});
@@ -96,10 +108,11 @@ export default defineBackground(()=>{
   const a=routeIntent(s.command);
   const site=!a&&parseSiteIntent(s.command);
   if(site){
-   assertAllowedPageUrl(site.url);
+   await assertSiteAccess(site.url);
    const opened=await step(s,async()=>{
     const source=await browser.tabs.get(s.tabId);
     if(!source.active)throw new Error('The active tab changed before opening the site');
+    await assertSiteAccess(site.url);
     return browser.tabs.create({windowId:source.windowId,index:source.index+1,active:true,url:site.url});
    });
    if(opened.id===undefined)throw new Error('The new tab could not be verified');
@@ -107,6 +120,7 @@ export default defineBackground(()=>{
    await step(s,async()=>write({...s,tabId:id,phase:'acting',message:'Opening the requested site'}));
    await waitFor(s,async()=>{
     const tab=await browser.tabs.get(id);
+    await assertTabOriginAllowed(tab,true);
     if(tab.status!=='complete')return;
     if(!tab.active||tab.url!==site.url)throw new Error('The site redirected or the active tab changed. Check the new tab before continuing.');
     return true;
@@ -121,12 +135,14 @@ export default defineBackground(()=>{
    const opened=await step(s,async()=>{
     const source=await browser.tabs.get(s.tabId);
     if(!source.active)throw new Error('Active tab changed before opening YouTube');
+    await assertOriginAllowed(YOUTUBE_HOME);
     return browser.tabs.create({windowId:source.windowId,index:source.index+1,active:true,url:YOUTUBE_HOME});
    });
    if(opened.id===undefined)throw new Error('The new tab could not be verified');
    const openedId=opened.id;
    await waitFor(s,async()=>{
     const tab=await browser.tabs.get(openedId);
+    await assertTabOriginAllowed(tab,true);
     if(tab.status!=='complete')return;
     if(tab.url!==YOUTUBE_HOME)throw new Error('A new tab opened, but it did not load the YouTube home page. Check that tab.');
     return true;
@@ -136,7 +152,7 @@ export default defineBackground(()=>{
   if(action.type==='navigate'){
    const query=new URL(action.url).searchParams.get('search_query');
    if(query&&new URL(action.url).pathname==='/results'&&!/^search youtube for /i.test(s.command.trim())){
-    await step(s,async()=>{if(!(await browser.tabs.get(s.tabId)).active)throw new Error('The active tab changed before navigation.');await browser.tabs.update(s.tabId,{url:action.url})});
+    await step(s,async()=>{const source=await browser.tabs.get(s.tabId);await assertTabOriginAllowed(source,true);if(!source.active)throw new Error('The active tab changed before navigation.');await assertOriginAllowed(action.url);await browser.tabs.update(s.tabId,{url:action.url})});
     let searchSeen=false;
     try{
      const result=await waitFor(s,async()=>{
@@ -167,30 +183,30 @@ export default defineBackground(()=>{
   }
   if(action.type==='go_back'){
    const before=await step(s,()=>browser.tabs.get(s.tabId));
-   await step(s,()=>browser.tabs.goBack(s.tabId));
+   await step(s,async()=>{if((await readBlockedOrigins()).length)throw new Error(UNKNOWN_HISTORY);await browser.tabs.goBack(s.tabId)});
    await waitFor(s,async()=>{const t=await browser.tabs.get(s.tabId);return t.status==='complete'&&t.url!==before.url?true:undefined});
    await finish(s,'success','Returned to previous page');return;
   }
   if(action.type==='switch_tab'){
-   await step(s,async()=>{const current=await browser.tabs.get(s.tabId);const tabs=(await browser.tabs.query({windowId:current.windowId})).sort((a,b)=>a.index-b.index);const i=tabs.findIndex(t=>t.id===s.tabId);if(i<0||tabs.length<2)throw new Error('No other tab');const target=tabs[(i+(action.direction==='next'?1:tabs.length-1))%tabs.length];if(target.id===undefined)throw new Error('Tab unavailable');const updated=await browser.tabs.update(target.id,{active:true});if(!updated?.active)throw new Error('Tab switch not verified')});
+   await step(s,async()=>{const current=await browser.tabs.get(s.tabId);const tabs=(await browser.tabs.query({windowId:current.windowId})).sort((a,b)=>a.index-b.index);const i=tabs.findIndex(t=>t.id===s.tabId);if(i<0||tabs.length<2)throw new Error('No other tab');const target=tabs[(i+(action.direction==='next'?1:tabs.length-1))%tabs.length];if(target.id===undefined)throw new Error('Tab unavailable');await assertTabOriginAllowed(target,true);const updated=await browser.tabs.update(target.id,{active:true});if(!updated?.active)throw new Error('Tab switch not verified')});
    await finish(s,'success','Switched tab');return;
   }
   if(action.type==='type'){
    await step(s,async()=>{
     const target=await pageTarget({tabId:s.tabId});
     await browser.scripting.executeScript({target,files:['/executor.js']});
-    const r=await browser.tabs.sendMessage(s.tabId,{type:'OBSERVE_PAGE'},{documentId:target.documentIds[0]});
+    const r=await sendPage(s.tabId,target.documentIds[0],{type:'OBSERVE_PAGE'});
     if(!r?.ok||!Array.isArray(r.result?.elements))throw new Error('Observation failed');
     const candidates=r.result.elements.filter((e:{inputType?:string})=>e.inputType==='search');
     if(candidates.length!==1)throw new Error('Exactly one visible search input is required');
-    const result=await browser.tabs.sendMessage(s.tabId,{type:'EXECUTE_ACTION',action:{...action,elementId:candidates[0].id,snapshotId:r.result.snapshotId}},{documentId:target.documentIds[0]});
+    const result=await sendPage(s.tabId,target.documentIds[0],{type:'EXECUTE_ACTION',action:{...action,elementId:candidates[0].id,snapshotId:r.result.snapshotId}});
     if(!result?.ok||!result.result?.ok)throw new Error(result?.error??'Typing not verified');
    });
    await finish(s,'success','Search input filled without submitting');return;
   }
   if(action.type==='observe'){
    const count=await step(s,async()=>{const target=await pageTarget({tabId:s.tabId});
-    await browser.scripting.executeScript({target,files:['/executor.js']});const r=await browser.tabs.sendMessage(s.tabId,{type:'OBSERVE_PAGE'},{documentId:target.documentIds[0]});if(!r?.ok||!Array.isArray(r.result?.elements))throw new Error('Observation failed');return r.result.elements.length});
+    await browser.scripting.executeScript({target,files:['/executor.js']});const r=await sendPage(s.tabId,target.documentIds[0],{type:'OBSERVE_PAGE'});if(!r?.ok||!Array.isArray(r.result?.elements))throw new Error('Observation failed');return r.result.elements.length});
    await finish(s,'success','Observed '+count+' interactive elements');return;
   }
   if(action.type==='scroll'||action.type==='press_key'){
@@ -199,7 +215,7 @@ export default defineBackground(()=>{
     if(!start.active)throw new Error('The active tab changed before scrolling');
     const target=await pageTarget({tabId:s.tabId});
     await browser.scripting.executeScript({target,files:['/executor.js']});
-    const r=await browser.tabs.sendMessage(s.tabId,{type:'EXECUTE_ACTION',action},{documentId:target.documentIds[0]});
+    const r=await sendPage(s.tabId,target.documentIds[0],{type:'EXECUTE_ACTION',action});
     const end=await browser.tabs.get(s.tabId);
     if(!end.active||end.url!==start.url)throw new Error('The page changed while scrolling');
     if(!r?.ok||!r.result?.ok)throw new Error(r?.error??'Scroll failed');
@@ -219,6 +235,7 @@ export default defineBackground(()=>{
    await step(s,async()=>{
     const tab=await browser.tabs.get(s.tabId);
     if(!tab.active||!sameYouTubeDestination(tab.url,sourceUrl))throw new Error('Search tab changed before playback');
+    await assertOriginAllowed(url);
     await browser.tabs.update(s.tabId,{url});
    });
    let opened=false,attempted=false,lastTime:number|undefined;
@@ -266,13 +283,14 @@ export default defineBackground(()=>{
    throw new Error('The selected item changed or is no longer visible.');
   const tab=await browser.tabs.get(s.tabId);
   if(!tab.active||tab.windowId!==s.windowId||tab.url!==g.url)throw new Error('The active page changed before opening the link.');
-  assertAllowedPageUrl(item.url);
+  await assertSiteAccess(item.url);
   return links;
  }
  async function openBoundLink(s:Session,item:NonNullable<Session['guided']>['links'][number],continueAfter:boolean,tabMode:'current'|'new'){
   const g=s.guided!;
   const next=await write({...s,review:undefined,phase:'acting',message:'Opening the selected link',
    guided:{...g,followed:continueAfter||g.followed,steps:g.steps+1,visited:[...(g.visited??[g.url]),item.url]}});
+  await assertSiteAccess(item.url);
   let selected=next;
   if(tabMode==='new'){
    const source=await browser.tabs.get(s.tabId);
@@ -308,7 +326,7 @@ export default defineBackground(()=>{
    await step(s,async()=>write({...s,phase:'thinking',message:'Link opened. Checking the next page.',verified:[...(s.verified??[]),{action:'reviewed_link_opened' as const,label}].slice(-4),verifiedSteps:(s.verifiedSteps??0)+1,
     guided:{...g,documentId:fresh.documentId,url,fields:fresh.fields,links:fresh.links,disclosures:fresh.disclosures,
      canScrollUp:fresh.snapshot.canScrollUp,canScrollDown:fresh.snapshot.canScrollDown}}));
-  }catch{await finish(s,'error','Could not verify and read the reviewed destination. Check the tab before continuing.')}
+  }catch(e){await finish(s,'error',e instanceof Error?e.message:'Could not verify and read the reviewed destination. Check the tab before continuing.')}
  }
  void serial(async()=>{
   const all=await browser.storage.session.get(null);
@@ -542,7 +560,7 @@ export default defineBackground(()=>{
      const link=g.links[decision.link];
      if(!link)throw new Error('The model did not select a visible link');
      if(decision.type==='play_link'&&link.kind!=='youtube_video')throw new Error('Playback is not supported for this item.');
-     assertAllowedPageUrl(link.url);
+     await assertSiteAccess(link.url);
      if(g.visited?.includes(link.url))throw new Error('That page was already visited in this task');
      if(g.followed)throw new Error('The requested destination is already open. Start a new command to open another link.');
      const continueAfter=decision.type==='follow_link';

@@ -9,7 +9,8 @@ import {commandSites,intentInstructions,resolveIntent,resumesPending} from '../.
 import {newTabSearchCommand,normalizePlatform,routeIntent} from '../../core/intent';
 import {tabOperation} from '../../core/tab-operations';
 import {itemLabels,pageCatalogKey,pageCatalogKind,visiblePageLinks,youtubeResultsQuery} from '../../core/page-links';
-import {assertAllowedPageUrl,pageTarget,requireWebTab} from '../../core/page-access';
+import {assertOriginAllowed,assertTabOriginAllowed} from '../../core/blocked-origins';
+import {assertSiteAccess,pageTarget,requireWebTab} from '../../core/page-access';
 import {WebsiteAccess} from './website-access';
 import {GuidedSnapshot} from '../../core/guided-contract';
 import {runGuided} from '../../core/guided-planner';
@@ -200,6 +201,10 @@ function App(){
   const goal=command.trim();
   if(startingChat.current||resetting||!goal||guidedAbort.current||research.busy||research.review||application.busy||application.review||pending||preparing||listening||session&&!terminal(session))return;
   if(speakingEnabled)offlineVoice.arm();
+  try{
+   const [tab]=await browser.tabs.query({active:true,currentWindow:true});
+   if(tab)await assertTabOriginAllowed(tab);
+  }catch(e){setError(e instanceof Error?e.message:'Could not verify website access.');return}
   let past:WorkingChat|null=null;
   if(!approvedSite){
    startingChat.current=true;
@@ -240,7 +245,11 @@ function App(){
    }
   }
   const site=approvedSite??parseSiteIntent(goal);
-  if(site&&!approvedSite){setSiteReview(site);return}
+  if(site&&!approvedSite){
+   try{await assertSiteAccess(site.url);setSiteReview(site)}
+   catch(e){setError(e instanceof Error?e.message:'Could not verify website access.')}
+   return
+  }
   setSiteReview(null);
   let plannerGoal=goal;
   let expectedSiteTab:number|undefined;
@@ -265,7 +274,7 @@ function App(){
   }
   try{
    if(site){
-    assertAllowedPageUrl(site.url);
+    await assertSiteAccess(site.url);
     const origin=site.origin+'/*';
     if(!await browser.permissions.request({origins:[origin]}))throw new Error('Chrome did not grant access to '+site.origin);
     controller.signal.throwIfAborted();
@@ -320,7 +329,7 @@ function App(){
     if(raw===undefined){
      const current=await browser.tabs.get(expectedTab.id);
      if(!current.active||current.url!==expectedTab.url)throw new Error('The active page changed. Run the command again.');
-     if(!current.incognito)try{raw=await askCloudIntent(intentGoal,candidates,controller.signal,fetch,workingChat)}
+     if(!current.incognito)try{await assertOriginAllowed(expectedTab.url);raw=await askCloudIntent(intentGoal,candidates,controller.signal,fetch,workingChat)}
      catch(error){
       // Give invalid classifier output one bounded fallback to the independently
       // validated page planner, not a guess, when real search targets exist.
@@ -341,7 +350,7 @@ function App(){
      if(intent.type==='profile'){await send('DRAFT_PROFILE',{expectedTab});return}
      if(intent.type==='job'){await application.start(intent.job);return}
      if(intent.type==='research'){await research.start(intent.plan,workingContextRef.current);return}
-     if(intent.type==='site'){setSiteReview(intent.site);return}
+     if(intent.type==='site'){await assertSiteAccess(intent.site.url);setSiteReview(intent.site);return}
      if(intent.type==='clarify'){await noteChat({kind:'question',result:intent.message},resume?waiting?.id:undefined);setIntentQuestion(intent.message);return}
      if(resume&&waiting){
       workingContextRef.current=modelContext(past!,goal,labels,catalogKind);
@@ -374,8 +383,13 @@ function App(){
      return r.snapshot===undefined?undefined:GuidedSnapshot.parse(r.snapshot);
     },
     fail:async sessionId=>{await message('FAIL_GUIDED',{sessionId})},
-   }, input=>ready?ready.propose(plannerGoal,{...input,workingChat:workingContextRef.current})
-     :askCloud(cloudPayload(plannerGoal,input.snapshot,input.previous,workingContextRef.current),input.signal),controller.signal);
+   }, async input=>{
+    const [tab]=await browser.tabs.query({windowId:windowRef.current,active:true});
+    if(!tab)throw new Error('No active browser tab.');
+    await assertTabOriginAllowed(tab,true);
+    return ready?ready.propose(plannerGoal,{...input,workingChat:workingContextRef.current})
+     :askCloud(cloudPayload(plannerGoal,input.snapshot,input.previous,workingContextRef.current),input.signal);
+   },controller.signal);
   }catch(e){
    if(controller.signal.reason==='timeout')setError('The guided task timed out. Try a narrower request.');
    else if(!controller.signal.aborted)setError(e instanceof Error?e.message:'The guided task stopped.');
@@ -386,6 +400,7 @@ function App(){
  async function approveLink(){
   if(!session?.guided||session.review?.type!=='link')return;
   const url=new URL(session.review.target.url);
+  try{await assertSiteAccess(url.href)}catch(e){setError(e instanceof Error?e.message:'Could not verify website access.');return}
   if(session.review.tab==='new'||url.origin!==new URL(session.guided.url).origin){
    setPending(true);setError('');
    try{
