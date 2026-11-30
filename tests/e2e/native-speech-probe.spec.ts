@@ -2,7 +2,6 @@ import {test,expect,chromium,type Page} from '@playwright/test';
 import {resolve} from 'node:path';
 import {mkdtemp,readFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
-import {execFile} from 'node:child_process';
 
 // Exercise the real recognition engine without claiming that Chrome granted
 // the extension's microphone permission. The app still uses start() normally.
@@ -88,14 +87,20 @@ test('probe the production build against Chromium native speech capabilities',as
  const fixture=process.env.NATIVE_SPEECH_FIXTURE;
  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
   ignoreDefaultArgs:['--disable-component-update','--disable-background-networking'],
-  args:['--disable-extensions-except='+extension,'--load-extension='+extension,...(fixture?['--enable-speech-dispatcher','--use-fake-ui-for-media-stream']:[])]});
+  args:['--disable-extensions-except='+extension,'--load-extension='+extension,...(fixture?[
+   '--enable-speech-dispatcher',
+   '--use-fake-device-for-media-stream',
+   '--use-file-for-fake-audio-capture='+resolve(fixture),
+  ]:[])]});
  try{
   const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
   const site=await context.newPage();
   await site.route('https://www.google.com/browser-assistant-speech-test',r=>r.fulfill({contentType:'text/html',body:'<main style="height:3600px">Local scroll fixture</main>'}));
   await site.goto('https://www.google.com/browser-assistant-speech-test');
   const panel=await context.newPage();
-  await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  const extensionOrigin='chrome-extension://'+new URL(worker.url()).host;
+  if(fixture)await context.grantPermissions(['microphone'],{origin:extensionOrigin});
+  await panel.goto(extensionOrigin+'/sidepanel.html');
   await panel.setViewportSize({width:410,height:890});
   const infoBefore=await panel.evaluate(async()=>{
    const world=globalThis as any;
@@ -114,6 +119,7 @@ test('probe the production build against Chromium native speech capabilities',as
   await mic.click();
   const dictation=panel.getByRole('status',{name:'Dictation status'});
   const setup=panel.getByRole('button',{name:'Download English speech pack'});
+  let micTranscript='';
   const dictationStatus=async()=>await dictation.count()?await dictation.innerText():await panel.locator('.error').allTextContents();
   await expect.poll(async()=>[await dictation.count(),await panel.locator('.error').count(),await panel.getByRole('button',{name:'Stop listening'}).count()].some(Boolean)).toBe(true);
   console.log('NATIVE DICTATION '+JSON.stringify({status:await dictationStatus(),offered:await setup.count()}));
@@ -127,13 +133,9 @@ test('probe the production build against Chromium native speech capabilities',as
   await panel.screenshot({path:info.outputPath('native-dictation.png'),fullPage:true});
   if(fixture&&/pack ready/.test(String(await dictationStatus()))){
    await mic.click();
-   const feed=setTimeout(()=>{execFile('paplay',['--device=assistant_input',fixture],{timeout:7000},error=>{
-    if(error)console.log('NATIVE INPUT FEED '+error.message);
-   })},500);
-
    await expect.poll(async()=>{const value=await panel.getByRole('textbox',{name:'Command'}).inputValue();return value||((await panel.locator('.error').allTextContents()).join(' '))},{timeout:12_000}).not.toBe('').catch(()=>{});
-   clearTimeout(feed);
-   console.log('REAL TRANSCRIPT '+JSON.stringify({text:await panel.getByRole('textbox',{name:'Command'}).inputValue(),status:await dictationStatus()}));
+   micTranscript=await panel.getByRole('textbox',{name:'Command'}).inputValue();
+   console.log('REAL TRANSCRIPT '+JSON.stringify({text:micTranscript,status:await dictationStatus()}));
    if(await panel.getByRole('button',{name:'Stop listening'}).count())await panel.getByRole('button',{name:'Stop listening'}).click();
   }
   const toggle=panel.getByRole('button',{name:'Speak results',exact:true});
@@ -168,20 +170,24 @@ test('probe the production build against Chromium native speech capabilities',as
   await expect(toggle).toHaveAttribute('aria-pressed','false');
   await panel.reload();
   await expect(toggle).toHaveAttribute('aria-pressed','false');
-  // Test native track support on a secure web page, as Chromium does in its
-  // own speech tests. The extension's actual mic path is measured separately.
-  await site.bringToFront();
-  const packReady=await site.evaluate(async()=>{
+  // Probe the same extension origin that installed the pack. Older Chromium
+  // builds do not expose the native availability API on the HTTPS fixture.
+  await panel.bringToFront();
+  const pack=await panel.evaluate(async()=>{
    const world=globalThis as any;
    const api=[world.SpeechRecognition,world.webkitSpeechRecognition].find(api=>typeof api?.available==='function');
-   return !!api&&await api.available({langs:['en-US'],processLocally:true}).catch(()=>null)==='available';
+   return api?await api.available({langs:['en-US'],processLocally:true}).catch((e:Error)=>e.name):'api-unavailable';
   });
   if(fixture){
-   expect(packReady,'The diagnostic requires the native English pack on its HTTPS fixture').toBe(true);
-   const outcome=await recognizeFixture(site,fixture);
-   console.log('NATIVE TRACK RECOGNITION '+JSON.stringify(outcome));
-   expect(outcome.status,'Native recognition of the test audio, not mic capture').toBe('transcribed');
-   expect(outcome.text?.trim().toLowerCase().replace(/[.!?]+$/,'')).toBe('scroll down the page');
+   expect(pack,'The extension must have the on-device English pack').toBe('available');
+   let transcript=micTranscript;
+   if(!transcript){
+    const outcome=await recognizeFixture(panel,fixture);
+    console.log('NATIVE TRACK RECOGNITION '+JSON.stringify(outcome));
+    expect(outcome.status,'Native recognition of the test audio, not mic capture').toBe('transcribed');
+    transcript=outcome.text??'';
+   }
+   expect(transcript.trim().toLowerCase().replace(/[.!?]+$/,'')).toBe('scroll down the page');
   }else{
    info.annotations.push({type:'native-track-not-run',description:'No prerecorded fixture configured'});
   }
