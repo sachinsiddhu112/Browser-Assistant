@@ -45,9 +45,7 @@ export function WebsiteAccess({disabled}:{disabled:boolean}){
   }finally{setWorking(false)}
  }
  const showSetup=setupDone===false&&granted===false;
- return <details className="card settings" open={showSetup||undefined}>
-  <summary>Website access</summary>
-  <div className="settings-body tool-stack">
+ return <div className="settings-body tool-stack">
    <p><strong>{granted===true?'All HTTPS sites':granted===false?'Per-site access':'Checking website access…'}</strong></p>
    {showSetup&&<h2>Choose how Browser Assistant can access websites</h2>}
    <p className="muted"><strong>All HTTPS sites:</strong> Approve once in Chrome. Run tasks on supported sites without granting access one by one.</p>
@@ -59,6 +57,5 @@ export function WebsiteAccess({disabled}:{disabled:boolean}){
    </button>
    {showSetup&&<button type="button" className="secondary" disabled={disabled||working} onClick={()=>void finishSetup().catch(()=>setMessage('Could not save the choice. Per-site access is still on.'))}>Only when I click</button>}
    {message&&<p className="muted" aria-live="polite">{message}</p>}
-  </div>
- </details>;
+ </div>;
 }

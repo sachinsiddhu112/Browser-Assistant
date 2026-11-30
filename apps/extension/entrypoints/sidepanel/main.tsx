@@ -22,6 +22,8 @@ import {applicationIntent,isProfileCommand} from '../../core/application-intent'
 import {ApplicationCards,SavedDetails,useApplication} from './application-ui';
 import './style.css';
 const SPEAK_KEY='assistant.speakResults';
+const TOOL_SECTIONS=[['website','Website access'],['profile','Saved details'],['tools','More tools']] as const;
+type ToolSection=(typeof TOOL_SECTIONS)[number][0];
 const QUICK_COMMANDS=['Scroll down','Zoom in','Mute this tab','YouTube in new tab'];
 function Icon({name}:{name:'brand'|'mic'|'arrow'|'shield'|'settings'|'stop'}){
  const paths={
@@ -36,6 +38,7 @@ function Icon({name}:{name:'brand'|'mic'|'arrow'|'shield'|'settings'|'stop'}){
 }
 function App(){
  const research=useResearch();
+ const [activeTools,setActiveTools]=useState<ToolSection|null>(null);
  const [speakingEnabled,setSpeakingEnabled]=useState(false),[speechNotice,setSpeechNotice]=useState('');
  const [speaker]=useState(createResultSpeech);
  const [voicesRevision,setVoicesRevision]=useState(0);
@@ -420,7 +423,6 @@ function App(){
    <p>Some tasks may send your command and visible page excerpts to our online service, along with relevant recent context. Use public pages and non-confidential commands.</p>
    <button className="quiet" type="button" onClick={()=>setNoticeHidden(true)} aria-label="Hide privacy note">Hide</button>
   </aside>
-  <WebsiteAccess disabled={busy||!!siteReview}/>
 
   <form className="composer card" noValidate onSubmit={e=>{e.preventDefault();if(!siteReview)void run()}}>
    <label htmlFor="command">Command</label>
@@ -482,14 +484,24 @@ function App(){
    <button className="primary full" type="button" disabled={pending} onClick={()=>void approveLink()}>{session.review.play?'Play this video':'Open this link'} <Icon name="arrow"/></button>
   </section>}
 
-  <SavedDetails disabled={busy} onFill={()=>{application.clear();research.clear();void send('DRAFT_PROFILE')}}/>
-  <details className="card settings">
-   <summary><Icon name="brand"/><span>More tools</span></summary>
-   <div className="settings-body tool-stack">
-    <button className="secondary" type="button" disabled={pending} onClick={()=>void send('SHOW_OVERLAY')}>Show assistant on page</button>
-    <button className="secondary" type="button" disabled={busy||!command.trim()} onClick={()=>void prepare()}>{preparing?'Preparing…':'Suggest a supported command'}</button>
+  <div className="tool-controls">
+   <div className="tool-buttons" role="group" aria-label="Assistant settings">
+    {TOOL_SECTIONS.map(([id,label])=><button key={id} id={`tool-button-${id}`} className="secondary tool-button" type="button"
+     aria-controls={`tool-panel-${id}`} aria-expanded={activeTools===id} onClick={()=>setActiveTools(current=>current===id?null:id)}>{label}</button>)}
    </div>
-  </details>
+   <section id="tool-panel-website" className="card tool-section" aria-labelledby="tool-button-website" hidden={activeTools!=='website'}>
+    <WebsiteAccess disabled={busy||!!siteReview}/>
+   </section>
+   <section id="tool-panel-profile" className="card tool-section" aria-labelledby="tool-button-profile" hidden={activeTools!=='profile'}>
+    <SavedDetails active={activeTools==='profile'} disabled={busy} onFill={()=>{application.clear();research.clear();void send('DRAFT_PROFILE')}}/>
+   </section>
+   <section id="tool-panel-tools" className="card tool-section" aria-labelledby="tool-button-tools" hidden={activeTools!=='tools'}>
+    <div className="settings-body tool-stack">
+     <button className="secondary" type="button" disabled={pending} onClick={()=>void send('SHOW_OVERLAY')}>Show assistant on page</button>
+     <button className="secondary" type="button" disabled={busy||!command.trim()} onClick={()=>void prepare()}>{preparing?'Preparing…':'Suggest a supported command'}</button>
+    </div>
+   </section>
+  </div>
   <footer><Icon name="shield"/><span>You review links and form changes before they happen.</span></footer>
  </main>;
 }

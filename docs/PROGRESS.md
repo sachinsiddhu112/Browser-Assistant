@@ -1,5 +1,9 @@
 # Browser Assistant status
 
+## 0.8.9 — Compact side-panel controls
+
+Website access, Saved details and More tools share one row below the result and review sections. Only the selected panel opens, and the same button closes it. Result text is larger and uses the full card width. No permissions or backend behavior changed.
+
 ## 0.8.8 — Start a search from Chrome New Tab
 
 Supported browser navigation does not need to read the starting tab. A plain search on Chrome New Tab is sent directly to Google and records its verified outcome without a cloud request. Reading or acting on Chrome’s internal pages remains blocked.

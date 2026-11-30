@@ -502,15 +502,15 @@ test('application finder follows a reviewed link and only fills approved saved d
    (globalThis as any).chrome.permissions.request=async({origins}:{origins:string[]})=>{(globalThis as any).fixtureAccess.push(origins);return true};
    globalThis.fetch=async()=>{throw new Error('Job preparation must not call the planner or send profile values.')};
   });
-  const settings=panel.getByLabel('Saved details');
-  await settings.locator('summary').click();
+  const settings=panel.getByRole('region',{name:'Saved details'});
+  await panel.getByRole('button',{name:'Saved details',exact:true}).click();
   await settings.getByRole('textbox',{name:'First name'}).fill('Casey');
   await settings.getByRole('textbox',{name:'Last name'}).fill('Applicant');
   await settings.getByRole('textbox',{name:'Email address'}).fill('casey@example.org');
   await settings.getByRole('textbox',{name:'Phone number'}).fill('+1 555 010 1234');
   await settings.getByRole('button',{name:'Save details'}).click();
   await expect(settings).toContainText('Saved on this device.');
-  await settings.locator('summary').click();
+  await panel.getByRole('button',{name:'Saved details',exact:true}).click();
   await panel.getByRole('textbox',{name:'Command'}).fill('Apply for the Backend Engineer role at Acme in Noida using my saved profile');
   await source.bringToFront();
   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
@@ -533,7 +533,7 @@ test('application finder follows a reviewed link and only fills approved saved d
   await expect(form.getByLabel('Current salary')).toHaveValue('');
   expect(await form.locator('body').getAttribute('data-submitted')).toBeNull();
   expect(await panel.evaluate(()=>(globalThis as any).fixtureAccess)).toEqual([['https://example.com/*'],['https://example.org/*']]);
-  await settings.locator('summary').click();
+  await panel.getByRole('button',{name:'Saved details',exact:true}).click();
   await expect(settings.getByRole('textbox',{name:'Email address'})).toHaveValue('casey@example.org');
   await settings.getByRole('button',{name:'Delete saved details'}).click();
   await expect(settings).toContainText('Saved details deleted.');

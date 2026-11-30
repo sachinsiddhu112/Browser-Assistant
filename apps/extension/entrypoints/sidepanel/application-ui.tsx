@@ -85,10 +85,13 @@ export function ApplicationCards({flow}:{flow:ReturnType<typeof useApplication>}
  </section>;
 }
 
-export function SavedDetails({onFill,disabled}:{onFill:()=>void;disabled:boolean}){
+export function SavedDetails({onFill,disabled,active}:{onFill:()=>void;disabled:boolean;active:boolean}){
  const [value,setValue]=useState<ContactProfile>(emptyProfile),[status,setStatus]=useState(''),[working,setWorking]=useState(false);
  const loaded=useRef(false);
  const fields=[['firstName','First name'],['lastName','Last name'],['email','Email address'],['phone','Phone number']] as const;
+ useEffect(()=>{
+  if(active)void load();
+ },[active]);
  async function load(){
   if(loaded.current)return;loaded.current=true;setWorking(true);
   try{setValue(Profile.parse((await panelRequest('GET_PROFILE')).profile));setStatus('')}
@@ -105,15 +108,12 @@ export function SavedDetails({onFill,disabled}:{onFill:()=>void;disabled:boolean
   }catch(e){setStatus(e instanceof Error?e.message:'Could not update saved details.')}
   finally{setWorking(false)}
  }
- return <details className="card settings" onToggle={e=>{if(e.currentTarget.open)void load()}} aria-label="Saved details">
-  <summary>Saved details</summary>
-  <div className="settings-body draft-fields">
+ return <div className="settings-body draft-fields">
    <p>Save contact details once. They stay on this device and are used only in a draft you review.</p>
    {fields.map(([key,label])=><label key={key}>{label}<input type={key==='email'?'email':key==='phone'?'tel':'text'} maxLength={key==='email'?120:key==='phone'?35:80} disabled={working} value={value[key]} onChange={e=>{const text=e.currentTarget.value;setValue(v=>({...v,[key]:text}));setStatus('')}}/></label>)}
    <button type="button" className="primary" disabled={working} onClick={()=>void save()}>Save details</button>
    <button type="button" className="secondary" disabled={disabled||working} onClick={onFill}>Fill from my profile</button>
    <button type="button" className="quiet" disabled={working} onClick={()=>void save(true)}>Delete saved details</button>
    {status&&<p className="muted" aria-live="polite">{status}</p>}
-  </div>
- </details>;
+ </div>;
 }
