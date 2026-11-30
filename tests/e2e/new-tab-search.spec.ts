@@ -24,9 +24,11 @@ test('plain search starts from Chrome New Tab without reading it or calling clou
    await source.bringToFront();
    await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
   };
+  const startUrl=source.url();
+  expect(startUrl).toMatch(/^chrome:\/\/(?:newtab|new-tab-page)\/$/);
   await run('Inspect page');
   await expect(panel.getByRole('alert')).toContainText(/regular website|hasn.t shared this tab/i);
-  await expect(source).toHaveURL('chrome://newtab/');
+  await expect(source).toHaveURL(startUrl);
   await run('search for agents-kart');
   await expect(source).toHaveURL('https://www.google.com/search?q=agents-kart');
   await expect(panel.getByRole('status')).toContainText('Google search results opened');
