@@ -121,3 +121,5 @@ footer > svg { flex:none; }
 .application-destination small { color:var(--muted); font-weight:400; }
 .draft-row .skip-field { display:flex; align-items:center; gap:6px; font-size:.75rem; color:var(--muted); font-weight:500; }
 .draft-row .skip-field input { width:auto; }
+
+.replay-result { margin-top:5px; padding-inline:0; font-size:.8rem; }

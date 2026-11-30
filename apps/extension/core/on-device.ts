@@ -71,7 +71,7 @@ export function installEnglishSpeechPack(){
  return Speech.install(speechOptions);
 }
 
-export async function startLocalDictation(onText:(text:string)=>void,onEnd:(error?:string)=>void){
+export async function startLocalDictation(onText:(text:string)=>void,onEnd:(error?:string,code?:string)=>void){
  const state=await checkLocalDictation();
  if(state!=='available')throw new DictationUnavailable(state);
  const Speech=speechApi();
@@ -79,13 +79,15 @@ export async function startLocalDictation(onText:(text:string)=>void,onEnd:(erro
  const recognizer=new Speech();
  recognizer.lang='en-US';recognizer.processLocally=true;recognizer.continuous=false;recognizer.interimResults=false;
  recognizer.onresult=e=>{const text=e.results[0]?.[0]?.transcript;if(text)onText(text.slice(0,1000))};
- recognizer.onerror=e=>onEnd(
+ let ended=false;
+ function finish(error?:string,code?:string){if(!ended){ended=true;onEnd(error,code)}}
+ recognizer.onerror=e=>finish(
   e.error==='not-allowed'?'Microphone access wasn’t allowed. Check Chrome’s microphone permission.':
   e.error==='audio-capture'?'Chrome couldn’t find a working microphone.':
   e.error==='no-speech'?'No speech was detected. Try again.':
-  e.error==='aborted'?undefined:'On-device dictation stopped: '+e.error
+  e.error==='aborted'?undefined:'On-device dictation stopped: '+e.error, e.error
  );
- recognizer.onend=()=>onEnd();
+ recognizer.onend=()=>finish();
  recognizer.start();
  return ()=>recognizer.abort();
 }

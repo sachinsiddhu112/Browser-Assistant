@@ -1,4 +1,4 @@
-/** Only voice engines Chrome explicitly identifies as local are eligible. */
+/** Only local device voices or our bundled offline renderer are eligible. */
 export const MAX_SPOKEN_RESULT_LENGTH = 1600;
 
 type SpeechOptions = {
@@ -23,10 +23,16 @@ function boundedResult(text: string) {
  return normalized.replace(/[\uD800-\uDBFF]$/u, '');
 }
 
-export function createResultSpeech() {
+export type LocalSpeechFallback = {
+ play(text:string,onError:(code:SpeechSynthesisErrorCode)=>void):void;
+ cancel():void;
+};
+
+export function createResultSpeech(fallback?:LocalSpeechFallback) {
  let active: { engine: SpeechSynthesis; utterance: SpeechSynthesisUtterance } | undefined;
 
  function cancel() {
+  fallback?.cancel();
   const previous = active;
   if (!previous) return;
   active = undefined;
@@ -51,11 +57,16 @@ export function createResultSpeech() {
   cancel();
   const content = boundedResult(text);
   if (!content) return 'empty';
+  const useFallback = () => {
+   if (!fallback) return 'unavailable' as const;
+   fallback.play(content, code => onError?.(code));
+   return 'queued' as const;
+  };
   try {
    const engine = globalThis.speechSynthesis;
-   if (!engine || typeof globalThis.SpeechSynthesisUtterance !== 'function') return 'unavailable';
+   if (!engine || typeof globalThis.SpeechSynthesisUtterance !== 'function') return useFallback();
    const voice = selectLocalVoice(engine, language);
-   if (!voice) return 'unavailable';
+   if (!voice) return useFallback();
    const utterance = new SpeechSynthesisUtterance(content);
    utterance.voice = voice;
    utterance.lang = voice.lang;
@@ -65,14 +76,14 @@ export function createResultSpeech() {
    utterance.onerror = event => {
     if (active?.utterance !== utterance) return;
     active = undefined;
-    if (event.error !== 'canceled' && event.error !== 'interrupted') onError?.(event.error);
+    if (event.error !== 'canceled' && event.error !== 'interrupted' && useFallback()==='unavailable') onError?.(event.error);
    };
    active = { engine, utterance };
    engine.speak(utterance);
    return 'queued';
   } catch {
    cancel();
-   return 'unavailable';
+   return useFallback();
   }
  }
 

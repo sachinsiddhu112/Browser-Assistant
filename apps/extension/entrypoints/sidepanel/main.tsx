@@ -16,6 +16,7 @@ import {runGuided} from '../../core/guided-planner';
 import {checkGuidedModel,createGuidedModel,createLocalTaskModel,GUIDE_TIMEOUT,type LocalModelAvailability} from '../../core/guided-model';
 import {askCloud,askCloudIntent,cloudPayload,UnsafeCloudRoutingReply} from '../../core/cloud-client';
 import {createResultSpeech} from '../../core/result-speech';
+import {createBundledVoice} from '../../core/bundled-voice';
 import {parseResearch} from '../../core/research';
 import {ResearchCards,useResearch} from './research-ui';
 import {applicationIntent,isProfileCommand} from '../../core/application-intent';
@@ -40,8 +41,8 @@ function App(){
  const research=useResearch();
  const [activeTools,setActiveTools]=useState<ToolSection|null>(null);
  const [speakingEnabled,setSpeakingEnabled]=useState(false),[speechNotice,setSpeechNotice]=useState('');
- const [speaker]=useState(createResultSpeech);
- const [voicesRevision,setVoicesRevision]=useState(0);
+ const [offlineVoice]=useState(createBundledVoice);
+ const [speaker]=useState(()=>createResultSpeech(offlineVoice));
  const lastSpoken=useRef(''),ignoredSession=useRef(''),speechArmed=useRef(false),speechPreferenceTouched=useRef(false);
  const [draftValues,setDraftValues]=useState<string[]>([]);
  const [draftSkipped,setDraftSkipped]=useState<number[]>([]);
@@ -51,6 +52,7 @@ function App(){
  const [speechPack,setSpeechPack]=useState<DictationStatus|null>(null);
  const [installingSpeechPack,setInstallingSpeechPack]=useState(false);
  const [dictationNotice,setDictationNotice]=useState('');
+ const [micSetupNeeded,setMicSetupNeeded]=useState(false);
  const [siteReview,setSiteReview]=useState<ReturnType<typeof parseSiteIntent>>(null);
  const [intentQuestion,setIntentQuestion]=useState('');
  const [chat,setChat]=useState<WorkingChat|null>(null);
@@ -80,8 +82,8 @@ function App(){
  const modelAbort=useRef<AbortController|null>(null),stopSpeech=useRef<(()=>void)|null>(null);
  useEffect(()=>{
   initialAvailability.current=checkGuidedModel();
-  return()=>{modelAbort.current?.abort();guidedAbort.current?.abort();stopSpeech.current?.();speaker.cancel()};
- },[speaker]);
+  return()=>{modelAbort.current?.abort();guidedAbort.current?.abort();stopSpeech.current?.();speaker.cancel();offlineVoice.dispose()};
+ },[speaker,offlineVoice]);
  useEffect(()=>{
   let mounted=true;
   void browser.storage.local.get(SPEAK_KEY).then(values=>{
@@ -92,34 +94,22 @@ function App(){
  const answer=research.result?{id:research.result.id,text:research.result.answer}:
   (session?.phase==='success'||session?.phase==='answered')?{id:session.id,text:session.message}:null;
  function playResult(value:{id:string;text:string}){
-  const state=speaker.speak(value.text,{onError:code=>setSpeechNotice(code==='not-allowed'?'Playback needs a click. Use Play result.':'Could not play the installed voice.')});
+  const state=speaker.speak(value.text,{onError:code=>setSpeechNotice(code==='not-allowed'?'Playback needs a click. Use Play result.':'Could not play the offline voice. Retry with Play result.')});
   if(state==='queued'){lastSpoken.current=value.id;setSpeechNotice('')}
-  if(state==='unavailable')setSpeechNotice('No on-device voice is available. You can still read the result.');
+  if(state==='unavailable')setSpeechNotice('Could not play this result.');
  }
  useEffect(()=>{
   if(!speakingEnabled||!speechArmed.current||listening||!answer||(lastSpoken.current===answer.id||ignoredSession.current===answer.id))return;
   playResult(answer);
- },[speakingEnabled,listening,answer?.id,answer?.text,speaker,voicesRevision]);
- useEffect(()=>{
-  if(!speakingEnabled)return;
-  const synth=globalThis.speechSynthesis;
-  const refresh=()=>{
-   if(speaker.hasLocalVoice()){
-    setSpeechNotice(notice=>notice.startsWith('No on-device voice')?'':notice);
-    setVoicesRevision(version=>version+1);
-   }
-  };
-  synth?.addEventListener?.('voiceschanged',refresh);
-  return()=>synth?.removeEventListener?.('voiceschanged',refresh);
- },[speaker,speakingEnabled]);
+ },[speakingEnabled,listening,answer?.id,answer?.text,speaker]);
  function toggleSpeech(){
   const enabled=!speakingEnabled;
   speechPreferenceTouched.current=true;
   setSpeechNotice('');setSpeakingEnabled(enabled);
   void browser.storage.local.set({[SPEAK_KEY]:enabled}).catch(()=>{});
   if(!enabled){speaker.cancel();return}
-  if(answer){speechArmed.current=true;lastSpoken.current='';ignoredSession.current=''}
-  if(!speaker.hasLocalVoice())setSpeechNotice('No on-device voice is available. You can still read the result.');
+  offlineVoice.arm();
+  if(answer&&!listening){speechArmed.current=true;ignoredSession.current='';playResult(answer)}
  }
  useEffect(()=>{
   setDraftValues(session?.draft?.map(field=>field.value)??[]);setDraftSkipped([]);
@@ -138,15 +128,23 @@ function App(){
  }
  async function dictate(){
   if(listening){stopSpeech.current?.();return}
-  speaker.cancel();setSiteReview(null);setListening(true);setError('');setDraftNotice('');setDictationNotice('');setSpeechPack(null);
+  speaker.cancel();setSiteReview(null);setListening(true);setError('');setMicSetupNeeded(false);setDraftNotice('');setDictationNotice('');setSpeechPack(null);
   try{stopSpeech.current=await startLocalDictation(
    text=>{setCommand(text);setDraftNotice('Dictated on this device. Review the draft before running it.')},
-   reason=>{stopSpeech.current=null;setListening(false);if(reason)setError(reason)},
+   (reason,code)=>{
+    stopSpeech.current=null;setListening(false);
+    if(code==='not-allowed'){setMicSetupNeeded(true);setDictationNotice('Allow microphone access once, then return here and click Dictate.')}
+    else if(reason)setDictationNotice(reason);
+   },
   )}catch(e){
    setListening(false);
    if(e instanceof DictationUnavailable){setSpeechPack(e.status);setDictationNotice(e.message)}
    else setError(e instanceof Error?e.message:'Could not start dictation.');
   }
+ }
+ async function openMicSetup(){
+  try{await browser.tabs.create({url:browser.runtime.getURL('/microphone.html'),active:true})}
+  catch{setDictationNotice('Could not open microphone setup. Please try again.')}
  }
  async function installSpeechPack(){
   if(installingSpeechPack)return;
@@ -166,6 +164,7 @@ function App(){
  async function run(approvedSite?:NonNullable<ReturnType<typeof parseSiteIntent>>){
   const goal=command.trim();
   if(startingChat.current||resetting||!goal||guidedAbort.current||research.busy||research.review||application.busy||application.review||pending||preparing||listening||session&&!terminal(session))return;
+  if(speakingEnabled)offlineVoice.arm();
   let past:WorkingChat|null=null;
   if(!approvedSite){
    startingChat.current=true;
@@ -435,6 +434,7 @@ function App(){
     <button className="secondary mic" type="button" disabled={installingSpeechPack||pending||running||guiding||preparing||research.busy||application.busy||!!application.review} onClick={()=>void dictate()} title={listening?'Stop listening':'Dictate locally (English)'} aria-label={listening?'Stop listening':'Dictate locally (English)'}><Icon name="mic"/>{listening?'Stop listening':'Dictate'}</button>
    </div>
    {dictationNotice&&<p className="muted helper" role="status" aria-label="Dictation status">{dictationNotice}</p>}
+   {micSetupNeeded&&<button className="secondary" type="button" disabled={busy} onClick={()=>void openMicSetup()}>Enable microphone</button>}
    {speechPack==='downloadable'&&<button className="secondary" type="button" disabled={installingSpeechPack||busy}
     onClick={()=>void installSpeechPack()}>{installingSpeechPack?'Downloading English speech pack…':'Download English speech pack'}</button>}
    {draftNotice&&<p className="muted helper">{draftNotice}</p>}
@@ -456,7 +456,7 @@ function App(){
    {!!session?.verifiedSteps&&<p className="muted helper">{session.verifiedSteps} verified browser {session.verifiedSteps===1?'step':'steps'}{phase==='error'?'. The next step did not finish.':'.'}</p>}
    {error&&<p className="error" role="alert">{error}</p>}
    {speechNotice&&<p className="muted helper" role="status">{speechNotice}</p>}
-   {speakingEnabled&&answer&&speechNotice.startsWith('Playback needs')&&<button className="secondary" type="button" onClick={()=>playResult(answer)}>Play result</button>}
+   {speakingEnabled&&answer&&<button className="quiet replay-result" type="button" disabled={listening} onClick={()=>{offlineVoice.arm();playResult(answer)}}>Play result</button>}
   </section>
   <ResearchCards research={research}/>
   <ApplicationCards flow={application}/>

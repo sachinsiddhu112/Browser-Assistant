@@ -43,6 +43,6 @@ describe('local microphone setup',()=>{
   available.mockResolvedValue('available');
   await startLocalDictation(vi.fn(),onEnd);
   expect(started).toHaveBeenCalledExactlyOnceWith(true);
-  expect(onEnd).toHaveBeenCalledWith(expect.stringContaining('Microphone access wasn’t allowed'));
+  expect(onEnd).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('Microphone access wasn’t allowed'),'not-allowed');
  });
 });

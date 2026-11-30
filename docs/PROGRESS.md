@@ -1,5 +1,9 @@
 # Browser Assistant status
 
+## 0.9.0 — Microphone setup and offline result playback
+
+If Chrome blocks dictation from the side panel, a dedicated microphone tab can request its standard permission from an explicit click and immediately releases the test stream. Dictation still uses Chrome’s on-device English pack and creates a draft. Result playback prefers installed local voices, falling back to a packaged CMU Flite English voice without network calls; a Play result button replays the current answer. No backend or browser manifest permissions changed. The extension CSP allows WebAssembly, not JavaScript eval.
+
 ## 0.8.9 — Compact side-panel controls
 
 Website access, Saved details and More tools share one row below the result and review sections. Only the selected panel opens, and the same button closes it. Result text is larger and uses the full card width. No permissions or backend behavior changed.

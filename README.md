@@ -22,3 +22,7 @@ backend. Free-form tasks prefer on-device processing and fall back automatically
 online planner after you run a task. Use public pages and non-confidential commands. The optional NestJS service provides the bounded planner and its
 health endpoint. See [the public cloud pilot](docs/PUBLIC-CLOUD-PILOT.md) for
 budget and deployment settings. Do not commit credentials.
+
+### Offline voice (extension)
+
+The extension packages an offline English fallback voice, built with CMU [Flite](https://github.com/festvox/flite/tree/6c9f20dc915b17f5619340069889db0aa007fcdc) (SLT) and wasi-sdk 25.0. On Linux x86_64 the first pnpm extension build, zip, test, or dev command downloads and verifies the pinned source and compiler archives. Later builds reuse the generated asset. Other build hosts can set `FLITE` to the pinned checkout and `WASI_SDK` to the extracted SDK directory, then run `bash tools/prepare-assistant-voice.sh`. The extension ZIP includes the Flite license notices. End users do not need a compiler, network access, or an account to speak results.
