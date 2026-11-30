@@ -19,12 +19,13 @@ test('resolves regular page cards by title or position and verifies a reviewed Y
   await context.route('https://example.org/beta',r=>r.fulfill({contentType:'text/html',body:'<main><h1>Beta destination</h1></main>'}));
   await context.route('https://www.youtube.com/**',r=>{
    const path=new URL(r.request().url()).pathname;
+   if(path==='/fixture.webm')return r.fulfill({contentType:'video/webm',body:Buffer.from(TEST_VIDEO,'base64')});
    const body=path==='/results'?`<main>
     <ytd-video-renderer><a id="video-title" href="/watch?v=abcdefghijk">First song</a></ytd-video-renderer>
     <ytd-video-renderer><a id="video-title" href="/watch?v=lmnopqrstuv">Second song</a></ytd-video-renderer>
     <ytd-video-renderer><a id="video-title" href="/watch?v=zyxwvutsrqp">Third song</a></ytd-video-renderer>
     <ytd-video-renderer hidden><a id="video-title" href="/watch?v=abcdefghij0">Invisible song</a></ytd-video-renderer></main>`:
-    '<main><div id="movie_player"><video></video></div><script>const v=document.querySelector("video");Object.defineProperties(v,{readyState:{get:()=>3},paused:{get:()=>false},currentTime:{get:()=>performance.now()/1000}});</script></main>';
+    '<main><div id="movie_player"><video autoplay muted playsinline src="/fixture.webm"></video></div></main>';
    return r.fulfill({contentType:'text/html',body});
   });
   const site=await context.newPage();
@@ -75,6 +76,9 @@ test('resolves regular page cards by title or position and verifies a reviewed Y
   await expect(site).toHaveURL('https://www.youtube.com/results?search_query=example%20music');
   await approve('Play this video');
   await expect(site).toHaveURL('https://www.youtube.com/watch?v=zyxwvutsrqp');
-  await expect(panel.getByRole('status')).toContainText('Selected YouTube video is playing');
+  await expect(panel.getByRole('status')).toContainText('The video is playing muted',{timeout:12000});
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
+
+// A five-second 32×32 VP8 test clip generated from a solid color.
+const TEST_VIDEO='GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAWCEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHWTbuMU6uEElTDZ1OsggEjTbuMU6uEHFO7a1OsggVs7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmsCrXsYMPQkBNgIxMYXZmNjEuNy4xMDNXQYxMYXZmNjEuNy4xMDNEiYhAs4gAAAAAABZUrmvIrgEAAAAAAAA/14EBc8WIhZtkF/OMOEicgQAitZyDdW5kiIEAhoVWX1ZQOIOBASPjg4QHc1lA4JCwgSC6gSCagQJVsIRVuYEBElTDZ/tzc59jwIBnyJlFo4dFTkNPREVSRIeMTGF2ZjYxLjcuMTAzc3PWY8CLY8WIhZtkF/OMOEhnyKFFo4dFTkNPREVSRIeUTGF2YzYxLjE5LjEwMSBsaWJ2cHhnyKFFo4hEVVJBVElPTkSHkzAwOjAwOjA1LjAwMDAwMDAwMAAfQ7Z1Q8PngQCjvYEAAIDQAgCdASogACAAAEcIhYWIhYSIAgICdaoD+AIIIQg9AP7/TRL//FhX8WFfxYV/8WFf/PzO7cX85gCjlYEAfQCxAQAFEKwAGAAYWC/0AAhwAKOVgQD6ALEBAAUQrAAYABhYL/QACHAAo5WBAXcAsQEABRCsABgAGFgv9AAIcACjlYEB9ACxAQAFEKwAGAAYWC/0AAhwAKOVgQJxALEBAAUQrAAYABhYL/QACHAAo5WBAu4AsQEABRCsABgAGFgv9AAIcACjlYEDawCxAQAFEBAUYABhYL/QACHAAKOVgQPoALEBAAUQrAAYABhYL/QACHAAo5WBBGUAsQEABRCsABgAGFgv9AAIcACjlYEE4gCxAQAFEKwAGAAYWC/0AAhwAKOVgQVfALEBAAUQrAAYABhYL/QACHAAo5WBBdwAsQEABRCsABgAGFgv9AAIcACjlYEGWQCxAQAFEKwAGAAYWC/0AAhwAKOVgQbWALEBAAUQrAAYABhYL/QACHAAo5WBB1MAsQEABRCsABgAGFgv9AAIcACjlYEH0ACxAQAFEKwAGAAYWC/0AAhwAKOVgQhNALEBAAUQrAAYABhYL/QACHAAo5WBCMoAsQEABRAQFGAAYWC/0AAhwACjlYEJRwCxAQAFEKwAGAAYWC/0AAhwAKOVgQnEALEBAAUQrAAYABhYL/QACHAAo5WBCkEAsQEABRCsABgAGFgv9AAIcACjlYEKvgCxAQAFEKwAGAAYWC/0AAhwAKOVgQs7ALEBAAUQrAAYABhYL/QACHAAo5WBC7gAsQEABRCsABgAGFgv9AAIcACjlYEMNQCxAQAFEKwAGAAYWC/0AAhwAKOVgQyyALEBAAUQrAAYABhYL/QACHAAo5WBDS8AsQEABRCsABgAGFgv9AAIcACjlYENrACxAQAFEKwAGAAYWC/0AAhwAKOVgQ4pALEBAAUQEBRgAGFgv9AAIcAAo5WBDqYAsQEABRCsABgAGFgv9AAIcACjlYEPIwCxAQAFEKwAGAAYWC/0AAhwAKOVgQ+gALEBAAUQrAAYABhYL/QACHAAo5WBEB0AsQEABRCsABgAGFgv9AAIcACjlYEQmgCxAQAFEKwAGAAYWC/0AAhwAKOVgREXALEBAAUQrAAYABhYL/QACHAAo5WBEZQAsQEABRCsABgAGFgv9AAIcACjlYESEQCxAQAFEKwAGAAYWC/0AAhwAKOVgRKOALEBAAUQrAAYABhYL/QACHAAo5WBEwsAsQEABRCsABgAGFgv9AAIcAAcU7trkbuPs4EAt4r3gQHxggGj8IED';
