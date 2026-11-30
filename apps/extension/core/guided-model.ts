@@ -1,6 +1,6 @@
 import {GUIDED_TIMEOUT_MS,type GuidedDecision,type GuidedSnapshot} from './guided-contract';
 
-interface LocalSession {prompt(input:string,options:{signal:AbortSignal}):Promise<string>;destroy():void}
+interface LocalSession {prompt(input:string,options:{signal:AbortSignal;responseConstraint?:Record<string,unknown>}):Promise<string>;destroy():void}
 interface LocalAPI {availability():Promise<string>;create(options:{initialPrompts:{role:'system';content:string}[]}):Promise<LocalSession>}
 const context=globalThis as typeof globalThis & {LanguageModel?:LocalAPI};
 export const GUIDE_TIMEOUT=GUIDED_TIMEOUT_MS-3000;

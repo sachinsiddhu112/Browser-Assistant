@@ -80,3 +80,14 @@ page stays empty until approval. Edit one value, skip another, and check that
 nothing is submitted. The application finder additionally supports a command
 such as `Apply for the Backend Engineer role at Acme in Noida`; select the
 posting and its application link when prompted.
+
+## Ordered planner rollout (extension 0.10.0 and newer)
+
+The browser package and the backend must be rolled out in this order:
+
+1. Pass type checks, unit tests, and the headful Chromium suite on the same GitHub commit.
+2. Deploy that commit to the existing backend service. The new `mode: "ordered"` on `POST /planner/next` is additive: requests from older extensions still use their existing contracts. No database migration, Chrome permissions expansion, or new environment variable is required.
+3. Confirm the running deployment's commit and `GET /health`. Then smoke-test the new mode with a synthetic, command-only example such as `{"mode":"ordered","goal":"Scroll down, then zoom in","source":"typed","sites":[]}`. The expected response consists of `scroll_down` followed by `zoom_in`. Do not use an inbox or real profile values in a smoke test.
+4. Distribute the matching unpacked extension. If the update is installed before the backend deploy, Chrome's on-device model can still plan where supported; the old backend cannot serve ordered plans. The extension does not fall back to phrase-based intent routing.
+
+Each cloud-planned command consumes one call on the existing shared budget before any possible guided-page calls. The deployment does not change existing rate or spend limits. If the service must be rolled back, retain the previous extension for users without on-device AI until the ordered backend is restored.

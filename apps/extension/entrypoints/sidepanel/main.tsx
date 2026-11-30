@@ -1,4 +1,4 @@
-import {executeOrdered,orderedPrompt,orderedSites,prepareOrderedPlan} from '../../core/ordered-plan';
+import {executeOrdered,localOrderedFormat,orderedPrompt,orderedSites,prepareOrderedPlan} from '../../core/ordered-plan';
 import {captureMailPreviews,privateMailbox} from '../../core/private-mail';
 import {chatKey,chatSources,contextAfterNavigation,modelContext,pendingQuestion,taskKey,WorkingChat,type ChatNote} from '../../core/working-chat';
 import React,{useEffect,useRef,useState} from 'react';
@@ -391,7 +391,7 @@ function App(){
     try{
      local=await createLocalTaskModel(orderedPrompt,signal);
      const raw=await local.prompt(JSON.stringify({goal,source,sites:knownSites.map(site=>site.origin),
-      ...(workingContextRef.current?{workingChat:JSON.parse(workingContextRef.current)}:{})}),{signal});
+      ...(workingContextRef.current?{workingChat:JSON.parse(workingContextRef.current)}:{})}),{signal,responseConstraint:localOrderedFormat});
      if(raw.length>9000)throw new Error('Local plan too large');
      prepared=prepareOrderedPlan(JSON.parse(raw),goal,source,previous);
     }catch{signal.throwIfAborted()}finally{local?.destroy()}
@@ -476,7 +476,7 @@ function App(){
     return 'verified';
    },signal);
   }catch(e){
-   if(signal.reason==='timeout')setError('The ordered task timed out. No later steps ran.');
+   if(signal.reason==='timeout'){await rawMessage('STOP').catch(()=>{});setError('The ordered task timed out. No later steps ran.');}
    else if(!signal.aborted)setError(e instanceof Error?e.message:'The ordered task stopped.');
   }finally{
    clearTimeout(deadline);
