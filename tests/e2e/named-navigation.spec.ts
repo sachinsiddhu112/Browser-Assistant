@@ -31,7 +31,18 @@ test('named navigation opens the right tab, reviews unknown sites and obeys bloc
   const source=await context.newPage();await source.goto('https://example.com/');
   const panel=await context.newPage();
   await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
-  await panel.evaluate(()=>{globalThis.fetch=async()=>{throw Error('Website navigation should not require the planner')}});
+  await panel.evaluate(()=>{
+   globalThis.fetch=async()=>{throw Error('This fixture must use its local model')};
+   const create=chrome.tabs.create.bind(chrome.tabs);
+   chrome.tabs.create=async options=>{
+    if(!options.url?.startsWith('https://www.google.com/search?'))return create(options);
+    const tab=await create({...options,url:'about:blank'});
+    return new Promise(resolve=>{(globalThis as any).orderedSearchFixture={
+     url:options.url,release:()=>{delete (globalThis as any).orderedSearchFixture;resolve(tab)},
+    }});
+   };
+  });
+  const searchUrl=()=>panel.evaluate(()=>(globalThis as any).orderedSearchFixture?.url??'');
   await stubOrderedPlan(panel,{
    'Could you pull up Gmail in a new tab?':[step('open','Gmail','new')],
    'Open the Forgeworks website in the same tab':[step('open','Forgeworks','current')],
@@ -57,10 +68,10 @@ test('named navigation opens the right tab, reviews unknown sites and obeys bloc
   const searchPage=context.waitForEvent('page');
   await run('Open the Forgeworks website in the same tab');
   const temporary=await searchPage;
-  await expect.poll(fixtureUrl).toMatch(/Forgeworks/);
+  await expect.poll(searchUrl).toMatch(/Forgeworks/);
   await temporary.route('https://www.google.com/search?**',r=>r.fulfill({contentType:'text/html',body:'<main><a href="https://example.org/"><h3>Forgeworks official site</h3></a><a href="https://example.com/other"><h3>Another possible site</h3></a></main>'}));
-  await temporary.goto((await fixtureUrl())+'&sei=fixture');
-  await release();
+  await temporary.goto((await searchUrl())+'&sei=fixture');
+  await panel.evaluate(()=>(globalThis as any).orderedSearchFixture.release());
   const choice=panel.getByRole('region',{name:'Website choices'});
   await expect(choice).toBeVisible();
   await expect(source).toHaveURL('https://example.com/');
