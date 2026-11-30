@@ -1,4 +1,4 @@
-import {visibleSearchLinks} from '../core/page-links';
+import {pageCatalogKey,visiblePageLinks} from '../core/page-links';
 import {assertAllowedPageUrl,pageTarget,requireWebTab} from '../core/page-access';
 import {addChatNote,beginChatTurn,chatKey,freshChat,taskKey,WorkingChat,type VerifiedOutcome} from '../core/working-chat';
 import {inspectYouTubePlayer,readYouTubeChoices,sameYouTubeDestination} from '../core/youtube';
@@ -57,7 +57,7 @@ export default defineBackground(()=>{
   await step(s,async()=>{
    if(expectedSource){const t=await browser.tabs.get(s.tabId);if(t.url!==expectedSource||!t.active)throw new Error('Search tab changed before playback')}
    await browser.tabs.update(s.tabId,{url});
-  });await waitFor(s,async()=>{const t=await browser.tabs.get(s.tabId);return t.status==='complete'&&t.url===url?true:undefined})}
+  });await waitFor(s,async()=>{const t=await browser.tabs.get(s.tabId);return t.active&&t.status==='complete'&&(t.url===url||sameYouTubeDestination(t.url,url))?true:undefined})}
  async function execute(s:Session){
  try{
   const operation=tabOperation(s.command);
@@ -133,7 +133,7 @@ export default defineBackground(()=>{
   }
   if(action.type==='navigate'){
    const query=new URL(action.url).searchParams.get('search_query');
-   if(query&&new URL(action.url).pathname==='/results'){
+   if(query&&new URL(action.url).pathname==='/results'&&!/^search youtube for /i.test(s.command.trim())){
     await step(s,async()=>{await browser.tabs.update(s.tabId,{url:action.url})});
     let searchSeen=false;
     try{
@@ -159,8 +159,9 @@ export default defineBackground(()=>{
    }
    await navigate(s,action.url);
    const destination=new URL(action.url),googleQuery=destination.hostname==='www.google.com'&&destination.pathname==='/search'?destination.searchParams.get('q'):null;
-   await finish(s,'success',googleQuery?'Google search results opened':'Page opened',
-    googleQuery?[{action:'search_results_opened',label:googleQuery.trim().slice(0,160)||'Google search'}]:undefined);return;
+   const label=googleQuery??query;
+   await finish(s,'success',label?(googleQuery?'Google':'YouTube')+' search results opened':'Page opened',
+    label?[{action:'search_results_opened',label:label.trim().slice(0,160)||'Search'}]:undefined);return;
   }
   if(action.type==='go_back'){
    const before=await step(s,()=>browser.tabs.get(s.tabId));
@@ -209,7 +210,7 @@ export default defineBackground(()=>{
   throw new Error('Unsupported action');
  }catch(e){await finish(s,'error',e instanceof Error?e.message:'Task failed')}
  }
- async function playVideo(s:Session,url:string,sourceUrl:string){
+ async function playVideo(s:Session,url:string,sourceUrl:string,title?:string){
   try{
    if(!allowedNavigation(url))throw new Error('Navigation denied');
    const id=new URL(url).searchParams.get('v')!;
@@ -235,7 +236,7 @@ export default defineBackground(()=>{
       if(advanced)return v.muted||tab.mutedInfo?.muted?'muted':'playing';
      }else lastTime=undefined;
     });
-    if(result==='playing')await finish(s,'success','Selected YouTube video is playing');
+    if(result==='playing')await finish(s,'success','Selected YouTube video is playing',title?[{action:'reviewed_video_playing',label:title}]:undefined);
     else if(result==='muted')await finish(s,'needs-input','The video is playing muted. Unmute it on YouTube to listen.');
     else await finish(s,'needs-input','The video opened, but Chrome blocked autoplay. Press Play on YouTube.');
    }catch(e){
@@ -250,11 +251,8 @@ export default defineBackground(()=>{
   const [r]=await browser.scripting.executeScript({target:bound,func:readGuidedViewport});
   if(!r?.documentId||r.documentId!==bound.documentIds[0])throw new Error('The page changed while reading it');
   const capture=splitCapture(r.result);
-  const external=await visibleSearchLinks(bound,url);
-  if(external.length){
-   capture.links=[...external.map(link=>({...link,id:crypto.randomUUID()})),...capture.links].slice(0,12);
-   capture.snapshot.links=capture.links.map(link=>link.label);
-  }
+  capture.links=await visiblePageLinks(bound,url,capture.links);
+  capture.snapshot.links=capture.links.map(link=>link.label);
   return {...capture,documentId:r.documentId};
  }
  async function verifyReviewedLink(s:Session,url:string,label:string){
@@ -398,6 +396,8 @@ export default defineBackground(()=>{
     const after=await browser.tabs.get(tabId);
     if(!captured?.documentId||(bound&&captured.documentId!==bound.documentId)||!after.active||after.url!==tab.url)throw new Error('The page changed while reading it; start again');
     const {snapshot,fields,links,disclosures}=captured;
+    if(req.catalogKey&&req.catalogKey!==await pageCatalogKey(captured.documentId,links))
+     throw new Error('The visible items changed while planning. Run the command again.');
     const {canScrollDown,canScrollUp}=snapshot;
     const previous=await read(windowId);
     const verifiedSteps=bound?.completedSteps??(turnId&&previous?.turnId===turnId&&previous?.tabId===tabId&&previous?.phase==='success'?previous.verifiedSteps:0)??0;
@@ -453,16 +453,20 @@ export default defineBackground(()=>{
       return write({...s,...clear,phase:'success',message:'Filled '+count+' reviewed fields. You control file uploads and submission on the website.'});
      }
      const destination=new URL(review.target.url);
-     if(destination.origin!==new URL(g.url).origin){
-      if(!await browser.permissions.contains({origins:[destination.origin+'/*']}))return failure('Chrome did not grant access to the reviewed destination.');
-      const links=await visibleSearchLinks(await pageTarget(target),g.url);
-      if(!links.some(link=>link.label===review.target.label&&link.url===review.target.url))return failure('The reviewed search result changed or is no longer visible.');
-     }else{
-      const [r]=await browser.scripting.executeScript({target:await pageTarget(target),func:readGuidedViewport,args:[{type:'link',...review.target}]});
-      if(r?.result?.kind!=='link'||r.result.url!==review.target.url)return failure('The reviewed link is no longer available.');
-     }
+     if(destination.origin!==new URL(g.url).origin&&!await browser.permissions.contains({origins:[destination.origin+'/*']}))
+      return failure('Chrome did not grant access to the reviewed destination.');
+     const links=await visiblePageLinks(await pageTarget(target),g.url);
+     const item=review.target;
+     if(!links.some(link=>link.kind===item.kind&&link.label===item.label&&link.url===item.url&&(item.kind||link.id===item.id)))
+      return failure('The reviewed item changed or is no longer visible.');
      const latest=await browser.tabs.get(s.tabId);
      if(!latest.active||latest.url!==g.url)return failure('The active page changed before opening the link.');
+     if(review.play){
+      if(item.kind!=='youtube_video'||!allowedNavigation(item.url))return failure('Playback is not supported for this item.');
+      const next=await write({...s,...clear,phase:'acting',message:'Opening the reviewed video'});
+      setTimeout(()=>{void playVideo(next,item.url,g.url,item.label).catch(console.error)},0);
+      return next;
+     }
      const next=await write({...s,review:undefined,phase:'acting',message:'Opening the reviewed link',
       guided:{...g,steps:g.steps+1,visited:[...(g.visited??[g.url]),review.target.url]}});
      assertAllowedPageUrl(review.target.url);
@@ -509,14 +513,15 @@ export default defineBackground(()=>{
      if(g.mode!=='local'||!disclosure||g.steps>=MAX_GUIDED_STEPS-1)throw new Error('No supported disclosure can be opened at this step');
      return write({...s,phase:'waiting-confirmation',message:'Review the disclosure before expanding it.',review:{type:'expand',target:disclosure}});
     }
-    if(decision.type==='open_link'){
+    if(decision.type==='open_link'||decision.type==='play_link'){
      const link=g.links[decision.link];
      if(!link)throw new Error('The model did not select a visible link');
+     if(decision.type==='play_link'&&link.kind!=='youtube_video')throw new Error('Playback is not supported for this item.');
      assertAllowedPageUrl(link.url);
      if(g.visited?.includes(link.url))throw new Error('That page was already visited in this task');
      if(g.steps>=MAX_GUIDED_STEPS-1)throw new Error('The task has no steps left to inspect a new page');
      return write({...s,phase:'waiting-confirmation',message:'Review the destination before opening it.',
-      guided:g,review:{type:'link',target:link}});
+      guided:g,review:{type:'link',target:link,...(decision.type==='play_link'?{play:true as const}:{})}});
     }
     return write({...s,phase:decision.type==='ask'?'needs-input':'answered',message:decision.type==='ask'?decision.question:decision.answer,followupPage:decision.type==='ask'?{tabId:s.tabId,url:g.url,documentId:g.documentId,completedSteps:Math.min(s.verifiedSteps??0,5)}:undefined,guided:undefined});
    }

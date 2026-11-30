@@ -8,7 +8,7 @@ import {parseSiteIntent} from '../../core/site-intent';
 import {commandSites,intentInstructions,resolveIntent,resumesPending} from '../../core/command-intent';
 import {normalizePlatform,routeIntent} from '../../core/intent';
 import {tabOperation} from '../../core/tab-operations';
-import {visibleSearchLinks} from '../../core/page-links';
+import {itemLabels,pageCatalogKey,pageCatalogKind,visiblePageLinks,youtubeResultsQuery} from '../../core/page-links';
 import {assertAllowedPageUrl,pageTarget,requireWebTab} from '../../core/page-access';
 import {WebsiteAccess} from './website-access';
 import {GuidedSnapshot} from '../../core/guided-contract';
@@ -189,13 +189,23 @@ function App(){
    if(plan){setSiteReview(null);setError('');await research.start(plan,workingContextRef.current);return}
   }catch(e){setError(e instanceof Error?e.message:'Could not start research.');return}
   research.clear();
-  if(!approvedSite&&(tabOperation(goal)||routeIntent(goal)||parseFormIntent(goal))){await send('START',{command:goal});return}
+  if(!approvedSite){
+   const route=routeIntent(goal);
+   // On a video-results page, a play request may name or point to an item
+   // already in view. Let the model resolve it rather than starting a new search.
+   const isPlaySearch=route?.type==='navigate'&&!!youtubeResultsQuery(route.url)&&!/^search youtube for /i.test(goal);
+   const [active]=isPlaySearch?await browser.tabs.query({active:true,windowId:windowRef.current}):[];
+   if(tabOperation(goal)||parseFormIntent(goal)||(route&&!(isPlaySearch&&active?.url&&youtubeResultsQuery(active.url)))){
+    await send('START',{command:goal});return;
+   }
+  }
   const site=approvedSite??parseSiteIntent(goal);
   if(site&&!approvedSite){setSiteReview(site);return}
   setSiteReview(null);
   let plannerGoal=goal;
   let expectedSiteTab:number|undefined;
   let resumePage:ChatNote['page'];
+  let catalogKey:string|undefined;
 
   const controller=new AbortController();
   guidedAbort.current=controller;setGuiding(true);setError('');setDraftNotice('');
@@ -243,8 +253,11 @@ function App(){
     const waiting=past?pendingQuestion(past):undefined;
     const sources=past?chatSources(past):[];
     const contextSites=sources.map(source=>parseSiteIntent('Open '+source.url));
-    const visibleResults=await visibleSearchLinks(verifiedTarget,expectedTab.url);
-    const workingChat=visibleResults.length?modelContext(past??{id:crypto.randomUUID(),turns:[]},undefined,visibleResults.map(x=>x.label)):workingContextRef.current;
+    const visibleResults=await visiblePageLinks(verifiedTarget,expectedTab.url);
+    const catalogKind=pageCatalogKind(expectedTab.url);
+    const labels=itemLabels(visibleResults);
+    catalogKey=await pageCatalogKey(verifiedTarget.documentIds[0],visibleResults);
+    const workingChat=visibleResults.length?modelContext(past??{id:crypto.randomUUID(),turns:[]},undefined,labels,catalogKind):workingContextRef.current;
     if(visibleResults.length)workingContextRef.current=workingChat;
     const resolve=(proposal:unknown)=>{
      const resume=resumesPending(proposal);
@@ -291,7 +304,7 @@ function App(){
      if(intent.type==='site'){setSiteReview(intent.site);return}
      if(intent.type==='clarify'){await noteChat({kind:'question',result:intent.message},resume?waiting?.id:undefined);setIntentQuestion(intent.message);return}
      if(resume&&waiting){
-      workingContextRef.current=modelContext(past!,goal,visibleResults.map(x=>x.label));
+      workingContextRef.current=modelContext(past!,goal,labels,catalogKind);
       resumePage=waiting.page;
       plannerGoal=waiting.request;
      }
@@ -304,7 +317,7 @@ function App(){
    const ready=model;
    await runGuided({
     begin:async()=>{
-     const r=await (ready?message('START_GUIDED',{expectedTab,...(resumePage?{resumePage}:{})}):message('START_CLOUD',{mode:'cloud',expectedTab,...(resumePage?{resumePage}:{})}));
+     const r=await (ready?message('START_GUIDED',{expectedTab,...(resumePage?{resumePage}:{}),...(catalogKey?{catalogKey}:{})}):message('START_CLOUD',{mode:'cloud',expectedTab,...(resumePage?{resumePage}:{}),...(catalogKey?{catalogKey}:{})}));
      return {sessionId:Session.parse(r.session).id,snapshot:GuidedSnapshot.parse(r.snapshot)};
     },
     step:async(sessionId,decision)=>{
@@ -462,7 +475,7 @@ function App(){
   </section>}
   {session?.review?.type==='link'&&<section className="card review" aria-label="Link review">
    <h2>Review link</h2><p>{session.review.target.label}</p><p className="target">{session.review.target.url}</p>
-   <button className="primary full" type="button" disabled={pending} onClick={()=>void approveLink()}>Open this link <Icon name="arrow"/></button>
+   <button className="primary full" type="button" disabled={pending} onClick={()=>void approveLink()}>{session.review.play?'Play this video':'Open this link'} <Icon name="arrow"/></button>
   </section>}
 
   <SavedDetails disabled={busy} onFill={()=>{application.clear();research.clear();void send('DRAFT_PROFILE')}}/>

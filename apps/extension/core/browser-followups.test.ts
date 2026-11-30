@@ -1,7 +1,7 @@
 import {describe,expect,it} from 'vitest';
 import {nextZoom,tabOperation} from './tab-operations';
 import {resolveIntent} from './command-intent';
-import {searchLinkCandidates,googleResultsPage} from './page-links';
+import {searchLinkCandidates,googleResultsPage,itemLabels,pageCatalogKey,youtubeResultsQuery} from './page-links';
 import {addChatNote,beginChatTurn,chatSources,freshChat} from './working-chat';
 
 describe('explicit local browser operations',()=>{
@@ -36,6 +36,16 @@ describe('model-driven page and source references',()=>{
   const sites=chatSources(chat).map(s=>({...s,origin:new URL(s.url).origin,goal:''}));
   expect(resolveIntent({intent:'context_source',target:1},'Bring back the other comparison source',[],sites)).toMatchObject({type:'site',site:{url:sources[1].url}});
   expect(()=>resolveIntent({intent:'context_source',target:2},'Open source three',[],sites)).toThrow(/usable browser intent/);
+ });
+ it('binds references to one document and keeps ordering significant',async()=>{
+  const items=sources.map((source,i)=>({id:String(i),url:source.url,label:source.title}));
+  expect(itemLabels(items)).toEqual(['Visible item 1: First','Visible item 2: Second']);
+  const key=await pageCatalogKey('doc-a',items);
+  expect(await pageCatalogKey('doc-b',items)).not.toBe(key);
+  expect(await pageCatalogKey('doc-a',[...items].reverse())).not.toBe(key);
+  expect(await pageCatalogKey('doc-a',items.map(x=>({...x,id:'new-id'})))).toBe(key);
+  expect(youtubeResultsQuery('https://www.youtube.com/results?search_query=example')).toBe('example');
+  expect(youtubeResultsQuery('https://www.youtube.com.example.org/results?search_query=example')).toBeNull();
  });
  it('offers only verified public candidates in the order shown',()=>{
   expect(googleResultsPage('https://www.google.com/search?q=example')).toBe(true);

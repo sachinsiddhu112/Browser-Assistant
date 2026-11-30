@@ -1,5 +1,9 @@
 # Browser Assistant status
 
+## 0.8.6 — Visible items by title or position
+
+Guided mode collects visible eligible links on supported HTTPS pages, prioritizing main content and using site adapters for Google and YouTube results. The model selects an index, not a URL. Cross-origin links are limited to public reviewed destinations; YouTube playback requires a separate approved video action and is verified under Chrome’s normal autoplay rules. New cloud intents require the updated backend. Custom controls, hidden items and payment operations are not covered.
+
 ## 0.8.5 — Verified sequence outcomes and cloud routing
 
 Pass verified search and navigation outcomes forward without URLs or tab identifiers, and clear old result labels after navigating. Use schema-constrained provider replies, retain client-side validation and allow one page-planner fallback for invalid routing on a page with observable public search results. Saved comparison continuations carry the user’s exact follow-up words. Deploy the backend update for the new response contract with the provider.

@@ -8,7 +8,7 @@ const MAX_TURNS=8;
 const short=z.string().trim().min(1).max(600);
 const Source=z.object({title:z.string().max(110),url:z.string().url().max(450)}).strict();
 export const VerifiedOutcome=z.object({
- action:z.enum(['search_results_opened','reviewed_link_opened']),
+ action:z.enum(['search_results_opened','reviewed_link_opened','reviewed_video_playing']),
  label:z.string().trim().min(1).max(160),
 }).strict();
 export type VerifiedOutcome=z.infer<typeof VerifiedOutcome>;
@@ -51,7 +51,7 @@ export function pendingQuestion(chat:WorkingChat){
  const prior=latest.resumes?chat.turns.find(t=>t.id===latest.resumes):undefined;
  return {id:latest.resumes??latest.id,request:prior?.input??latest.input,question:latest.note.result,page:latest.note.page};
 }
-export function modelContext(chat:WorkingChat,answer?:string,visibleResults:readonly string[]=[]){
+export function modelContext(chat:WorkingChat,answer?:string,visibleResults:readonly string[]=[],catalogKind:'search_results'|'video_results'|'visible_items'='search_results'){
  const pending=pendingQuestion(chat);
  const sources=chatSources(chat).map(s=>s.title.slice(0,80));
  const turns=chat.turns.slice(-5).map(t=>({
@@ -61,7 +61,7 @@ export function modelContext(chat:WorkingChat,answer?:string,visibleResults:read
  for(let start=0;start<=turns.length;start++){
   const encoded=JSON.stringify({recent:turns.slice(start),...(pending?{pending:{request:pending.request.slice(0,350),question:pending.question.slice(0,220),...(pending.page?.completedSteps?{completedSteps:pending.page.completedSteps}:{}),...(answer?{answer:contextText(answer).slice(0,300)}:{})}}:{}),
    ...(sources.length?{sources}: {}),
-   ...(visibleResults.length?{activePage:{kind:'search_results',visibleResults:visibleResults.slice(0,5).map(x=>contextText(x).slice(0,100))}}:{})});
+   ...(visibleResults.length?{activePage:{kind:catalogKind,visibleResults:visibleResults.slice(0,12).map(x=>contextText(x).slice(0,75))}}:{})});
   if(encoded.length<=2400)return encoded;
  }
  return '';

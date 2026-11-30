@@ -200,6 +200,8 @@ test('schema-wrapped replies use verified search evidence and reject unseen link
  };
  assert.deepEqual(await requestCloudStep(payload,config,mock({type:'open_link',link:0})),{type:'open_link',link:0});
  await assert.rejects(()=>requestCloudStep(payload,config,mock({type:'open_link',link:1})),{status:502});
+ await assert.rejects(()=>requestCloudStep(payload,config,mock({type:'play_link',link:0})),{status:502});
+ assert.deepEqual(await requestCloudStep({...payload,links:['Visible video 1: Example song']},config,mock({type:'play_link',link:0})),{type:'play_link',link:0});
  const saved=JSON.stringify({recent:[],sources:['A','B']});
  assert.deepEqual(parseCloudIntent({intent:'context_source',target:1,args:['find its guide']},0,saved),{intent:'context_source',target:1,args:['find its guide']});
  assert.throws(()=>parseCloudIntent({intent:'context_source',target:2},0,saved));

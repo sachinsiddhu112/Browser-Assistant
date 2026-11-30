@@ -8,7 +8,7 @@ export const VideoApproval=z.object({sourceUrl:z.string().url(),expiresAt:z.numb
 const Review=z.discriminatedUnion('type',[
  z.object({type:z.literal('profile'),items:z.array(ProfileTarget.extend({value:DraftField.shape.value})).min(1).max(8)}).strict(),
  z.object({type:z.literal('expand'),target:FieldTarget}).strict(),
- z.object({type:z.literal('link'),target:LinkTarget}).strict(),
+ z.object({type:z.literal('link'),target:LinkTarget,play:z.literal(true).optional()}).strict(),
  z.object({type:z.literal('fill'),items:z.array(FieldTarget.extend({value:DraftField.shape.value})).min(1).max(8)}).strict(),
 ]);
 export const Session=z.object({id:z.string(),windowId:z.number().int().nonnegative().optional(),turnId:z.string().uuid().optional(),followupPage:ChatNote.shape.page,verified:ChatNote.shape.verified,tabId:z.number().int(),command:z.string(),phase:z.enum(['thinking','acting','waiting-confirmation','success','answered','needs-input','error','cancelled']),message:z.string(),verifiedSteps:z.number().int().nonnegative().max(20).optional(),videoApproval:VideoApproval.optional(),guided:GuidedBinding.optional(),draft:z.array(DraftField).max(8).optional(),review:Review.optional()});
@@ -25,8 +25,8 @@ export const Request=z.discriminatedUnion('type',[
  z.object({type:z.literal('DRAFT_PROFILE'),expectedTab:z.object({id:z.number().int().nonnegative(),url:z.string().url()}).strict().optional()}).strict(),
  z.object({type:z.literal('START'),command:z.string().trim().min(1).max(1000),expectedTab:z.object({id:z.number().int().nonnegative(),url:z.string().url()}).strict().optional()}).strict(),
  z.object({type:z.literal('PLAY_VIDEO'),sessionId:z.string().uuid(),videoId:z.string().regex(/^[\w-]{11}$/)}).strict(),
- z.object({type:z.literal('START_GUIDED'),resumePage:ChatNote.shape.page,mode:z.literal('local').default('local'),expectedTab:z.object({id:z.number().int().nonnegative(),url:z.string().url()}).strict().optional()}).strict(),
- z.object({type:z.literal('START_CLOUD'),resumePage:ChatNote.shape.page,mode:z.literal('cloud'),expectedTab:z.object({id:z.number().int().nonnegative(),url:z.string().url()}).strict()}).strict(),
+ z.object({type:z.literal('START_GUIDED'),catalogKey:z.string().regex(/^[a-f0-9]{64}$/).optional(),resumePage:ChatNote.shape.page,mode:z.literal('local').default('local'),expectedTab:z.object({id:z.number().int().nonnegative(),url:z.string().url()}).strict().optional()}).strict(),
+ z.object({type:z.literal('START_CLOUD'),catalogKey:z.string().regex(/^[a-f0-9]{64}$/).optional(),resumePage:ChatNote.shape.page,mode:z.literal('cloud'),expectedTab:z.object({id:z.number().int().nonnegative(),url:z.string().url()}).strict()}).strict(),
  z.object({type:z.literal('RESUME_GUIDED'),sessionId:z.string().uuid()}).strict(),
  z.object({type:z.literal('APPROVE_GUIDED'),sessionId:z.string().uuid(),values:z.array(DraftField.shape.value.nullable()).min(1).max(8).optional()}).strict(),
  z.object({type:z.literal('STEP_GUIDED'),sessionId:z.string().uuid(),decision:GuidedDecision}).strict(),

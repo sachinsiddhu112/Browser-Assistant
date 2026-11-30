@@ -41,11 +41,22 @@ export function readGuidedViewport(action?:
   fields.push({id:id(el),label,el});
   if(fields.length===16)break;
  }
- for(const el of document.querySelectorAll<HTMLAnchorElement>('a[href]')){
-  if(!visible(el)||el.hasAttribute('download')||el.matches('[aria-disabled="true"]')||el.closest('form,[role="dialog"],dialog'))continue;
+ const seen=new Set<string>();
+ // Prefer items in the page’s main content over nearby navigation links.
+ const all=Array.from(document.querySelectorAll<HTMLAnchorElement>('a[href]')).slice(0,600)
+  .filter(visible).map(el=>({el,box:el.getBoundingClientRect()}))
+  .sort((a,b)=>a.box.top-b.box.top||a.box.left-b.box.left).map(x=>x.el);
+ const content=all.filter(el=>!!el.closest('main,[role="main"],article')&&!el.closest('nav,header,footer,aside'));
+ const anchors=content.length?[...content,...all.filter(el=>!content.includes(el))]:all;
+ for(const el of anchors){
+  if(!visible(el)||el.hasAttribute('download')||el.hasAttribute('ping')||el.matches('[aria-disabled="true"]')||
+     el.closest('form,[role="dialog"],dialog,[data-ad],[data-text-ad],[data-ad-slot]'))continue;
   let u:URL;try{u=new URL(el.href)}catch{continue}
-  const label=clean(el.getAttribute('aria-label')||el.innerText);
-  if(!label||u.protocol!=='https:'||u.origin!==location.origin||u.username||u.password||u.search||u.hash||u.href===location.href||u.href.length>1200||/(^|[\/_.-])(logout|signout|delete|remove|purchase|unsubscribe|checkout|cancel|submit|download)([\/_.-]|$)/i.test(u.pathname))continue;
+  const label=clean(el.querySelector<HTMLElement>('h1,h2,h3,h4,[role="heading"]')?.innerText||el.getAttribute('aria-label')||el.innerText||el.title);
+  if(!label||/^(?:pay now|buy now|place order|submit payment|transfer money)\b/i.test(label)||u.protocol!=='https:'||u.username||u.password||u.port||u.search||u.hash||u.href===location.href||u.href.length>1200||
+     /(?:^|[/_.-])(?:login|signin|logout|signout|delete|remove|purchase|unsubscribe|checkout|cancel|submit|download)(?:[/_.-]|$)/i.test(u.pathname)||
+     /\.(zip|exe|dmg|msi|deb|apk|pdf|csv|docx?|xlsx?|xml|json)$/i.test(u.pathname)||seen.has(u.href))continue;
+  seen.add(u.href);
   links.push({id:id(el),label,url:u.href});
   if(links.length===12)break;
  }

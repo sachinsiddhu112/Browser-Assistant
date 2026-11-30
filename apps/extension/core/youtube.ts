@@ -15,7 +15,7 @@ export function sameYouTubeDestination(actual:string|undefined,expected:string){
 }
 
 /** Runs in the verified search document. No model, clicks, or page-provided code. */
-export function readYouTubeChoices(expectedQuery:string){
+export function readYouTubeChoices(expectedQuery:string,visibleOnly=false){
  if(location.origin!=='https://www.youtube.com'||location.pathname!=='/results')return [];
  const requested=new URL(location.href).searchParams.getAll('search_query');
  if(requested.length!==1||requested[0]!==expectedQuery)return [];
@@ -25,7 +25,8 @@ export function readYouTubeChoices(expectedQuery:string){
   'ytd-video-renderer a#video-title[href],yt-lockup-view-model a[href],ytd-rich-item-renderer a[href],main a[href],#contents a[href]'
  )).slice(0,300);
  for(const a of candidates){
-  if(!a.getClientRects().length||getComputedStyle(a).visibility!=='visible'||
+  const box=a.getBoundingClientRect();
+  if((visibleOnly&&(box.bottom<=0||box.top>=innerHeight||box.right<=0||box.left>=innerWidth))||!a.getClientRects().length||getComputedStyle(a).visibility!=='visible'||
      a.closest('[hidden],[inert],[aria-hidden="true"],ytd-promoted-sparkles-web-renderer,ytd-ad-slot-renderer,ytd-display-ad-renderer,[data-ad]'))continue;
   const u=new URL(a.href),ids=u.searchParams.getAll('v');
   if(u.origin!=='https://www.youtube.com'||u.pathname!=='/watch'||u.username||u.password||ids.length!==1||
@@ -36,7 +37,7 @@ export function readYouTubeChoices(expectedQuery:string){
     .replace(/\s+/g,' ').trim().slice(0,160);
   if(!title)continue;
   choices.push({id:ids[0],title});
-  if(choices.length===4)break;
+  if(choices.length===(visibleOnly?12:4))break;
  }
  return choices;
 }
