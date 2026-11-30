@@ -119,7 +119,9 @@ function App(){
     signal.throwIfAborted();
     const tab=await browser.tabs.get(temporary);
     await assertTabOriginAllowed(tab);
-    if(tab.status==='complete'&&tab.url===url){
+    const landed=tab.url?new URL(tab.url):null;
+    if(tab.status==='complete'&&landed?.origin==='https://www.google.com'&&landed.pathname==='/search'&&
+     landed.searchParams.get('q')===name+' official website'){
      const [capture]=await browser.scripting.executeScript({target:await pageTarget({tabId:temporary}),func:discoverResearchSources});
      result=capture?.result;break;
     }
@@ -324,6 +326,8 @@ function App(){
   async function pageTask(taskGoal:string,tab:{id:number;url?:string;incognito?:boolean}){
    const expectedTab=requireWebTab(tab,true);
    if(privateMailbox(expectedTab.url))throw new Error('Ask for visible email previews instead. Inbox content is not sent to a planner.');
+   await pageTarget({tabId:expectedTab.id});
+   signal.throwIfAborted();
    let reader:Awaited<ReturnType<typeof createGuidedModel>>|undefined;
    if(await checkGuidedModel()==='available'){
     try{reader=await createGuidedModel(signal)}catch{signal.throwIfAborted()}

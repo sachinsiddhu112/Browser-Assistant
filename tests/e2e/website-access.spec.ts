@@ -120,7 +120,7 @@ test('blocked origins override broad site access and prevent local and guided op
   await expect(panel.getByRole('alert')).toContainText('website is blocked');
   expect(blockedVisits).toBe(0);
   await run('Open YouTube in a new tab');
-  await expect(panel.locator('.result-message')).toContainText('website is blocked');
+  await expect(panel.getByRole('alert')).toContainText('website is blocked');
   expect(context.pages().every(p=>!p.url().startsWith('https://www.youtube.com'))).toBe(true);
   await run('Go back');
   await expect(panel.locator('.result-message')).toContainText('Use Chrome’s Back button');
