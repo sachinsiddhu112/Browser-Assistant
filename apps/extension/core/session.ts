@@ -11,7 +11,7 @@ const Review=z.discriminatedUnion('type',[
  z.object({type:z.literal('link'),target:LinkTarget}).strict(),
  z.object({type:z.literal('fill'),items:z.array(FieldTarget.extend({value:DraftField.shape.value})).min(1).max(8)}).strict(),
 ]);
-export const Session=z.object({id:z.string(),windowId:z.number().int().nonnegative().optional(),turnId:z.string().uuid().optional(),followupPage:ChatNote.shape.page,tabId:z.number().int(),command:z.string(),phase:z.enum(['thinking','acting','waiting-confirmation','success','answered','needs-input','error','cancelled']),message:z.string(),videoApproval:VideoApproval.optional(),guided:GuidedBinding.optional(),draft:z.array(DraftField).max(8).optional(),review:Review.optional()});
+export const Session=z.object({id:z.string(),windowId:z.number().int().nonnegative().optional(),turnId:z.string().uuid().optional(),followupPage:ChatNote.shape.page,tabId:z.number().int(),command:z.string(),phase:z.enum(['thinking','acting','waiting-confirmation','success','answered','needs-input','error','cancelled']),message:z.string(),verifiedSteps:z.number().int().nonnegative().max(20).optional(),videoApproval:VideoApproval.optional(),guided:GuidedBinding.optional(),draft:z.array(DraftField).max(8).optional(),review:Review.optional()});
 export type Session=z.infer<typeof Session>;
 export const Request=z.discriminatedUnion('type',[
  z.object({type:z.literal('CHAT_GET')}).strict(),

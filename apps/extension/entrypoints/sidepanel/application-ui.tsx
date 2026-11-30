@@ -1,3 +1,4 @@
+import {assertAllowedPageUrl,pageTarget} from '../../core/page-access';
 import React,{useEffect,useRef,useState} from 'react';
 import {applicationIntent,inspectJobPage,jobMatches} from '../../core/application-intent';
 import {emptyProfile,Profile,type Profile as ContactProfile} from '../../core/profile';
@@ -27,7 +28,7 @@ export function useApplication(onDraft:(s:Session)=>void){
    setMessage('Finding matching job postings…');
    const url='https://www.google.com/search?q='+encodeURIComponent(intent.query);
    const id=await openVerified(url,anchor.windowId,true,controller.signal);
-   const [r]=await browser.scripting.executeScript({target:{tabId:id},func:discoverResearchSources});
+   const [r]=await browser.scripting.executeScript({target:await pageTarget({tabId:id}),func:discoverResearchSources});
    const latest=await browser.tabs.get(id);
    controller.signal.throwIfAborted();
    if(!r?.documentId||!latest.active||latest.url!==url)throw new Error('The search tab changed.');
@@ -41,10 +42,11 @@ export function useApplication(onDraft:(s:Session)=>void){
   if(!review||ctl.current||!review.choices.some(x=>x.url===selected.url))return;
   const controller=new AbortController();ctl.current=controller;setBusy(true);setError('');
   try{
+   assertAllowedPageUrl(selected.url);
    if(!await browser.permissions.request({origins:[new URL(selected.url).origin+'/*']}))throw new Error('Access to this site was not granted.');
    controller.signal.throwIfAborted();setMessage('Checking the selected page…');
    const id=await openVerified(selected.url,review.windowId,true,controller.signal);
-   const [r]=await browser.scripting.executeScript({target:{tabId:id},func:inspectJobPage});
+   const [r]=await browser.scripting.executeScript({target:await pageTarget({tabId:id}),func:inspectJobPage});
    const latest=await browser.tabs.get(id);
    controller.signal.throwIfAborted();
    const page=r?.result;
