@@ -1,3 +1,4 @@
+import {assertAllowedPageUrl,pageTarget} from '../../core/page-access';
 import React,{useEffect,useRef,useState} from 'react';
 import {discoverResearchSources,parseResearch,publicResearchUrl,readResearchPage,researchSnapshot,validateResearchSources,type ResearchSource} from '../../core/research';
 import {parseGuidedDecision} from '../../core/guided-contract';
@@ -21,6 +22,7 @@ async function waitLoaded(id:number,url:string,signal:AbortSignal){
  throw new Error('A page did not finish loading.');
 }
 export async function openVerified(url:string,windowId:number,active:boolean,signal:AbortSignal){
+ assertAllowedPageUrl(url);
  signal.throwIfAborted();
  const tab=await browser.tabs.create({windowId,active,url:'about:blank'});
  if(tab.id===undefined)throw new Error('Could not open a research tab.');
@@ -61,7 +63,7 @@ export function useResearch(){
    setBusy(true);setStatus('Searching Google for public sources…');
    const url='https://www.google.com/search?q='+encodeURIComponent(plan.query);
    const id=await openVerified(url,anchor.windowId,true,ctl.signal);
-   const [captured]=await browser.scripting.executeScript({target:{tabId:id},func:discoverResearchSources});
+   const [captured]=await browser.scripting.executeScript({target:await pageTarget({tabId:id}),func:discoverResearchSources});
    const latest=await browser.tabs.get(id);
    ctl.signal.throwIfAborted();
    if(latest.url!==url||!latest.active||!captured?.documentId)throw new Error('The search tab changed before the results could be checked.');
@@ -87,6 +89,7 @@ export function useResearch(){
   const timer=setTimeout(()=>ctl.abort('timeout'),55_000);
   setBusy(true);setError('');setStatus('Waiting for website access…');
   try{
+   for(const source of chosen)assertAllowedPageUrl(source.url);
    const origins=[...new Set(chosen.map(x=>new URL(x.url).origin+'/*'))];
    // Must be requested directly from the user gesture. Never request wildcard access here.
    if(!await browser.permissions.request({origins}))throw new Error('Site access was not granted. Change the selected sources or try again.');
@@ -97,7 +100,7 @@ export function useResearch(){
     setStatus('Checking page '+(index+1)+' of '+chosen.length+' ('+new URL(source.url).hostname+'). '+evidence.length+' verified so far.');
     try{
      const id=await openVerified(source.url,review.windowId,false,ctl.signal);
-     const [first]=await browser.scripting.executeScript({target:{tabId:id},func:readResearchPage,args:[review.plan.query]});
+     const [first]=await browser.scripting.executeScript({target:await pageTarget({tabId:id}),func:readResearchPage,args:[review.plan.query]});
      const tab=await browser.tabs.get(id);
      ctl.signal.throwIfAborted();
      if(tab.url!==source.url||!first?.documentId)continue;

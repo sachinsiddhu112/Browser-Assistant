@@ -5,7 +5,8 @@
 - Type or dictate commands to mute/unmute the active tab, zoom the page in/out/reset, or open a blank tab. These explicit commands are handled locally; dictate still creates an editable draft before Run.
 - After a comparison, say `Open the second source, then find its accessibility guide`. The numbered source is taken from verified evidence in the current window's temporary chat. The panel shows the destination and next instruction for approval. It verifies the new tab before continuing; renamed, stale, unsupported or missing destinations are not replaced with guesses.
 - Research shows page-by-page progress. Guided tasks retain a verified step count and continue clarifications only from the matching tab/document. File uploads, final submissions and sign-in remain manual.
-- No manifest permission, backend contract or deployment changes. Real microphone transcription still requires a desktop smoke test; browser fixtures simulate recognition output.
+- Per-site access remains the default. Website access offers a revocable All HTTPS sites grant after explaining the scope. The broad Chrome grant has no payment exclusions; the extension checks likely bank/checkout destinations and sensitive page structure locally before page reads or actions. This detection is not exhaustive. Destination and form reviews still apply.
+- No new required manifest permission, backend contract or deployment changes. Real microphone transcription still requires a desktop smoke test; browser fixtures simulate recognition output.
 
 **Phase 2 private Chrome pilot.** The built extension uses a deterministic
 intent router with explicit browser capabilities. Supported local skills include

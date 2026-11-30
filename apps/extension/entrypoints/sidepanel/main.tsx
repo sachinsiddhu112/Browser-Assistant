@@ -9,6 +9,8 @@ import {commandSites,intentInstructions,resolveIntent,resumesPending} from '../.
 import {normalizePlatform,routeIntent} from '../../core/intent';
 import {tabOperation} from '../../core/tab-operations';
 import {sourceFollowup} from '../../core/source-followup';
+import {assertAllowedPageUrl,pageTarget} from '../../core/page-access';
+import {WebsiteAccess} from './website-access';
 import {GuidedSnapshot} from '../../core/guided-contract';
 import {runGuided} from '../../core/guided-planner';
 import {checkGuidedModel,createGuidedModel,createLocalTaskModel,GUIDE_TIMEOUT,type LocalModelAvailability} from '../../core/guided-model';
@@ -221,6 +223,7 @@ function App(){
   }
   try{
    if(site){
+    assertAllowedPageUrl(site.url);
     const origin=site.origin+'/*';
     if(!await browser.permissions.request({origins:[origin]}))throw new Error('Chrome did not grant access to '+site.origin);
     controller.signal.throwIfAborted();
@@ -236,6 +239,8 @@ function App(){
    if(selected?.id===undefined||!selected.url?.startsWith('https:'))throw new Error('Select an HTTPS page and open the extension from its toolbar icon.');
    if(expectedSiteTab!==undefined&&(selected.id!==expectedSiteTab||selected.url!==site?.url))throw new Error('The opened page changed');
    const expectedTab={id:selected.id,url:selected.url};
+   await pageTarget({tabId:selected.id});
+   controller.signal.throwIfAborted();
    // Start the readiness probe on panel load; refresh non-ready results because
    // Chrome can finish a download while the panel is open.
    const initial=await (initialAvailability.current??checkGuidedModel());
@@ -443,6 +448,7 @@ function App(){
   </section>}
 
   <SavedDetails disabled={busy} onFill={()=>{application.clear();research.clear();void send('DRAFT_PROFILE')}}/>
+  <WebsiteAccess disabled={busy||!!siteReview}/>
   <details className="card settings">
    <summary><Icon name="brand"/><span>More tools</span></summary>
    <div className="settings-body tool-stack">

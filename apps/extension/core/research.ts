@@ -1,8 +1,10 @@
+import {paymentUrl} from './page-access';
 const blocked=/(?:^|[\/_.-])(?:login|signin|logout|signout|delete|remove|purchase|unsubscribe|checkout|cancel|submit|download|account|admin|dashboard|settings|billing|api)(?:[\/_.-]|$)/i;
 export type ResearchSource={url:string;title:string};
 export function publicResearchUrl(raw:string){
  try{
   const u=new URL(raw);
+  if(paymentUrl(u.href))return null;
   if(u.protocol!=='https:'||u.username||u.password||u.port||u.search||u.hash||u.href.length>450||
    !/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,63}$/i.test(u.hostname)||
    /(?:^|\.)(?:localhost|local|internal|test|invalid|onion)$/i.test(u.hostname)||
