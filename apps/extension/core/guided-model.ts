@@ -30,7 +30,7 @@ export async function createGuidedModel(signal:AbortSignal){
   '{"type":"draft","entries":[{"field":0,"value":"a value explicitly given by the user"}]} for a preview. Field is the index in the most recent fields array. Never invent personal details.',
   '{"type":"open_link","link":0} to propose opening a listed link with review. Link is the zero-based index in the latest links array. Resolve references using its labels, visible order, and the recent task. Ask if the reference is genuinely ambiguous.',
   '{"type":"expand","disclosure":0} to propose opening a listed native disclosure after review.',
-  'After an approved link or disclosure, continue from the new evidence. Do not reuse a previous index.',
+  'After an approved link or disclosure, continue from the new evidence. Do not reuse a previous index. Use workingChat.verifiedInTask to know what opened; if opening was the whole request, finish.',
   'The user must review a link, disclosure or draft before any action. Do not request other clicks, uploads or submit actions. Do not infer missing private information.',
  ].join('\n'),signal);
  return {

@@ -1,6 +1,6 @@
 import {visibleSearchLinks} from '../core/page-links';
 import {assertAllowedPageUrl,pageTarget,requireWebTab} from '../core/page-access';
-import {addChatNote,beginChatTurn,chatKey,freshChat,taskKey,WorkingChat} from '../core/working-chat';
+import {addChatNote,beginChatTurn,chatKey,freshChat,taskKey,WorkingChat,type VerifiedOutcome} from '../core/working-chat';
 import {inspectYouTubePlayer,readYouTubeChoices,sameYouTubeDestination} from '../core/youtube';
 import {inspectProfileForm,matchSavedDetails,Profile,ProfileTarget,ProfileValuesKey,emptyProfile} from '../core/profile';
 import {parseFormIntent} from '../core/form-intent';
@@ -35,7 +35,7 @@ export default defineBackground(()=>{
   const update:Record<string,unknown>={[taskKey(s.windowId)]:s};
   if(s.turnId&&terminal(s)&&s.phase!=='cancelled'){
    const before=await readChat(s.windowId);
-   const after=addChatNote(before,s.turnId,{kind:s.phase==='needs-input'&&s.command==='Guided task'?'question':s.phase==='error'?'status':'result',result:s.message.slice(0,600),...(s.followupPage?{page:s.followupPage}:{})});
+   const after=addChatNote(before,s.turnId,{kind:s.phase==='needs-input'&&s.command==='Guided task'?'question':s.phase==='error'?'status':'result',result:s.message.slice(0,600),...(s.verified?.length?{verified:s.verified}:{}),...(s.followupPage?{page:s.followupPage}:{})});
    if(before!==after)update[chatKey(s.windowId)]=after;
   }
   await browser.storage.session.set(update);
@@ -50,7 +50,7 @@ export default defineBackground(()=>{
  }
  async function inject(tabId:number){await browser.scripting.executeScript({target:await pageTarget({tabId}),files:['/overlay.js']})}
  async function step<T>(s:Session,fn:()=>Promise<T>):Promise<T>{return serial(async()=>{const c=await read(s.windowId!);if(c?.id!==s.id||terminal(c))throw new Error('Task stopped');if((await browser.tabs.get(c.tabId)).windowId!==s.windowId)throw new Error('The browser tab moved to another window. Start again.');return fn()})}
- async function finish(s:Session,phase:'success'|'error'|'needs-input',message:string){await serial(async()=>{const c=await read(s.windowId!);if(c?.id===s.id&&!terminal(c))await write({...c,phase,message,videoApproval:undefined,guided:undefined,draft:undefined,review:undefined})})}
+ async function finish(s:Session,phase:'success'|'error'|'needs-input',message:string,verified?:VerifiedOutcome[]){await serial(async()=>{const c=await read(s.windowId!);if(c?.id===s.id&&!terminal(c))await write({...c,phase,message,...(verified?{verified}:{}),videoApproval:undefined,guided:undefined,draft:undefined,review:undefined})})}
  async function waitFor<T>(s:Session,fn:()=>Promise<T|undefined>,polls=40):Promise<T>{for(let i=0;i<polls;i++){const r=await step(s,fn);if(r!==undefined)return r;await new Promise(r=>setTimeout(r,250))}throw new Error('Timed out verifying browser state')}
  async function navigate(s:Session,url:string,expectedSource?:string){
   if(!allowedNavigation(url))throw new Error('Navigation denied');
@@ -158,7 +158,9 @@ export default defineBackground(()=>{
     return;
    }
    await navigate(s,action.url);
-   await finish(s,'success','Page opened');return;
+   const destination=new URL(action.url),googleQuery=destination.hostname==='www.google.com'&&destination.pathname==='/search'?destination.searchParams.get('q'):null;
+   await finish(s,'success',googleQuery?'Google search results opened':'Page opened',
+    googleQuery?[{action:'search_results_opened',label:googleQuery.trim().slice(0,160)||'Google search'}]:undefined);return;
   }
   if(action.type==='go_back'){
    const before=await step(s,()=>browser.tabs.get(s.tabId));
@@ -255,7 +257,7 @@ export default defineBackground(()=>{
   }
   return {...capture,documentId:r.documentId};
  }
- async function verifyReviewedLink(s:Session,url:string){
+ async function verifyReviewedLink(s:Session,url:string,label:string){
   try{
    const g=s.guided;
    if(!g)throw new Error('Missing previous page');
@@ -271,7 +273,7 @@ export default defineBackground(()=>{
     if(!after.active||after.url!==url||after.status!=='complete')throw new Error('Page changed while reading it');
     return fresh;
    });
-   await step(s,async()=>write({...s,phase:'thinking',message:'Link opened. Checking the next page.',verifiedSteps:(s.verifiedSteps??0)+1,
+   await step(s,async()=>write({...s,phase:'thinking',message:'Link opened. Checking the next page.',verified:[...(s.verified??[]),{action:'reviewed_link_opened' as const,label}].slice(-4),verifiedSteps:(s.verifiedSteps??0)+1,
     guided:{...g,documentId:fresh.documentId,url,fields:fresh.fields,links:fresh.links,disclosures:fresh.disclosures,
      canScrollUp:fresh.snapshot.canScrollUp,canScrollDown:fresh.snapshot.canScrollDown}}));
   }catch{await finish(s,'error','Could not verify and read the reviewed destination. Check the tab before continuing.')}
@@ -465,7 +467,7 @@ export default defineBackground(()=>{
       guided:{...g,steps:g.steps+1,visited:[...(g.visited??[g.url]),review.target.url]}});
      assertAllowedPageUrl(review.target.url);
      await browser.tabs.update(s.tabId,{url:review.target.url});
-     setTimeout(()=>{void verifyReviewedLink(next,review.target.url).catch(console.error)},0);
+     setTimeout(()=>{void verifyReviewedLink(next,review.target.url,review.target.label).catch(console.error)},0);
      return next;
     }catch{return failure('The reviewed action could not be verified. Check the page before retrying.')}
    }

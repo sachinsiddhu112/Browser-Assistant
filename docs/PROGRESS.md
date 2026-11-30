@@ -1,5 +1,9 @@
 # Browser Assistant status
 
+## 0.8.5 — Verified sequence outcomes and cloud routing
+
+Pass verified search and navigation outcomes forward without URLs or tab identifiers, and clear old result labels after navigating. Use schema-constrained provider replies, retain client-side validation and allow one page-planner fallback for invalid routing on a page with observable public search results. Saved comparison continuations carry the user’s exact follow-up words. Deploy the backend update for the new response contract with the provider.
+
 ## 0.8.4 — Contextual follow-ups and first-run access
 
 The planner resolves page references from recent task context, verified on-screen Google results and saved comparison sources instead of a phrase matcher. Cross-site result links require explicit destination review, site-specific permission and a fresh validation against the original document before opening. The first side-panel visit explains on-click versus optional all-HTTPS access; the Chrome prompt stays user-controlled. The cloud request schema is unchanged.

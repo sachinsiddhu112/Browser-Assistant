@@ -31,7 +31,9 @@ test('a search follow-up uses observed results and waits for exact destination r
    globalThis.fetch=async(_url,init)=>{
     const b=JSON.parse(String(init?.body));
     g.fixtureCalls.push(b);
-    const decision=b.mode==='intent'?{intent:'guided'}:b.text.includes('Agents Kart destination')?
+    if(b.mode==='intent')return new Response(JSON.stringify({message:'Cloud model did not return a safe step'}),{status:502});
+    if(b.text.includes('Agents Kart destination')&&!JSON.parse(b.workingChat).verifiedInTask?.length)throw Error('Missing verified link result');
+    const decision=b.text.includes('Agents Kart destination')?
      {type:'finish',answer:'Opened Agents Kart.'}:{type:'open_link',link:b.links.indexOf('Visible search result 1: Agents Kart')};
     return new Response(JSON.stringify({decision}));
    };
@@ -43,14 +45,16 @@ test('a search follow-up uses observed results and waits for exact destination r
   await submit();
   await expect(search).toHaveURL('https://www.google.com/search?q=agents-kart');
   await expect(panel.getByRole('status')).toContainText('success');
-  await command.fill('Go with the top hit.');
+  await command.fill('Open first one result came in agents-kart search result');
   await submit();
   const review=panel.getByRole('region',{name:'Link review'});
   await expect(review).toContainText('https://example.com/agents');
   await expect(search).toHaveURL('https://www.google.com/search?q=agents-kart');
   const calls=await panel.evaluate(()=>(globalThis as any).fixtureCalls);
   const state=JSON.parse(calls[0].workingChat);
-  expect(state.recent[0].request).toBe('Search Google for agents-kart');
+  expect(state.recent[0]).toMatchObject({request:'Search Google for agents-kart',output:'Google search results opened',
+   verified:[{action:'search_results_opened',label:'agents-kart'}]});
+  expect(JSON.parse(calls[1].workingChat)).toEqual(state);
   expect(state.activePage.visibleResults[0]).toBe('Visible search result 1: Agents Kart');
   expect(JSON.stringify(calls)).not.toContain('https://example.com/agents');
   expect(calls[1].links).not.toContain('Visible search result 1: Sponsored');

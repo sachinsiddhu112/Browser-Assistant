@@ -1,4 +1,4 @@
-import {chatKey,chatSources,modelContext,pendingQuestion,taskKey,WorkingChat,type ChatNote} from '../../core/working-chat';
+import {chatKey,chatSources,contextAfterNavigation,modelContext,pendingQuestion,taskKey,WorkingChat,type ChatNote} from '../../core/working-chat';
 import React,{useEffect,useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {Session,terminal} from '../../core/session';
@@ -14,7 +14,7 @@ import {WebsiteAccess} from './website-access';
 import {GuidedSnapshot} from '../../core/guided-contract';
 import {runGuided} from '../../core/guided-planner';
 import {checkGuidedModel,createGuidedModel,createLocalTaskModel,GUIDE_TIMEOUT,type LocalModelAvailability} from '../../core/guided-model';
-import {askCloud,askCloudIntent,cloudPayload} from '../../core/cloud-client';
+import {askCloud,askCloudIntent,cloudPayload,UnsafeCloudRoutingReply} from '../../core/cloud-client';
 import {createResultSpeech} from '../../core/result-speech';
 import {parseResearch} from '../../core/research';
 import {ResearchCards,useResearch} from './research-ui';
@@ -267,7 +267,13 @@ function App(){
     if(raw===undefined){
      const current=await browser.tabs.get(expectedTab.id);
      if(!current.active||current.url!==expectedTab.url)throw new Error('The active page changed. Run the command again.');
-     if(!current.incognito)raw=await askCloudIntent(intentGoal,candidates,controller.signal,fetch,workingChat);
+     if(!current.incognito)try{raw=await askCloudIntent(intentGoal,candidates,controller.signal,fetch,workingChat)}
+     catch(error){
+      // Give invalid classifier output one bounded fallback to the independently
+      // validated page planner, not a guess, when real search targets exist.
+      if(!(error instanceof UnsafeCloudRoutingReply)||!visibleResults.length)throw error;
+      controller.signal.throwIfAborted();
+     }
     }
     controller.signal.throwIfAborted();
     if(raw!==undefined){
@@ -306,6 +312,10 @@ function App(){
      if(decision.type==='open_link'||decision.type==='expand'){
       await awaitPhase(sessionId,'thinking');
       r=await message('RESUME_GUIDED',{sessionId});
+      if(decision.type==='open_link'){
+       const verified=Session.parse(r.session).verified;
+       if(verified?.length)workingContextRef.current=contextAfterNavigation(workingContextRef.current,verified);
+      }
      }
      return r.snapshot===undefined?undefined:GuidedSnapshot.parse(r.snapshot);
     },

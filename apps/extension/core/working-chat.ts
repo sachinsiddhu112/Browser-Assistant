@@ -7,8 +7,13 @@ export const chatKey=(windowId:number)=>'assistant.chat.'+windowId;
 const MAX_TURNS=8;
 const short=z.string().trim().min(1).max(600);
 const Source=z.object({title:z.string().max(110),url:z.string().url().max(450)}).strict();
+export const VerifiedOutcome=z.object({
+ action:z.enum(['search_results_opened','reviewed_link_opened']),
+ label:z.string().trim().min(1).max(160),
+}).strict();
+export type VerifiedOutcome=z.infer<typeof VerifiedOutcome>;
 export const ChatNote=z.object({
- result:short,kind:z.enum(['result','question','status']),page:z.object({tabId:z.number().int().nonnegative(),url:z.string().url().max(1500),documentId:z.string().min(1).max(100),completedSteps:z.number().int().min(0).max(5).optional()}).strict().optional(),sources:z.array(Source).max(3).optional()
+ result:short,kind:z.enum(['result','question','status']),page:z.object({tabId:z.number().int().nonnegative(),url:z.string().url().max(1500),documentId:z.string().min(1).max(100),completedSteps:z.number().int().min(0).max(5).optional()}).strict().optional(),sources:z.array(Source).max(3).optional(),verified:z.array(VerifiedOutcome).max(4).optional()
 }).strict();
 export type ChatNote=z.infer<typeof ChatNote>;
 const Turn=z.object({id:z.string().uuid(),input:short,resumes:z.string().uuid().optional(),note:ChatNote.optional()}).strict();
@@ -34,7 +39,7 @@ export function addChatNote(chat:WorkingChat,turnId:string,note:ChatNote,resumes
   return url?[{url,title:contextText(s.title).slice(0,110)}]:[];
  });
  return {...chat,turns:chat.turns.map(t=>t.id===turnId?{...t,...(resumes?{resumes}:{}),
-  note:{result:contextText(note.result),kind:note.kind,...(note.page&&note.kind==='question'?{page:note.page}:{}),...(sources?.length?{sources}:{})}}:t)};
+  note:{result:contextText(note.result),kind:note.kind,...(note.page&&note.kind==='question'?{page:note.page}:{}),...(sources?.length?{sources}:{}),...(note.verified?.length?{verified:note.verified.map(v=>({...v,label:contextText(v.label).slice(0,160)}))}:{})}}:t)};
 }
 export function chatSources(chat:WorkingChat){
  return chat.turns.findLast(t=>t.note?.sources?.length)?.note?.sources??[];
@@ -50,7 +55,7 @@ export function modelContext(chat:WorkingChat,answer?:string,visibleResults:read
  const pending=pendingQuestion(chat);
  const sources=chatSources(chat).map(s=>s.title.slice(0,80));
  const turns=chat.turns.slice(-5).map(t=>({
-  request:t.input.slice(0,230),...(t.note?{kind:t.note.kind,output:t.note.result.slice(0,230)}:{})
+  request:t.input.slice(0,230),...(t.note?{kind:t.note.kind,output:t.note.result.slice(0,230),...(t.note.verified?.length?{verified:t.note.verified.slice(-2)}:{})}:{})
  }));
  // Keep a valid JSON object even when context must be trimmed. No raw page, URLs or saved profile.
  for(let start=0;start<=turns.length;start++){
@@ -60,4 +65,13 @@ export function modelContext(chat:WorkingChat,answer?:string,visibleResults:read
   if(encoded.length<=2400)return encoded;
  }
  return '';
+}
+
+// A reviewed navigation is progress, not a new instruction or a fresh grant.
+export function contextAfterNavigation(value:string|undefined,verified:readonly VerifiedOutcome[]){
+ const chat=value?JSON.parse(value):{recent:[]};
+ delete chat.activePage; // Those candidate labels were from the previous document.
+ const verifiedInTask=verified.slice(-2).map(v=>({...v,label:contextText(v.label).slice(0,100)}));
+ while(chat.recent.length&&JSON.stringify({...chat,verifiedInTask}).length>2400)chat.recent.shift();
+ return JSON.stringify({...chat,verifiedInTask});
 }

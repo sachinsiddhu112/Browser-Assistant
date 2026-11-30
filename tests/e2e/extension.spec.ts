@@ -409,6 +409,11 @@ test('research selects two sites, compares verified evidence and speaks the resu
    globalThis.fetch=async (_input,init)=>{
     const body=JSON.parse(String(init?.body));globals.fixture.requests.push(body);
     if(body.mode==='intent'){
+     if(body.goal==='Open the second source, then find its accessibility guide.'){
+      const context=JSON.parse(body.workingChat);
+      if(context.sources?.length!==2)throw Error('Missing saved source context');
+      return new Response(JSON.stringify({decision:{intent:'context_source',target:1,args:['find its accessibility guide']}}));
+     }
      if(body.goal!=='Could you look up the differences in request validation in two frameworks?'||body.text)throw new Error('Expected command-only intent');
      return new Response('{"decision":{"intent":"compare","args":["request validation in two frameworks"]}}');
     }
@@ -446,11 +451,12 @@ test('research selects two sites, compares verified evidence and speaks the resu
   const beforeFollowup=(await get()).requests.length;
   const command=panel.getByRole('textbox',{name:'Command'});
   await command.fill('Open the second source, then find its accessibility guide.');
-  await panel.getByRole('button',{name:'Run task'}).click();
+  await source.bringToFront();
+  await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
   const continuation=panel.getByRole('region',{name:'Website access review'});
   await expect(continuation).toContainText('https://example.org/framework');
   await expect(continuation).toContainText('After it loads: find its accessibility guide');
-  expect((await get()).requests).toHaveLength(beforeFollowup);
+  expect((await get()).requests).toHaveLength(beforeFollowup+1);
   await panel.evaluate(()=>{
    const globals=globalThis as any;
    const ready=new Promise<void>(resolve=>{globals.releaseFollowupFixture=resolve});
