@@ -6,7 +6,8 @@ const Text = z.string().trim().min(1).max(160);
 export const GuidedDecision = z.discriminatedUnion('type', [
   z.object({type:z.literal('scroll'),direction:z.enum(['up','down'])}).strict(),
   z.object({type:z.literal('expand'),disclosure:z.number().int().min(0).max(7)}).strict(),
-  z.object({type:z.literal('open_link'),link:z.number().int().min(0).max(11)}).strict(),
+  z.object({type:z.literal('open_link'),link:z.number().int().min(0).max(11),reference:Text.optional(),tab:z.enum(['current','new']).optional()}).strict(),
+  z.object({type:z.literal('follow_link'),link:z.number().int().min(0).max(11),after:Text,tab:z.enum(['current','new']).optional()}).strict(),
   z.object({type:z.literal('play_link'),link:z.number().int().min(0).max(11)}).strict(),
   z.object({type:z.literal('finish'),answer:z.string().trim().min(1).max(900)}).strict(),
   z.object({type:z.literal('ask'),question:z.string().trim().min(1).max(300)}).strict(),

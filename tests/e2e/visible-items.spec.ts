@@ -49,7 +49,7 @@ test('resolves regular page cards by title or position and verifies a reviewed Y
     const play=body.goal.startsWith('Play');
     const index=body.links.indexOf(play?'Visible video 3: Third song':'Beta guide');
     if(index!==(play?2:1))throw Error('Wrong position or title');
-    return new Response(JSON.stringify({decision:{type:play?'play_link':'open_link',link:index}}));
+    return new Response(JSON.stringify({decision:play?{type:'play_link',link:index}:{type:'open_link',link:index,reference:body.goal.includes('second')?'second':'Beta guide',tab:body.goal.includes('second')?'new':'current'}}));
    };
   });
   const command=panel.getByRole('textbox',{name:'Command'});
@@ -60,13 +60,11 @@ test('resolves regular page cards by title or position and verifies a reviewed Y
   };
   const review=panel.getByRole('region',{name:'Link review'});
   const approve=(name:string)=>review.getByRole('button',{name}).evaluate((button:HTMLButtonElement)=>button.click());
-  for(const phrase of ['Open Beta guide','Open the second item']){
+  for(const phrase of ['Open Beta guide','Open the second item in this tab']){
    await run(phrase);
-   await expect(review).toContainText('https://example.org/beta');
-   await expect(site).toHaveURL('https://example.com/catalog');
-   await approve('Open this link');
    await expect(site).toHaveURL('https://example.org/beta');
-   await expect(panel.getByRole('status')).toContainText('Opened Beta.');
+   await expect(panel.getByRole('status')).toContainText('Opened Beta guide');
+   await expect(review).toHaveCount(0);
    await site.goto('https://example.com/catalog');
   }
   await run('Search YouTube for example music');

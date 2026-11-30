@@ -1,3 +1,4 @@
+import {clearNavigationReference,explicitNextGoal,requestedTab} from '../core/navigation-intent';
 import {pageCatalogKey,visiblePageLinks} from '../core/page-links';
 import {assertAllowedPageUrl,pageTarget,requireWebTab} from '../core/page-access';
 import {addChatNote,beginChatTurn,chatKey,freshChat,taskKey,WorkingChat,type VerifiedOutcome} from '../core/working-chat';
@@ -255,7 +256,33 @@ export default defineBackground(()=>{
   capture.snapshot.links=capture.links.map(link=>link.label);
   return {...capture,documentId:r.documentId};
  }
- async function verifyReviewedLink(s:Session,url:string,label:string){
+ async function recheckLink(s:Session,item:NonNullable<Session['guided']>['links'][number],index?:number){
+  const g=s.guided!;
+  const page=await pageTarget({tabId:s.tabId,documentIds:[g.documentId]});
+  const links=await visiblePageLinks(page,g.url);
+  const matches=(link:typeof item)=>link.kind===item.kind&&link.label===item.label&&link.url===item.url&&(!!item.kind||link.id===item.id);
+  if(index===undefined?!links.some(matches):!links[index]||!matches(links[index]))
+   throw new Error('The selected item changed or is no longer visible.');
+  const tab=await browser.tabs.get(s.tabId);
+  if(!tab.active||tab.windowId!==s.windowId||tab.url!==g.url)throw new Error('The active page changed before opening the link.');
+  assertAllowedPageUrl(item.url);
+  return links;
+ }
+ async function openBoundLink(s:Session,item:NonNullable<Session['guided']>['links'][number],continueAfter:boolean,tabMode:'current'|'new'){
+  const g=s.guided!;
+  const next=await write({...s,review:undefined,phase:'acting',message:'Opening the selected link',
+   guided:{...g,followed:continueAfter||g.followed,steps:g.steps+1,visited:[...(g.visited??[g.url]),item.url]}});
+  let selected=next;
+  if(tabMode==='new'){
+   const source=await browser.tabs.get(s.tabId);
+   const opened=await browser.tabs.create({windowId:s.windowId,index:source.index+1,active:true,url:item.url});
+   if(opened.id===undefined||opened.windowId!==s.windowId)throw new Error('Could not verify the new tab.');
+   selected=await write({...next,tabId:opened.id});
+  }else await browser.tabs.update(s.tabId,{url:item.url});
+  setTimeout(()=>{void verifyReviewedLink(selected,item.url,item.label,continueAfter,tabMode).catch(console.error)},0);
+  return selected;
+ }
+ async function verifyReviewedLink(s:Session,url:string,label:string,continueAfter:boolean,tabMode:'current'|'new'){
   try{
    const g=s.guided;
    if(!g)throw new Error('Missing previous page');
@@ -265,12 +292,18 @@ export default defineBackground(()=>{
     if(!t.active)throw new Error('Active tab changed');
     if(t.status!=='complete'||t.url===g.url)return;
     if(t.url!==url)throw new Error('The site redirected');
+    if(!continueAfter)return true as const;
     const fresh=await guidedCapture({tabId:s.tabId},url);
     if(fresh.documentId===g.documentId)return;
     const after=await browser.tabs.get(s.tabId);
     if(!after.active||after.url!==url||after.status!=='complete')throw new Error('Page changed while reading it');
     return fresh;
    });
+   if(fresh===true){
+    await step(s,async()=>write({...s,phase:'success',message:'Opened '+label+(tabMode==='new'?' in a new tab':''),guided:undefined,
+     verified:[...(s.verified??[]),{action:'reviewed_link_opened' as const,label}].slice(-4),verifiedSteps:(s.verifiedSteps??0)+1}));
+    return;
+   }
    await step(s,async()=>write({...s,phase:'thinking',message:'Link opened. Checking the next page.',verified:[...(s.verified??[]),{action:'reviewed_link_opened' as const,label}].slice(-4),verifiedSteps:(s.verifiedSteps??0)+1,
     guided:{...g,documentId:fresh.documentId,url,fields:fresh.fields,links:fresh.links,disclosures:fresh.disclosures,
      canScrollUp:fresh.snapshot.canScrollUp,canScrollDown:fresh.snapshot.canScrollDown}}));
@@ -402,7 +435,7 @@ export default defineBackground(()=>{
     const previous=await read(windowId);
     const verifiedSteps=bound?.completedSteps??(turnId&&previous?.turnId===turnId&&previous?.tabId===tabId&&previous?.phase==='success'?previous.verifiedSteps:0)??0;
     const session=await write({id:crypto.randomUUID(),windowId,turnId,tabId,command:'Guided task',phase:'thinking',message:bound?'Continuing from the verified page':'Reading this page',verifiedSteps,
-     guided:{documentId:captured.documentId,url:tab.url,expiresAt:Date.now()+GUIDED_TIMEOUT_MS,steps:0,visited:[tab.url],fields,links,disclosures,mode:req.mode,canScrollDown,canScrollUp}});
+     guided:{documentId:captured.documentId,url:tab.url,goal:req.goal,expiresAt:Date.now()+GUIDED_TIMEOUT_MS,steps:0,visited:[tab.url],fields,links,disclosures,mode:req.mode,canScrollDown,canScrollUp}});
     return {session,snapshot};
    }
    if(req.type==='RESUME_GUIDED'){
@@ -453,26 +486,17 @@ export default defineBackground(()=>{
       return write({...s,...clear,phase:'success',message:'Filled '+count+' reviewed fields. You control file uploads and submission on the website.'});
      }
      const destination=new URL(review.target.url);
-     if(destination.origin!==new URL(g.url).origin&&!await browser.permissions.contains({origins:[destination.origin+'/*']}))
+     if((review.tab==='new'||destination.origin!==new URL(g.url).origin)&&!await browser.permissions.contains({origins:[destination.origin+'/*']}))
       return failure('Chrome did not grant access to the reviewed destination.');
-     const links=await visiblePageLinks(await pageTarget(target),g.url);
      const item=review.target;
-     if(!links.some(link=>link.kind===item.kind&&link.label===item.label&&link.url===item.url&&(item.kind||link.id===item.id)))
-      return failure('The reviewed item changed or is no longer visible.');
-     const latest=await browser.tabs.get(s.tabId);
-     if(!latest.active||latest.url!==g.url)return failure('The active page changed before opening the link.');
+     await recheckLink(s,item);
      if(review.play){
       if(item.kind!=='youtube_video'||!allowedNavigation(item.url))return failure('Playback is not supported for this item.');
       const next=await write({...s,...clear,phase:'acting',message:'Opening the reviewed video'});
       setTimeout(()=>{void playVideo(next,item.url,g.url,item.label).catch(console.error)},0);
       return next;
      }
-     const next=await write({...s,review:undefined,phase:'acting',message:'Opening the reviewed link',
-      guided:{...g,steps:g.steps+1,visited:[...(g.visited??[g.url]),review.target.url]}});
-     assertAllowedPageUrl(review.target.url);
-     await browser.tabs.update(s.tabId,{url:review.target.url});
-     setTimeout(()=>{void verifyReviewedLink(next,review.target.url,review.target.label).catch(console.error)},0);
-     return next;
+     return await openBoundLink(s,item,review.continueAfter===true,review.tab??'current');
     }catch{return failure('The reviewed action could not be verified. Check the page before retrying.')}
    }
    if(req.type==='STEP_GUIDED'||req.type==='FAIL_GUIDED'){
@@ -513,15 +537,27 @@ export default defineBackground(()=>{
      if(g.mode!=='local'||!disclosure||g.steps>=MAX_GUIDED_STEPS-1)throw new Error('No supported disclosure can be opened at this step');
      return write({...s,phase:'waiting-confirmation',message:'Review the disclosure before expanding it.',review:{type:'expand',target:disclosure}});
     }
-    if(decision.type==='open_link'||decision.type==='play_link'){
+    if(decision.type==='open_link'||decision.type==='follow_link'||decision.type==='play_link'){
      const link=g.links[decision.link];
      if(!link)throw new Error('The model did not select a visible link');
      if(decision.type==='play_link'&&link.kind!=='youtube_video')throw new Error('Playback is not supported for this item.');
      assertAllowedPageUrl(link.url);
      if(g.visited?.includes(link.url))throw new Error('That page was already visited in this task');
-     if(g.steps>=MAX_GUIDED_STEPS-1)throw new Error('The task has no steps left to inspect a new page');
+     if(g.followed)throw new Error('The requested destination is already open. Start a new command to open another link.');
+     const continueAfter=decision.type==='follow_link';
+     if(continueAfter&&(g.steps>=MAX_GUIDED_STEPS-1||!explicitNextGoal(g.goal??'',decision.after)))
+      throw new Error('No further link was authorized in this request.');
+     const tabMode=decision.type==='play_link'?'current':requestedTab(g.goal??'',decision.tab);
+     if(decision.type==='open_link'&&clearNavigationReference(g.goal??'',decision.reference,decision.link,g.links)){
+      const origin=new URL(link.url).origin;
+      if((tabMode==='current'&&origin===new URL(g.url).origin)||await browser.permissions.contains({origins:[origin+'/*']})){
+       const current=await recheckLink(s,link,decision.link);
+       if(clearNavigationReference(g.goal??'',decision.reference,decision.link,current))
+        return await openBoundLink(s,link,false,tabMode);
+      }
+     }
      return write({...s,phase:'waiting-confirmation',message:'Review the destination before opening it.',
-      guided:g,review:{type:'link',target:link,...(decision.type==='play_link'?{play:true as const}:{})}});
+      guided:g,review:{type:'link',target:link,tab:tabMode,...(decision.type==='play_link'?{play:true as const}:{}),...(continueAfter?{continueAfter:true as const}:{})}});
     }
     return write({...s,phase:decision.type==='ask'?'needs-input':'answered',message:decision.type==='ask'?decision.question:decision.answer,followupPage:decision.type==='ask'?{tabId:s.tabId,url:g.url,documentId:g.documentId,completedSteps:Math.min(s.verifiedSteps??0,5)}:undefined,guided:undefined});
    }

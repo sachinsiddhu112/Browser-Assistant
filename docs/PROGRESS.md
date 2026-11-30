@@ -1,5 +1,9 @@
 # Browser Assistant status
 
+## 0.8.7 — Stop after one open, honor tab placement
+
+A simple open stops after the selected destination is verified. The planner cannot reuse the original positional reference on a new page. Use a separate reviewed continuation for an explicitly requested next objective. Exact, validated references can skip the internal review if Chrome already grants the required access; the browser grant is still required when opening another tab or crossing origins. Tab placement is explicit in the proposal and respected by the executor.
+
 ## 0.8.6 — Visible items by title or position
 
 Guided mode collects visible eligible links on supported HTTPS pages, prioritizing main content and using site adapters for Google and YouTube results. The model selects an index, not a URL. Cross-origin links are limited to public reviewed destinations; YouTube playback requires a separate approved video action and is verified under Chrome’s normal autoplay rules. New cloud intents require the updated backend. Custom controls, hidden items and payment operations are not covered.

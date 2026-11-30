@@ -166,7 +166,7 @@ test('free-form goal chooses next steps from the real browser, and drafts withou
        if(view.links.includes('Off-site details'))throw new Error('Unexpected off-site link');
        if(view.text.includes('Training budget is available.'))return JSON.stringify({type:'finish',answer:'Verified: training budget is available.'});
        if(view.text.includes('Role details page'))return JSON.stringify({type:'expand',disclosure:view.disclosures.indexOf('Benefits')});
-       return JSON.stringify({type:'open_link',link:view.links.indexOf('Role details')});
+       return JSON.stringify({type:'follow_link',link:view.links.indexOf('Role details'),after:'check the role details for the training budget'});
       }
       if(goal.includes('name'))return JSON.stringify({type:'draft',entries:[{field:view.fields.indexOf('Full name'),value:'Sachin'}]});
       if(view.text.includes('Applications close on Friday.')){
@@ -216,7 +216,7 @@ test('free-form goal chooses next steps from the real browser, and drafts withou
   await expect(site.getByRole('textbox',{name:'Full name'})).toHaveValue('Sachin');
   await expect(site.getByLabel('Password')).toHaveValue('fixture-only-never-read');
 
-  await run('Could you open the role details?');
+  await run('Could you open the role details and check the role details for the training budget?');
   await expect(panel.getByRole('region',{name:'Link review'})).toContainText('https://example.com/details');
   await expect(site).toHaveURL('https://example.com/');
   await decide('Open this link');
@@ -260,7 +260,7 @@ test('one Run task click uses automatic fallback and retains link review',async(
      return new Response(JSON.stringify({decision:{intent:body.goal.includes('pop YouTube')?'youtube_tab':'guided'}}));
     }
     const decision=body.goal.includes('guide')&&!body.text.includes('Public guide fixture')?
-     {type:'open_link',link:body.links.indexOf('Guide')}:{type:'finish',answer:body.goal.includes('guide')?'Read the public guide.':'Cloud fixture answer'};
+     {type:'follow_link',link:body.links.indexOf('Guide'),after:'read the guide'}:{type:'finish',answer:body.goal.includes('guide')?'Read the public guide.':'Cloud fixture answer'};
     return new Response(JSON.stringify({decision}),{headers:{'Content-Type':'application/json'}});
    };
   });
@@ -301,7 +301,7 @@ test('one Run task click uses automatic fallback and retains link review',async(
   expect(JSON.stringify(requests[0].body)).not.toContain('test-only-private-value');
   expect(JSON.stringify(requests[0].body)).not.toContain('Private fixture label');
 
-  await command.fill('Find the guide and read it.');
+  await command.fill('Find the guide and read the guide.');
   await submit();
   await expect(panel.getByRole('region',{name:'Link review'})).toContainText('https://example.com/guide');
   expect(await calls()).toHaveLength(4);

@@ -3,7 +3,7 @@ import {resolve} from 'node:path';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 
-test('a search follow-up uses observed results and waits for exact destination review',async()=>{
+test('a search follow-up uses observed results and opens the requested tab once without redundant review',async()=>{
  const dir=await mkdtemp(resolve(tmpdir(),'assistant-search-followup-'));
  const extension=resolve('apps/extension/.output/chrome-mv3-test');
  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
@@ -32,9 +32,8 @@ test('a search follow-up uses observed results and waits for exact destination r
     const b=JSON.parse(String(init?.body));
     g.fixtureCalls.push(b);
     if(b.mode==='intent')return new Response(JSON.stringify({message:'Cloud model did not return a safe step'}),{status:502});
-    if(b.text.includes('Agents Kart destination')&&!JSON.parse(b.workingChat).verifiedInTask?.length)throw Error('Missing verified link result');
-    const decision=b.text.includes('Agents Kart destination')?
-     {type:'finish',answer:'Opened Agents Kart.'}:{type:'open_link',link:b.links.indexOf('Visible search result 1: Agents Kart')};
+    if(b.text.includes('Agents Kart destination'))throw Error('A simple open must not plan on the destination.');
+    const decision={type:'open_link',link:b.links.indexOf('Visible search result 1: Agents Kart'),reference:'first one',tab:'new'};
     return new Response(JSON.stringify({decision}));
    };
   });
@@ -45,12 +44,15 @@ test('a search follow-up uses observed results and waits for exact destination r
   await submit();
   await expect(search).toHaveURL('https://www.google.com/search?q=agents-kart');
   await expect(panel.getByRole('status')).toContainText('success');
-  await command.fill('Open first one result came in agents-kart search result');
+  await command.fill('Open first one result came in agents-kart search result in a new tab');
+  const opened=context.waitForEvent('page');
   await submit();
-  const review=panel.getByRole('region',{name:'Link review'});
-  await expect(review).toContainText('https://example.com/agents');
+  await expect(await opened).toHaveURL('https://example.com/agents');
   await expect(search).toHaveURL('https://www.google.com/search?q=agents-kart');
+  await expect(panel.getByRole('status')).toContainText('Opened Visible search result 1: Agents Kart in a new tab');
+  await expect(panel.getByRole('region',{name:'Link review'})).toHaveCount(0);
   const calls=await panel.evaluate(()=>(globalThis as any).fixtureCalls);
+  expect(calls).toHaveLength(2);
   const state=JSON.parse(calls[0].workingChat);
   expect(state.recent[0]).toMatchObject({request:'Search Google for agents-kart',output:'Google search results opened',
    verified:[{action:'search_results_opened',label:'agents-kart'}]});
@@ -58,8 +60,5 @@ test('a search follow-up uses observed results and waits for exact destination r
   expect(state.activePage.visibleResults[0]).toBe('Visible search result 1: Agents Kart');
   expect(JSON.stringify(calls)).not.toContain('https://example.com/agents');
   expect(calls[1].links).not.toContain('Visible search result 1: Sponsored');
-  await review.getByRole('button',{name:'Open this link'}).evaluate((button:HTMLButtonElement)=>button.click());
-  await expect(search).toHaveURL('https://example.com/agents');
-  await expect(panel.getByRole('status')).toContainText('Opened Agents Kart.');
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });

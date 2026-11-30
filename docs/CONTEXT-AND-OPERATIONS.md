@@ -17,3 +17,7 @@ Natural language is input, not a browser command. Treat the system as two layers
 - Standards-based links work without a site-specific policy. A site adapter is appropriate when semantics differ (such as a YouTube result versus an arbitrary site's Play button), not to match alternate phrasings.
 - Permissions and user approval remain separate. Do not extend the model's authority to payments, submissions or arbitrary custom controls.
 - Tests should cover the same operation requested by title and ordinal, current versus historical references, stale or missing targets, approval and actual results. Site fixtures verify the contract and executor; exercise live priority sites separately.
+
+### Navigation completion
+
+Open-link is a terminal navigation action. It does not trigger inference on the destination. Follow-link can continue on a reviewed, verified destination only once per command when the user requested work beyond opening. Tab placement is explicit, and a verified exact title or ordinal skips internal review only when Chrome has already shared the destination. Browser permissions cannot be bypassed.

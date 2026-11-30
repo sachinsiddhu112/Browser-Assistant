@@ -37,6 +37,14 @@ describe('guided planner',()=>{
   await expect(runGuided(io,async()=>scroll,new AbortController().signal)).rejects.toThrow('step limit');
   expect(io.step).toHaveBeenCalledTimes(MAX_GUIDED_STEPS);
  });
+ it('ends a simple open even if the executor has fresh page evidence',async()=>{
+  const io=fixture();
+  io.step.mockResolvedValue(lower);
+  const model=vi.fn(async()=>JSON.stringify({type:'open_link',link:0,tab:'new'}));
+  await runGuided(io,model,new AbortController().signal);
+  expect(model).toHaveBeenCalledOnce();
+  expect(io.step).toHaveBeenCalledOnce();
+ });
  it('validates each form draft against the observed field indices',()=>{
   expect(labelDraft(lower.fields,[{field:0,value:'Sachin'}])).toEqual([{label:'Full name',value:'Sachin'}]);
   expect(()=>labelDraft(lower.fields,[{field:1,value:'Sachin'}])).toThrow('did not match');

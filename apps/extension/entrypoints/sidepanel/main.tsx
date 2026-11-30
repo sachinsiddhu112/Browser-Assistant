@@ -317,15 +317,16 @@ function App(){
    const ready=model;
    await runGuided({
     begin:async()=>{
-     const r=await (ready?message('START_GUIDED',{expectedTab,...(resumePage?{resumePage}:{}),...(catalogKey?{catalogKey}:{})}):message('START_CLOUD',{mode:'cloud',expectedTab,...(resumePage?{resumePage}:{}),...(catalogKey?{catalogKey}:{})}));
+     const r=await (ready?message('START_GUIDED',{goal:plannerGoal,expectedTab,...(resumePage?{resumePage}:{}),...(catalogKey?{catalogKey}:{})}):message('START_CLOUD',{mode:'cloud',goal:plannerGoal,expectedTab,...(resumePage?{resumePage}:{}),...(catalogKey?{catalogKey}:{})}));
      return {sessionId:Session.parse(r.session).id,snapshot:GuidedSnapshot.parse(r.snapshot)};
     },
     step:async(sessionId,decision)=>{
      let r=await message('STEP_GUIDED',{sessionId,decision});
-     if(decision.type==='open_link'||decision.type==='expand'){
+     if(decision.type==='follow_link'||decision.type==='expand'){
       await awaitPhase(sessionId,'thinking');
       r=await message('RESUME_GUIDED',{sessionId});
-      if(decision.type==='open_link'){
+      if(decision.type==='follow_link'){
+       plannerGoal=decision.after;
        const verified=Session.parse(r.session).verified;
        if(verified?.length)workingContextRef.current=contextAfterNavigation(workingContextRef.current,verified);
       }
@@ -345,7 +346,7 @@ function App(){
  async function approveLink(){
   if(!session?.guided||session.review?.type!=='link')return;
   const url=new URL(session.review.target.url);
-  if(url.origin!==new URL(session.guided.url).origin){
+  if(session.review.tab==='new'||url.origin!==new URL(session.guided.url).origin){
    setPending(true);setError('');
    try{
     if(!await browser.permissions.request({origins:[url.origin+'/*']})){
@@ -474,7 +475,7 @@ function App(){
    <button className="primary full" type="button" disabled={pending} onClick={()=>void send('APPROVE_GUIDED',{sessionId:session.id})}>Expand and continue</button>
   </section>}
   {session?.review?.type==='link'&&<section className="card review" aria-label="Link review">
-   <h2>Review link</h2><p>{session.review.target.label}</p><p className="target">{session.review.target.url}</p>
+   <h2>{session.review.tab==='new'?'Review link for a new tab':'Review link'}</h2><p>{session.review.target.label}</p><p className="target">{session.review.target.url}</p>
    <button className="primary full" type="button" disabled={pending} onClick={()=>void approveLink()}>{session.review.play?'Play this video':'Open this link'} <Icon name="arrow"/></button>
   </section>}
 
