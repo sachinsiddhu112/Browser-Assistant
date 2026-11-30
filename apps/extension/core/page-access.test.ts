@@ -1,5 +1,5 @@
 import {afterEach,describe,expect,it,vi} from 'vitest';
-import {assertAllowedPageUrl,paymentMarkup,paymentUrl} from './page-access';
+import {assertAllowedPageUrl,paymentMarkup,paymentUrl,requireWebTab} from './page-access';
 import {publicResearchUrl} from './research';
 
 afterEach(()=>vi.unstubAllGlobals());
@@ -23,5 +23,17 @@ describe('payment preflight',()=>{
   expect(paymentMarkup()).toBe(true);
   expect(getAttribute).toHaveBeenCalledWith('src');
   expect(querySelector).toHaveBeenCalledOnce();
+ });
+});
+
+describe('active tab diagnostics',()=>{
+ it('distinguishes missing permission, missing tab, and unsupported scheme',()=>{
+  expect(()=>requireWebTab(undefined,true)).toThrow(/No active Chrome tab/);
+  expect(()=>requireWebTab({id:1},true)).toThrow(/hasn’t shared this tab/);
+  expect(()=>requireWebTab({id:1,url:'chrome://extensions'},true)).toThrow(/needs an HTTPS website/);
+  expect(()=>requireWebTab({id:1,url:'http://example.com'},true)).toThrow(/needs an HTTPS website/);
+ });
+ it('accepts a visible HTTPS tab without requiring a broad grant',()=>{
+  expect(requireWebTab({id:1,url:'https://chatgpt.com/'},true)).toEqual({id:1,url:'https://chatgpt.com/'});
  });
 });

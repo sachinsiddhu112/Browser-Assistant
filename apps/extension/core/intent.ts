@@ -34,6 +34,8 @@ export function routeIntent(command:string):Action|null{
  if(/^(?:please )?open (?:(?:a )?new tab (?:for|to|with) youtube(?:\.com)?|youtube(?:\.com)? in (?:(?:a|another) )?new tab)[.!?]?$/i.test(tabCommand))
   return {type:'open_youtube_tab'};
  if(/^open youtube$/i.test(c))return {type:'navigate',url:YOUTUBE_HOME};
+ const youtubeSearch=/^search youtube for (.+)$/i.exec(c);
+ if(youtubeSearch)return {type:'navigate',url:'https://www.youtube.com/results?search_query='+encodeURIComponent(youtubeSearch[1])};
  const google=/^search google for (.+)$/i.exec(c);
  if(google)return {type:'navigate',url:'https://www.google.com/search?q='+encodeURIComponent(google[1])};
  return null;

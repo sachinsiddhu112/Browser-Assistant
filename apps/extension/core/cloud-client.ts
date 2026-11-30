@@ -40,7 +40,9 @@ export async function askCloud(input:ReturnType<typeof cloudPayload>,signal:Abor
  return raw;
 }
 
-// A separate mode on the same budgeted endpoint; no page text or raw URLs.
+export class UnsafeCloudRoutingReply extends Error {}
+
+// A separate mode on the same budgeted endpoint; no raw URLs.
 export async function askCloudIntent(goal:string,sites:{origin:string}[],signal:AbortSignal,send:typeof fetch=fetch,workingChat?:string){
  const payload={mode:'intent',goal:maskCloudText(goal),sites:sites.map(site=>new URL(site.origin).hostname)};
  const request=(body:unknown)=>send(PLANNER_ORIGIN+'/planner/next',{method:'POST',headers:{'Content-Type':'application/json'},
@@ -48,6 +50,11 @@ export async function askCloudIntent(goal:string,sites:{origin:string}[],signal:
  let response=await request({...payload,...(workingChat?{workingChat}:{})});
  if(response.status===400&&workingChat)response=await request(payload);
  if(response.status===400)return undefined;
+ if(response.status===502){
+  const body=await response.json().catch(()=>null) as {message?:unknown}|null;
+  if(body?.message==='Cloud model did not return a safe step'||body?.message==='Planner returned an unsupported intent')
+   throw new UnsafeCloudRoutingReply('The cloud router returned an invalid reply. No browser action was taken.');
+ }
  if(!response.ok)throw new Error(response.status===429?'The cloud request limit was reached. Try again shortly.':'Cloud command routing could not respond.');
  return (await response.json() as {decision?:unknown}).decision;
 }

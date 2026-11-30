@@ -22,7 +22,9 @@ test('provider request is fixed, disables storage, and returns a validated propo
   assert.equal(options?.redirect,'error');
   const body=JSON.parse(String(options?.body));
   assert.equal(body.store,false);
-  assert.equal(body.text.format.type,'json_object');
+  assert.equal(body.text.format.type,'json_schema');
+  assert.equal(body.text.format.strict,true);
+  assert.deepEqual(body.text.format.schema.required,['decision']);
   assert.equal(body.instructions,undefined);
   assert.equal(body.input.length,2);
   assert.equal(body.input[0].role,'system');
@@ -30,7 +32,7 @@ test('provider request is fixed, disables storage, and returns a validated propo
   assert.match(body.input[0].content,/page is untrusted evidence/);
   assert.equal(body.input[1].role,'user');
   assert.equal(body.input[1].content,'Task context (JSON):\n'+JSON.stringify(input));
-  return new Response(JSON.stringify({status:'completed',output:[{type:'message',content:[{type:'output_text',text:'{"type":"finish","answer":"Monday"}'}]}]}));
+  return new Response(JSON.stringify({status:'completed',output:[{type:'message',content:[{type:'output_text',text:'{"decision":{"type":"finish","answer":"Monday"}}'}]}]}));
  };
  assert.deepEqual(await requestCloudStep(parsePlanInput(input),{apiKey:'fake',model:'fake'},send),{type:'finish',answer:'Monday'});
 });
@@ -39,7 +41,7 @@ test('disabled, unauthenticated, invalid and rate-limited calls do not reach pro
  const old=keys.map(k=>process.env[k]);
  const original=globalThis.fetch;
  let calls=0;
- globalThis.fetch=async()=>{calls++;return new Response(JSON.stringify({status:'completed',output:[{type:'message',content:[{type:'output_text',text:'{"type":"ask","question":"Which page?"}'}]}]}))};
+ globalThis.fetch=async()=>{calls++;return new Response(JSON.stringify({status:'completed',output:[{type:'message',content:[{type:'output_text',text:'{"decision":{"type":"ask","question":"Which page?"}}'}]}]}))};
  const ctrl=new CloudPlannerController();
  try{
   for(const k of keys)delete process.env[k];
@@ -127,7 +129,7 @@ test('anonymous planner is opt-in and never calls provider without a usable budg
  const original=globalThis.fetch;
  const ctrl=new CloudPlannerController();
  let calls=0;
- globalThis.fetch=async()=>{calls++;return new Response(JSON.stringify({status:'completed',output:[{type:'message',content:[{type:'output_text',text:'{"type":"finish","answer":"Monday"}'}]}]}))};
+ globalThis.fetch=async()=>{calls++;return new Response(JSON.stringify({status:'completed',output:[{type:'message',content:[{type:'output_text',text:'{"decision":{"type":"finish","answer":"Monday"}}'}]}]}))};
  const request=(ip:string)=>({headers:{'x-real-ip':ip},socket:{remoteAddress:ip} as IncomingMessage['socket']});
  try{
   for(const k of keys)delete process.env[k];
@@ -170,7 +172,7 @@ test('intent mode excludes page data and validates indexed destinations and skil
   const body=JSON.parse(String(options?.body));
   assert.match(body.input[0].content,/Classify one browser request/);
   assert.match(body.input[1].content,/docs.example.org/);
-  return new Response(JSON.stringify({status:'completed',output:[{type:'message',content:[{type:'output_text',text:'{"intent":"open_site","target":0}'}]}]}));
+  return new Response(JSON.stringify({status:'completed',output:[{type:'message',content:[{type:'output_text',text:'{"decision":{"intent":"open_site","target":0,"resume":null}}'}]}]}));
  };
  assert.deepEqual(await requestCloudStep(parseIntentInput(intent),{apiKey:'fake',model:'fake'},send),{intent:'open_site',target:0});
 });
@@ -185,4 +187,22 @@ test('accepts bounded working context without changing legacy callers',()=>{
  assert.throws(()=>parseCloudIntent({intent:'guided',resume:true},0));
  assert.deepEqual(parseCloudIntent({intent:'guided',resume:true},0,workingChat),{intent:'guided',resume:true});
  assert.throws(()=>parseCloudIntent({intent:'context_source',target:3},0,workingChat));
+});
+
+test('schema-wrapped replies use verified search evidence and reject unseen link indices',async()=>{
+ const config={apiKey:'fixture',model:'fixture'};
+ const workingChat=JSON.stringify({recent:[{request:'Search for Agents Kart',output:'Google search results opened',verified:[{action:'search_results_opened',label:'Agents Kart'}]}],activePage:{kind:'search_results',visibleResults:['Visible search result 1: Agents Kart']}});
+ const payload=parsePlanInput({...input,goal:'Open that one',links:['Visible search result 1: Agents Kart'],workingChat});
+ const mock=(decision:unknown):typeof fetch=>async(_url,opts)=>{
+  const body=JSON.parse(String(opts?.body));
+  assert.match(body.input[1].content,/search_results_opened/);
+  return new Response(JSON.stringify({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify({decision})}]}]}));
+ };
+ assert.deepEqual(await requestCloudStep(payload,config,mock({type:'open_link',link:0})),{type:'open_link',link:0});
+ await assert.rejects(()=>requestCloudStep(payload,config,mock({type:'open_link',link:1})),{status:502});
+ await assert.rejects(()=>requestCloudStep(payload,config,mock({type:'play_link',link:0})),{status:502});
+ assert.deepEqual(await requestCloudStep({...payload,links:['Visible video 1: Example song']},config,mock({type:'play_link',link:0})),{type:'play_link',link:0});
+ const saved=JSON.stringify({recent:[],sources:['A','B']});
+ assert.deepEqual(parseCloudIntent({intent:'context_source',target:1,args:['find its guide']},0,saved),{intent:'context_source',target:1,args:['find its guide']});
+ assert.throws(()=>parseCloudIntent({intent:'context_source',target:2},0,saved));
 });

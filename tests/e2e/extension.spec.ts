@@ -166,7 +166,7 @@ test('free-form goal chooses next steps from the real browser, and drafts withou
        if(view.links.includes('Off-site details'))throw new Error('Unexpected off-site link');
        if(view.text.includes('Training budget is available.'))return JSON.stringify({type:'finish',answer:'Verified: training budget is available.'});
        if(view.text.includes('Role details page'))return JSON.stringify({type:'expand',disclosure:view.disclosures.indexOf('Benefits')});
-       return JSON.stringify({type:'open_link',link:view.links.indexOf('Role details')});
+       return JSON.stringify({type:'follow_link',link:view.links.indexOf('Role details'),after:'check the role details for the training budget'});
       }
       if(goal.includes('name'))return JSON.stringify({type:'draft',entries:[{field:view.fields.indexOf('Full name'),value:'Sachin'}]});
       if(view.text.includes('Applications close on Friday.')){
@@ -216,7 +216,7 @@ test('free-form goal chooses next steps from the real browser, and drafts withou
   await expect(site.getByRole('textbox',{name:'Full name'})).toHaveValue('Sachin');
   await expect(site.getByLabel('Password')).toHaveValue('fixture-only-never-read');
 
-  await run('Could you open the role details?');
+  await run('Could you open the role details and check the role details for the training budget?');
   await expect(panel.getByRole('region',{name:'Link review'})).toContainText('https://example.com/details');
   await expect(site).toHaveURL('https://example.com/');
   await decide('Open this link');
@@ -260,7 +260,7 @@ test('one Run task click uses automatic fallback and retains link review',async(
      return new Response(JSON.stringify({decision:{intent:body.goal.includes('pop YouTube')?'youtube_tab':'guided'}}));
     }
     const decision=body.goal.includes('guide')&&!body.text.includes('Public guide fixture')?
-     {type:'open_link',link:body.links.indexOf('Guide')}:{type:'finish',answer:body.goal.includes('guide')?'Read the public guide.':'Cloud fixture answer'};
+     {type:'follow_link',link:body.links.indexOf('Guide'),after:'read the guide'}:{type:'finish',answer:body.goal.includes('guide')?'Read the public guide.':'Cloud fixture answer'};
     return new Response(JSON.stringify({decision}),{headers:{'Content-Type':'application/json'}});
    };
   });
@@ -301,7 +301,7 @@ test('one Run task click uses automatic fallback and retains link review',async(
   expect(JSON.stringify(requests[0].body)).not.toContain('test-only-private-value');
   expect(JSON.stringify(requests[0].body)).not.toContain('Private fixture label');
 
-  await command.fill('Find the guide and read it.');
+  await command.fill('Find the guide and read the guide.');
   await submit();
   await expect(panel.getByRole('region',{name:'Link review'})).toContainText('https://example.com/guide');
   expect(await calls()).toHaveLength(4);
@@ -409,6 +409,11 @@ test('research selects two sites, compares verified evidence and speaks the resu
    globalThis.fetch=async (_input,init)=>{
     const body=JSON.parse(String(init?.body));globals.fixture.requests.push(body);
     if(body.mode==='intent'){
+     if(body.goal==='Open the second source, then find its accessibility guide.'){
+      const context=JSON.parse(body.workingChat);
+      if(context.sources?.length!==2)throw Error('Missing saved source context');
+      return new Response(JSON.stringify({decision:{intent:'context_source',target:1,args:['find its accessibility guide']}}));
+     }
      if(body.goal!=='Could you look up the differences in request validation in two frameworks?'||body.text)throw new Error('Expected command-only intent');
      return new Response('{"decision":{"intent":"compare","args":["request validation in two frameworks"]}}');
     }
@@ -446,11 +451,12 @@ test('research selects two sites, compares verified evidence and speaks the resu
   const beforeFollowup=(await get()).requests.length;
   const command=panel.getByRole('textbox',{name:'Command'});
   await command.fill('Open the second source, then find its accessibility guide.');
-  await panel.getByRole('button',{name:'Run task'}).click();
+  await source.bringToFront();
+  await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
   const continuation=panel.getByRole('region',{name:'Website access review'});
   await expect(continuation).toContainText('https://example.org/framework');
   await expect(continuation).toContainText('After it loads: find its accessibility guide');
-  expect((await get()).requests).toHaveLength(beforeFollowup);
+  expect((await get()).requests).toHaveLength(beforeFollowup+1);
   await panel.evaluate(()=>{
    const globals=globalThis as any;
    const ready=new Promise<void>(resolve=>{globals.releaseFollowupFixture=resolve});

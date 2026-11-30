@@ -35,14 +35,15 @@ export function validateResearchSources(raw:unknown):ResearchSource[]{
 }
 
 /** Injected functions must be closed over no module state. */
-export function discoverResearchSources(){
+export function discoverResearchSources(visibleOnly=false){
  if(location.origin!=='https://www.google.com'||location.pathname!=='/search')return [];
  const out:{title:string;url:string}[]=[];
  for(const h of document.querySelectorAll<HTMLElement>('main a h3, #search a h3, a h3')){
   const link=h.closest('a');
   const rect=h.getBoundingClientRect();
   if(!link||!rect.width||!rect.height||getComputedStyle(h).visibility!=='visible'||
-    h.closest('[hidden],[inert],[aria-hidden="true"],[data-text-ad],#tads,#bottomads'))continue;
+    (visibleOnly&&(rect.bottom<=0||rect.top>=innerHeight||rect.right<=0||rect.left>=innerWidth||link.hasAttribute('download')))||
+    h.closest('[hidden],[inert],[aria-hidden="true"],[data-text-ad],[data-ad-slot],#tads,#tadsb,#bottomads'))continue;
   try{
    let u=new URL(link.href);
    if(u.origin==='https://www.google.com'&&u.pathname==='/url'){

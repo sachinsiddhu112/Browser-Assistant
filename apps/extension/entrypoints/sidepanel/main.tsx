@@ -1,4 +1,4 @@
-import {chatKey,chatSources,modelContext,pendingQuestion,taskKey,WorkingChat,type ChatNote} from '../../core/working-chat';
+import {chatKey,chatSources,contextAfterNavigation,modelContext,pendingQuestion,taskKey,WorkingChat,type ChatNote} from '../../core/working-chat';
 import React,{useEffect,useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {Session,terminal} from '../../core/session';
@@ -8,13 +8,13 @@ import {parseSiteIntent} from '../../core/site-intent';
 import {commandSites,intentInstructions,resolveIntent,resumesPending} from '../../core/command-intent';
 import {normalizePlatform,routeIntent} from '../../core/intent';
 import {tabOperation} from '../../core/tab-operations';
-import {sourceFollowup} from '../../core/source-followup';
-import {assertAllowedPageUrl,pageTarget} from '../../core/page-access';
+import {itemLabels,pageCatalogKey,pageCatalogKind,visiblePageLinks,youtubeResultsQuery} from '../../core/page-links';
+import {assertAllowedPageUrl,pageTarget,requireWebTab} from '../../core/page-access';
 import {WebsiteAccess} from './website-access';
 import {GuidedSnapshot} from '../../core/guided-contract';
 import {runGuided} from '../../core/guided-planner';
 import {checkGuidedModel,createGuidedModel,createLocalTaskModel,GUIDE_TIMEOUT,type LocalModelAvailability} from '../../core/guided-model';
-import {askCloud,askCloudIntent,cloudPayload} from '../../core/cloud-client';
+import {askCloud,askCloudIntent,cloudPayload,UnsafeCloudRoutingReply} from '../../core/cloud-client';
 import {createResultSpeech} from '../../core/result-speech';
 import {parseResearch} from '../../core/research';
 import {ResearchCards,useResearch} from './research-ui';
@@ -189,14 +189,15 @@ function App(){
    if(plan){setSiteReview(null);setError('');await research.start(plan,workingContextRef.current);return}
   }catch(e){setError(e instanceof Error?e.message:'Could not start research.');return}
   research.clear();
-  if(!approvedSite&&(tabOperation(goal)||routeIntent(goal)||parseFormIntent(goal))){await send('START',{command:goal});return}
-  const source=!approvedSite?sourceFollowup(goal,past?chatSources(past):[]):null;
-  if(source){
-   if(source.type==='missing'){
-    const question='I can’t reopen source '+source.number+' from this chat. Give me a public link or run a new comparison.';
-    setIntentQuestion(question);await noteChat({kind:'status',result:question});return;
+  if(!approvedSite){
+   const route=routeIntent(goal);
+   // On a video-results page, a play request may name or point to an item
+   // already in view. Let the model resolve it rather than starting a new search.
+   const isPlaySearch=route?.type==='navigate'&&!!youtubeResultsQuery(route.url)&&!/^search youtube for /i.test(goal);
+   const [active]=isPlaySearch?await browser.tabs.query({active:true,windowId:windowRef.current}):[];
+   if(tabOperation(goal)||parseFormIntent(goal)||(route&&!(isPlaySearch&&active?.url&&youtubeResultsQuery(active.url)))){
+    await send('START',{command:goal});return;
    }
-   setSiteReview(source.site);return;
   }
   const site=approvedSite??parseSiteIntent(goal);
   if(site&&!approvedSite){setSiteReview(site);return}
@@ -204,6 +205,7 @@ function App(){
   let plannerGoal=goal;
   let expectedSiteTab:number|undefined;
   let resumePage:ChatNote['page'];
+  let catalogKey:string|undefined;
 
   const controller=new AbortController();
   guidedAbort.current=controller;setGuiding(true);setError('');setDraftNotice('');
@@ -236,10 +238,9 @@ function App(){
    }
    const [selected]=await browser.tabs.query({active:true,windowId:windowRef.current});
    controller.signal.throwIfAborted();
-   if(selected?.id===undefined||!selected.url?.startsWith('https:'))throw new Error('Select an HTTPS page and open the extension from its toolbar icon.');
-   if(expectedSiteTab!==undefined&&(selected.id!==expectedSiteTab||selected.url!==site?.url))throw new Error('The opened page changed');
-   const expectedTab={id:selected.id,url:selected.url};
-   await pageTarget({tabId:selected.id});
+   const expectedTab=requireWebTab(selected,true);
+   if(expectedSiteTab!==undefined&&(expectedTab.id!==expectedSiteTab||expectedTab.url!==site?.url))throw new Error('The opened page changed');
+   const verifiedTarget=await pageTarget({tabId:expectedTab.id});
    controller.signal.throwIfAborted();
    // Start the readiness probe on panel load; refresh non-ready results because
    // Chrome can finish a download while the panel is open.
@@ -252,7 +253,12 @@ function App(){
     const waiting=past?pendingQuestion(past):undefined;
     const sources=past?chatSources(past):[];
     const contextSites=sources.map(source=>parseSiteIntent('Open '+source.url));
-    const workingChat=workingContextRef.current;
+    const visibleResults=await visiblePageLinks(verifiedTarget,expectedTab.url);
+    const catalogKind=pageCatalogKind(expectedTab.url);
+    const labels=itemLabels(visibleResults);
+    catalogKey=await pageCatalogKey(verifiedTarget.documentIds[0],visibleResults);
+    const workingChat=visibleResults.length?modelContext(past??{id:crypto.randomUUID(),turns:[]},undefined,labels,catalogKind):workingContextRef.current;
+    if(visibleResults.length)workingContextRef.current=workingChat;
     const resolve=(proposal:unknown)=>{
      const resume=resumesPending(proposal);
      if(resume&&!waiting)throw new Error('There is no pending clarification to resume.');
@@ -274,7 +280,13 @@ function App(){
     if(raw===undefined){
      const current=await browser.tabs.get(expectedTab.id);
      if(!current.active||current.url!==expectedTab.url)throw new Error('The active page changed. Run the command again.');
-     if(!current.incognito)raw=await askCloudIntent(intentGoal,candidates,controller.signal,fetch,workingChat);
+     if(!current.incognito)try{raw=await askCloudIntent(intentGoal,candidates,controller.signal,fetch,workingChat)}
+     catch(error){
+      // Give invalid classifier output one bounded fallback to the independently
+      // validated page planner, not a guess, when real search targets exist.
+      if(!(error instanceof UnsafeCloudRoutingReply)||!visibleResults.length)throw error;
+      controller.signal.throwIfAborted();
+     }
     }
     controller.signal.throwIfAborted();
     if(raw!==undefined){
@@ -292,7 +304,7 @@ function App(){
      if(intent.type==='site'){setSiteReview(intent.site);return}
      if(intent.type==='clarify'){await noteChat({kind:'question',result:intent.message},resume?waiting?.id:undefined);setIntentQuestion(intent.message);return}
      if(resume&&waiting){
-      workingContextRef.current=modelContext(past!,goal);
+      workingContextRef.current=modelContext(past!,goal,labels,catalogKind);
       resumePage=waiting.page;
       plannerGoal=waiting.request;
      }
@@ -305,14 +317,19 @@ function App(){
    const ready=model;
    await runGuided({
     begin:async()=>{
-     const r=await (ready?message('START_GUIDED',{expectedTab,...(resumePage?{resumePage}:{})}):message('START_CLOUD',{mode:'cloud',expectedTab,...(resumePage?{resumePage}:{})}));
+     const r=await (ready?message('START_GUIDED',{goal:plannerGoal,expectedTab,...(resumePage?{resumePage}:{}),...(catalogKey?{catalogKey}:{})}):message('START_CLOUD',{mode:'cloud',goal:plannerGoal,expectedTab,...(resumePage?{resumePage}:{}),...(catalogKey?{catalogKey}:{})}));
      return {sessionId:Session.parse(r.session).id,snapshot:GuidedSnapshot.parse(r.snapshot)};
     },
     step:async(sessionId,decision)=>{
      let r=await message('STEP_GUIDED',{sessionId,decision});
-     if(decision.type==='open_link'||decision.type==='expand'){
+     if(decision.type==='follow_link'||decision.type==='expand'){
       await awaitPhase(sessionId,'thinking');
       r=await message('RESUME_GUIDED',{sessionId});
+      if(decision.type==='follow_link'){
+       plannerGoal=decision.after;
+       const verified=Session.parse(r.session).verified;
+       if(verified?.length)workingContextRef.current=contextAfterNavigation(workingContextRef.current,verified);
+      }
      }
      return r.snapshot===undefined?undefined:GuidedSnapshot.parse(r.snapshot);
     },
@@ -325,6 +342,20 @@ function App(){
   }finally{
    clearTimeout(timer);model?.close();guidedAbort.current=null;setGuiding(false);
   }
+ }
+ async function approveLink(){
+  if(!session?.guided||session.review?.type!=='link')return;
+  const url=new URL(session.review.target.url);
+  if(session.review.tab==='new'||url.origin!==new URL(session.guided.url).origin){
+   setPending(true);setError('');
+   try{
+    if(!await browser.permissions.request({origins:[url.origin+'/*']})){
+     setError('Chrome did not grant access to '+url.origin+'. No page was opened.');return;
+    }
+   }catch{setError('Could not get access to the reviewed destination. No page was opened.');return}
+   finally{setPending(false)}
+  }
+  await send('APPROVE_GUIDED',{sessionId:session.id});
  }
  function stop(){
   if(siteReview){setSiteReview(null);return}
@@ -386,6 +417,7 @@ function App(){
    <p>Some tasks may send your command and visible page excerpts to our online service, along with relevant recent context. Use public pages and non-confidential commands.</p>
    <button className="quiet" type="button" onClick={()=>setNoticeHidden(true)} aria-label="Hide privacy note">Hide</button>
   </aside>
+  <WebsiteAccess disabled={busy||!!siteReview}/>
 
   <form className="composer card" noValidate onSubmit={e=>{e.preventDefault();if(!siteReview)void run()}}>
    <label htmlFor="command">Command</label>
@@ -443,12 +475,11 @@ function App(){
    <button className="primary full" type="button" disabled={pending} onClick={()=>void send('APPROVE_GUIDED',{sessionId:session.id})}>Expand and continue</button>
   </section>}
   {session?.review?.type==='link'&&<section className="card review" aria-label="Link review">
-   <h2>Review link</h2><p>{session.review.target.label}</p><p className="target">{session.review.target.url}</p>
-   <button className="primary full" type="button" disabled={pending} onClick={()=>void send('APPROVE_GUIDED',{sessionId:session.id})}>Open this link <Icon name="arrow"/></button>
+   <h2>{session.review.tab==='new'?'Review link for a new tab':'Review link'}</h2><p>{session.review.target.label}</p><p className="target">{session.review.target.url}</p>
+   <button className="primary full" type="button" disabled={pending} onClick={()=>void approveLink()}>{session.review.play?'Play this video':'Open this link'} <Icon name="arrow"/></button>
   </section>}
 
   <SavedDetails disabled={busy} onFill={()=>{application.clear();research.clear();void send('DRAFT_PROFILE')}}/>
-  <WebsiteAccess disabled={busy||!!siteReview}/>
   <details className="card settings">
    <summary><Icon name="brand"/><span>More tools</span></summary>
    <div className="settings-body tool-stack">

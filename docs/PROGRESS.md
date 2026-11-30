@@ -1,5 +1,25 @@
 # Browser Assistant status
 
+## 0.8.7 — Stop after one open, honor tab placement
+
+A simple open stops after the selected destination is verified. The planner cannot reuse the original positional reference on a new page. Use a separate reviewed continuation for an explicitly requested next objective. Exact, validated references can skip the internal review if Chrome already grants the required access; the browser grant is still required when opening another tab or crossing origins. Tab placement is explicit in the proposal and respected by the executor.
+
+## 0.8.6 — Visible items by title or position
+
+Guided mode collects visible eligible links on supported HTTPS pages, prioritizing main content and using site adapters for Google and YouTube results. The model selects an index, not a URL. Cross-origin links are limited to public reviewed destinations; YouTube playback requires a separate approved video action and is verified under Chrome’s normal autoplay rules. New cloud intents require the updated backend. Custom controls, hidden items and payment operations are not covered.
+
+## 0.8.5 — Verified sequence outcomes and cloud routing
+
+Pass verified search and navigation outcomes forward without URLs or tab identifiers, and clear old result labels after navigating. Use schema-constrained provider replies, retain client-side validation and allow one page-planner fallback for invalid routing on a page with observable public search results. Saved comparison continuations carry the user’s exact follow-up words. Deploy the backend update for the new response contract with the provider.
+
+## 0.8.4 — Contextual follow-ups and first-run access
+
+The planner resolves page references from recent task context, verified on-screen Google results and saved comparison sources instead of a phrase matcher. Cross-site result links require explicit destination review, site-specific permission and a fresh validation against the original document before opening. The first side-panel visit explains on-click versus optional all-HTTPS access; the Chrome prompt stays user-controlled. The cloud request schema is unchanged.
+
+## 0.8.3 — Toolbar access fix
+
+The toolbar click now opens the panel from the normal extension action, which preserves Chrome’s temporary current-tab grant. The previous automatic side-panel toggle skipped that grant. The panel distinguishes a missing grant from an unsupported page. Extension only; no new permission or backend deploy.
+
 ## 0.8.2 preview: verified task continuation and tab controls
 
 - Type or dictate commands to mute/unmute the active tab, zoom the page in/out/reset, or open a blank tab. These explicit commands are handled locally; dictate still creates an editable draft before Run.

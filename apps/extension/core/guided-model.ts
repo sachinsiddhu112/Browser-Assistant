@@ -28,10 +28,12 @@ export async function createGuidedModel(signal:AbortSignal){
   '{"type":"finish","answer":"Answer based on the observed page"} for a result. Do not claim actions that did not happen.',
   '{"type":"ask","question":"What information is missing?"} if you need clarification or the request is unsupported.',
   '{"type":"draft","entries":[{"field":0,"value":"a value explicitly given by the user"}]} for a preview. Field is the index in the most recent fields array. Never invent personal details.',
-  '{"type":"open_link","link":0} to propose opening a listed link with review. Link is the index in the latest links array.',
+  '{"type":"open_link","link":0,"reference":"first","tab":"new"} for opening one result and stopping. Link is zero-based. Copy the exact title or ordinal words from the request into reference when explicit; otherwise omit reference. Set tab to new only when requested, otherwise current. Ask when the item or tab mode is ambiguous.',
+  '{"type":"follow_link","link":0,"after":"read the guide","tab":"current"} only when the user explicitly requests further work after opening; copy the remaining goal verbatim. Do not follow another link just to complete a simple open request.',
+  '{"type":"play_link","link":0} only when the user asks to play an observed Visible video item. Use its title or position. It requires review and is not for ordinary links.',
   '{"type":"expand","disclosure":0} to propose opening a listed native disclosure after review.',
-  'After an approved link or disclosure, continue from the new evidence. Do not reuse a previous index.',
-  'The user must review a link, disclosure or draft before any action. Do not request other clicks, uploads or submit actions. Do not infer missing private information.',
+  'After an approved link or disclosure, continue from the new evidence. Do not reuse a previous index. Use workingChat.verifiedInTask to know what opened; if opening was the whole request, finish.',
+  'The extension controls whether a link needs review. Disclosures and drafts require review. Do not request other clicks, uploads or submit actions. Do not infer missing private information.',
  ].join('\n'),signal);
  return {
   close:()=>instance.destroy(),

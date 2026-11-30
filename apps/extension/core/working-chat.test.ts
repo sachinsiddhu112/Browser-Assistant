@@ -1,5 +1,5 @@
 import {describe,expect,it} from 'vitest';
-import {addChatNote,beginChatTurn,freshChat,modelContext,pendingQuestion,taskKey,chatKey,chatSources} from './working-chat';
+import {addChatNote,beginChatTurn,contextAfterNavigation,freshChat,modelContext,pendingQuestion,taskKey,chatKey,chatSources} from './working-chat';
 import {resolveIntent,resumesPending} from './command-intent';
 describe('temporary browser chat',()=>{
  it('retains a pending clarification across an unrelated request, then resolves it exactly once',()=>{
@@ -38,5 +38,20 @@ describe('temporary browser chat',()=>{
   expect(resolveIntent({intent:'context_source',target:0},'Open the source',[],[{url:'https://docs.nestjs.com/pipes',origin:'https://docs.nestjs.com',goal:''}]))
    .toMatchObject({type:'site',site:{url:'https://docs.nestjs.com/pipes'}});
   expect(()=>resolveIntent({intent:'context_source',target:1},'Open the source',[],[])).toThrow();
+  const sources=chatSources(chat).map(s=>({url:s.url,origin:new URL(s.url).origin,goal:''}));
+  expect(resolveIntent({intent:'context_source',target:0,args:['find its guide']},'Go back to the docs and find its guide',[],sources)).toMatchObject({type:'site',site:{goal:'find its guide'}});
+  expect(()=>resolveIntent({intent:'context_source',target:0,args:['invented goal']},'Go back to the docs',[],sources)).toThrow();
+ });
+ it('passes actual outcomes forward without leaking URLs or keeping stale candidates',()=>{
+  const first=beginChatTurn(freshChat(),'Search for ideas');
+  const success=addChatNote(first.chat,first.turn.id,{kind:'result',result:'Results opened',verified:[{action:'search_results_opened',label:'ideas https://example.org/private'}]});
+  const before=modelContext(success,undefined,['Visible search result 1: Ideas']);
+  const after=contextAfterNavigation(before,[{action:'reviewed_link_opened',label:'Ideas https://example.org/private'}]);
+  const data=JSON.parse(after);
+  expect(data.recent[0].verified).toEqual([{action:'search_results_opened',label:'ideas [link]'}]);
+  expect(data.verifiedInTask).toEqual([{action:'reviewed_link_opened',label:'Ideas [link]'}]);
+  expect(data.activePage).toBeUndefined();
+  expect(after).not.toContain('example.org');
+
  });
 });
