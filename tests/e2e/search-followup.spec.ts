@@ -31,7 +31,7 @@ test('a search follow-up uses observed results and opens the requested tab once 
    globalThis.fetch=async(_url,init)=>{
     const b=JSON.parse(String(init?.body));
     g.fixtureCalls.push(b);
-    if(b.mode==='intent')return new Response(JSON.stringify({message:'Cloud model did not return a safe step'}),{status:502});
+    if(b.mode==='ordered'){const step=b.goal.startsWith('Search Google')?{action:'search_web',value:'agents-kart',tab:'default'}:{action:'page_task',value:b.goal,tab:'default'};return new Response(JSON.stringify({decision:{steps:[step],question:null,resume:false}}))}
     if(b.text.includes('Agents Kart destination'))throw Error('A simple open must not plan on the destination.');
     const decision={type:'open_link',link:b.links.indexOf('Visible search result 1: Agents Kart'),reference:'first one',tab:'new'};
     return new Response(JSON.stringify({decision}));
@@ -52,13 +52,12 @@ test('a search follow-up uses observed results and opens the requested tab once 
   await expect(panel.getByRole('status')).toContainText('Opened Visible search result 1: Agents Kart in a new tab');
   await expect(panel.getByRole('region',{name:'Link review'})).toHaveCount(0);
   const calls=await panel.evaluate(()=>(globalThis as any).fixtureCalls);
-  expect(calls).toHaveLength(2);
-  const state=JSON.parse(calls[0].workingChat);
+  expect(calls).toHaveLength(3);
+  const state=JSON.parse(calls[1].workingChat);
   expect(state.recent[0]).toMatchObject({request:'Search Google for agents-kart',output:'Google search results opened',
    verified:[{action:'search_results_opened',label:'agents-kart'}]});
-  expect(JSON.parse(calls[1].workingChat)).toEqual(state);
-  expect(state.activePage.visibleResults[0]).toBe('Visible search result 1: Agents Kart');
+  expect(JSON.parse(calls[2].workingChat)).toEqual(state);
   expect(JSON.stringify(calls)).not.toContain('https://example.com/agents');
-  expect(calls[1].links).not.toContain('Visible search result 1: Sponsored');
+  expect(calls[2].links).not.toContain('Visible search result 1: Sponsored');
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });

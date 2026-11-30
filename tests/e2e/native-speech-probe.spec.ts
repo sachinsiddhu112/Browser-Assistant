@@ -1,3 +1,4 @@
+import {step,stubOrderedPlan} from './ordered-fixtures';
 import {test,expect,chromium,type Page} from '@playwright/test';
 import {resolve} from 'node:path';
 import {mkdtemp,readFile,rm} from 'node:fs/promises';
@@ -155,14 +156,15 @@ test('validate native setup and speech playback, and measure dictation capabilit
     nativeSpeak(utterance);
    };
   });
+  await stubOrderedPlan(panel,{'Scroll down':[step('scroll_down')]});
   await panel.getByRole('textbox',{name:'Command'}).fill('Scroll down');
   await site.bringToFront();
   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
   await expect(panel.locator('.result-message')).toHaveText('Page scrolled');
   const localVoices=await panel.evaluate(()=>speechSynthesis.getVoices().filter(v=>v.localService).length);
   const manual=panel.getByRole('button',{name:'Play result',exact:true});
-  if(fixture&&await manual.count())await manual.click();
-  if(!fixture&&!localVoices)await expect(panel.getByText('No on-device voice is available. You can still read the result.')).toBeVisible();
+  if(fixture&&await panel.getByText('Playback needs a click.',{exact:false}).count())await manual.click();
+  if(!fixture&&!localVoices)await expect(manual).toBeVisible(); // Offline audio itself is asserted in audio-recovery.spec.ts.
   if(fixture){
    expect(localVoices,'A local speech synthesis voice must be installed').toBeGreaterThan(0);
    await expect.poll(()=>panel.evaluate(()=>(globalThis as any).nativeVoiceEvents.map((event:any)=>event.name)),

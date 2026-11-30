@@ -1,3 +1,4 @@
+import {orderedInstructions,orderedResponse,parseOrderedInput,parseOrderedReply,type OrderedInput} from './ordered-plan';
 import {timingSafeEqual} from 'node:crypto';
 import {Body,Controller,Headers,HttpException,HttpStatus,Post,Header,HttpCode,Logger,Req} from '@nestjs/common';
 import type {IncomingMessage} from 'node:http';
@@ -152,17 +153,18 @@ function logProviderResponse(kind:'http'|'invalid_response',response:Response){
  providerLog.warn('openai_request_failed kind='+kind+' status='+response.status+identity);
 }
 
-export async function requestCloudStep(payload:PlanInput|IntentInput,config:{apiKey:string;model:string},send:typeof fetch=fetch){
+export async function requestCloudStep(payload:PlanInput|IntentInput|OrderedInput,config:{apiKey:string;model:string},send:typeof fetch=fetch){
  const classifying='mode' in payload;
+ const ordered=classifying&&payload.mode==='ordered';
  let response:Response;
  try{
   response=await send('https://api.openai.com/v1/responses',{
    method:'POST',redirect:'error',signal:AbortSignal.timeout(10_000),
    headers:{Authorization:'Bearer '+config.apiKey,'Content-Type':'application/json'},
    body:JSON.stringify({model:config.model,store:false,input:[
-    {role:'system',content:(classifying?intentInstructions:instructions)+'\nPut the reply inside the decision field. Use null for fields the response schema requires but the request does not use.'},
+    {role:'system',content:(ordered?orderedInstructions:classifying?intentInstructions:instructions)+'\nPut the reply inside the decision field. Use null for fields the response schema requires but the request does not use.'},
     {role:'user',content:'Task context (JSON):\n'+JSON.stringify(payload.workingChat?{...payload,workingChat:JSON.parse(payload.workingChat)}:payload)},
-   ],max_output_tokens:800,text:{format:replyFormat(classifying)}}),
+   ],max_output_tokens:ordered?1200:800,text:{format:ordered?orderedResponse:replyFormat(classifying)}}),
   });
  }catch(error){
   providerLog.warn('openai_request_failed kind=connection code='+networkReason(error));
@@ -177,6 +179,7 @@ export async function requestCloudStep(payload:PlanInput|IntentInput,config:{api
   if(data.status!=='completed')throw new Error();
   const text=data.output?.filter(x=>x.type==='message').flatMap(x=>x.content??[]).find(x=>x.type==='output_text')?.text;
   if(!bounded(text,3000))throw new Error();
+  if(ordered){const wrapper:unknown=JSON.parse(text);if(!exact(wrapper,['decision']))throw new Error('Invalid ordered response');return parseOrderedReply(wrapper.decision)}
   const reply=readStructuredReply(text);
   if(classifying)return parseCloudIntent(reply,payload.sites.length,payload.workingChat);
   const step=parseCloudStep(reply);
@@ -208,7 +211,7 @@ export class CloudPlannerController{
    if(!token||!/^[-_\w]{32,128}$/.test(token))throw new HttpException('Cloud planner is not configured',503);
    if(!bearerMatches(auth,token))throw new HttpException('Invalid planner access token',401);
   }
-  const data=body&&typeof body==='object'&&'mode' in body?parseIntentInput(body):parsePlanInput(body);
+  const data=body&&typeof body==='object'&&'mode' in body?(body.mode==='ordered'?parseOrderedInput(body):parseIntentInput(body)):parsePlanInput(body);
   if(this.inFlight>=2)throw new HttpException('Planner is busy; try again shortly',429);
   if(anonymous){
    const config=plannerBudgetConfig(process.env);

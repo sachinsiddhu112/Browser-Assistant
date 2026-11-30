@@ -206,3 +206,20 @@ test('schema-wrapped replies use verified search evidence and reject unseen link
  assert.deepEqual(parseCloudIntent({intent:'context_source',target:1,args:['find its guide']},0,saved),{intent:'context_source',target:1,args:['find its guide']});
  assert.throws(()=>parseCloudIntent({intent:'context_source',target:2},0,saved));
 });
+
+test('ordered command mode validates a bounded ordered model plan and rejects extra fields',async()=>{
+ const {parseOrderedInput,parseOrderedReply}=await import('./ordered-plan');
+ const body={mode:'ordered',goal:'Open Gmail in a new tab and read the first five emails',source:'dictated',sites:[]};
+ const plan={steps:[{action:'open',value:'Gmail',tab:'new'},{action:'mail_preview',value:'5',tab:'default'}],question:null,resume:false};
+ assert.deepEqual(parseOrderedInput(body),body);
+ assert.throws(()=>parseOrderedInput({...body,text:['private inbox']}));
+ assert.throws(()=>parseOrderedReply({...plan,steps:[{...plan.steps[0],url:'https://example.org'}]}));
+ assert.throws(()=>parseOrderedReply({...plan,steps:[{action:'mail_preview',value:'20',tab:'default'}]}));
+ const send=(async(_url,init)=>{
+  const options=JSON.parse(String(init?.body));
+  assert.equal(options.text.format.name,'ordered_browser_plan');
+  assert.equal(options.store,false);
+  return new Response(JSON.stringify({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify({decision:plan})}]}]}));
+ }) as typeof fetch;
+ assert.deepEqual(await requestCloudStep(parseOrderedInput(body),{apiKey:'fake',model:'fake'},send),plan);
+});

@@ -1,17 +1,39 @@
-/** Only voice engines Chrome explicitly identifies as local are eligible. */
+/** Only local device voices or our bundled offline renderer are eligible. */
 export const MAX_SPOKEN_RESULT_LENGTH = 1600;
 
+export const BUNDLED_VOICES=[
+ {id:'bundled:slt', label:'English · SLT (offline)'},
+ {id:'bundled:rms', label:'English · RMS (offline)'},
+] as const;
+export type BundledVoiceId=(typeof BUNDLED_VOICES)[number]['id'];
+export function bundledVoiceId(value:string):BundledVoiceId|undefined{
+ return BUNDLED_VOICES.find(voice=>voice.id===value)?.id;
+}
+function voiceId(voice:SpeechSynthesisVoice){return 'local:'+voice.voiceURI}
+export function installedResultVoices(){
+ try{
+  const voices=globalThis.speechSynthesis?.getVoices()??[];
+  return [...new Map(voices.filter(v=>v.localService===true&&v.voiceURI)
+   .map(v=>[voiceId(v),{id:voiceId(v),label:v.name+' ('+v.lang+')'}])).values()];
+ }catch{return []}
+}
+export function readVoicePreference(value:unknown){
+ return typeof value==='string'&&(value==='auto'||bundledVoiceId(value)||value.startsWith('local:')&&value.length<=512)?value:'auto';
+}
+
 type SpeechOptions = {
+ voicePreference?: string;
  language?: string;
  onError?: (error: SpeechSynthesisErrorCode | 'unavailable') => void;
 };
 type QueueStatus = 'queued' | 'unavailable' | 'empty';
 
-function selectLocalVoice(engine: SpeechSynthesis, language: string) {
+function selectLocalVoice(engine: SpeechSynthesis, language: string, preference = 'auto') {
  const local = engine.getVoices().filter(voice => voice.localService === true);
  const requested = language.toLowerCase();
  const base = requested.split('-')[0];
- return local.find(voice => voice.lang.toLowerCase() === requested)
+ return local.find(voice=>voiceId(voice)===preference)
+  ?? local.find(voice => voice.lang.toLowerCase() === requested)
   ?? local.find(voice => voice.lang.toLowerCase().split('-')[0] === base)
   ?? local.find(voice => voice.default === true)
   ?? local[0];
@@ -23,10 +45,16 @@ function boundedResult(text: string) {
  return normalized.replace(/[\uD800-\uDBFF]$/u, '');
 }
 
-export function createResultSpeech() {
+export type LocalSpeechFallback = {
+ play(text:string,onError:(code:SpeechSynthesisErrorCode)=>void,voice?:BundledVoiceId):void;
+ cancel():void;
+};
+
+export function createResultSpeech(fallback?:LocalSpeechFallback) {
  let active: { engine: SpeechSynthesis; utterance: SpeechSynthesisUtterance } | undefined;
 
  function cancel() {
+  fallback?.cancel();
   const previous = active;
   if (!previous) return;
   active = undefined;
@@ -47,15 +75,23 @@ export function createResultSpeech() {
   } catch { return false; }
  }
 
- function speak(text: string, { language = languagePreference(), onError }: SpeechOptions = {}): QueueStatus {
+ function speak(text: string, { language = languagePreference(), voicePreference = 'auto', onError }: SpeechOptions = {}): QueueStatus {
   cancel();
   const content = boundedResult(text);
   if (!content) return 'empty';
+  const useFallback = () => {
+   if (!fallback) return 'unavailable' as const;
+   const bundled=bundledVoiceId(voicePreference);
+   if(bundled)fallback.play(content,code=>onError?.(code),bundled);
+   else fallback.play(content,code=>onError?.(code));
+   return 'queued' as const;
+  };
+  if(bundledVoiceId(voicePreference))return useFallback();
   try {
    const engine = globalThis.speechSynthesis;
-   if (!engine || typeof globalThis.SpeechSynthesisUtterance !== 'function') return 'unavailable';
-   const voice = selectLocalVoice(engine, language);
-   if (!voice) return 'unavailable';
+   if (!engine || typeof globalThis.SpeechSynthesisUtterance !== 'function') return useFallback();
+   const voice = selectLocalVoice(engine, language, voicePreference);
+   if (!voice) return useFallback();
    const utterance = new SpeechSynthesisUtterance(content);
    utterance.voice = voice;
    utterance.lang = voice.lang;
@@ -65,14 +101,14 @@ export function createResultSpeech() {
    utterance.onerror = event => {
     if (active?.utterance !== utterance) return;
     active = undefined;
-    if (event.error !== 'canceled' && event.error !== 'interrupted') onError?.(event.error);
+    if (event.error !== 'canceled' && event.error !== 'interrupted' && useFallback()==='unavailable') onError?.(event.error);
    };
    active = { engine, utterance };
    engine.speak(utterance);
    return 'queued';
   } catch {
    cancel();
-   return 'unavailable';
+   return useFallback();
   }
  }
 

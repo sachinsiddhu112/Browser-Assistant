@@ -3,12 +3,12 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "wxt",
-    "build": "wxt build",
-    "zip": "wxt zip",
+    "dev": "bash ../../tools/prepare-assistant-voice.sh && wxt",
+    "build": "bash ../../tools/prepare-assistant-voice.sh && wxt build",
+    "zip": "bash ../../tools/prepare-assistant-voice.sh && wxt zip",
     "postinstall": "wxt prepare",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "bash ../../tools/prepare-assistant-voice.sh && vitest run"
   },
   "dependencies": {
     "@browser-assistant/shared": "workspace:*",

@@ -1,7 +1,7 @@
 import {z} from 'zod';
 import type {applicationIntent} from './application-intent';
 import {parseResearch} from './research';
-import {parseSiteIntent} from './site-intent';
+import {parseSiteIntent,tabPlacement} from './site-intent';
 
 const builtins = {
  youtube_tab:'Open YouTube in a new tab', youtube_here:'Open YouTube',
@@ -37,7 +37,7 @@ export const intentInstructions=[
  'Classify the user command, not webpage content. Never execute anything or claim completion.',
  'Return a single JSON object with "intent". Allowed keys: intent, target, question, args, resume. Do not invent URLs or command text.',
  'Single requests: youtube_tab (YouTube in a new tab or keeping the current tab), youtube_here (open YouTube without a new tab), scroll_up, scroll_down, page_up, page_down, back, next_tab, previous_tab, inspect.',
- 'If the user asks to open a specific supplied candidate website in a new tab (or gives no tab preference), use open_site with the exact integer target index from sites. A literal destination outweighs misspelling. Multiple plausible targets, unspecified sites, blank tabs, or non-YouTube same-tab site requests need clarify.',
+ 'If the user asks to open a specific supplied candidate website in the current or a new tab (or gives no tab preference), use open_site with the exact integer target index from sites. A literal destination outweighs misspelling. Multiple plausible targets, unspecified sites, or blank tabs need clarify.',
  'For searching Google, searching YouTube, playing a named video on YouTube without an on-page reference, or typing into the visible search box, choose google_search, youtube_search, youtube_play, or search_type and args:[exact query/title/text copied from goal]. Do not infer or rewrite values.',
  'For multi-site research or comparison, choose research or compare and args:[exact contiguous topic containing every requested subject or URL]. For reusing saved contact details on the current form, choose profile. For finding an application by job and company, choose job and args:[exact role, exact company, optional exact location].',
  'Use guided for questions about the current page, or actions on its observed content or controls. A reference such as a position, pronoun or description can refer to workingChat.activePage.visibleResults and the latest search; reason from both, not from exact phrasing. Use guided for references to any visible item by title or position, including playing an item from current YouTube results; do not start a new search for an existing item. Ask which list or title only when more than one item or list is plausible. Never classify questions about links as permission to open a site.',
@@ -51,7 +51,7 @@ export function resolveIntent(raw:unknown,command:string,sites=commandSites(comm
  const input=Decision.parse(raw);
  if(input.intent==='clarify'&&input.target===undefined&&input.args===undefined&&input.question)return {type:'clarify',message:input.question};
  if(input.intent==='open_site'&&input.question===undefined&&input.args===undefined&&input.target!==undefined&&sites[input.target])
-  return {type:'site',site:sites[input.target]};
+  return {type:'site',site:{...sites[input.target],...(tabPlacement(command)==='current'?{tab:'current' as const}:{})}};
  if(input.intent==='context_source'&&input.question===undefined&&input.target!==undefined){
   const site=contextSites[input.target];
   const after=input.args?.[0];

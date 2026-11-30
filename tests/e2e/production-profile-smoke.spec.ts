@@ -38,8 +38,8 @@ test('production package prepares a profile draft and leaves submission to the u
   await panel.getByRole('button',{name:'Hide privacy note'}).click();
   // Fail the smoke test if the saved-data workflow makes a planner call.
   await panel.evaluate(()=>{globalThis.fetch=async()=>{throw new Error('Profile drafting must not call a provider')}});
-  const saved=panel.getByLabel('Saved details');
-  await saved.locator('summary').click();
+  const saved=panel.getByRole('region',{name:'Saved details'});
+  await panel.getByRole('button',{name:'Saved details',exact:true}).click();
   await saved.getByRole('textbox',{name:'First name'}).fill('Casey');
   await saved.getByRole('textbox',{name:'Last name'}).fill('Applicant');
   await saved.getByRole('textbox',{name:'Email address'}).fill('casey@example.org');
@@ -49,11 +49,11 @@ test('production package prepares a profile draft and leaves submission to the u
   await panel.reload();
   await panel.evaluate(()=>{globalThis.fetch=async()=>{throw new Error('Profile drafting must not call a provider')}});
   await panel.getByRole('button',{name:'Hide privacy note'}).click();
-  await saved.locator('summary').click();
+  await panel.getByRole('button',{name:'Saved details',exact:true}).click();
   await expect(saved.getByRole('textbox',{name:'Email address'})).toHaveValue('casey@example.org');
   await site.bringToFront();
   await saved.getByRole('button',{name:'Fill from my profile'}).evaluate((el:HTMLButtonElement)=>el.click());
-  await saved.locator('summary').evaluate((el:HTMLElement)=>el.click());
+  await panel.getByRole('button',{name:'Saved details',exact:true}).evaluate((el:HTMLElement)=>el.click());
   const draft=panel.getByRole('region',{name:'Form draft'});
   await expect(draft.getByRole('textbox',{name:'Full name'})).toHaveValue('Casey Applicant');
   await expect(site.getByLabel('Full name')).toHaveValue('');

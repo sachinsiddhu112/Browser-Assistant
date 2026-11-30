@@ -1,3 +1,4 @@
+import {assertOriginAllowed,assertTabOriginAllowed} from './blocked-origins';
 export const HTTPS_ACCESS='https://*/*';
 export const PAYMENT_BLOCKED='Browser Assistant does not read or operate payment, checkout, or banking pages it detects. Continue on the website yourself.';
 
@@ -18,9 +19,15 @@ export function assertAllowedPageUrl(url:string){
  if(paymentUrl(url))throw new Error(PAYMENT_BLOCKED);
 }
 
+export async function assertSiteAccess(url:string){
+ await assertOriginAllowed(url);
+ assertAllowedPageUrl(url);
+}
+
 // Serialized into the inspected document; read structural signals only.
 // No field values or page text are collected by this check.
-export function paymentMarkup(){
+export function paymentMarkup(expectedOrigin?:string){
+ if(expectedOrigin&&location.origin!==expectedOrigin)return null;
  if(document.querySelector('input[autocomplete^="cc-" i], select[autocomplete^="cc-" i], input[name="cardNumber" i], input[name="cvv" i], input[name="cvc" i], input[name="card_number" i], input[name="upiId" i], input[name="account-number" i], input[name="routing-number" i]'))return true;
  for(const node of Array.from(document.querySelectorAll('iframe[src],form[action]')).slice(0,120)){
   try{
@@ -45,11 +52,13 @@ type Target={tabId:number;documentIds?:string[]};
 export async function pageTarget(target:Target){
  const before=await browser.tabs.get(target.tabId);
  if(!before.url||!/^https?:/.test(before.url))throw new Error('Select a regular web page the extension is allowed to access.');
+ await assertTabOriginAllowed(before,true);
  assertAllowedPageUrl(before.url);
- const [probe]=await browser.scripting.executeScript({target,func:paymentMarkup});
+ const [probe]=await browser.scripting.executeScript({target,func:paymentMarkup,args:[new URL(before.url).origin]});
  const after=await browser.tabs.get(target.tabId);
  if(!probe?.documentId||typeof probe.result!=='boolean'||after.url!==before.url)
   throw new Error('The page changed during the safety check.');
+ await assertTabOriginAllowed(after,true);
  if(probe.result)throw new Error(PAYMENT_BLOCKED);
  return {tabId:target.tabId,documentIds:[probe.documentId]};
 }

@@ -1,5 +1,6 @@
 import {parseGuidedDecision,type GuidedDecision,type GuidedSnapshot} from './guided-contract';
 import {PLANNER_ORIGIN} from './cloud-config';
+import {assertOriginAllowed} from './blocked-origins';
 export function maskCloudText(value:string){
  return value
   .replace(/https?:\/\/\S+/gi,'[link]')
@@ -15,8 +16,8 @@ export function cloudPayload(goal:string,snapshot:GuidedSnapshot,previous:Guided
   previousDirections:previous.flatMap(e=>e.type==='scroll'?[e.direction]:[])};
 }
 export async function askCloud(input:ReturnType<typeof cloudPayload>,signal:AbortSignal,send:typeof fetch=fetch){
- const request=(body:unknown)=>send(PLANNER_ORIGIN+'/planner/next',{method:'POST',headers:{'Content-Type':'application/json'},
-  cache:'no-store',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',body:JSON.stringify(body),signal});
+ const request=async(body:unknown)=>{await assertOriginAllowed(PLANNER_ORIGIN);signal.throwIfAborted();return send(PLANNER_ORIGIN+'/planner/next',{method:'POST',headers:{'Content-Type':'application/json'},
+  cache:'no-store',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',body:JSON.stringify(body),signal})};
  let response=await request(input);
  if(response.status===400&&input.workingChat){
   const {workingChat,...legacy}=input;
@@ -45,8 +46,8 @@ export class UnsafeCloudRoutingReply extends Error {}
 // A separate mode on the same budgeted endpoint; no raw URLs.
 export async function askCloudIntent(goal:string,sites:{origin:string}[],signal:AbortSignal,send:typeof fetch=fetch,workingChat?:string){
  const payload={mode:'intent',goal:maskCloudText(goal),sites:sites.map(site=>new URL(site.origin).hostname)};
- const request=(body:unknown)=>send(PLANNER_ORIGIN+'/planner/next',{method:'POST',headers:{'Content-Type':'application/json'},
-  cache:'no-store',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',body:JSON.stringify(body),signal});
+ const request=async(body:unknown)=>{await assertOriginAllowed(PLANNER_ORIGIN);signal.throwIfAborted();return send(PLANNER_ORIGIN+'/planner/next',{method:'POST',headers:{'Content-Type':'application/json'},
+  cache:'no-store',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',body:JSON.stringify(body),signal})};
  let response=await request({...payload,...(workingChat?{workingChat}:{})});
  if(response.status===400&&workingChat)response=await request(payload);
  if(response.status===400)return undefined;
@@ -56,5 +57,31 @@ export async function askCloudIntent(goal:string,sites:{origin:string}[],signal:
    throw new UnsafeCloudRoutingReply('The cloud router returned an invalid reply. No browser action was taken.');
  }
  if(!response.ok)throw new Error(response.status===429?'The cloud request limit was reached. Try again shortly.':'Cloud command routing could not respond.');
+ return (await response.json() as {decision?:unknown}).decision;
+}
+
+function sanitizeOrderedContext(context:string|undefined){
+ if(!context)return undefined;
+ try{
+  const data=JSON.parse(context,(_key,value)=>typeof value==='string'?
+   (/\b(?:password|passcode|secret|otp|api\s*key|token|fill|enter|type)\b/i.test(value)?'[sensitive command omitted]':maskCloudText(value)):value);
+  const safe=JSON.stringify(data);
+  return safe.length<=2400?safe:undefined;
+ }catch{return undefined}
+}
+export async function askOrderedCloud(goal:string,source:'typed'|'dictated',sites:{origin:string}[],signal:AbortSignal,workingChat?:string,send:typeof fetch=fetch){
+ await assertOriginAllowed(PLANNER_ORIGIN);
+ signal.throwIfAborted();
+ const context=sanitizeOrderedContext(workingChat);
+ const response=await send(PLANNER_ORIGIN+'/planner/next',{method:'POST',headers:{'Content-Type':'application/json'},cache:'no-store',
+  credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',signal,
+  body:JSON.stringify({mode:'ordered',goal:maskCloudText(goal),source,sites:sites.map(site=>new URL(site.origin).hostname),...(context?{workingChat:context}:{})})});
+ if(response.status===400||response.status===404)throw new Error('The backend does not support ordered planning yet. Use on-device AI or update the backend.');
+ if(response.status===429){
+  const body=await response.json().catch(()=>null) as {message?:unknown}|null;
+  throw new Error(body?.message==='Public planner daily limit reached'?'The shared cloud planning limit is used up for today.':
+   'The cloud planner reached a request limit. Try again shortly.');
+ }
+ if(!response.ok)throw new Error('The cloud planner could not produce an ordered plan. Nothing was executed.');
  return (await response.json() as {decision?:unknown}).decision;
 }

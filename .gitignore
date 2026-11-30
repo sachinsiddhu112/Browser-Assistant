@@ -10,3 +10,6 @@ playwright-report/
 test-results/
 
 .local-cache/
+
+# Offline voice generated from pinned Flite source.
+apps/extension/public/voice/

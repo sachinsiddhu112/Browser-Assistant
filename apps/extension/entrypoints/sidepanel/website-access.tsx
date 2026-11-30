@@ -1,4 +1,5 @@
 import React,{useEffect,useState} from 'react';
+import {BLOCKED_ORIGINS_KEY,BLOCKED_ORIGIN_LIMIT,originFromInput,readBlockedOrigins} from '../../core/blocked-origins';
 import {HTTPS_ACCESS} from '../../core/page-access';
 
 const ACCESS_SETUP_KEY='assistant.websiteAccessSetupDone';
@@ -8,6 +9,36 @@ export function WebsiteAccess({disabled}:{disabled:boolean}){
  const [working,setWorking]=useState(false);
  const [setupDone,setSetupDone]=useState<boolean|null>(null);
  const [message,setMessage]=useState('');
+ const [blocked,setBlocked]=useState<string[]|null>(null);
+ const [entry,setEntry]=useState('');
+ const [blockMessage,setBlockMessage]=useState('');
+ const [savingBlock,setSavingBlock]=useState(false);
+ useEffect(()=>{
+  let live=true;
+  const refresh=()=>void readBlockedOrigins().then(list=>{if(live)setBlocked(list)},()=>{
+   if(live){setBlocked(null);setBlockMessage('Could not load your blocked websites.')}
+  });
+  const listener=(changes:Record<string,unknown>,area:string)=>{if(area==='local'&&BLOCKED_ORIGINS_KEY in changes)refresh()};
+  refresh();
+  browser.storage.onChanged.addListener(listener);
+  return()=>{live=false;browser.storage.onChanged.removeListener(listener)};
+ },[]);
+ async function changeBlock(raw:string,remove=false){
+  const origin=originFromInput(raw);
+  if(!origin){setBlockMessage('Enter a valid HTTP or HTTPS website, such as example.com.');return}
+  setSavingBlock(true);setBlockMessage('');
+  try{
+   const current=await readBlockedOrigins();
+   if(!remove&&current.includes(origin)){setBlockMessage(origin+' is already blocked.');return}
+   if(!remove&&current.length>=BLOCKED_ORIGIN_LIMIT){setBlockMessage('Remove an entry before adding more than 100 websites.');return}
+   const next=remove?current.filter(value=>value!==origin):[...current,origin];
+   await browser.storage.local.set({[BLOCKED_ORIGINS_KEY]:next});
+   setBlocked(next);
+   if(!remove)setEntry('');
+   setBlockMessage(remove?origin+' removed from the blocked list.':origin+' is blocked.');
+  }catch{setBlockMessage('Could not save the blocked list. Please try again.')}
+  finally{setSavingBlock(false)}
+ }
  useEffect(()=>{
   let live=true;
   const check=()=>void browser.permissions.contains({origins:[HTTPS_ACCESS]}).then(
@@ -45,9 +76,7 @@ export function WebsiteAccess({disabled}:{disabled:boolean}){
   }finally{setWorking(false)}
  }
  const showSetup=setupDone===false&&granted===false;
- return <details className="card settings" open={showSetup||undefined}>
-  <summary>Website access</summary>
-  <div className="settings-body tool-stack">
+ return <div className="settings-body tool-stack">
    <p><strong>{granted===true?'All HTTPS sites':granted===false?'Per-site access':'Checking website access…'}</strong></p>
    {showSetup&&<h2>Choose how Browser Assistant can access websites</h2>}
    <p className="muted"><strong>All HTTPS sites:</strong> Approve once in Chrome. Run tasks on supported sites without granting access one by one.</p>
@@ -58,7 +87,21 @@ export function WebsiteAccess({disabled}:{disabled:boolean}){
     {granted?'Turn off all-sites access':'Allow all HTTPS sites'}
    </button>
    {showSetup&&<button type="button" className="secondary" disabled={disabled||working} onClick={()=>void finishSetup().catch(()=>setMessage('Could not save the choice. Per-site access is still on.'))}>Only when I click</button>}
+   <section className="blocked-websites" aria-labelledby="blocked-websites-title">
+    <h2 id="blocked-websites-title">Blocked websites</h2>
+    <p>The assistant won’t open, read, or act on these addresses, even with All HTTPS sites enabled. This does not block your own browsing.</p>
+    <p>Each entry covers the exact scheme, hostname and port. For example, blocking https://example.com does not block https://www.example.com. Add each separately.</p>
+    <form className="block-form" noValidate onSubmit={e=>{e.preventDefault();if(!disabled&&!savingBlock&&blocked)void changeBlock(entry)}}>
+     <label htmlFor="blocked-origin">Website address</label>
+     <input id="blocked-origin" type="text" maxLength={2048} placeholder="https://example.com" value={entry} disabled={disabled||savingBlock||blocked===null} onChange={e=>setEntry(e.target.value)}/>
+     <button className="secondary" type="submit" disabled={disabled||savingBlock||blocked===null||!entry.trim()}>Block website</button>
+    </form>
+    {blocked?.length===0&&<p>No websites blocked.</p>}
+    {!!blocked?.length&&<ul className="blocked-list">{blocked.map(origin=><li key={origin}>
+     <span>{origin}</span><button type="button" className="quiet" aria-label={'Remove '+origin+' from blocked websites'} disabled={disabled||savingBlock} onClick={()=>void changeBlock(origin,true)}>Remove</button>
+    </li>)}</ul>}
+    {blockMessage&&<p role="status" aria-label="Blocked website status">{blockMessage}</p>}
+   </section>
    {message&&<p className="muted" aria-live="polite">{message}</p>}
-  </div>
- </details>;
+ </div>;
 }

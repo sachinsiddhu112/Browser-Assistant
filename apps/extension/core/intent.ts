@@ -41,3 +41,11 @@ export function routeIntent(command:string):Action|null{
  return null;
 }
 export function allowedNavigation(url:string){try{const u=new URL(url);return u.protocol==='https:'&&!u.username&&!u.password&&!u.port&&((u.hostname==='www.youtube.com'&&((u.pathname==='/'&&!u.search)||(u.pathname==='/results'&&u.searchParams.has('search_query')&&Array.from(u.searchParams.keys()).every(k=>k==='search_query'))||(u.pathname==='/watch'&&/^[\w-]{11}$/.test(u.searchParams.get('v')??'')&&Array.from(u.searchParams.keys()).every(k=>k==='v'))))||(u.hostname==='www.google.com'&&u.pathname==='/search'&&u.searchParams.has('q')&&Array.from(u.searchParams.keys()).every(k=>k==='q')))}catch{return false}}
+
+
+// A focused search on Chrome's New Tab page does not require reading that page.
+export function newTabSearchCommand(command:string,url:string|undefined){
+ if(url!==undefined&&url!=='chrome://newtab/'&&url!=='chrome://newtab'&&url!=='chrome://new-tab-page/'&&url!=='about:blank')return null;
+ const match=/^(?:please\s+)?search\s+for\s+(.+)$/i.exec(command.trim());
+ return match?.[1].trim()?'Search Google for '+match[1].trim():null;
+}

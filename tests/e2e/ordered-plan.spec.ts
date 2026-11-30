@@ -1,0 +1,105 @@
+import {test,expect,chromium} from '@playwright/test';
+import {resolve} from 'node:path';
+import {mkdtemp,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+
+const extension=resolve('apps/extension/.output/chrome-mv3-test');
+const args=['--disable-extensions-except='+extension,'--load-extension='+extension];
+
+test('the ordered model plans every command and Chrome executes the verified sequence',async()=>{
+ const dir=await mkdtemp(resolve(tmpdir(),'assistant-ordered-'));
+ const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',args});
+ try{
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  const site=await context.newPage();
+  await site.route('https://example.org/**',r=>r.fulfill({contentType:'text/html',body:'<main>Original page</main>'}));
+  await site.goto('https://example.org/');
+  const panel=await context.newPage();
+  await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+
+  await panel.evaluate(()=>{
+   const state={goals:[] as string[]};
+   (window as any).orderedFixture=state;
+   Object.defineProperty(window,'LanguageModel',{configurable:true,value:{
+    availability:async()=> 'available',
+    create:async({initialPrompts}:{initialPrompts:{content:string}[]})=>{
+     if(!initialPrompts[0]?.content.includes('Plan the newest user command'))throw Error('Wrong model phase');
+     return {destroy:()=>{},prompt:async(raw:string)=>{
+      const {goal}=JSON.parse(raw);state.goals.push(goal);
+      if(goal==='Could you go a little larger, quiet this tab, then put me in an empty tab?')
+       return JSON.stringify({steps:['zoom_in','mute','new_tab'].map(action=>({action,value:null,tab:'default'})),question:null,resume:false});
+      if(goal==='Zoom in')return '{"steps":[{"action":"zoom_in","value":null,"tab":"default"}],"question":null,"resume":false}';
+      return '{"steps":[],"question":"Which website?","resume":false}';
+     }};
+    },
+   }});
+   globalThis.fetch=async()=>{throw Error('Cloud must not be used when the local planner responds')};
+  });
+  const run=async(text:string)=>{
+   await panel.getByRole('textbox',{name:'Command'}).fill(text);
+   await site.bringToFront();
+   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  };
+  await run('Zoom in');
+  await expect(panel.locator('.result-message')).toContainText('110%');
+  const opened=context.waitForEvent('page');
+  await run('Could you go a little larger, quiet this tab, then put me in an empty tab?');
+  await opened;
+  await expect(panel.locator('.result-message')).toContainText('Opened a blank new tab');
+  const original=await worker.evaluate(async()=>{
+   const tab=(await chrome.tabs.query({url:'https://example.org/*'}))[0];
+   return {muted:tab.mutedInfo?.muted,zoom:await chrome.tabs.getZoom(tab.id!)};
+  });
+  expect(original).toEqual({muted:true,zoom:1.25});
+  expect(await panel.evaluate(()=>(window as any).orderedFixture.goals)).toEqual(['Zoom in','Could you go a little larger, quiet this tab, then put me in an empty tab?']);
+  await run('Open that site');
+  await expect(panel.locator('.result-message')).toHaveText('Which website?');
+ }finally{await context.close();await rm(dir,{recursive:true,force:true})}
+});
+
+test('dictated clarification and Gmail preview use the model plan but keep the inbox local',async()=>{
+ const dir=await mkdtemp(resolve(tmpdir(),'assistant-ordered-mail-'));
+ const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',args});
+ try{
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  const site=await context.newPage();
+  await site.route('https://example.org/**',r=>r.fulfill({contentType:'text/html',body:'<main>Original website</main>'}));
+  const rows=Array.from({length:6},(_,i)=>'<tr class="zA"><td><span class="yP">Sender '+(i+1)+'</span><span class="bog">Private fixture subject '+(i+1)+'</span><span class="y2">Preview '+(i+1)+'</span></td></tr>').join('');
+  await site.route('https://mail.google.com/**',r=>r.fulfill({contentType:'text/html',body:'<main><table>'+rows+'</table></main>'}));
+  await site.goto('https://example.org/');
+  const panel=await context.newPage();
+  await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  await panel.evaluate(()=>{
+   class Speech{
+    static available(){return Promise.resolve('available')}
+    processLocally=false;
+    onresult?:(event:unknown)=>void;
+    onend?:()=>void;
+    start(){setTimeout(()=>{this.onresult?.({results:[[{transcript:'Open gee mail in this tab and read the first five mails'}]]});this.onend?.()},15);}
+    abort(){this.onend?.()}
+   }
+   Object.defineProperty(window,'SpeechRecognition',{configurable:true,value:Speech});
+   Object.defineProperty(window,'LanguageModel',{configurable:true,value:{
+    availability:async()=> 'available',
+    create:async()=>({destroy:()=>{},prompt:async(raw:string)=>{
+     const input=JSON.parse(raw);
+     if(input.source!=='dictated'||!input.goal.includes('gee mail'))throw Error('Did not plan the raw dictation');
+     return '{"steps":[{"action":"open","value":"Gmail","tab":"current"},{"action":"mail_preview","value":"5","tab":"default"}],"question":null,"resume":false}';
+    }}),
+   }});
+   globalThis.fetch=async()=>{throw Error('This fixture never uses the network planner')};
+  });
+  await panel.getByRole('button',{name:'Dictate locally (English)'}).click();
+  await expect(panel.getByRole('textbox',{name:'Command'})).toHaveValue('Open gee mail in this tab and read the first five mails');
+  await site.bringToFront();
+  await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  const review=panel.getByRole('region',{name:'Website access review'});
+  await expect(review).toContainText('https://mail.google.com/');
+  await expect(review).toContainText('current tab');
+  await review.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
+  await expect(site).toHaveURL('https://mail.google.com/');
+  await expect(panel.locator('.result-message')).toContainText('Private fixture subject 5');
+  await expect(panel.locator('.result-message')).not.toContainText('Private fixture subject 6');
+  expect(JSON.stringify(await worker.evaluate(()=>chrome.storage.session.get(null)))).not.toContain('Private fixture subject');
+ }finally{await context.close();await rm(dir,{recursive:true,force:true})}
+});

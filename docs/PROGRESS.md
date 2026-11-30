@@ -1,5 +1,37 @@
 # Browser Assistant status
 
+## 0.10.0 — LLM-first ordered command planning
+
+Run task sends every typed or dictated command to Chrome’s on-device model, falling back to the new ordered backend mode when available and permitted. The model returns up to eight typed ordered steps or a clarification. The executor validates the plan and prepares bounded browser skills, verifies each tab handoff, and stops on failed verification or a review-dependent workflow. Corrected service names from dictation require a destination review. Inbox previews remain local and do not enter the planner. This version requires a backend deploy for cloud planning; the previous endpoint modes remain available to older builds.
+
+## 0.9.4 — Bind navigation follow-ups to the destination
+
+Explicit named or literal sites can be followed by a separately scoped instruction. The panel reviews the destination and next step, opens the selected tab, and verifies its ID, origin and document before processing the follow-up. Gmail previews read only visible sender, subject and snippet text, entirely on-device, without opening messages or putting those details into the working chat. Sign-in pages are not treated as the inbox. Other verified pages still use the existing guided planner.
+
+## 0.9.3 — Open websites by name
+
+Single-site navigation recognizes common paraphrases and tab placement. Known destinations such as Gmail use a fixed official address without reading the active page or calling a planner. Other explicit named-site requests gather public Google candidates in a temporary background tab, then require user selection before opening one. Literal addresses support same-tab placement as well. The origin and payment checks remain in force, and no host permission is requested for a pure open.
+
+## 0.9.2 — Blocked websites
+
+Website access includes a device-local list of exact HTTP/HTTPS origins. The assistant fails closed on blocked active pages and destinations, independently of Chrome host grants. With a nonempty list, browser history back is manual because Chrome does not expose its destination in advance. The feature does not block the user’s own browsing or third-party network requests made by websites; if an allowed destination redirects to a blocked origin, assistant processing stops without inspecting it. Existing payment checks remain in place.
+
+## 0.9.1 — Longer dictation and voice choice
+
+Dictation shows live text and listens for up to three minutes, or until stopped, Chrome ends the session, or the command reaches 1,000 characters. Stop requests the final transcript for review rather than discarding it. The result panel offers Automatic, two bundled English voices, and available local system voices, with a preview and device-local preference. Website permissions, backend, and on-device microphone setup are unchanged.
+
+## 0.9.0 — Microphone setup and offline result playback
+
+If Chrome blocks dictation from the side panel, a dedicated microphone tab can request its standard permission from an explicit click and immediately releases the test stream. Dictation still uses Chrome’s on-device English pack and creates a draft. Result playback prefers installed local voices, falling back to a packaged CMU Flite English voice without network calls; a Play result button replays the current answer. No backend or browser manifest permissions changed. The extension CSP allows WebAssembly, not JavaScript eval.
+
+## 0.8.9 — Compact side-panel controls
+
+Website access, Saved details and More tools share one row below the result and review sections. Only the selected panel opens, and the same button closes it. Result text is larger and uses the full card width. No permissions or backend behavior changed.
+
+## 0.8.8 — Start a search from Chrome New Tab
+
+Supported browser navigation does not need to read the starting tab. A plain search on Chrome New Tab is sent directly to Google and records its verified outcome without a cloud request. Reading or acting on Chrome’s internal pages remains blocked.
+
 ## 0.8.7 — Stop after one open, honor tab placement
 
 A simple open stops after the selected destination is verified. The planner cannot reuse the original positional reference on a new page. Use a separate reviewed continuation for an explicitly requested next objective. Exact, validated references can skip the internal review if Chrome already grants the required access; the browser grant is still required when opening another tab or crossing origins. Tab placement is explicit in the proposal and respected by the executor.
