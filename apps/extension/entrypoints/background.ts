@@ -56,7 +56,8 @@ export default defineBackground(()=>{
  async function navigate(s:Session,url:string,expectedSource?:string){
   if(!allowedNavigation(url))throw new Error('Navigation denied');
   await step(s,async()=>{
-   if(expectedSource){const t=await browser.tabs.get(s.tabId);if(t.url!==expectedSource||!t.active)throw new Error('Search tab changed before playback')}
+   const t=await browser.tabs.get(s.tabId);
+   if(!t.active||(expectedSource&&t.url!==expectedSource))throw new Error('The active tab changed before navigation.');
    await browser.tabs.update(s.tabId,{url});
   });await waitFor(s,async()=>{const t=await browser.tabs.get(s.tabId);return t.active&&t.status==='complete'&&(t.url===url||sameYouTubeDestination(t.url,url))?true:undefined})}
  async function execute(s:Session){
@@ -135,7 +136,7 @@ export default defineBackground(()=>{
   if(action.type==='navigate'){
    const query=new URL(action.url).searchParams.get('search_query');
    if(query&&new URL(action.url).pathname==='/results'&&!/^search youtube for /i.test(s.command.trim())){
-    await step(s,async()=>{await browser.tabs.update(s.tabId,{url:action.url})});
+    await step(s,async()=>{if(!(await browser.tabs.get(s.tabId)).active)throw new Error('The active tab changed before navigation.');await browser.tabs.update(s.tabId,{url:action.url})});
     let searchSeen=false;
     try{
      const result=await waitFor(s,async()=>{
@@ -577,7 +578,10 @@ export default defineBackground(()=>{
    }
    const old=await read(windowId);if(old&&!terminal(old))throw new Error('Stop the current task first');
    const operation=tabOperation(req.command);
-   const tabId=await activeTab(windowId,!operation&&routeIntent(req.command)?.type!=='open_youtube_tab'&&!parseSiteIntent(req.command));
+   const route=routeIntent(req.command);
+   const needsPage=!operation&&route?.type!=='open_youtube_tab'&&
+    !(route?.type==='navigate'&&allowedNavigation(route.url))&&!parseSiteIntent(req.command);
+   const tabId=await activeTab(windowId,needsPage);
    if(req.expectedTab){
     const tab=await browser.tabs.get(tabId);
     if(req.expectedTab.id!==tabId||req.expectedTab.url!==tab.url||!tab.active)throw new Error('The active page changed. Run the command again.');

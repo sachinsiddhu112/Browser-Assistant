@@ -1,5 +1,9 @@
 # Browser Assistant status
 
+## 0.8.8 — Start a search from Chrome New Tab
+
+Supported browser navigation does not need to read the starting tab. A plain search on Chrome New Tab is sent directly to Google and records its verified outcome without a cloud request. Reading or acting on Chrome’s internal pages remains blocked.
+
 ## 0.8.7 — Stop after one open, honor tab placement
 
 A simple open stops after the selected destination is verified. The planner cannot reuse the original positional reference on a new page. Use a separate reviewed continuation for an explicitly requested next objective. Exact, validated references can skip the internal review if Chrome already grants the required access; the browser grant is still required when opening another tab or crossing origins. Tab placement is explicit in the proposal and respected by the executor.

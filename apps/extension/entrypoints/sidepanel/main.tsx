@@ -6,7 +6,7 @@ import {DictationUnavailable,installEnglishSpeechPack,startLocalDictation,sugges
 import {parseFormIntent} from '../../core/form-intent';
 import {parseSiteIntent} from '../../core/site-intent';
 import {commandSites,intentInstructions,resolveIntent,resumesPending} from '../../core/command-intent';
-import {normalizePlatform,routeIntent} from '../../core/intent';
+import {newTabSearchCommand,normalizePlatform,routeIntent} from '../../core/intent';
 import {tabOperation} from '../../core/tab-operations';
 import {itemLabels,pageCatalogKey,pageCatalogKind,visiblePageLinks,youtubeResultsQuery} from '../../core/page-links';
 import {assertAllowedPageUrl,pageTarget,requireWebTab} from '../../core/page-access';
@@ -194,7 +194,10 @@ function App(){
    // On a video-results page, a play request may name or point to an item
    // already in view. Let the model resolve it rather than starting a new search.
    const isPlaySearch=route?.type==='navigate'&&!!youtubeResultsQuery(route.url)&&!/^search youtube for /i.test(goal);
-   const [active]=isPlaySearch?await browser.tabs.query({active:true,windowId:windowRef.current}):[];
+   const bareSearch=/^(?:please\s+)?search\s+for\s+/i.test(goal);
+   const [active]=isPlaySearch||bareSearch?await browser.tabs.query({active:true,windowId:windowRef.current}):[];
+   const startFromBlank=bareSearch&&active?newTabSearchCommand(goal,active?.url):null;
+   if(startFromBlank){await send('START',{command:startFromBlank});return}
    if(tabOperation(goal)||parseFormIntent(goal)||(route&&!(isPlaySearch&&active?.url&&youtubeResultsQuery(active.url)))){
     await send('START',{command:goal});return;
    }

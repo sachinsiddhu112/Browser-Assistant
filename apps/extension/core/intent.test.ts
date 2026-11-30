@@ -1,5 +1,5 @@
 import {describe,it,expect} from 'vitest';
-import {routeIntent,allowedNavigation,normalizePlatform} from './intent';
+import {routeIntent,allowedNavigation,newTabSearchCommand,normalizePlatform} from './intent';
 describe('local intent router',()=>{
  it('routes supported commands',()=>{expect(routeIntent('Scroll down')).toEqual({type:'scroll',direction:'down'});expect(routeIntent('Open YouTube')).toEqual({type:'navigate',url:'https://www.youtube.com/'})});
  it('only opens a new tab for an explicit YouTube command',()=>{
@@ -23,6 +23,12 @@ describe('local intent router',()=>{
   expect(routeIntent('Play Casa Tupka on Spotify')).toBeNull();
  });
  it('encodes search text',()=>expect(routeIntent('Search Google for a&b')).toEqual({type:'navigate',url:'https://www.google.com/search?q=a%26b'}));
+ it('routes a plain search on Chrome New Tab without interpreting text on another site',()=>{
+  expect(newTabSearchCommand('search for agents-kart','chrome://newtab/')).toBe('Search Google for agents-kart');
+  expect(newTabSearchCommand('Please search for a&b','about:blank')).toBe('Search Google for a&b');
+  expect(newTabSearchCommand('search for agents-kart','https://example.org')).toBeNull();
+  expect(newTabSearchCommand('Do not search for agents-kart','chrome://newtab/')).toBeNull();
+ });
  it('rejects unsupported commands',()=>expect(routeIntent('delete account')).toBeNull());
  it('restricts navigation',()=>{expect(allowedNavigation('https://www.youtube.com/')).toBe(true);expect(allowedNavigation('https://www.youtube.com.evil.test/')).toBe(false);expect(allowedNavigation('javascript:alert(1)')).toBe(false)});
 });
