@@ -26,11 +26,14 @@ test('broad access is optional and revocable; checkout content does not reach th
   });
   await panel.reload();
   const state=()=>panel.evaluate(()=>(globalThis as any).accessFixture);
-  await panel.getByText('Website access',{exact:true}).click();
+  await expect(panel.getByRole('heading',{name:'Choose how Browser Assistant can access websites'})).toBeVisible();
   await expect(panel.getByText('Per-site access',{exact:true})).toBeVisible();
-  await expect(panel.getByText(/Chrome’s grant itself covers those sites too/)).toBeVisible();
+  await expect(panel.getByText(/Chrome’s all-sites grant does not exclude those pages/)).toBeVisible();
   expect((await state()).requests).toEqual([]);
   await panel.getByRole('button',{name:'Allow all HTTPS sites'}).click();
+  await expect(panel.getByRole('heading',{name:'Choose how Browser Assistant can access websites'})).toHaveCount(0);
+  const access=panel.locator('details').filter({has:panel.getByText('Website access',{exact:true})});
+  if(!await access.evaluate((el:HTMLDetailsElement)=>el.open))await access.locator('summary').click();
   await expect(panel.getByText('All HTTPS sites',{exact:true})).toBeVisible();
   expect((await state()).requests).toEqual([{origins:['https://*/*']}]);
   const submit=async(input:string)=>{

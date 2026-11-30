@@ -8,7 +8,7 @@ import {parseSiteIntent} from '../../core/site-intent';
 import {commandSites,intentInstructions,resolveIntent,resumesPending} from '../../core/command-intent';
 import {normalizePlatform,routeIntent} from '../../core/intent';
 import {tabOperation} from '../../core/tab-operations';
-import {sourceFollowup} from '../../core/source-followup';
+import {visibleSearchLinks} from '../../core/page-links';
 import {assertAllowedPageUrl,pageTarget,requireWebTab} from '../../core/page-access';
 import {WebsiteAccess} from './website-access';
 import {GuidedSnapshot} from '../../core/guided-contract';
@@ -190,14 +190,6 @@ function App(){
   }catch(e){setError(e instanceof Error?e.message:'Could not start research.');return}
   research.clear();
   if(!approvedSite&&(tabOperation(goal)||routeIntent(goal)||parseFormIntent(goal))){await send('START',{command:goal});return}
-  const source=!approvedSite?sourceFollowup(goal,past?chatSources(past):[]):null;
-  if(source){
-   if(source.type==='missing'){
-    const question='I can’t reopen source '+source.number+' from this chat. Give me a public link or run a new comparison.';
-    setIntentQuestion(question);await noteChat({kind:'status',result:question});return;
-   }
-   setSiteReview(source.site);return;
-  }
   const site=approvedSite??parseSiteIntent(goal);
   if(site&&!approvedSite){setSiteReview(site);return}
   setSiteReview(null);
@@ -238,7 +230,7 @@ function App(){
    controller.signal.throwIfAborted();
    const expectedTab=requireWebTab(selected,true);
    if(expectedSiteTab!==undefined&&(expectedTab.id!==expectedSiteTab||expectedTab.url!==site?.url))throw new Error('The opened page changed');
-   await pageTarget({tabId:expectedTab.id});
+   const verifiedTarget=await pageTarget({tabId:expectedTab.id});
    controller.signal.throwIfAborted();
    // Start the readiness probe on panel load; refresh non-ready results because
    // Chrome can finish a download while the panel is open.
@@ -251,7 +243,9 @@ function App(){
     const waiting=past?pendingQuestion(past):undefined;
     const sources=past?chatSources(past):[];
     const contextSites=sources.map(source=>parseSiteIntent('Open '+source.url));
-    const workingChat=workingContextRef.current;
+    const visibleResults=await visibleSearchLinks(verifiedTarget,expectedTab.url);
+    const workingChat=visibleResults.length?modelContext(past??{id:crypto.randomUUID(),turns:[]},undefined,visibleResults.map(x=>x.label)):workingContextRef.current;
+    if(visibleResults.length)workingContextRef.current=workingChat;
     const resolve=(proposal:unknown)=>{
      const resume=resumesPending(proposal);
      if(resume&&!waiting)throw new Error('There is no pending clarification to resume.');
@@ -291,7 +285,7 @@ function App(){
      if(intent.type==='site'){setSiteReview(intent.site);return}
      if(intent.type==='clarify'){await noteChat({kind:'question',result:intent.message},resume?waiting?.id:undefined);setIntentQuestion(intent.message);return}
      if(resume&&waiting){
-      workingContextRef.current=modelContext(past!,goal);
+      workingContextRef.current=modelContext(past!,goal,visibleResults.map(x=>x.label));
       resumePage=waiting.page;
       plannerGoal=waiting.request;
      }
@@ -324,6 +318,20 @@ function App(){
   }finally{
    clearTimeout(timer);model?.close();guidedAbort.current=null;setGuiding(false);
   }
+ }
+ async function approveLink(){
+  if(!session?.guided||session.review?.type!=='link')return;
+  const url=new URL(session.review.target.url);
+  if(url.origin!==new URL(session.guided.url).origin){
+   setPending(true);setError('');
+   try{
+    if(!await browser.permissions.request({origins:[url.origin+'/*']})){
+     setError('Chrome did not grant access to '+url.origin+'. No page was opened.');return;
+    }
+   }catch{setError('Could not get access to the reviewed destination. No page was opened.');return}
+   finally{setPending(false)}
+  }
+  await send('APPROVE_GUIDED',{sessionId:session.id});
  }
  function stop(){
   if(siteReview){setSiteReview(null);return}
@@ -385,6 +393,7 @@ function App(){
    <p>Some tasks may send your command and visible page excerpts to our online service, along with relevant recent context. Use public pages and non-confidential commands.</p>
    <button className="quiet" type="button" onClick={()=>setNoticeHidden(true)} aria-label="Hide privacy note">Hide</button>
   </aside>
+  <WebsiteAccess disabled={busy||!!siteReview}/>
 
   <form className="composer card" noValidate onSubmit={e=>{e.preventDefault();if(!siteReview)void run()}}>
    <label htmlFor="command">Command</label>
@@ -443,11 +452,10 @@ function App(){
   </section>}
   {session?.review?.type==='link'&&<section className="card review" aria-label="Link review">
    <h2>Review link</h2><p>{session.review.target.label}</p><p className="target">{session.review.target.url}</p>
-   <button className="primary full" type="button" disabled={pending} onClick={()=>void send('APPROVE_GUIDED',{sessionId:session.id})}>Open this link <Icon name="arrow"/></button>
+   <button className="primary full" type="button" disabled={pending} onClick={()=>void approveLink()}>Open this link <Icon name="arrow"/></button>
   </section>}
 
   <SavedDetails disabled={busy} onFill={()=>{application.clear();research.clear();void send('DRAFT_PROFILE')}}/>
-  <WebsiteAccess disabled={busy||!!siteReview}/>
   <details className="card settings">
    <summary><Icon name="brand"/><span>More tools</span></summary>
    <div className="settings-body tool-stack">

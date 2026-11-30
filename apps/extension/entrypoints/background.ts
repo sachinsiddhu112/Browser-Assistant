@@ -1,3 +1,4 @@
+import {visibleSearchLinks} from '../core/page-links';
 import {assertAllowedPageUrl,pageTarget,requireWebTab} from '../core/page-access';
 import {addChatNote,beginChatTurn,chatKey,freshChat,taskKey,WorkingChat} from '../core/working-chat';
 import {inspectYouTubePlayer,readYouTubeChoices,sameYouTubeDestination} from '../core/youtube';
@@ -242,6 +243,18 @@ export default defineBackground(()=>{
    }
   }catch(e){await finish(s,'error',e instanceof Error?e.message:'Could not open the selected video')}
  }
+ async function guidedCapture(target:{tabId:number;documentIds?:string[]},url:string){
+  const bound=await pageTarget(target);
+  const [r]=await browser.scripting.executeScript({target:bound,func:readGuidedViewport});
+  if(!r?.documentId||r.documentId!==bound.documentIds[0])throw new Error('The page changed while reading it');
+  const capture=splitCapture(r.result);
+  const external=await visibleSearchLinks(bound,url);
+  if(external.length){
+   capture.links=[...external.map(link=>({...link,id:crypto.randomUUID()})),...capture.links].slice(0,12);
+   capture.snapshot.links=capture.links.map(link=>link.label);
+  }
+  return {...capture,documentId:r.documentId};
+ }
  async function verifyReviewedLink(s:Session,url:string){
   try{
    const g=s.guided;
@@ -252,11 +265,11 @@ export default defineBackground(()=>{
     if(!t.active)throw new Error('Active tab changed');
     if(t.status!=='complete'||t.url===g.url)return;
     if(t.url!==url)throw new Error('The site redirected');
-    const [r]=await browser.scripting.executeScript({target:await pageTarget({tabId:s.tabId}),func:readGuidedViewport});
-    if(!r?.documentId||r.documentId===g.documentId)return;
+    const fresh=await guidedCapture({tabId:s.tabId},url);
+    if(fresh.documentId===g.documentId)return;
     const after=await browser.tabs.get(s.tabId);
     if(!after.active||after.url!==url||after.status!=='complete')throw new Error('Page changed while reading it');
-    return {documentId:r.documentId,...splitCapture(r.result)};
+    return fresh;
    });
    await step(s,async()=>write({...s,phase:'thinking',message:'Link opened. Checking the next page.',verifiedSteps:(s.verifiedSteps??0)+1,
     guided:{...g,documentId:fresh.documentId,url,fields:fresh.fields,links:fresh.links,disclosures:fresh.disclosures,
@@ -379,10 +392,10 @@ export default defineBackground(()=>{
     if(req.mode==='cloud'&&tab.incognito)throw new Error('Online assistance is disabled in incognito tabs.');
     const bound=req.resumePage;
     if(bound&&(bound.tabId!==tabId||bound.url!==tab.url))throw new Error('Return to the original tab to continue this request.');
-    const [captured]=await browser.scripting.executeScript({target:await pageTarget({tabId,...(bound?{documentIds:[bound.documentId]}:{})}),func:readGuidedViewport});
+    const captured=await guidedCapture({tabId,...(bound?{documentIds:[bound.documentId]}:{})},tab.url);
     const after=await browser.tabs.get(tabId);
     if(!captured?.documentId||(bound&&captured.documentId!==bound.documentId)||!after.active||after.url!==tab.url)throw new Error('The page changed while reading it; start again');
-    const {snapshot,fields,links,disclosures}=splitCapture(captured.result);
+    const {snapshot,fields,links,disclosures}=captured;
     const {canScrollDown,canScrollUp}=snapshot;
     const previous=await read(windowId);
     const verifiedSteps=bound?.completedSteps??(turnId&&previous?.turnId===turnId&&previous?.tabId===tabId&&previous?.phase==='success'?previous.verifiedSteps:0)??0;
@@ -395,8 +408,7 @@ export default defineBackground(()=>{
     if(!s||s.id!==req.sessionId||!s.guided||s.phase!=='thinking')throw new Error('The reviewed task cannot continue');
     const g=s.guided,t=await browser.tabs.get(s.tabId);
     if(t.windowId!==s.windowId||!t.active||t.url!==g.url||Date.now()>=g.expiresAt)throw new Error('The active page or time limit changed');
-    const [r]=await browser.scripting.executeScript({target:await pageTarget({tabId:s.tabId,documentIds:[g.documentId]}),func:readGuidedViewport});
-    const {snapshot,fields,links,disclosures}=splitCapture(r?.result);
+    const {snapshot,fields,links,disclosures}=await guidedCapture({tabId:s.tabId,documentIds:[g.documentId]},g.url);
     const after=await browser.tabs.get(s.tabId);
     if(!after.active||after.url!==g.url)throw new Error('The active page changed');
     return {session:await write({...s,guided:{...g,fields,links,disclosures,canScrollUp:snapshot.canScrollUp,canScrollDown:snapshot.canScrollDown}}),snapshot};
@@ -438,8 +450,15 @@ export default defineBackground(()=>{
       if(count!==expected)return failure('Verified '+count+' of '+expected+' fields. Check the page before continuing; nothing was submitted by the extension.');
       return write({...s,...clear,phase:'success',message:'Filled '+count+' reviewed fields. You control file uploads and submission on the website.'});
      }
-     const [r]=await browser.scripting.executeScript({target:await pageTarget(target),func:readGuidedViewport,args:[{type:'link',...review.target}]});
-     if(r?.result?.kind!=='link'||r.result.url!==review.target.url)return failure('The reviewed link is no longer available.');
+     const destination=new URL(review.target.url);
+     if(destination.origin!==new URL(g.url).origin){
+      if(!await browser.permissions.contains({origins:[destination.origin+'/*']}))return failure('Chrome did not grant access to the reviewed destination.');
+      const links=await visibleSearchLinks(await pageTarget(target),g.url);
+      if(!links.some(link=>link.label===review.target.label&&link.url===review.target.url))return failure('The reviewed search result changed or is no longer visible.');
+     }else{
+      const [r]=await browser.scripting.executeScript({target:await pageTarget(target),func:readGuidedViewport,args:[{type:'link',...review.target}]});
+      if(r?.result?.kind!=='link'||r.result.url!==review.target.url)return failure('The reviewed link is no longer available.');
+     }
      const latest=await browser.tabs.get(s.tabId);
      if(!latest.active||latest.url!==g.url)return failure('The active page changed before opening the link.');
      const next=await write({...s,review:undefined,phase:'acting',message:'Opening the reviewed link',
@@ -469,8 +488,7 @@ export default defineBackground(()=>{
      if(changed?.result!=='moved')throw new Error('Unable to verify scrolling. The page may have changed or the scroll was interrupted.');
      const current=await browser.tabs.get(s.tabId);
      if(!current.active||current.url!==g.url)throw new Error('The page changed while scrolling');
-     const [next]=await browser.scripting.executeScript({target:await pageTarget(target),func:readGuidedViewport});
-     const {snapshot,fields,links,disclosures}=splitCapture(next?.result);
+     const {snapshot,fields,links,disclosures}=await guidedCapture(target,g.url);
      const {canScrollUp,canScrollDown}=snapshot;
      const session=await write({...s,phase:'thinking',message:'Checking the latest view',verifiedSteps:(s.verifiedSteps??0)+1,guided:{...g,steps:g.steps+1,fields,links,disclosures,canScrollUp,canScrollDown}});
      return {session,snapshot};

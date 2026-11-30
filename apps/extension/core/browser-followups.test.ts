@@ -1,6 +1,7 @@
 import {describe,expect,it} from 'vitest';
 import {nextZoom,tabOperation} from './tab-operations';
-import {sourceFollowup} from './source-followup';
+import {resolveIntent} from './command-intent';
+import {searchLinkCandidates,googleResultsPage} from './page-links';
 import {addChatNote,beginChatTurn,chatSources,freshChat} from './working-chat';
 
 describe('explicit local browser operations',()=>{
@@ -23,20 +24,23 @@ describe('explicit local browser operations',()=>{
   expect(nextZoom(2,'reset')).toBe(1);
  });
 });
-describe('numbered source continuation',()=>{
+describe('model-driven page and source references',()=>{
  const sources=[{url:'https://example.com/a',title:'First'},{url:'https://example.org/b',title:'Second'}];
- it('finds the exact verified source and preserves a subsequent read goal',()=>{
-  expect(sourceFollowup('Open the second result, then find its accessibility guide.',sources)).toMatchObject({
-   type:'site',number:2,site:{url:sources[1].url,goal:'find its accessibility guide'},
-  });
-  expect(sourceFollowup('Open source two.',sources)).toMatchObject({type:'site',number:2});
+ it('keeps page references with the planner regardless of wording',()=>{
+  for(const input of ['Open first one','Go with the top hit','Take me to that one'])
+   expect(resolveIntent({intent:'guided'},input,[],sources.map(s=>({...s,origin:new URL(s.url).origin,goal:''})))).toEqual({type:'guided'});
  });
- it('neither invents a destination nor silently renumbers an unsupported link',()=>{
+ it('bounds verified source indices without choosing from the phrase',()=>{
   const t=beginChatTurn(freshChat(),'Compare these pages');
-  const chat=addChatNote(t.chat,t.turn.id,{kind:'result',result:'Comparison',sources:[{title:'Unicode',url:'https://example.com/caf%C3%A9'},...sources]});
-  expect(sourceFollowup('Open the first source',chatSources(chat))).toEqual({type:'missing',number:1});
-  expect(sourceFollowup('Open the second one',chatSources(chat))).toMatchObject({type:'site',site:{url:sources[0].url}});
-  expect(sourceFollowup('Open the third source',sources)).toEqual({type:'missing',number:3});
-  expect(sourceFollowup('Does the second source say to open something?',sources)).toBeNull();
+  const chat=addChatNote(t.chat,t.turn.id,{kind:'result',result:'Comparison',sources});
+  const sites=chatSources(chat).map(s=>({...s,origin:new URL(s.url).origin,goal:''}));
+  expect(resolveIntent({intent:'context_source',target:1},'Bring back the other comparison source',[],sites)).toMatchObject({type:'site',site:{url:sources[1].url}});
+  expect(()=>resolveIntent({intent:'context_source',target:2},'Open source three',[],sites)).toThrow(/usable browser intent/);
+ });
+ it('offers only verified public candidates in the order shown',()=>{
+  expect(googleResultsPage('https://www.google.com/search?q=example')).toBe(true);
+  expect(googleResultsPage('https://www.google.com.example.org/search')).toBe(false);
+  const links=searchLinkCandidates([sources[0],{title:'Bad',url:'https://stripe.com/pay'},sources[0],sources[1]]);
+  expect(links).toEqual(sources.map((s,i)=>({label:'Visible search result '+(i+1)+': '+s.title,url:s.url})));
  });
 });

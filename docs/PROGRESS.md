@@ -1,5 +1,9 @@
 # Browser Assistant status
 
+## 0.8.4 — Contextual follow-ups and first-run access
+
+The planner resolves page references from recent task context, verified on-screen Google results and saved comparison sources instead of a phrase matcher. Cross-site result links require explicit destination review, site-specific permission and a fresh validation against the original document before opening. The first side-panel visit explains on-click versus optional all-HTTPS access; the Chrome prompt stays user-controlled. The cloud request schema is unchanged.
+
 ## 0.8.3 — Toolbar access fix
 
 The toolbar click now opens the panel from the normal extension action, which preserves Chrome’s temporary current-tab grant. The previous automatic side-panel toggle skipped that grant. The panel distinguishes a missing grant from an unsupported page. Extension only; no new permission or backend deploy.

@@ -36,7 +36,7 @@ export function paymentMarkup(){
 
 export function requireWebTab(tab:{id?:number;url?:string}|undefined,httpsOnly=false){
  if(tab?.id===undefined)throw new Error('No active Chrome tab is available.');
- if(!tab.url)throw new Error('Chrome hasn’t shared this tab with Browser Assistant. Click its toolbar icon on the tab you want to use.');
+ if(!tab.url)throw new Error('Chrome hasn’t shared this tab with Browser Assistant. Click its toolbar icon on this tab, or choose All HTTPS sites in Website access.');
  if(!(httpsOnly?/^https:\//i:/^https?:\//i).test(tab.url))throw new Error(httpsOnly?'This task needs an HTTPS website.':'Select a regular website, not a Chrome settings or extension page.');
  return {id:tab.id,url:tab.url};
 }
