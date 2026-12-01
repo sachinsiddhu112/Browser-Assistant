@@ -1,4 +1,4 @@
-import {step,stubOrderedPlan} from './ordered-fixtures';
+import {stubAgentPlan} from './agent-fixtures';
 import {test,expect,chromium} from '@playwright/test';
 import {resolve} from 'node:path';
 import {mkdtemp,rm} from 'node:fs/promises';
@@ -10,20 +10,6 @@ test('named navigation opens the right tab, reviews unknown sites and obeys bloc
  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
  try{
   const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
-  // Drive the URL in a page-level fixture before releasing the Chrome API call.
-  // This avoids the initial request attaching to DevTools after a live load.
-  await worker.evaluate(()=>{
-   const create=chrome.tabs.create.bind(chrome.tabs);
-   chrome.tabs.create=async options=>{
-    if(!options.url?.startsWith('https://mail.google.com/')&&!options.url?.startsWith('https://www.google.com/search?'))return create(options);
-    const tab=await create({...options,url:'about:blank'});
-    return new Promise(resolve=>{(globalThis as any).orderedNavigationFixture={
-     url:options.url, release:()=>{delete (globalThis as any).orderedNavigationFixture;resolve(tab)},
-    }});
-   };
-  });
-  const fixtureUrl=()=>worker.evaluate(()=>(globalThis as any).orderedNavigationFixture?.url);
-  const release=()=>worker.evaluate(()=>(globalThis as any).orderedNavigationFixture?.release());
   await context.route('https://example.com/**',r=>r.fulfill({contentType:'text/html',body:'<main>Original page</main>'}));
   await context.route('https://example.org/**',r=>r.fulfill({contentType:'text/html',body:'<main>Confirmed destination</main>'}));
   let mailVisits=0;
@@ -35,7 +21,7 @@ test('named navigation opens the right tab, reviews unknown sites and obeys bloc
    globalThis.fetch=async()=>{throw Error('This fixture must use its local model')};
    const create=chrome.tabs.create.bind(chrome.tabs);
    chrome.tabs.create=async options=>{
-    if(!options.url?.startsWith('https://www.google.com/search?'))return create(options);
+    if(!options.url?.startsWith('https://www.google.com/search?')&&!options.url?.startsWith('https://mail.google.com/'))return create(options);
     const tab=await create({...options,url:'about:blank'});
     return new Promise(resolve=>{(globalThis as any).orderedSearchFixture={
      url:options.url,release:()=>{delete (globalThis as any).orderedSearchFixture;resolve(tab)},
@@ -43,10 +29,10 @@ test('named navigation opens the right tab, reviews unknown sites and obeys bloc
    };
   });
   const searchUrl=()=>panel.evaluate(()=>(globalThis as any).orderedSearchFixture?.url??'');
-  await stubOrderedPlan(panel,{
-   'Could you pull up Gmail in a new tab?':[step('open','Gmail','new')],
-   'Open the Forgeworks website in the same tab':[step('open','Forgeworks','current')],
-   'Open Gmail in a new tab':[step('open','Gmail','new')],
+  await stubAgentPlan(panel,{
+   'Could you pull up Gmail in a new tab?':[{kind:'resolve',name:'Gmail',placement:'new'},{kind:'navigate',candidate:'site-1'},{kind:'finish',status:'done',message:'Opened Gmail in a new tab'}],
+   'Open the Forgeworks website in the same tab':[{kind:'resolve',name:'Forgeworks',placement:'current'},{kind:'navigate',candidate:'site-1'},{kind:'finish',status:'done',message:'Opened Forgeworks in this tab'}],
+   'Open Gmail in a new tab':[{kind:'resolve',name:'Gmail',placement:'new'},{kind:'navigate',candidate:'site-1'}],
   });
   const run=async(command:string,active=source)=>{
    await panel.getByRole('textbox',{name:'Command'}).fill(command);
@@ -55,11 +41,12 @@ test('named navigation opens the right tab, reviews unknown sites and obeys bloc
   };
   const mailTab=context.waitForEvent('page');
   await run('Could you pull up Gmail in a new tab?');
+  await panel.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
   const mail=await mailTab;
-  await expect.poll(fixtureUrl).toBe('https://mail.google.com/');
+  await expect.poll(searchUrl).toBe('https://mail.google.com/');
   await mail.route('https://mail.google.com/**',r=>{mailVisits++;return r.fulfill({contentType:'text/html',body:'<main><h1>Gmail destination fixture</h1></main>'})});
   await mail.goto('https://mail.google.com/');
-  await release();
+  await panel.evaluate(()=>(globalThis as any).orderedSearchFixture.release());
   await expect(mail).toHaveURL('https://mail.google.com/');
   await expect(mail.getByRole('heading',{name:'Gmail destination fixture'})).toBeVisible();
   await expect(panel.locator('.result-message')).toContainText('in a new tab');

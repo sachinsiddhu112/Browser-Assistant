@@ -1,5 +1,5 @@
 import {describe,expect,it} from 'vitest';
-import {clearNavigationReference,explicitNextGoal,requestedTab} from './navigation-intent';
+import {clearNavigationReference,explicitNextGoal,requestedTab,verifiedNavigationDestination} from './navigation-intent';
 describe('one-bound-item navigation',()=>{
  const items=[{label:'Visible search result 1: Agents Kart',kind:'search_result'},{label:'One more guide'}];
  it('validates an exact title or position against both the request and current catalog',()=>{
@@ -16,4 +16,16 @@ describe('one-bound-item navigation',()=>{
   expect(explicitNextGoal('Open the first result','first result')).toBe(false);
   expect(explicitNextGoal('Open it, then read the guide','read the guide')).toBe(true);
  });
+});
+
+it('verifies the exact destination and only explicit canonical redirects',()=>{
+ const target='https://example.com/beta';
+ expect(verifiedNavigationDestination(target,target)).toBe(true);
+ expect(verifiedNavigationDestination(target,target+'/')).toBe(true);
+ expect(verifiedNavigationDestination(target,'https://example.com/alpha')).toBe(false);
+ expect(verifiedNavigationDestination(target,'https://example.com/login')).toBe(false);
+ expect(verifiedNavigationDestination(target,'https://example.com/beta?next=/login')).toBe(false);
+ expect(verifiedNavigationDestination(target,'https://example.org/beta')).toBe(false);
+ expect(verifiedNavigationDestination('https://youtube.com/','https://www.youtube.com/')).toBe(true);
+ expect(verifiedNavigationDestination('https://youtube.com/','https://www.youtube.com/feed')).toBe(false);
 });

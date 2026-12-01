@@ -205,3 +205,18 @@ Show a download button when the browser offers its local English speech pack. In
 ### Dynamic agent preview (draft)
 
 Use the **Dynamic agent preview** checkbox, then Run task. Try a non-sensitive draft on a permitted page. Review the exact text and destination, then use the website's Send button only if desired. Disable the preview for the existing Gmail, YouTube and reviewed-form workflows. No new manifests, permissions, secrets, or migrations are needed. Deploy the matching backend before using preview cloud fallback; Chrome AI can run the local preview independently. No production merge or deploy is part of this draft.
+
+### Unified command runtime (draft cutover)
+
+- Typed and dictated **Run task** use only the shared next-action engine; the panel has no preview switch or ordered/guided fallback. Retained backend API modes serve old installed extensions during migration; separately opened settings tools are not routed through Run task.
+- A request to ask a site is not itself a clarification prompt. The planner sees a fresh composer observation after opening the site and a fresh send control after reviewed text is verified. Cloud inference receives only control-purpose enums and opaque references, not page labels, DOM, or draft values.
+- AI prompt submission is a separate review of exact origin and draft. The generic send tool only runs on approved AI-service origins, with the same draft element, text, tab and document and a nearby enabled send control; it never presses an arbitrary key or submits general forms. A browser receipt requires a new visible copy of the outgoing prompt outside the composer and the editor clearing. An uncertain outcome is not retried. The product does not verify a completed AI response.
+- Added native tab actions, public search, reviewed native dropdown selection and bounded wait. Legacy Gmail, site comparison, and YouTube playback are not feature-parity claims in this branch. Full browser regression migration and live-provider smoke testing are required before replacing the production build.
+
+The first complete cutover run passed the composer regression but failed 21 older browser checks. The follow-up keeps those checks enabled, preserves the payment-markup block before inference, updates website-access fixtures to the unified planner API, and restores initial Gmail preview/search through an on-device-only, read-only tool. Full browser parity, inbox continuation, and live model tests are not yet established.
+
+### Item and media review follow-up
+
+- Opening or playing a catalog item requires a successful local resolution for the current task, matching action and a still-current, document-bound catalog. An ambiguous lookup pauses for a local choice and continues within the active task; it does not survive closing the panel or expiration. The full list is checked again after review.
+- Generic navigation verifies origin **and** path, query and fragment, with a trailing-slash equivalence and the explicit YouTube homepage hostname alias. Unexpected redirects, including same-origin login landings, stop execution rather than reporting success.
+- Description matching uses normalized wording from visible titles, not rich attributes or semantic ranking. The media adapter supports YouTube search results only. Playback that Chrome blocks is reported as incomplete and is not recorded as verified playback.

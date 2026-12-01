@@ -1,4 +1,4 @@
-import {step,stubOrderedPlan} from './ordered-fixtures';
+import {stubAgentPlan} from './agent-fixtures';
 import {test,expect,chromium} from '@playwright/test';
 import {resolve} from 'node:path';
 import {mkdtemp,rm} from 'node:fs/promises';
@@ -91,27 +91,23 @@ test('extension local navigation and scrolling',async()=>{
   await panel.reload();
   await expect(panel.getByRole('status')).toContainText('cancelled');
   await panel.evaluate(()=>{globalThis.fetch=async()=>{throw new Error('The local command must not call a planner')}});
-  await stubOrderedPlan(panel,{'open youtub in new tab using youtube.com':[step('open','#0','new')]});
-  await panel.getByRole('textbox',{name:'Command'}).fill('open youtub in new tab using youtube.com');
-  await site.bringToFront();
-  const newTab=context.waitForEvent('page');
-  await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
-  await panel.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
-  const opened=await newTab;
-  await expect(opened).toHaveURL(/^https:\/\/(?:www\.)?youtube\.com\//);
-  await expect(site).toHaveURL('https://www.youtube.com/results?search_query=Example');
-  await expect(panel.getByRole('status')).toContainText('in a new tab');
-  await opened.close();
   await panel.evaluate(()=>{
+   const g=globalThis as any, create=chrome.tabs.create.bind(chrome.tabs);
+   chrome.tabs.create=async options=>{
+    if(!options.url||!/^https:\/\/(?:www\.)?youtube\.com\/$/.test(options.url))return create(options);
+    const tab=await create({...options,url:'about:blank'});
+    return new Promise(resolve=>{g.pendingVideo={url:options.url,release:()=>resolve(tab)}});
+   };
    Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{
     availability:async()=> 'available',
-    create:async()=>({destroy:()=>{},prompt:async(input:string)=>{
-     const body=JSON.parse(input);
-     if(body.goal.startsWith('Move me farther down')&&!body.view)return JSON.stringify({steps:[{action:'scroll_down',value:null,tab:'default'}],question:null,resume:false});
-     if(body.goal.startsWith('Could you pop')&&!body.view)return JSON.stringify({steps:[{action:'open',value:'YouTube',tab:'new'}],question:null,resume:false});
-     if(body.goal.startsWith('Does this page')&&!body.view)return JSON.stringify({steps:[{action:'page_task',value:body.goal,tab:'default'}],question:null,resume:false});
-     if(body.goal.startsWith('Does this page')&&body.view)return '{"type":"ask","question":"No matching link in the viewed page."}';
-     throw new Error('Unexpected planner input');
+    create:async()=>({destroy(){},prompt:async(raw:string)=>{
+     const {goal,history,candidates}=JSON.parse(raw);
+     const finish=(message:string)=>({kind:'finish',status:'done',message});
+     const decision=goal.startsWith('Move me farther down')?(history.length?finish('Page scrolled'):{kind:'scroll',direction:'down'}):
+      goal.startsWith('Does this page')?{kind:'ask',message:'Which YouTube link should I look for?'}:
+      history.some((h:{kind:string})=>h.kind==='navigate')?finish('Opened YouTube in a new tab.'):
+      candidates.length?{kind:'navigate',candidate:candidates[0].id}:{kind:'resolve',name:'YouTube',placement:'new'};
+     return JSON.stringify({decision});
     }}),
    }});
   });
@@ -120,6 +116,24 @@ test('extension local navigation and scrolling',async()=>{
    await site.bringToFront();
    await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
   };
+  const openVideoPage=async(command:string)=>{
+   await run(command);
+   const review=panel.getByRole('region',{name:'Website access review'});
+   await expect(review).toContainText(/youtube.com/);
+   const opening=context.waitForEvent('page');
+   await review.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
+   const opened=await opening;
+   const url=()=>panel.evaluate(()=>(globalThis as any).pendingVideo?.url);
+   await expect.poll(url).toMatch(/youtube.com/);
+   await opened.route(/^https:\/\/(?:www\.)?youtube\.com\//,route=>route.fulfill({contentType:'text/html',body:'<main><h1>YouTube fixture</h1></main>'}));
+   await opened.goto(await url());
+   await panel.evaluate(()=>(globalThis as any).pendingVideo.release());
+   await expect(panel.getByRole('status')).toContainText('in a new tab');
+   return opened;
+  };
+  const opened=await openVideoPage('open youtub in new tab using youtube.com');
+  await expect(site).toHaveURL('https://www.youtube.com/results?search_query=Example');
+  await opened.close();
   await site.goto('https://example.com/');
   await run('Move me farther down this page');
   await expect(panel.getByRole('status')).toContainText('Page scrolled');
@@ -128,11 +142,10 @@ test('extension local navigation and scrolling',async()=>{
   await run('Does this page contain a link to YouTube?');
   await expect(panel.getByRole('status')).toContainText('needs-input');
   expect(context.pages()).toHaveLength(originalTabCount);
-  const semantic=context.waitForEvent('page');
-  await run('Could you pop YouTube into its own tab?');
-  await expect(await semantic).toHaveURL('https://www.youtube.com/');
+  const semantic=await openVideoPage('Could you pop YouTube into its own tab?');
+  await expect(semantic).toHaveURL('https://www.youtube.com/');
   await expect(site).toHaveURL('https://example.com/');
-  await expect(panel.getByRole('status')).toContainText('in a new tab');
+
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
 
@@ -150,7 +163,7 @@ test('free-form goal chooses next steps from the real browser, and drafts withou
    <div style="height:720px"></div>
    <p>Applications close on Friday.</p>
    <label>Full name <input type="text"></label><a href="/details">Role details</a><a href="https://external.invalid/details">Off-site details</a>
-   <label>Password <input type="password" value="fixture-only-never-read"></label>
+   <label hidden>Password <input type="password" value="fixture-only-never-read"></label>
    <div style="height:600px"></div>
   </main>`}));
   await site.goto('https://example.com/');
@@ -162,21 +175,24 @@ test('free-form goal chooses next steps from the real browser, and drafts withou
     availability:async()=> 'available',
     create:async()=>({
      prompt:async (input:string)=>{
-      const {goal,view,previousSteps}=JSON.parse(input);
-      if(!view)return JSON.stringify({steps:[{action:goal.startsWith('Fill ')?'fill_explicit':'page_task',value:goal,tab:'default'}],question:null,resume:false});
-      if(input.includes('fixture-only-never-read')||view.fields.includes('Password'))throw new Error('Sensitive field leaked');
+      const {goal,observation,history}=JSON.parse(input);
+      const element=(kind:string,label?:string)=>observation.elements.find((e:{label:string;kind:string})=>e.kind===kind&&(!label||e.label===label));
+      const finish=(message:string)=>({kind:'finish',status:'done',message});
+      if(input.includes('fixture-only-never-read')||observation.elements.some((e:{label:string})=>e.label==='Password'))throw Error('Sensitive field leaked');
+      let decision;
       if(goal.includes('details')){
-       if(view.links.includes('Off-site details'))throw new Error('Unexpected off-site link');
-       if(view.text.includes('Training budget is available.'))return JSON.stringify({type:'finish',answer:'Verified: training budget is available.'});
-       if(view.text.includes('Role details page'))return JSON.stringify({type:'expand',disclosure:view.disclosures.indexOf('Benefits')});
-       return JSON.stringify({type:'follow_link',link:view.links.indexOf('Role details'),after:'check the role details for the training budget'});
-      }
-      if(goal.includes('name'))return JSON.stringify({type:'draft',entries:[{field:view.fields.indexOf('Full name'),value:'Sachin'}]});
-      if(view.text.includes('Applications close on Friday.')){
-       if(previousSteps.length!==1)throw new Error('Expected one prior scroll');
-       return JSON.stringify({type:'finish',answer:'Applications close on Friday.'});
-      }
-      return JSON.stringify({type:'scroll',direction:'down'});
+       if(element('link','Off-site details'))throw Error('Unexpected off-site link');
+       if(observation.text.includes('Training budget is available.'))decision=finish('Verified: training budget is available.');
+       else if(observation.text.includes('Role details page'))decision={kind:'expand',element:element('disclosure').id,observation:observation.id};
+       else decision=observation.resolvedItem?{kind:'open_link',element:observation.resolvedItem,observation:observation.id,placement:'current'}:
+        {kind:'resolve_item',observation:observation.id,referenceType:'title',value:'role details',group:''};
+      }else if(/name/i.test(goal)){
+       decision=history.length?finish('Draft entered.'): {kind:'draft',element:element('editable','Full name').id,observation:observation.id,text:'Sachin'};
+      }else if(observation.text.includes('Applications close on Friday.')){
+       if(history.length!==1||history[0].kind!=='scroll')throw Error('Expected one prior scroll');
+       decision=finish('Applications close on Friday.');
+      }else decision={kind:'scroll',direction:'down'};
+      return JSON.stringify({decision});
      },
      destroy:()=>{},
     }),
@@ -190,39 +206,41 @@ test('free-form goal chooses next steps from the real browser, and drafts withou
   await run('Could you find the deadline further down this page?');
   await expect(panel.getByRole('status')).toContainText('Applications close on Friday.');
   expect(await site.evaluate(()=>scrollY)).toBeGreaterThan(0);
-  await run('Could you draft my name as Sachin?');
-  await expect(panel.getByRole('region',{name:'Form draft'}).getByRole('textbox',{name:'Full name'})).toHaveValue('Sachin');
-  await expect(site.getByRole('textbox',{name:'Full name'})).toHaveValue('');
-  await expect(site.getByLabel('Password')).toHaveValue('fixture-only-never-read');
+  const draft=panel.getByRole('region',{name:'Review browser draft'});
   const decide=async(label:string)=>{
    await site.bringToFront();
    await panel.getByRole('button',{name:label,exact:true}).evaluate((button:HTMLButtonElement)=>button.click());
   };
-  await panel.getByRole('region',{name:'Form draft'}).getByRole('textbox',{name:'Full name'}).fill('Sachin Siddhu');
+  await run('Could you draft my name as Sachin?');
+  await expect(draft.getByRole('textbox',{name:'Draft text'})).toHaveValue('Sachin');
   await expect(site.getByRole('textbox',{name:'Full name'})).toHaveValue('');
-  await decide('Fill these fields');
+  await expect(site.locator('input[type=password]')).toHaveValue('fixture-only-never-read');
+  await draft.getByRole('textbox',{name:'Draft text'}).fill('Sachin Siddhu');
+  await expect(site.getByRole('textbox',{name:'Full name'})).toHaveValue('');
+  await decide('Enter draft');
   await expect(site.getByRole('textbox',{name:'Full name'})).toHaveValue('Sachin Siddhu');
-  await expect(panel.getByRole('status')).toContainText('Filled 1 reviewed fields');
+  await expect(panel.getByRole('status')).toContainText('Draft verified, not sent');
   await site.getByRole('textbox',{name:'Full name'}).fill('');
 
   await run('Could you draft my name as Sachin?');
-  await expect(panel.getByRole('region',{name:'Form draft'}).getByRole('textbox',{name:'Full name'})).toHaveValue('Sachin');
+  await expect(draft.getByRole('textbox',{name:'Draft text'})).toHaveValue('Sachin');
   await site.getByRole('textbox',{name:'Full name'}).evaluate(e=>e.replaceWith(e.cloneNode()));
-  await decide('Fill these fields');
-  await expect(panel.getByRole('status')).toContainText('Verified 0 of 1 fields');
+  await decide('Enter draft');
+  await expect(panel.getByRole('status')).toContainText('The editable field changed');
   await expect(site.getByRole('textbox',{name:'Full name'})).toHaveValue('');
 
   await run('Fill "Full name" with "Sachin"');
-  await expect(panel.getByRole('region',{name:'Form draft'}).getByRole('textbox',{name:'Full name'})).toHaveValue('Sachin');
+  await expect(draft.getByRole('textbox',{name:'Draft text'})).toHaveValue('Sachin');
   await expect(site.getByRole('textbox',{name:'Full name'})).toHaveValue('');
-  await decide('Fill these fields');
+  await decide('Enter draft');
   await expect(site.getByRole('textbox',{name:'Full name'})).toHaveValue('Sachin');
-  await expect(site.getByLabel('Password')).toHaveValue('fixture-only-never-read');
+  await expect(panel.getByRole('status')).toContainText('Draft verified, not sent');
+  await expect(site.locator('input[type=password]')).toHaveValue('fixture-only-never-read');
 
   await run('Could you open the role details and check the role details for the training budget?');
-  await expect(panel.getByRole('region',{name:'Link review'})).toContainText('https://example.com/details');
+  await expect(panel.getByRole('region',{name:'Website access review'})).toContainText('https://example.com/details');
   await expect(site).toHaveURL('https://example.com/');
-  await decide('Open this link');
+  await decide('Open and continue');
   await expect(site).toHaveURL('https://example.com/details');
   await expect(panel.getByRole('region',{name:'Disclosure review'})).toContainText('Benefits');
   await expect(site.locator('details')).not.toHaveAttribute('open','');
@@ -258,14 +276,16 @@ test('one Run task click uses automatic fallback and retains link review',async(
    globalThis.fetch=async (input,init)=>{
     const body=JSON.parse(String(init?.body));
     globals.fixtureCalls.push({url:String(input),body,authorization:new Headers(init?.headers).get('Authorization')});
-    if(body.mode==='ordered'){
-     if(body.text||body.links)throw new Error('Intent routing must not read the page');
-     const step=body.goal==='Scroll down'?{action:'scroll_down',value:null,tab:'default'}:{action:'page_task',value:body.goal,tab:'default'};
-     return new Response(JSON.stringify({decision:{steps:[step],question:null,resume:false}}));
-    }
-    const decision=body.goal.includes('guide')&&!body.text.includes('Public guide fixture')?
-     {type:'follow_link',link:body.links.indexOf('Guide'),after:'read the guide'}:{type:'finish',answer:body.goal.includes('guide')?'Read the public guide.':'Cloud fixture answer'};
-    return new Response(JSON.stringify({decision}),{headers:{'Content-Type':'application/json'}});
+    if(body.mode!=='agent'||body.observation.text||body.previous)throw Error('Expected minimized unified agent context');
+    const history=body.history;
+    let decision;
+    if(body.goal==='Scroll down')decision=history.length?{kind:'finish',status:'done',message:'Page scrolled'}:{kind:'scroll',direction:'down'};
+    else if(body.goal.includes('guide'))decision=history.some((h:any)=>h.kind==='open_link')?
+     {kind:'finish',status:'partial',message:'Opened the guide; page text stays local.'}:
+     body.observation.resolvedItem?{kind:'open_link',observation:body.observation.id,element:body.observation.resolvedItem,placement:'current'}:
+     {kind:'resolve_item',observation:body.observation.id,referenceType:'title',value:'guide',group:''};
+    else decision={kind:'finish',status:'partial',message:'Page text stays local.'};
+    return Response.json({decision});
    };
   });
   await panel.setViewportSize({width:340,height:900});
@@ -277,61 +297,67 @@ test('one Run task click uses automatic fallback and retains link review',async(
   await site.bringToFront();
   const submit=()=>panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
   const calls=()=>panel.evaluate(()=>(globalThis as any).fixtureCalls);
-  await expect(panel.getByRole('complementary',{name:'Privacy note'})).toContainText('may send your command and visible page excerpts');
+  await expect(panel.getByRole('complementary',{name:'Privacy note'})).toContainText('not page text or form values');
   await panel.getByRole('button',{name:'Hide privacy note'}).evaluate((button:HTMLButtonElement)=>button.click());
-  await expect(panel.getByRole('complementary',{name:'Privacy note'})).toHaveCount(0);
-  await expect(panel.getByLabel('Chrome AI availability')).toHaveCount(0);
+  await expect(panel.getByRole('complementary',{name:'Privacy note'})).toBeHidden();
   expect(await calls()).toEqual([]);
   await panel.getByRole('button',{name:'Scroll down',exact:true}).evaluate((button:HTMLButtonElement)=>button.click());
   await expect(command).toHaveValue('Scroll down');
-  await expect(panel.getByRole('status')).toContainText('idle');
   await submit();
-  await expect(panel.getByRole('status')).toContainText('success');
-  expect(await calls()).toHaveLength(1);
+  await expect(panel.getByRole('status')).toContainText('Page scrolled');
+  expect(await site.evaluate(()=>scrollY)).toBeGreaterThan(0);
+  expect(await calls()).toHaveLength(2);
   await site.evaluate(()=>window.scrollTo(0,0));
   await command.fill('Tell me about the visible fixture.');
-  expect(await calls()).toHaveLength(1);
   await submit();
-  await expect(panel.getByRole('status')).toContainText('Cloud fixture answer');
-  await expect(panel.getByRole('status')).toContainText('answered');
-  await expect(panel.getByRole('button',{name:'Approve and continue'})).toHaveCount(0);
-  const requests=(await calls()).slice(1);
-  expect(requests).toHaveLength(2);
-  expect(requests[0].body).toMatchObject({mode:'ordered',goal:'Tell me about the visible fixture.',sites:[]});
-  expect(JSON.parse(requests[0].body.workingChat).recent).toContainEqual({request:'Scroll down',kind:'result',output:'Page scrolled'});
-  expect(requests[0].url).toBe('https://browser-assistant-api-production.up.railway.app/planner/next');
-  expect(requests[0].authorization).toBeNull();
-  expect(requests[0].body.goal).toBe('Tell me about the visible fixture.');
-  expect(JSON.stringify(requests[0].body)).not.toContain('test-only-private-value');
-  expect(JSON.stringify(requests[0].body)).not.toContain('Private fixture label');
+  await expect(panel.getByRole('status')).toContainText('Page text stays local.');
+  const requests=await calls();
+  expect(requests).toHaveLength(3);
+  expect(requests[2].body).toMatchObject({mode:'agent',goal:'Tell me about the visible fixture.'});
+  expect(requests[2].url).toBe('https://browser-assistant-api-production.up.railway.app/planner/next');
+  expect(requests[2].authorization).toBeNull();
+  expect(JSON.stringify(requests)).not.toContain('test-only-private-value');
+  expect(JSON.stringify(requests)).not.toContain('Private fixture label');
+  expect(JSON.stringify(requests)).not.toContain('Public fixture');
 
   await command.fill('Find the guide and read the guide.');
   await submit();
-  await expect(panel.getByRole('region',{name:'Link review'})).toContainText('https://example.com/guide');
-  expect(await calls()).toHaveLength(5);
+  await expect(panel.getByRole('region',{name:'Website access review'})).toContainText('https://example.com/guide');
   await expect(site).toHaveURL('https://example.com/');
-  await panel.getByRole('button',{name:'Open this link'}).evaluate((button:HTMLButtonElement)=>button.click());
+  await panel.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
   await expect(site).toHaveURL('https://example.com/guide');
-  await expect(panel.getByRole('status')).toContainText('Read the public guide.');
+  await expect(panel.getByRole('status')).toContainText('Opened the guide; page text stays local.');
   expect(await calls()).toHaveLength(6);
   await panel.reload();
-  await expect(panel.getByRole('status')).toContainText('Read the public guide.');
+  await expect(panel.getByRole('status')).toContainText('Opened the guide; page text stays local.');
   await expect(panel.getByRole('complementary',{name:'Privacy note'})).toBeVisible();
   await context.route('https://www.youtube.com/**',route=>route.fulfill({contentType:'text/html',body:'<h1>YouTube fixture</h1>'}));
-  // Reload removed the mocked provider; use a fresh stub for command-only routing.
   await panel.evaluate(()=>{
+   const create=chrome.tabs.create.bind(chrome.tabs);
+   chrome.tabs.create=async options=>{
+    if(options.url!=='https://www.youtube.com/')return create(options);
+    const tab=await create({...options,url:'about:blank'});
+    return new Promise(resolve=>{(globalThis as any).releaseCloudVideo=()=>resolve(tab)});
+   };
    Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{availability:async()=> 'unavailable'}});
    globalThis.fetch=async(_input,init)=>{
     const body=JSON.parse(String(init?.body));
-    if(body.mode!=='ordered'||body.goal!=='Please pop YouTube into its own tab')throw new Error('Expected minimized command-only request');
-    return new Response('{"decision":{"steps":[{"action":"open","value":"YouTube","tab":"new"}],"question":null,"resume":false}}');
+    if(body.mode!=='agent'||body.goal!=='Please pop YouTube into its own tab')throw Error('Expected minimized unified request');
+    return Response.json({decision:body.history.some((h:any)=>h.kind==='navigate')?{kind:'finish',status:'done',message:'Opened YouTube in a new tab'}:
+     body.candidates.length?{kind:'navigate',candidate:body.candidates[0].id}:{kind:'resolve',name:'YouTube',placement:'new'}});
    };
   });
   await command.fill('Please pop YouTube into its own tab');
   await site.bringToFront();
   const newTab=context.waitForEvent('page');
   await submit();
-  await expect(await newTab).toHaveURL('https://www.youtube.com/');
+  await panel.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
+  const video=await newTab;
+  await expect.poll(()=>panel.evaluate(()=>typeof (globalThis as any).releaseCloudVideo)).toBe('function');
+  await video.route('https://www.youtube.com/**',route=>route.fulfill({contentType:'text/html',body:'<main><h1>YouTube fixture</h1></main>'}));
+  await video.goto('https://www.youtube.com/');
+  await panel.evaluate(()=>(globalThis as any).releaseCloudVideo());
+  await expect(video).toHaveURL('https://www.youtube.com/');
   await expect(site).toHaveURL('https://example.com/guide');
   await expect(panel.getByRole('status')).toContainText('in a new tab');
 
@@ -344,23 +370,33 @@ test('compound site command opens a separate tab, then reads the verified destin
  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
  try{
   const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
-  await context.route('https://example.com/**',r=>r.fulfill({contentType:'text/html',body:'<main><h1>Documentation fixture</h1></main>'}));
+  await context.route('https://example.com/**',r=>r.fulfill({contentType:'text/html',body:'<main><h1>Starting fixture</h1></main>'}));
+  await context.route('https://example.com/redirect',r=>r.fulfill({status:302,headers:{location:'https://example.com/login'}}));
   const source=await context.newPage();await source.goto('https://example.com/source');
   const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
   await panel.evaluate(()=>{
    const globals=globalThis as any;
-   const fixtureReady=new Promise<void>(resolve=>{globals.releaseFixture=resolve});
-   globals.chrome.permissions.request=async({origins}:{origins:string[]})=>origins.length===1&&origins[0]==='https://example.com/*';
+   const create=chrome.tabs.create.bind(chrome.tabs);
+   chrome.tabs.create=async options=>{
+    if(options.url!=='https://example.com/docs')return create(options);
+    const tab=await create({...options,url:'about:blank'});
+    return new Promise(resolve=>{globals.releaseFixture=()=>resolve(tab)});
+   };
    Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{
-    availability:async()=>{await fixtureReady;return 'available'},
-    create:async()=>({destroy:()=>{},prompt:async(raw:string)=>{
-     const {goal,view}=JSON.parse(raw);
-     if(goal!=='describe the page'||!view.text.includes('Documentation fixture'))throw new Error('Wrong goal or evidence');
-     return '{"type":"finish","answer":"Verified the opened documentation page."}';
+    availability:async()=> 'available',
+    create:async()=>({destroy(){},prompt:async(raw:string)=>{
+     const {goal,observation,candidates,history}=JSON.parse(raw);
+     if(goal.startsWith('Open https://example.com/redirect'))return JSON.stringify({decision:{kind:'navigate',candidate:candidates[0].id}});
+     if(!goal.endsWith('describe the page'))throw Error('Compound goal was lost');
+     if(!history.length){
+      if(candidates.length!==1||observation.text.includes('Documentation fixture'))throw Error('Expected source and one literal destination');
+      return JSON.stringify({decision:{kind:'navigate',candidate:candidates[0].id}});
+     }
+     if(history.at(-1)?.kind!=='navigate'||!observation.text.includes('Documentation fixture'))throw Error('Wrong destination evidence');
+     return JSON.stringify({decision:{kind:'finish',status:'done',message:'Verified the opened documentation page.'}});
     }}),
    }});
   });
-  await stubOrderedPlan(panel,{'Open example.com/docs in a new tab, then describe the page':[step('open','#0','new'),step('page_task','describe the page')]});
   await panel.getByRole('textbox',{name:'Command'}).fill('Open example.com/docs in a new tab, then describe the page');
   await source.bringToFront();
   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
@@ -368,15 +404,21 @@ test('compound site command opens a separate tab, then reads the verified destin
   const opened=context.waitForEvent('page');
   await panel.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
   const destination=await opened;
-  await expect(destination).toHaveURL('https://example.com/docs');
-  // Chrome API-created tabs can start the initial request before Playwright
-  // attaches its route. Load the controlled fixture before releasing inference.
+  await expect.poll(()=>panel.evaluate(()=>typeof (globalThis as any).releaseFixture)).toBe('function');
   await destination.route('https://example.com/docs',r=>r.fulfill({contentType:'text/html',body:'<main><h1>Documentation fixture</h1></main>'}));
-  await destination.reload();
+  await destination.goto('https://example.com/docs');
   await expect(destination.getByRole('heading',{name:'Documentation fixture'})).toBeVisible();
   await panel.evaluate(()=>(globalThis as any).releaseFixture());
   await expect(source).toHaveURL('https://example.com/source');
   await expect(panel.getByRole('status')).toContainText('Verified the opened documentation page.');
+  await panel.getByRole('textbox',{name:'Command'}).fill('Open https://example.com/redirect in this tab');
+  await source.bringToFront();
+  await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  await expect(panel.getByRole('region',{name:'Website access review'})).toContainText('https://example.com/redirect');
+  await panel.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
+  await expect(source).toHaveURL('https://example.com/login');
+  await expect(panel.getByRole('status')).toContainText('Could not verify the destination');
+
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
 
@@ -413,14 +455,9 @@ test('research selects two sites, compares verified evidence and speaks the resu
    }});
    globalThis.fetch=async (_input,init)=>{
     const body=JSON.parse(String(init?.body));globals.fixture.requests.push(body);
-    if(body.mode==='ordered'){
-     if(body.goal==='Open the second source, then find its accessibility guide.'){
-      const context=JSON.parse(body.workingChat);
-      if(context.sources?.length!==2)throw Error('Missing saved source context');
-      return new Response(JSON.stringify({decision:{steps:[{action:'open_source',value:'1',tab:'new'},{action:'page_task',value:'find its accessibility guide',tab:'default'}],question:null,resume:false}}));
-     }
-     if(body.goal!=='Could you look up the differences in request validation in two frameworks?'||body.text)throw new Error('Expected command-only intent');
-     return new Response('{"decision":{"steps":[{"action":"compare","value":"request validation in two frameworks","tab":"default"}],"question":null,"resume":false}}');
+    if(body.mode==='agent'){
+     if(body.goal!=='Could you look up the differences in request validation in two frameworks?'||body.observation.text)throw new Error('Expected command-only intent');
+     return Response.json({decision:{kind:'research',text:'request validation in two frameworks'}});
     }
     if(!body.text.includes('Source 1: Defaults | Schema A')||!body.text.includes('Source 2: Defaults | Schema B'))throw new Error('Missing evidence from both sites');
     return new Response(JSON.stringify({decision:{type:'finish',answer:'Source 1 uses Schema A. Source 2 uses Schema B.'}}));
@@ -455,36 +492,42 @@ test('research selects two sites, compares verified evidence and speaks the resu
   expect((await get()).cancelled).toBe(1);
   const beforeFollowup=(await get()).requests.length;
   const command=panel.getByRole('textbox',{name:'Command'});
+  await panel.evaluate(()=>{
+   const globals=globalThis as any, create=chrome.tabs.create.bind(chrome.tabs);
+   chrome.tabs.create=async options=>{
+    if(options.url!=='https://example.org/framework')return create(options);
+    const tab=await create({...options,url:'about:blank'});
+    return new Promise(resolve=>{globals.releaseFollowupFixture=()=>resolve(tab)});
+   };
+   Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{
+    availability:async()=> 'available',
+    create:async()=>({destroy(){},prompt:async(raw:string)=>{
+     const {goal,observation,candidates,history}=JSON.parse(raw);
+     if(!goal.includes('find its accessibility guide'))throw Error('Wrong follow-up');
+     if(!history.length){
+      if(candidates.length!==1||!candidates[0].label.includes('Framework two'))throw Error('Wrong saved source');
+      return JSON.stringify({decision:{kind:'navigate',candidate:candidates[0].id}});
+     }
+     if(!observation.text.includes('Framework two validation'))throw Error('Wrong page evidence');
+     return JSON.stringify({decision:{kind:'finish',status:'done',message:'The second source was verified.'}});
+    }}),
+   }});
+  });
   await command.fill('Open the second source, then find its accessibility guide.');
   await source.bringToFront();
   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
   const continuation=panel.getByRole('region',{name:'Website access review'});
   await expect(continuation).toContainText('https://example.org/framework');
   await expect(continuation).toContainText('After it loads: find its accessibility guide');
-  expect((await get()).requests).toHaveLength(beforeFollowup+1);
-  await panel.evaluate(()=>{
-   const globals=globalThis as any;
-   const ready=new Promise<void>(resolve=>{globals.releaseFollowupFixture=resolve});
-   Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{
-    availability:async()=>{await ready;return 'available'},
-    create:async()=>({destroy:()=>{},prompt:async(raw:string)=>{
-     const {goal,view}=JSON.parse(raw);
-     if(goal!=='find its accessibility guide'||!view.text.includes('Framework two validation'))throw new Error('Wrong follow-up or page evidence');
-     return '{"type":"finish","answer":"The second source was verified."}';
-    }}),
-   }});
-  });
   const newSource=context.waitForEvent('page');
-  await continuation.getByRole('button',{name:'Open and continue'}).click();
+  await continuation.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
   const reopened=await newSource;
-  await expect(reopened).toHaveURL('https://example.org/framework');
-  // Chrome-created tabs can start their request before Playwright attaches.
+  await expect.poll(()=>panel.evaluate(()=>typeof (globalThis as any).releaseFollowupFixture)).toBe('function');
   await reopened.route('https://example.org/framework',r=>r.fulfill({contentType:'text/html',body:'<main><h1>Framework two validation</h1></main>'}));
-  await reopened.reload();
-  await expect(reopened.getByRole('heading',{name:'Framework two validation'})).toBeVisible();
+  await reopened.goto('https://example.org/framework');
   await panel.evaluate(()=>(globalThis as any).releaseFollowupFixture());
   await expect(panel.locator('.result-message')).toHaveText('The second source was verified.');
-  await expect(panel.getByText('1 verified browser step.')).toBeVisible();
+  expect((await get()).requests).toHaveLength(beforeFollowup);
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
 
@@ -517,7 +560,7 @@ test('application finder follows a reviewed link and only fills approved saved d
   await expect(settings).toContainText('Saved on this device.');
   await panel.getByRole('button',{name:'Saved details',exact:true}).click();
   const jobPrompt='Apply for the Backend Engineer role at Acme in Noida using my saved profile';
-  await stubOrderedPlan(panel,{[jobPrompt]:[step('job',jobPrompt)]});
+  await stubAgentPlan(panel,{[jobPrompt]:[{kind:'application_lookup'}]});
   await panel.getByRole('textbox',{name:'Command'}).fill(jobPrompt);
   await source.bringToFront();
   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
@@ -587,7 +630,7 @@ test('YouTube uses verified results after a URL rewrite and attempts only select
   const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
   const input=panel.getByRole('textbox',{name:'Command'});
   await panel.evaluate(()=>{globalThis.fetch=async()=>{throw new Error('Explicit play command should not need a planner')}});
-  await stubOrderedPlan(panel,{['play '+song+' on youtbue,']:[step('play_youtube',song)],'Play No fixture match on YouTube':[step('play_youtube','No fixture match')]});
+  await stubAgentPlan(panel,{['play '+song+' on youtbue,']:[{kind:'youtube_play',text:song}],'Play No fixture match on YouTube':[{kind:'youtube_play',text:'No fixture match'}]});
   await input.fill('play '+song+' on youtbue,');
   await site.bringToFront();
   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
@@ -625,19 +668,21 @@ test('temporary chat restores follow-up context, permits a different task and re
   const mock=()=>panel.evaluate(()=>{
    Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{availability:async()=> 'available',
     create:async()=>({destroy:()=>{},prompt:async(raw:string)=>{
-     const {goal,view,workingChat}=JSON.parse(raw);
-     if(!view){
-      if(goal==='The registration deadline'){
-       if(workingChat.pending.request!=='Find the date shown here'||!workingChat.recent.some((t:any)=>t.request==='Scroll down'&&t.output==='Page scrolled'))throw new Error('Missing conversation context');
-       return '{"steps":[{"action":"page_task","value":"Find the date shown here","tab":"default"}],"question":null,"resume":true}';
-      }
-      if(goal==='What heading is visible here?'&&workingChat)throw new Error('New chat leaked old context');
-      return JSON.stringify({steps:[goal==='Scroll down'?{action:'scroll_down',value:null,tab:'default'}:{action:'page_task',value:goal,tab:'default'}],question:null,resume:false});
+     const {goal,observation,previous,history}=JSON.parse(raw);
+     if(goal==='The registration deadline'){
+      const working=JSON.parse(previous);
+      if(working.pending.request!=='Find the date shown here'||!working.recent.some((t:any)=>t.request==='Scroll down'&&t.output==='Page scrolled'))
+       throw Error('Missing working chat');
+      if(!observation.text.includes('Registration closes Friday.'))throw Error('Expected grounded evidence');
+      return JSON.stringify({decision:{kind:'finish',status:'done',message:'Registration closes Friday.'}});
      }
-     if(goal==='What heading is visible here?')return '{"type":"finish","answer":"Event details."}';
-     if(goal==='Find the date shown here'&&workingChat?.pending?.answer==='The registration deadline')
-      return '{"type":"finish","answer":"Registration closes Friday."}';
-     return '{"type":"ask","question":"Which date should I find?"}';
+     if(goal==='What heading is visible here?'){
+      if(previous||!observation.text.includes('Event details'))throw Error('New chat leaked context or page evidence was missing');
+      return JSON.stringify({decision:{kind:'finish',status:'done',message:'Event details.'}});
+     }
+     if(goal==='Scroll down')return JSON.stringify({decision:history.length?
+      {kind:'finish',status:'done',message:'Page scrolled'}:{kind:'scroll',direction:'down'}});
+     return JSON.stringify({decision:{kind:'ask',message:'Which date should I find?'}});
     }}),
    }});
    globalThis.fetch=async()=>{throw new Error('The local fixture must not call the cloud')};
@@ -655,8 +700,9 @@ test('temporary chat restores follow-up context, permits a different task and re
   await expect(status).toContainText('Which date should I find?');
   await run('Scroll down');
   await expect(status).toContainText('Page scrolled');
+  expect(await source.evaluate(()=>scrollY)).toBeGreaterThan(0);
+  await source.evaluate(()=>scrollTo({top:0,behavior:'instant'}));
   const before=await source.evaluate(()=>scrollY);
-  expect(before).toBeGreaterThan(0);
   await run('The registration deadline');
   await expect(status).toContainText('Registration closes Friday.');
   expect(await source.evaluate(()=>scrollY)).toBe(before);
@@ -742,10 +788,13 @@ test('spoken drafts run verified local tab audio, zoom and new-tab operations',a
    Object.defineProperty(globalThis,'SpeechRecognition',{configurable:true,value:Recognizer});
    globalThis.fetch=async()=>{throw new Error('These commands must not need the cloud')};
   });
-  await stubOrderedPlan(panel,{
-   'Could you mute this tab?':[step('mute')],'Unmute the current tab.':[step('unmute')],
-   'Zoom in on this page.':[step('zoom_in')],'Zoom back to 100 percent.':[step('reset_zoom')],
-   'Open a blank tab.':[step('new_tab')],
+  const tab=(operation:'mute'|'unmute'|'zoom_in'|'zoom_reset'|'new',message:string)=>[
+   {kind:'tab' as const,operation},{kind:'finish' as const,status:'done' as const,message},
+  ];
+  await stubAgentPlan(panel,{
+   'Could you mute this tab?':tab('mute','Tab muted'),'Unmute the current tab.':tab('unmute','Tab unmuted'),
+   'Zoom in on this page.':tab('zoom_in','Page zoom is 110%'),'Zoom back to 100 percent.':tab('zoom_reset','Page zoom is 100%'),
+   'Open a blank tab.':tab('new','Opened a blank new tab'),
   });
   const run=async(command:string,expected:string)=>{
    await panel.evaluate(command=>{(globalThis as any).spokenCommand=command},command);
@@ -756,9 +805,15 @@ test('spoken drafts run verified local tab audio, zoom and new-tab operations',a
    await expect(panel.locator('.result-message')).toHaveText(expected);
   };
   await run('Could you mute this tab?','Tab muted');
+  const sourceTab=await worker.evaluate(async()=>{const [tab]=await chrome.tabs.query({url:'https://example.com/*'});return tab?.id});
+  expect(sourceTab).toBeDefined();
+  await expect.poll(()=>worker.evaluate(async id=>(await chrome.tabs.get(id!)).mutedInfo?.muted,sourceTab)).toBe(true);
   await run('Unmute the current tab.','Tab unmuted');
+  await expect.poll(()=>worker.evaluate(async id=>(await chrome.tabs.get(id!)).mutedInfo?.muted,sourceTab)).toBe(false);
   await run('Zoom in on this page.','Page zoom is 110%');
+  await expect.poll(()=>worker.evaluate(id=>chrome.tabs.getZoom(id!),sourceTab)).toBeCloseTo(1.1);
   await run('Zoom back to 100 percent.','Page zoom is 100%');
+  await expect.poll(()=>worker.evaluate(id=>chrome.tabs.getZoom(id!),sourceTab)).toBeCloseTo(1);
   const existing=await worker.evaluate(async()=>(await chrome.tabs.query({currentWindow:true})).map(tab=>tab.id));
   await run('Open a blank tab.','Opened a blank new tab');
   const active=await worker.evaluate(async()=>{const [tab]=await chrome.tabs.query({active:true,currentWindow:true});return tab?.id});

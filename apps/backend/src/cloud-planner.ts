@@ -158,7 +158,7 @@ export async function requestCloudStep(payload:PlanInput|IntentInput|OrderedInpu
  const classifying='mode' in payload;
  const ordered=classifying&&payload.mode==='ordered';
  const adaptive=ordered&&!!payload.state;
- const preview=classifying&&payload.mode==='agent-preview';
+ const preview=classifying&&(payload.mode==='agent-preview'||payload.mode==='agent');
  const workingChat='workingChat' in payload?payload.workingChat:undefined;
  let response:Response;
  try{
@@ -230,7 +230,7 @@ export class CloudPlannerController{
    if(!token||!/^[-_\w]{32,128}$/.test(token))throw new HttpException('Cloud planner is not configured',503);
    if(!bearerMatches(auth,token))throw new HttpException('Invalid planner access token',401);
   }
-  const data=body&&typeof body==='object'&&'mode' in body?(body.mode==='ordered'?parseOrderedInput(body):body.mode==='agent-preview'?parseAgentPreview(body):parseIntentInput(body)):parsePlanInput(body);
+  const data=body&&typeof body==='object'&&'mode' in body?(body.mode==='ordered'?parseOrderedInput(body):(body.mode==='agent-preview'||body.mode==='agent')?parseAgentPreview(body):parseIntentInput(body)):parsePlanInput(body);
   if(this.inFlight>=2)throw new HttpException('Planner is busy; try again shortly',429);
   if(anonymous){
    const config=plannerBudgetConfig(process.env);

@@ -140,7 +140,7 @@ export function ResearchCards({research}:{research:ReturnType<typeof useResearch
  return <>
   {review&&<section className="card review" aria-label="Research sources">
    <h2>Choose sources to read</h2>
-   <p className="muted">Choose up to three public pages. Only the sites you approve will be read.</p>
+   <p className="muted">Choose up to three public pages. Only the sites you approve will be read. If on-device AI is unavailable, selected public excerpts are sent to the online service for the comparison.</p>
    <ul className="choice-list">{review.sources.map((source,i)=><li key={source.url}><label className="research-choice">
     <input type="checkbox" checked={review.ids.includes(i)} disabled={busy||(!review.ids.includes(i)&&review.ids.length>=3)} onChange={()=>research.select(i)}/>
     <span>{source.title}<small>{source.url}</small></span>

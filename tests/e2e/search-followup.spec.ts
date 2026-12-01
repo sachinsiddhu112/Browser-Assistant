@@ -22,19 +22,27 @@ test('a search follow-up uses observed results and opens the requested tab once 
   await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
   await panel.evaluate(()=>{
    Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{availability:async()=> 'unavailable'}});
-   chrome.permissions.request=async scope=>{
-    if(scope.origins?.join()!=='https://example.com/*')throw Error('Expected only the reviewed site');
-    return true; // Already granted by the test-only manifest.
+   const create=chrome.tabs.create.bind(chrome.tabs);
+   chrome.tabs.create=async options=>{
+    if(options.url!=='https://example.com/agents')return create(options);
+    const tab=await create({...options,url:'about:blank'});
+    return new Promise(resolve=>{(globalThis as any).releaseSearchFixture=()=>resolve(tab)});
    };
    const g=globalThis as any;
    g.fixtureCalls=[];
    globalThis.fetch=async(_url,init)=>{
     const b=JSON.parse(String(init?.body));
     g.fixtureCalls.push(b);
-    if(b.mode==='ordered'){const step=b.goal.startsWith('Search Google')?{action:'search_web',value:'agents-kart',tab:'default'}:{action:'page_task',value:b.goal,tab:'default'};return new Response(JSON.stringify({decision:{steps:[step],question:null,resume:false}}))}
-    if(b.text.includes('Agents Kart destination'))throw Error('A simple open must not plan on the destination.');
-    const decision={type:'open_link',link:b.links.indexOf('Visible search result 1: Agents Kart'),reference:'first one',tab:'new'};
-    return new Response(JSON.stringify({decision}));
+    if(b.mode!=='agent')throw Error('Expected the unified planner');
+    if(b.goal.startsWith('Search Google')){
+     return Response.json({decision:b.history.length?{kind:'finish',status:'done',message:'Google search results opened'}:
+      {kind:'search',text:'agents-kart',placement:'current'}});
+    }
+    const results=b.observation.elements.filter((e:{purpose:string})=>e.purpose==='search_result');
+    if(results.length!==2||b.history.length>1)throw Error('The current page must expose exactly two eligible organic results');
+    return Response.json({decision:b.observation.resolvedItem?
+     {kind:'open_link',observation:b.observation.id,element:b.observation.resolvedItem,placement:'current'}:
+     {kind:'resolve_item',observation:b.observation.id,referenceType:'position',value:'first',group:''}});
    };
   });
   const command=panel.getByRole('textbox',{name:'Command'});
@@ -43,21 +51,24 @@ test('a search follow-up uses observed results and opens the requested tab once 
   await command.fill('Search Google for agents-kart');
   await submit();
   await expect(search).toHaveURL('https://www.google.com/search?q=agents-kart');
-  await expect(panel.getByRole('status')).toContainText('success');
+  await expect(panel.getByRole('status')).toContainText('Google search results opened');
   await command.fill('Open first one result came in agents-kart search result in a new tab');
   const opened=context.waitForEvent('page');
   await submit();
-  await expect(await opened).toHaveURL('https://example.com/agents');
+  const result=await opened;
+  await expect.poll(()=>panel.evaluate(()=>typeof (globalThis as any).releaseSearchFixture)).toBe('function');
+  await result.route('https://example.com/agents',route=>route.fulfill({contentType:'text/html',body:'<main><h1>Agents Kart destination</h1></main>'}));
+  await result.goto('https://example.com/agents');
+  await panel.evaluate(()=>(globalThis as any).releaseSearchFixture());
+  await expect(result).toHaveURL('https://example.com/agents');
   await expect(search).toHaveURL('https://www.google.com/search?q=agents-kart');
   await expect(panel.getByRole('status')).toContainText('Opened Visible search result 1: Agents Kart in a new tab');
   await expect(panel.getByRole('region',{name:'Link review'})).toHaveCount(0);
   const calls=await panel.evaluate(()=>(globalThis as any).fixtureCalls);
-  expect(calls).toHaveLength(3);
-  const state=JSON.parse(calls[1].workingChat);
-  expect(state.recent[0]).toMatchObject({request:'Search Google for agents-kart',output:'Google search results opened',
-   verified:[{action:'search_results_opened',label:'agents-kart'}]});
-  expect(JSON.parse(calls[2].workingChat)).toEqual(state);
+  expect(calls).toHaveLength(4);
   expect(JSON.stringify(calls)).not.toContain('https://example.com/agents');
-  expect(calls[2].links).not.toContain('Visible search result 1: Sponsored');
+  expect(JSON.stringify(calls)).not.toContain('Sponsored');
+  expect(JSON.stringify(calls)).not.toContain('Agents Kart');
+  expect(calls[2].observation.elements.filter((e:{purpose:string})=>e.purpose==='search_result')).toHaveLength(2);
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });

@@ -1,8 +1,29 @@
-import {step,stubOrderedPlan} from './ordered-fixtures';
 import {test,expect,chromium} from '@playwright/test';
 import {resolve} from 'node:path';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
+
+async function stubAgent(panel:import('@playwright/test').Page){
+ await panel.evaluate(()=>{
+  const g=globalThis as any;
+  g.agentPrompts=0;
+  Object.defineProperty(g,'LanguageModel',{configurable:true,value:{
+   availability:async()=> 'available',
+   create:async()=>({destroy(){},prompt:async(raw:string)=>{
+    g.agentPrompts++;
+    const {goal,observation,candidates}=JSON.parse(raw);
+    if(goal.startsWith('Open ')){
+     if(candidates.length)return JSON.stringify({decision:{kind:'navigate',candidate:candidates[0].id}});
+     return JSON.stringify({decision:{kind:'resolve',name:'YouTube',placement:'new'}});
+    }
+    if(goal==='Go back')return JSON.stringify({decision:{kind:'tab',operation:'back'}});
+    if(goal==='Mute this tab')return JSON.stringify({decision:{kind:'tab',operation:'mute'}});
+    if(!observation.text?.length)throw Error('Expected permitted visible text');
+    return JSON.stringify({decision:{kind:'finish',status:'done',message:'Observed '+observation.text[0]}});
+   }}),
+  }});
+ });
+}
 
 test('broad access is optional and revocable; checkout content does not reach the planner',async()=>{
  const dir=await mkdtemp(resolve(tmpdir(),'assistant-website-access-'));
@@ -60,7 +81,7 @@ test('broad access is optional and revocable; checkout content does not reach th
   await expect(panel.getByRole('heading',{name:'Choose how Browser Assistant can access websites'})).toHaveCount(0);
   await expect(panel.getByText('All HTTPS sites',{exact:true})).toBeVisible();
   expect((await state()).requests).toEqual([{origins:['https://*/*']}]);
-  await stubOrderedPlan(panel,{'Summarize this page':[step('page_task','Summarize this page')],'Inspect page':[step('inspect')]});
+  await stubAgent(panel);
   const submit=async(input:string)=>{
    await panel.getByRole('textbox',{name:'Command'}).fill(input);
    await site.bringToFront();
@@ -69,9 +90,10 @@ test('broad access is optional and revocable; checkout content does not reach th
   await submit('Summarize this page');
   await expect(panel.getByRole('alert')).toContainText('does not read or operate payment');
   expect((await state()).cloud).toBe(0);
+  expect(await panel.evaluate(()=>(globalThis as any).agentPrompts)).toBe(0);
   await site.goto('https://example.com/shop/checkout');
   await submit('Inspect page');
-  await expect(panel.locator('.result-message')).toContainText('does not read or operate payment');
+  await expect(panel.getByRole('alert')).toContainText('does not read or operate payment');
   await site.goto('https://example.com/public');
   await submit('Inspect page');
   await expect(panel.locator('.result-message')).toContainText('Observed');
@@ -109,7 +131,7 @@ test('blocked origins override broad site access and prevent local and guided op
   await add('https://EXAMPLE.ORG/secret?ignore=path');
   await expect(settings.getByText('https://example.org',{exact:true})).toBeVisible();
   await add('www.youtube.com');
-  const mock=()=>stubOrderedPlan(panel,{'Open https://example.org/secret':[step('open','#0')],'Open YouTube in a new tab':[step('open','YouTube','new')], 'Go back':[step('back')],'Inspect page':[step('inspect')]});
+  const mock=()=>stubAgent(panel);
   await mock();
   const run=async(command:string)=>{
    await panel.getByRole('textbox',{name:'Command'}).fill(command);

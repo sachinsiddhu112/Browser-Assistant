@@ -1,4 +1,4 @@
-import {step,stubOrderedPlan} from './ordered-fixtures';
+import {stubAgentPlan} from './agent-fixtures';
 import {test,expect,chromium} from '@playwright/test';
 import {resolve} from 'node:path';
 import {mkdtemp,rm} from 'node:fs/promises';
@@ -20,7 +20,11 @@ test('plain search starts from Chrome New Tab without reading it or calling clou
    globalThis.fetch=async()=>{throw Error('Search must not call the planner')};
    Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{availability:async()=> 'unavailable'}});
   });
-  await stubOrderedPlan(panel,{'Inspect page':[step('inspect')],'search for agents-kart':[step('search_web','agents-kart')]});
+  await stubAgentPlan(panel,{
+   'Inspect page':[{kind:'finish',status:'partial',message:'Select a regular website.'}],
+   'search for agents-kart':[{kind:'search',placement:'current',text:'agents-kart'},
+    {kind:'finish',status:'done',message:'Google search results opened'}],
+  });
   const run=async(text:string)=>{
    await panel.getByRole('textbox',{name:'Command'}).fill(text);
    await source.bringToFront();
@@ -29,7 +33,7 @@ test('plain search starts from Chrome New Tab without reading it or calling clou
   const startUrl=source.url();
   expect(startUrl).toMatch(/^chrome:\/\/(?:newtab|new-tab-page)\/$/);
   await run('Inspect page');
-  await expect(panel.getByRole('alert')).toContainText(/regular website|hasn.t shared this tab/i);
+  await expect(panel.locator('.result-message')).toContainText('Select a regular website');
   await expect(source).toHaveURL(startUrl);
   await run('search for agents-kart');
   await expect(source).toHaveURL('https://www.google.com/search?q=agents-kart');
