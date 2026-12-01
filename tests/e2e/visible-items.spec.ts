@@ -20,18 +20,29 @@ test('resolves regular page cards by title or position and verifies a reviewed Y
    <section aria-label="Topic one"><a href="/alpha">Guide</a></section>
    <section aria-label="Topic two"><a href="/beta">Other guide</a></section></main>`}));
   const loads:string[]=[];
+  // A real audible track. Silent or muted videos can autoplay, and a
+  // page-world play() stub does not intercept an isolated-world media call.
+  const wav=Buffer.alloc(44+40_000*2);
+  wav.write('RIFF',0);wav.writeUInt32LE(wav.length-8,4);wav.write('WAVEfmt ',8);
+  wav.writeUInt32LE(16,16);wav.writeUInt16LE(1,20);wav.writeUInt16LE(1,22);
+  wav.writeUInt32LE(8000,24);wav.writeUInt32LE(16000,28);wav.writeUInt16LE(2,32);wav.writeUInt16LE(16,34);
+  wav.write('data',36);wav.writeUInt32LE(wav.length-44,40);
+  for(let n=0;n<40_000;n++)wav.writeInt16LE(Math.round(80*Math.sin(n*.3456)),44+n*2);
   await context.route('https://example.org/beta',r=>r.fulfill({contentType:'text/html',body:'<main><h1>Beta destination</h1></main>'}));
   await context.route('https://www.youtube.com/**',r=>{
    const url=new URL(r.request().url()),path=url.pathname;
    if(path==='/watch')loads.push(url.searchParams.get('v')??'');
+   if(path==='/audible-fixture.wav')return r.fulfill({contentType:'audio/wav',body:wav});
    if(path==='/fixture.webm')return r.fulfill({contentType:'video/webm',body:Buffer.from(TEST_VIDEO,'base64')});
+   if(path==='/watch'&&url.searchParams.get('v')==='lmnopqrstuv')return r.fulfill({
+    contentType:'text/html',headers:{'Permissions-Policy':'autoplay=()'},
+    body:'<main><div id="movie_player"><video preload="auto" src="/audible-fixture.wav"></video></div></main>',
+   });
    const body=path==='/results'?`<main>
     <ytd-video-renderer><a id="video-title" href="/watch?v=abcdefghijk">First song</a></ytd-video-renderer>
     <ytd-video-renderer><a id="video-title" href="/watch?v=lmnopqrstuv">Second song</a></ytd-video-renderer>
     <ytd-video-renderer><a id="video-title" href="/watch?v=zyxwvutsrqp">Third song</a></ytd-video-renderer>
     <ytd-video-renderer hidden><a id="video-title" href="/watch?v=abcdefghij0">Invisible song</a></ytd-video-renderer></main>`:
-    url.searchParams.get('v')==='lmnopqrstuv'?
-     '<main><div id="movie_player"><video preload="auto" muted src="/fixture.webm"></video></div></main><script>document.querySelector("video").play=()=>Promise.reject(new DOMException("Blocked fixture","NotAllowedError"))</script>':
      '<main><div id="movie_player"><video autoplay muted playsinline src="/fixture.webm"></video></div></main>';
    return r.fulfill({contentType:'text/html',body});
   });
@@ -138,6 +149,7 @@ test('resolves regular page cards by title or position and verifies a reviewed Y
   await approve();
   await expect(panel.getByRole('status')).toContainText('Chrome blocked autoplay',{timeout:12000});
   expect(loads).toEqual(['zyxwvutsrqp','lmnopqrstuv']);
+  expect(await site.locator('video').evaluate(el=>({paused:(el as HTMLVideoElement).paused,muted:(el as HTMLVideoElement).muted}))).toEqual({paused:true,muted:false});
   const sent=JSON.stringify(await panel.evaluate(()=>(globalThis as any).itemRequests));
   expect(sent).not.toContain('https://example.org/beta');
   expect(sent).not.toContain('Third song');
