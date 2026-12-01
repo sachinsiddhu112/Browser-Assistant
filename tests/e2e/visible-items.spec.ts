@@ -20,8 +20,7 @@ test('resolves regular page cards by title or position and verifies a reviewed Y
    <section aria-label="Topic one"><a href="/alpha">Guide</a></section>
    <section aria-label="Topic two"><a href="/beta">Other guide</a></section></main>`}));
   const loads:string[]=[];
-  // A real audible track. Silent or muted videos can autoplay, and a
-  // page-world play() stub does not intercept an isolated-world media call.
+  // An audible, non-autoplay fixture for the browser-rejection path.
   const wav=Buffer.alloc(44+40_000*2);
   wav.write('RIFF',0);wav.writeUInt32LE(wav.length-8,4);wav.write('WAVEfmt ',8);
   wav.writeUInt32LE(16,16);wav.writeUInt16LE(1,20);wav.writeUInt16LE(1,22);
@@ -53,7 +52,22 @@ test('resolves regular page cards by title or position and verifies a reviewed Y
   await panel.evaluate(()=>{
    Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{availability:async()=> 'unavailable'}});
    chrome.permissions.request=async scope=>scope.origins?.join()==='https://example.org/*';
-   const g=globalThis as any;g.itemRequests=[];
+   const g=globalThis as any;g.itemRequests=[];g.autoplayDenials=0;
+   const execute=chrome.scripting.executeScript.bind(chrome.scripting);
+   chrome.scripting.executeScript=(async (injection:chrome.scripting.ScriptInjection)=>{
+    if(injection.args?.[0]==='lmnopqrstuv'&&injection.args[1]===true){
+     // Exercise the actual probe in Chrome's extension-isolated world, not
+     // the page world. Native autoplay eligibility varies with user activation.
+     const [stub]=await execute({target:injection.target,func:()=>{
+      const video=document.querySelector<HTMLVideoElement>('#movie_player video');
+      if(!video||video.readyState<2||!video.paused)return false;
+      video.play=()=>Promise.reject(new DOMException('Fixture denied playback','NotAllowedError'));
+      return true;
+     }});
+     if(stub?.result)g.autoplayDenials++;
+    }
+    return execute(injection);
+   }) as typeof chrome.scripting.executeScript;
    const create=chrome.tabs.create.bind(chrome.tabs);
    chrome.tabs.create=async options=>{
     if(options.url!=='https://example.com/gamma')return create(options);
@@ -149,6 +163,7 @@ test('resolves regular page cards by title or position and verifies a reviewed Y
   await approve();
   await expect(panel.getByRole('status')).toContainText('Chrome blocked autoplay',{timeout:12000});
   expect(loads).toEqual(['zyxwvutsrqp','lmnopqrstuv']);
+  expect(await panel.evaluate(()=>(globalThis as any).autoplayDenials)).toBe(1);
   expect(await site.locator('video').evaluate(el=>({paused:(el as HTMLVideoElement).paused,muted:(el as HTMLVideoElement).muted}))).toEqual({paused:true,muted:false});
   const sent=JSON.stringify(await panel.evaluate(()=>(globalThis as any).itemRequests));
   expect(sent).not.toContain('https://example.org/beta');

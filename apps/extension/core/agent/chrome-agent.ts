@@ -312,8 +312,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult>{
       if(!await waitForTab(tab.id,media.accept))return status('Could not verify that the approved video opened.','uncertain');
       const playback=await verifyMediaPlayback(item,tab.id,same,signal);
       if(playback==='uncertain')return status('Video opened, but playback was not verified. Press Play on the video.','uncertain');
-      const message=playback==='muted'?'The video is playing muted. Unmute it on YouTube to listen.':
-       playback==='autoplay-blocked'?'Chrome blocked autoplay. Press Play on the video.':'Selected video is playing.';
+      if(playback==='autoplay-blocked')return status('Chrome blocked autoplay. Press Play on the video.','blocked');
+      const message=playback==='muted'?'The video is playing muted. Unmute it on YouTube to listen.':'Selected video is playing.';
       return {...status(message),finalResult:message};
      },
 
