@@ -3,26 +3,31 @@ import {createLocalTaskModel,checkGuidedModel} from '../guided-model';
 import {assertSiteAccess,pageTarget} from '../page-access';
 import {clearNavigationReference,requestedTab} from '../navigation-intent';
 import {googleResultsPage,visibleSearchLinks} from '../page-links';
+import {parseResearch,publicResearchUrl,type ResearchSource} from '../research';
 import {applicationIntent} from '../application-intent';
+import type {pendingQuestion} from '../working-chat';
 import {nextZoom} from '../tab-operations';
 import {assertTabOriginAllowed} from '../blocked-origins';
-import {captureMailPreviews,mailboxPage,privateMailbox} from '../private-mail';
+import {approvesNextMailPage,captureMailPreviews,mailboxPage,privateMailbox} from '../private-mail';
 import {commandSites} from '../command-intent';
 import {parseNamedSite,parseSiteIntent,tabPlacement,type SiteIntent,type TabPlacement} from '../site-intent';
 import {semanticPage,verifyDraft} from './semantic-page';
-import {InvalidAgentDecision,runBrowserAgent} from './runtime';
+import {InvalidAgentDecision,runBrowserAgent,type AgentRunResult} from './runtime';
 import {decideWithCloud} from './planner';
 type Options={
  windowId:number;goal:string;signal:AbortSignal;previous?:string;incognito?:boolean;
  selectSite(name:string,placement:TabPlacement):Promise<SiteIntent>;
  reviewSite(site:SiteIntent,needsPermission:boolean):Promise<void>;
  reviewDraft(draft:{origin:string;label:string;text:string;operation:'draft'|'send'|'select'}):Promise<boolean>;
+ pendingMail?:ReturnType<typeof pendingQuestion>;
+ previousSources?:ResearchSource[];
+ startResearch(plan:NonNullable<ReturnType<typeof parseResearch>>):Promise<void>;
  startApplication(intent:NonNullable<ReturnType<typeof applicationIntent>>):Promise<void>;
  startYouTube(text:string,tab:{id:number;url?:string}):Promise<void>;
  progress(message:string):void;
 };
 export function agentCheckpointKey(windowId:number){return 'assistant.agent.'+windowId}
-export async function runChromeAgent(options:Options){
+export async function runChromeAgent(options:Options):Promise<AgentRunResult>{
  const {signal,goal,windowId}=options;
  return navigator.locks.request('browser-assistant-agent-'+windowId,{ifAvailable:true},async lock=>{
   if(!lock)throw new Error('A dynamic task is already running in this window.');
@@ -38,7 +43,8 @@ export async function runChromeAgent(options:Options){
   // Other sites can receive reviewed drafts, but submission remains manual.
   const aiOrigins=new Set(['https://chatgpt.com','https://claude.ai','https://gemini.google.com']);
   const allowPromptSend=()=>!sentPrompt&&!localOnly&&!!draft&&aiOrigins.has(new URL(draft.url).origin);
-  const localOnly=options.incognito||/\b(?:password|passcode|otp|secret|api\s*key|token|profile|email|gmail|private key|credit card|cvv|personal details)\b/i.test(goal);
+  const resumeMail=approvesNextMailPage(goal);
+  const localOnly=options.incognito||(resumeMail&&!!options.pendingMail?.mail)||/\b(?:password|passcode|otp|secret|api\s*key|token|profile|email|gmail|private key|credit card|cvv|personal details)\b/i.test(goal);
   async function decide(context:AgentContext,signal:AbortSignal){
    if(local){
     const raw=await local.prompt(JSON.stringify(context),{signal,responseConstraint:agentDecisionSchema});
@@ -78,6 +84,15 @@ export async function runChromeAgent(options:Options){
    candidates.set(id,{site,label,reviewed});return id;
   };
   const status=(summary:string,status:'verified'|'stale'|'uncertain'|'blocked'='verified')=>({status,summary});
+  function mailOutcome(result:NonNullable<ReturnType<typeof mailboxPage>>,search:{query:string;application:boolean},page:number,
+   source:{tabId:number;url:string;documentId:string}){
+   const {total,scanned,matches,next}=result;
+   if(total)return {...status('Checked the current Gmail list locally.'),privateResult:
+    'Found '+total+' matching email previews. No messages were opened.\n\n'+matches.map(r=>[r.subject,r.sender,r.snippet].filter(Boolean).join(' · ')).join('\n')};
+   const message='No match on inbox page '+page+' ('+scanned+' email previews checked).';
+   if(next&&page<8)return {...status(message+' Check the next page?'),mailQuestion:{page:source,mail:{...search,page,fingerprint:result.page}}};
+   return {...status('Checked the current Gmail list locally.'),privateResult:message};
+  }
   async function waitForTab(id:number,accept:(url:string)=>boolean){
    const prior=expected?.url;
    for(let i=0;i<55;i++){
@@ -115,6 +130,16 @@ export async function runChromeAgent(options:Options){
   try{
    expected=await active();
    for(const site of commandSites(goal))add({...site,tab:tabPlacement(goal)},site.origin,false);
+   const requestedSource=/\b(?:open|visit|view) (?:the )?(first|second|third) (?:verified )?source\b/i.exec(goal);
+   if(requestedSource&&!options.incognito&&!/\b(?:not|never|don't|unless|or)\b/i.test(goal)){
+    const source=options.previousSources?.[['first','second','third'].indexOf(requestedSource[1].toLowerCase())];
+    if(source&&publicResearchUrl(source.url)===source.url){
+     const placement=requestedTab(goal,'new');
+     const site=parseSiteIntent('Open '+source.url+' in '+(placement==='current'?'the same':'a new')+' tab');
+     const after=/\b(?:then|after that)\s+(.{1,300})$/i.exec(goal)?.[1];
+     if(site)add({...site,goal:after?.replace(/[.!?]$/,'')},source.title,false);
+    }
+   }
    const result=await runBrowserAgent({
     signal,goal,previous:options.previous,progress:options.progress,
     checkpoint:async record=>{
@@ -127,7 +152,8 @@ export async function runChromeAgent(options:Options){
      bound=undefined;searchLinks=[];
      observed={id,elements:[],text:[]};
      if(!tab.url?.startsWith('https:'))return observed;
-     if(privateMailbox(tab.url))return {...observed,mailbox:true};
+     if(privateMailbox(tab.url))return {...observed,mailbox:true,
+      mailContinuation:resumeMail&&options.pendingMail?.page?.tabId===tab.id&&options.pendingMail?.page?.url===tab.url};
      try{
       bound=await pageTarget({tabId:tab.id});
       await same();
@@ -223,6 +249,16 @@ export async function runChromeAgent(options:Options){
       await same();
       return status('Scroll completed on the verified tab.');
      },
+     research:async d=>{
+      if(localOnly||!/\b(?:research|compare|comparison|differences|look up)\b/i.test(goal)||
+       !goal.toLowerCase().includes(d.text.toLowerCase())||/[@\r\n]/.test(d.text))
+       return status('I could not ground a public research topic in your request.','blocked');
+      const plan=parseResearch('Research '+d.text);
+      if(!plan)return status('Provide a public research topic.','blocked');
+      await same();signal.throwIfAborted();
+      await options.startResearch({...plan,goal});
+      return {...status('Handed off to the public-source review.'),handoff:true as const};
+     },
      application_lookup:async ()=>{
       const intent=applicationIntent(goal);
       if(!local||options.incognito||!intent)
@@ -257,18 +293,48 @@ export async function runChromeAgent(options:Options){
      mail_find:async d=>{
       const tab=await same();
       const normalize=(t:string)=>(' '+t.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim()+' ');
-      if(!local||!tab.url||!privateMailbox(tab.url)||!/\b(?:gmail|e-?mails?|mails?|messages?|inbox)\b/i.test(goal)||
+      if(!local||!tab.url||!privateMailbox(tab.url)||!/\b(?:find|search|look for|gmail|e-?mails?|mails?|messages?|inbox)\b/i.test(goal)||
        !normalize(goal).includes(normalize(d.query)))
        return status('Inbox search needs an explicit request, a search term from your command, Gmail, and on-device AI.','blocked');
       const target=await pageTarget({tabId:tab.id});await same();
-      const [capture]=await browser.scripting.executeScript({target,func:mailboxPage,args:[tab.url,{query:d.query,application:d.scope==='applications'}]});
+      const search={query:d.query,application:d.scope==='applications'};
+      const [capture]=await browser.scripting.executeScript({target,func:mailboxPage,args:[tab.url,search]});
       await same();
       if(capture?.documentId!==target.documentIds[0]||!capture.result)
        return status('The inbox list could not be verified. No results were used.','blocked');
-      const {total,scanned,matches,next}=capture.result;
-      return {...status('Checked the current Gmail list locally.'),privateResult:total?
-       'Found '+total+' matching email previews. No messages were opened.\n\n'+matches.map(r=>[r.subject,r.sender,r.snippet].filter(Boolean).join(' · ')).join('\n'):
-       'No match among '+scanned+' previews on this page.'+(next?' Open the next inbox page and rerun the search.':' No next page was verified.')};
+      return mailOutcome(capture.result,search,1,{tabId:tab.id,url:tab.url,documentId:target.documentIds[0]});
+     },
+     mail_next:async ()=>{
+      const tab=await same(),pending=options.pendingMail;
+      if(!local||!resumeMail||!tab.url||!privateMailbox(tab.url)||!pending?.mail||pending.mail.page>=8||
+       !pending.page||tab.id!==pending.page.tabId||tab.url!==pending.page.url)
+       return status('No matching inbox continuation was approved. Start a new search.','blocked');
+      const target=await pageTarget({tabId:tab.id,documentIds:[pending.page.documentId]});
+      await same();signal.throwIfAborted();
+      const {query,application,page,fingerprint}=pending.mail;
+      const search={query,application};
+      const [moved]=await browser.scripting.executeScript({target,func:mailboxPage,args:[tab.url,search,true,fingerprint]});
+      if(!moved?.result||moved.documentId!==pending.page.documentId)return status('The inbox page changed. No new page was requested.','blocked');
+      for(let i=0;i<38;i++){
+       signal.throwIfAborted();
+       const activeTab=await active();
+       if(activeTab.id!==tab.id||!activeTab.url||!privateMailbox(activeTab.url))break;
+       try{
+        const next=await pageTarget({tabId:tab.id});
+        const [capture]=await browser.scripting.executeScript({target:next,func:mailboxPage,args:[activeTab.url,search]});
+        const after=await active();
+        if(after.id!==tab.id||after.url!==activeTab.url)continue;
+        if(capture?.documentId===next.documentIds[0]&&capture.result&&capture.result.page!==fingerprint){
+         expected=after;
+         return mailOutcome(capture.result,search,page+1,{tabId:tab.id,url:activeTab.url,documentId:next.documentIds[0]});
+        }
+       }catch(error){
+        signal.throwIfAborted();
+        if(!(error instanceof Error)||!/(?:page changed during the safety check|frame was removed|No frame with id)/i.test(error.message))throw error;
+       }
+       await new Promise(resolve=>setTimeout(resolve,150));
+      }
+      return status('The inbox may have advanced, but the next page could not be verified. No click was retried.','uncertain');
      },
      wait:async ()=>{
       if(++waited>2)return status('The page is still loading. No further action was taken.','blocked');

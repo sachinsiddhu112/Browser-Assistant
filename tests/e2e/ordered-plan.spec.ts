@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os';
 const extension=resolve('apps/extension/.output/chrome-mv3-test');
 const args=['--disable-extensions-except='+extension,'--load-extension='+extension];
 
-test('the ordered model plans every command and Chrome executes the verified sequence',async()=>{
+test('the unified model plans every command and Chrome executes the verified sequence',async()=>{
  const dir=await mkdtemp(resolve(tmpdir(),'assistant-ordered-'));
  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',args});
  try{
@@ -23,13 +23,14 @@ test('the ordered model plans every command and Chrome executes the verified seq
    Object.defineProperty(window,'LanguageModel',{configurable:true,value:{
     availability:async()=> 'available',
     create:async({initialPrompts}:{initialPrompts:{content:string}[]})=>{
-     if(!initialPrompts[0]?.content.includes('Plan the newest user command'))throw Error('Wrong model phase');
+     if(!initialPrompts[0]?.content.includes('Return one next action'))throw Error('Wrong model phase');
      return {destroy:()=>{},prompt:async(raw:string)=>{
-      const {goal}=JSON.parse(raw);state.goals.push(goal);
-      if(goal==='Could you go a little larger, quiet this tab, then put me in an empty tab?')
-       return JSON.stringify({steps:['zoom_in','mute','new_tab'].map(action=>({action,value:null,tab:'default'})),question:null,resume:false});
-      if(goal==='Zoom in')return '{"steps":[{"action":"zoom_in","value":null,"tab":"default"}],"question":null,"resume":false}';
-      return '{"steps":[],"question":"Which website?","resume":false}';
+      const {goal,history}=JSON.parse(raw);state.goals.push(goal);
+      const multi=goal==='Could you go a little larger, quiet this tab, then put me in an empty tab?';
+      const steps=multi?['zoom_in','mute','new']:goal==='Zoom in'?['zoom_in']:null;
+      const decision=!steps?{kind:'ask',message:'Which website?'}:history.length<steps.length?{kind:'tab',operation:steps[history.length]}:
+       {kind:'finish',status:'done',message:multi?'Opened a blank new tab':'Page zoom is 110%'};
+      return JSON.stringify({decision});
      }};
     },
    }});
@@ -51,7 +52,7 @@ test('the ordered model plans every command and Chrome executes the verified seq
    return {muted:tab.mutedInfo?.muted,zoom:await chrome.tabs.getZoom(tab.id!)};
   });
   expect(original).toEqual({muted:true,zoom:1.25});
-  expect(await panel.evaluate(()=>(window as any).orderedFixture.goals)).toEqual(['Zoom in','Could you go a little larger, quiet this tab, then put me in an empty tab?']);
+  expect(await panel.evaluate(()=>(window as any).orderedFixture.goals)).toEqual(['Zoom in','Zoom in',...Array(4).fill('Could you go a little larger, quiet this tab, then put me in an empty tab?')]);
   await run('Open that site');
   await expect(panel.locator('.result-message')).toHaveText('Which website?');
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
@@ -83,8 +84,10 @@ test('dictated clarification and Gmail preview use the model plan but keep the i
     availability:async()=> 'available',
     create:async()=>({destroy:()=>{},prompt:async(raw:string)=>{
      const input=JSON.parse(raw);
-     if(input.source!=='dictated'||!input.goal.includes('gee mail'))throw Error('Did not plan the raw dictation');
-     return '{"steps":[{"action":"open","value":"Gmail","tab":"current"},{"action":"mail_preview","value":"5","tab":"default"}],"question":null,"resume":false}';
+     if(!input.goal.includes('gee mail'))throw Error('Did not plan the raw dictation');
+     const decision=input.observation.mailbox?{kind:'mail_preview',count:'5'}:
+      input.candidates.length?{kind:'navigate',candidate:input.candidates[0].id}:{kind:'resolve',name:'Gmail',placement:'current'};
+     return JSON.stringify({decision});
     }}),
    }});
    globalThis.fetch=async()=>{throw Error('This fixture never uses the network planner')};
@@ -132,11 +135,9 @@ test('mail lookup reuses Gmail, scans rows, asks before paging, and keeps conten
     availability:async()=> 'available',
     create:async()=>({destroy:()=>{},prompt:async(raw:string)=>{
      const body=JSON.parse(raw);inputs.push(body);
-     const go=body.goal==='Yes, check the next page';
-     const fresh=body.goal.includes('Rubrik');
-     return JSON.stringify({question:null,resume:go,steps:go?[{action:'mail_next',value:null,tab:'default'}]:[
-      {action:'ensure_site',value:'Gmail',tab:'new'},{action:'mail_find_application',value:fresh?'Rubrik':'Itron',tab:'default'},
-     ]});
+     if(!body.observation.mailbox)throw Error('Expected bound inbox');
+     return JSON.stringify({decision:body.goal==='Yes, check the next page'?{kind:'mail_next'}:{
+      kind:'mail_find',query:body.goal.includes('Rubrik')?'Rubrik':'Itron',scope:'applications'}});
     }}),
    }});
    globalThis.fetch=async()=>{throw Error('Cloud must not get mailbox samples')};
@@ -160,76 +161,71 @@ test('mail lookup reuses Gmail, scans rows, asks before paging, and keeps conten
   expect(pageTwoLoads).toBe(1);
   const plans=await panel.evaluate(()=>(window as any).mailPlans);
   expect(plans).toHaveLength(2);
-  expect(plans[0].state).toEqual({view:'gmail',completed:[],remaining:[],pendingMail:false});
-  expect(plans[1].state.pendingMail).toBe(true);
+  expect(plans[0].observation.mailContinuation).toBe(false);
+  expect(plans[1].observation.mailContinuation).toBe(true);
   expect(JSON.stringify(plans)).not.toContain('Fixture private preview');
   expect(JSON.stringify(await worker.evaluate(()=>chrome.storage.session.get(null)))).not.toContain('Fixture private preview');
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
 
-test('explicit Gmail new-tab lookup reaches the new inbox through cloud plan validation',async()=>{
- const {requestCloudStep}=require(resolve('apps/backend/dist/cloud-planner.js'));
- const {parseOrderedInput}=require(resolve('apps/backend/dist/ordered-plan.js'));
+test('explicit Gmail new-tab lookup preserves the source tab and never calls cloud',async()=>{
  const dir=await mkdtemp(resolve(tmpdir(),'assistant-explicit-mail-'));
  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',args});
  try{
   const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
-  // Install routing on the new tab before its first navigation.
-  await worker.evaluate(()=>{
-   const create=chrome.tabs.create.bind(chrome.tabs);
-   chrome.tabs.create=async options=>{
-    if(!options.url?.startsWith('https://mail.google.com/'))return create(options);
-    const tab=await create({...options,url:'about:blank'});
-    return new Promise(resolve=>{(globalThis as any).explicitGmailFixture={
-     url:options.url,release:()=>{delete (globalThis as any).explicitGmailFixture;resolve(tab)},
-    }});
-   };
-  });
-  const fixtureUrl=()=>worker.evaluate(()=>(globalThis as any).explicitGmailFixture?.url);
   const site=await context.newPage();
   const body='<main role="main" aria-label="Inbox"><table><tr class="zA"><td><span class="yP">Itron Careers</span> <span class="bog">Application received</span> <span class="y2">Synthetic private preview</span></td></tr></table></main>';
   await context.route('https://mail.google.com/**',r=>r.fulfill({contentType:'text/html',body}));
   await site.goto('https://mail.google.com/mail/u/0/');
   const panel=await context.newPage();
-  const payloads:unknown[]=[];
   const goal='open my gmail in new tab and search for itron job application i applied for';
-  await panel.exposeFunction('fixtureCloudPlanner',async(raw:string)=>{
-   const input=parseOrderedInput(JSON.parse(raw));
-   payloads.push(input);
-   expect(input).toMatchObject({goal,state:{view:'gmail'}});
-   const decision=await requestCloudStep(input,{apiKey:'fixture',model:'fixture'},async(_url:unknown,init:{body:string})=>{
-    const provider=JSON.parse(init.body);
-    expect(provider.text.format.name).toBe('adaptive_browser_plan');
-    expect(provider.input[0].content).toContain('For explicit Gmail navigation use open(Gmail,new)');
-    const plan={question:null,resume:false,steps:[
-     {action:'open',value:'gmail',tab:'new'},{action:'mail_find_application',value:'itron',tab:'default'},
-    ]};
-    return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify({decision:plan})}]}]});
-   });
-   return {decision};
-  });
   await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
   await panel.evaluate(()=>{
-   Object.defineProperty(window,'LanguageModel',{configurable:true,value:{availability:async()=> 'unavailable'}});
-   globalThis.fetch=async(input,init)=>{
-    if(!String(input).endsWith('/planner/next'))throw Error('Unexpected network request');
-    return Response.json(await (window as any).fixtureCloudPlanner(String(init?.body)));
+   const create=chrome.tabs.create.bind(chrome.tabs);
+   chrome.tabs.create=async options=>{
+    if(options.url!=='https://mail.google.com/')return create(options);
+    const tab=await create({...options,url:'about:blank'});
+    return new Promise(resolve=>{(globalThis as any).releaseMailFixture=()=>resolve(tab)});
    };
+   const g=globalThis as any;g.mailInputs=[];g.cloudCalls=0;
+   globalThis.fetch=async()=>{g.cloudCalls++;throw Error('Private tasks must not use cloud')};
+   Object.defineProperty(window,'LanguageModel',{configurable:true,value:{availability:async()=> 'unavailable'}});
   });
-  await panel.getByRole('textbox',{name:'Command'}).fill(goal);
-  await site.bringToFront();
+  const run=async()=>{
+   await panel.getByRole('textbox',{name:'Command'}).fill(goal);
+   await site.bringToFront();
+   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  };
+  await run();
+  await expect(panel.getByRole('alert')).toContainText('requires on-device AI');
+  expect(await panel.evaluate(()=>(globalThis as any).cloudCalls)).toBe(0);
+  await panel.evaluate(()=>{
+   const g=globalThis as any;
+   Object.defineProperty(window,'LanguageModel',{configurable:true,value:{availability:async()=> 'available',
+    create:async()=>({destroy(){},prompt:async(raw:string)=>{
+     const body=JSON.parse(raw);g.mailInputs.push(body);
+     const decision=body.history.some((h:{kind:string})=>h.kind==='navigate')?{kind:'mail_find',query:'itron',scope:'applications'}:
+      body.candidates.length?{kind:'navigate',candidate:body.candidates[0].id}:{kind:'resolve',name:'Gmail',placement:'new'};
+     return JSON.stringify({decision});
+    }}),
+   }});
+  });
+  await run();
+  const review=panel.getByRole('region',{name:'Website access review'});
+  await expect(review).toContainText('new tab');
   const newTab=context.waitForEvent('page');
-  await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  await review.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
   const inbox=await newTab;
-  await expect.poll(fixtureUrl).toBe('https://mail.google.com/');
+  await expect.poll(()=>panel.evaluate(()=>typeof (globalThis as any).releaseMailFixture)).toBe('function');
   await inbox.route('https://mail.google.com/**',r=>r.fulfill({contentType:'text/html',body}));
   await inbox.goto('https://mail.google.com/');
-  await worker.evaluate(()=>(globalThis as any).explicitGmailFixture.release());
+  await panel.evaluate(()=>(globalThis as any).releaseMailFixture());
   await expect(inbox).toHaveURL('https://mail.google.com/');
   await expect(site).toHaveURL('https://mail.google.com/mail/u/0/');
   await expect(panel.locator('.result-message')).toContainText('Found 1 matching email preview');
   await expect(panel.locator('.result-message')).toContainText('Application received');
-  expect(payloads).toHaveLength(1);
-  expect(JSON.stringify(payloads)).not.toContain('Synthetic private preview');
+  const observation=await panel.evaluate(()=>{const g=globalThis as any;return {inputs:g.mailInputs,cloudCalls:g.cloudCalls}});
+  expect(observation.cloudCalls).toBe(0);
+  expect(JSON.stringify(observation.inputs)).not.toContain('Synthetic private preview');
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });

@@ -420,14 +420,9 @@ test('research selects two sites, compares verified evidence and speaks the resu
    }});
    globalThis.fetch=async (_input,init)=>{
     const body=JSON.parse(String(init?.body));globals.fixture.requests.push(body);
-    if(body.mode==='ordered'){
-     if(body.goal==='Open the second source, then find its accessibility guide.'){
-      const context=JSON.parse(body.workingChat);
-      if(context.sources?.length!==2)throw Error('Missing saved source context');
-      return new Response(JSON.stringify({decision:{steps:[{action:'open_source',value:'1',tab:'new'},{action:'page_task',value:'find its accessibility guide',tab:'default'}],question:null,resume:false}}));
-     }
-     if(body.goal!=='Could you look up the differences in request validation in two frameworks?'||body.text)throw new Error('Expected command-only intent');
-     return new Response('{"decision":{"steps":[{"action":"compare","value":"request validation in two frameworks","tab":"default"}],"question":null,"resume":false}}');
+    if(body.mode==='agent'){
+     if(body.goal!=='Could you look up the differences in request validation in two frameworks?'||body.observation.text)throw new Error('Expected command-only intent');
+     return Response.json({decision:{kind:'research',text:'request validation in two frameworks'}});
     }
     if(!body.text.includes('Source 1: Defaults | Schema A')||!body.text.includes('Source 2: Defaults | Schema B'))throw new Error('Missing evidence from both sites');
     return new Response(JSON.stringify({decision:{type:'finish',answer:'Source 1 uses Schema A. Source 2 uses Schema B.'}}));
@@ -462,36 +457,42 @@ test('research selects two sites, compares verified evidence and speaks the resu
   expect((await get()).cancelled).toBe(1);
   const beforeFollowup=(await get()).requests.length;
   const command=panel.getByRole('textbox',{name:'Command'});
+  await panel.evaluate(()=>{
+   const globals=globalThis as any, create=chrome.tabs.create.bind(chrome.tabs);
+   chrome.tabs.create=async options=>{
+    if(options.url!=='https://example.org/framework')return create(options);
+    const tab=await create({...options,url:'about:blank'});
+    return new Promise(resolve=>{globals.releaseFollowupFixture=()=>resolve(tab)});
+   };
+   Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{
+    availability:async()=> 'available',
+    create:async()=>({destroy(){},prompt:async(raw:string)=>{
+     const {goal,observation,candidates,history}=JSON.parse(raw);
+     if(!goal.includes('find its accessibility guide'))throw Error('Wrong follow-up');
+     if(!history.length){
+      if(candidates.length!==1||!candidates[0].label.includes('Framework two'))throw Error('Wrong saved source');
+      return JSON.stringify({decision:{kind:'navigate',candidate:candidates[0].id}});
+     }
+     if(!observation.text.includes('Framework two validation'))throw Error('Wrong page evidence');
+     return JSON.stringify({decision:{kind:'finish',status:'done',message:'The second source was verified.'}});
+    }}),
+   }});
+  });
   await command.fill('Open the second source, then find its accessibility guide.');
   await source.bringToFront();
   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
   const continuation=panel.getByRole('region',{name:'Website access review'});
   await expect(continuation).toContainText('https://example.org/framework');
   await expect(continuation).toContainText('After it loads: find its accessibility guide');
-  expect((await get()).requests).toHaveLength(beforeFollowup+1);
-  await panel.evaluate(()=>{
-   const globals=globalThis as any;
-   const ready=new Promise<void>(resolve=>{globals.releaseFollowupFixture=resolve});
-   Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{
-    availability:async()=>{await ready;return 'available'},
-    create:async()=>({destroy:()=>{},prompt:async(raw:string)=>{
-     const {goal,view}=JSON.parse(raw);
-     if(goal!=='find its accessibility guide'||!view.text.includes('Framework two validation'))throw new Error('Wrong follow-up or page evidence');
-     return '{"type":"finish","answer":"The second source was verified."}';
-    }}),
-   }});
-  });
   const newSource=context.waitForEvent('page');
-  await continuation.getByRole('button',{name:'Open and continue'}).click();
+  await continuation.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
   const reopened=await newSource;
-  await expect(reopened).toHaveURL('https://example.org/framework');
-  // Chrome-created tabs can start their request before Playwright attaches.
+  await expect.poll(()=>panel.evaluate(()=>typeof (globalThis as any).releaseFollowupFixture)).toBe('function');
   await reopened.route('https://example.org/framework',r=>r.fulfill({contentType:'text/html',body:'<main><h1>Framework two validation</h1></main>'}));
-  await reopened.reload();
-  await expect(reopened.getByRole('heading',{name:'Framework two validation'})).toBeVisible();
+  await reopened.goto('https://example.org/framework');
   await panel.evaluate(()=>(globalThis as any).releaseFollowupFixture());
   await expect(panel.locator('.result-message')).toHaveText('The second source was verified.');
-  await expect(panel.getByText('1 verified browser step.')).toBeVisible();
+  expect((await get()).requests).toHaveLength(beforeFollowup);
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
 

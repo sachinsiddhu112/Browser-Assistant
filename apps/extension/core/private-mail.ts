@@ -3,6 +3,10 @@ export function privateMailbox(raw:string){
  try{return new URL(raw).origin===MAIL_ORIGIN}catch{return false}
 }
 
+export function approvesNextMailPage(goal:string){
+ return /^(?:yes[,!. ]*)?(?:please )?(?:check|scan|search|read|look at|go to) (?:the )?next (?:inbox )?page[.!]?$/i.test(goal.trim());
+}
+
 const amounts:Record<string,number>={one:1,two:2,three:3,four:4,five:5,six:6,seven:7,eight:8,nine:9,ten:10};
 export function mailPreviewCount(raw:string):number|null{
  const m=/^(?:(?:please|could you|can you)\s+)*(?:read(?:\s+out)?|show(?:\s+me)?|list|summari[sz]e)\s+(?:me\s+)?(?:(?:the|my)\s+)?(?:(?:first|latest|newest|top)\s+)?(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:visible\s+)?(?:e-?mails?|mails?|messages?)(?:\s+(?:here|on this page|in (?:my|the) inbox))?[.!?]*$/i.exec(raw.trim());

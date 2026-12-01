@@ -1,6 +1,6 @@
 import {runChromeAgent} from '../../core/agent/chrome-agent';
-import {privateMailbox} from '../../core/private-mail';
-import {chatKey,modelContext,taskKey,WorkingChat,type ChatNote} from '../../core/working-chat';
+import {approvesNextMailPage,privateMailbox} from '../../core/private-mail';
+import {chatKey,chatSources,modelContext,pendingQuestion,taskKey,WorkingChat,type ChatNote} from '../../core/working-chat';
 import React,{useEffect,useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {Session,terminal} from '../../core/session';
@@ -303,6 +303,13 @@ function App(){
     selectSite:(name,placement)=>chooseSiteForPlan(name,placement,signal),
     reviewSite:(site,permission)=>reviewPlanSite(site,permission,signal),
     reviewDraft:draft=>approveComposer(draft,signal),
+    pendingMail:past?pendingQuestion(past):undefined,
+    previousSources:past?chatSources(past):[],
+    startResearch:async plan=>{
+     const cancel=()=>research.stop();
+     signal.addEventListener('abort',cancel,{once:true});
+     try{signal.throwIfAborted();await research.start(plan)}finally{signal.removeEventListener('abort',cancel)}
+    },
     startApplication:async intent=>{
      const cancel=()=>application.stop();
      signal.addEventListener('abort',cancel,{once:true});
@@ -317,7 +324,13 @@ function App(){
    if(result.kind==='handoff')return;
    if(result.kind==='question')setIntentQuestion(result.message);
    else setMailAnswer({id:crypto.randomUUID(),text:result.message});
-   await noteChat({kind:result.kind,result:'private' in result?'A private inbox result was shown locally.':result.message.slice(0,600)});
+   const pending=past?pendingQuestion(past):undefined;
+   const mailQuestion=result.kind==='question'&&result.mail&&result.page?{mail:result.mail,page:result.page}:undefined;
+   const privateResult=result.kind==='result'&&result.private;
+   const resumes=pending?.mail&&approvesNextMailPage(goal)&&(privateResult||mailQuestion)?pending.id:undefined;
+   await noteChat({kind:result.kind,result:privateResult?'A private inbox result was shown locally.':result.message.slice(0,600),
+    ...mailQuestion},resumes);
+
   }catch(e){
    if(signal.reason==='timeout'){await rawMessage('STOP').catch(()=>{});setError('The browser task timed out. No later steps ran.');}
    else if(!signal.aborted)setError(e instanceof Error?e.message:'The browser task stopped.');

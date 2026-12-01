@@ -1,8 +1,10 @@
 import type {AgentContext,AgentDecision} from '@browser-assistant/shared';
 
+import type {ChatNote} from '../working-chat';
+
 export class InvalidAgentDecision extends Error {}
 type Action=Exclude<AgentDecision,{kind:'ask'|'finish'}>;
-type Outcome={status:'verified'|'stale'|'uncertain'|'blocked';summary:string;privateResult?:string;finalResult?:string;handoff?:true};
+type Outcome={status:'verified'|'stale'|'uncertain'|'blocked';summary:string;privateResult?:string;finalResult?:string;handoff?:true;mailQuestion?:{page:NonNullable<ChatNote['page']>;mail:NonNullable<ChatNote['mail']>}};
 type Input={
  signal:AbortSignal;goal:string;previous?:string;
  observe():Promise<AgentContext['observation']>;
@@ -12,7 +14,11 @@ type Input={
  progress(message:string):void;
  checkpoint(record:{history:AgentContext['history'];inFlight:boolean}):Promise<void>;
 };
-export async function runBrowserAgent(input:Input){
+export type AgentRunResult=
+ |{kind:'handoff';message?:never}
+ |{kind:'result';message:string;private?:true}
+ |{kind:'question';message:string;mail?:NonNullable<ChatNote['mail']>;page?:NonNullable<ChatNote['page']>};
+export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
  const history:AgentContext['history']=[];
  const performed=new Set<string>();
  let stale=0,draftPending=false,sent=false;
@@ -64,6 +70,7 @@ export async function runBrowserAgent(input:Input){
   history.push({kind:decision.kind,status:result.status,summary:result.summary});
   await input.checkpoint({history,inFlight:false});
   input.signal.throwIfAborted();
+  if(result.status==='verified'&&result.mailQuestion)return {kind:'question' as const,message:result.summary,...result.mailQuestion};
   if(result.status==='verified'&&result.handoff)return {kind:'handoff' as const};
   if(result.status==='verified'&&result.finalResult!==undefined)return {kind:'result' as const,message:result.finalResult};
   if(result.status==='verified'&&result.privateResult!==undefined)
