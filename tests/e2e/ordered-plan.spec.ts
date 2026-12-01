@@ -174,6 +174,18 @@ test('explicit Gmail new-tab lookup reaches the new inbox through cloud plan val
  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',args});
  try{
   const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  // Install routing on the new tab before its first navigation.
+  await worker.evaluate(()=>{
+   const create=chrome.tabs.create.bind(chrome.tabs);
+   chrome.tabs.create=async options=>{
+    if(!options.url?.startsWith('https://mail.google.com/'))return create(options);
+    const tab=await create({...options,url:'about:blank'});
+    return new Promise(resolve=>{(globalThis as any).explicitGmailFixture={
+     url:options.url,release:()=>{delete (globalThis as any).explicitGmailFixture;resolve(tab)},
+    }});
+   };
+  });
+  const fixtureUrl=()=>worker.evaluate(()=>(globalThis as any).explicitGmailFixture?.url);
   const site=await context.newPage();
   const body='<main role="main" aria-label="Inbox"><table><tr class="zA"><td><span class="yP">Itron Careers</span> <span class="bog">Application received</span> <span class="y2">Synthetic private preview</span></td></tr></table></main>';
   await context.route('https://mail.google.com/**',r=>r.fulfill({contentType:'text/html',body}));
@@ -209,6 +221,10 @@ test('explicit Gmail new-tab lookup reaches the new inbox through cloud plan val
   const newTab=context.waitForEvent('page');
   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
   const inbox=await newTab;
+  await expect.poll(fixtureUrl).toBe('https://mail.google.com/');
+  await inbox.route('https://mail.google.com/**',r=>r.fulfill({contentType:'text/html',body}));
+  await inbox.goto('https://mail.google.com/');
+  await worker.evaluate(()=>(globalThis as any).explicitGmailFixture.release());
   await expect(inbox).toHaveURL('https://mail.google.com/');
   await expect(site).toHaveURL('https://mail.google.com/mail/u/0/');
   await expect(panel.locator('.result-message')).toContainText('Found 1 matching email preview');
