@@ -130,7 +130,7 @@ test('extension local navigation and scrolling',async()=>{
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
 
-test('free-form goal chooses next steps from the real browser, and drafts without typing',async()=>{
+test('free-form goal chooses next steps from the real browser and reviews drafts before typing',async()=>{
  const dir=await mkdtemp(resolve(tmpdir(),'assistant-guided-'));
  const extension=resolve('apps/extension/.output/chrome-mv3-test');
  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
@@ -156,23 +156,23 @@ test('free-form goal chooses next steps from the real browser, and drafts withou
     availability:async()=> 'available',
     create:async()=>({
      prompt:async (input:string)=>{
-      const {goal,view,previousSteps}=JSON.parse(input);
-      if(!view)return JSON.stringify({steps:[{action:goal.startsWith('Fill ')?'fill_explicit':'page_task',value:goal,tab:'default'}],question:null,resume:false});
-      if(input.includes('fixture-only-never-read')||view.fields.includes('Password'))throw new Error('Sensitive field leaked');
+      const {goal,observation,history}=JSON.parse(input);
+      const wrap=(decision:object)=>JSON.stringify({decision});
+      if(input.includes('fixture-only-never-read')||observation.elements.some((e:any)=>e.label==='Password'))throw Error('Sensitive field leaked');
+      const find=(label:string)=>observation.elements.find((e:any)=>e.label===label);
       if(goal.includes('details')){
-       if(view.links.includes('Off-site details'))throw new Error('Unexpected off-site link');
-       if(view.text.includes('Training budget is available.'))return JSON.stringify({type:'finish',answer:'Verified: training budget is available.'});
-       if(view.text.includes('Role details page'))return JSON.stringify({type:'expand',disclosure:view.disclosures.indexOf('Benefits')});
-       return JSON.stringify({type:'follow_link',link:view.links.indexOf('Role details'),after:'check the role details for the training budget'});
+       if(observation.elements.some((e:any)=>e.label==='Off-site details'))throw Error('Unexpected off-site link');
+       if(observation.text.includes('Training budget is available.'))return wrap({kind:'finish',status:'done',message:'Verified: training budget is available.'});
+       if(find('Benefits'))return wrap({kind:'expand',observation:observation.id,element:find('Benefits').id});
+       return wrap({kind:'open_link',observation:observation.id,element:find('Role details').id,placement:'current'});
       }
-      if(goal.includes('name'))return JSON.stringify({type:'draft',entries:[{field:view.fields.indexOf('Full name'),value:'Sachin'}]});
-      if(view.text.includes('Applications close on Friday.')){
-       if(previousSteps.length!==1)throw new Error('Expected one prior scroll');
-       return JSON.stringify({type:'finish',answer:'Applications close on Friday.'});
+      if(/name/i.test(goal)){
+       if(history.some((e:any)=>e.kind==='draft'&&e.status==='verified'))return wrap({kind:'finish',status:'done',message:'Draft verified'});
+       return wrap({kind:'draft',observation:observation.id,element:find('Full name').id,text:'Sachin'});
       }
-      return JSON.stringify({type:'scroll',direction:'down'});
-     },
-     destroy:()=>{},
+      if(observation.text.includes('Applications close on Friday.'))return wrap({kind:'finish',status:'done',message:'Applications close on Friday.'});
+      return wrap({kind:'scroll',direction:'down'});
+     },destroy:()=>{},
     }),
    }});
   });
@@ -184,43 +184,43 @@ test('free-form goal chooses next steps from the real browser, and drafts withou
   await run('Could you find the deadline further down this page?');
   await expect(panel.getByRole('status')).toContainText('Applications close on Friday.');
   expect(await site.evaluate(()=>scrollY)).toBeGreaterThan(0);
-  await run('Could you draft my name as Sachin?');
-  await expect(panel.getByRole('region',{name:'Form draft'}).getByRole('textbox',{name:'Full name'})).toHaveValue('Sachin');
-  await expect(site.getByRole('textbox',{name:'Full name'})).toHaveValue('');
-  await expect(site.getByLabel('Password')).toHaveValue('fixture-only-never-read');
+  const review=panel.getByRole('region',{name:'Review browser draft'});
   const decide=async(label:string)=>{
    await site.bringToFront();
    await panel.getByRole('button',{name:label,exact:true}).evaluate((button:HTMLButtonElement)=>button.click());
   };
-  await panel.getByRole('region',{name:'Form draft'}).getByRole('textbox',{name:'Full name'}).fill('Sachin Siddhu');
+  await run('Could you draft my name as Sachin?');
+  await expect(review).toContainText('Sachin');
   await expect(site.getByRole('textbox',{name:'Full name'})).toHaveValue('');
-  await decide('Fill these fields');
-  await expect(site.getByRole('textbox',{name:'Full name'})).toHaveValue('Sachin Siddhu');
-  await expect(panel.getByRole('status')).toContainText('Filled 1 reviewed fields');
+  await expect(site.getByLabel('Password')).toHaveValue('fixture-only-never-read');
+  await decide('Enter draft');
+  await expect(site.getByRole('textbox',{name:'Full name'})).toHaveValue('Sachin');
+  await expect(panel.getByRole('status')).toContainText('Draft verified');
   await site.getByRole('textbox',{name:'Full name'}).fill('');
 
   await run('Could you draft my name as Sachin?');
-  await expect(panel.getByRole('region',{name:'Form draft'}).getByRole('textbox',{name:'Full name'})).toHaveValue('Sachin');
+  await expect(review).toContainText('Sachin');
   await site.getByRole('textbox',{name:'Full name'}).evaluate(e=>e.replaceWith(e.cloneNode()));
-  await decide('Fill these fields');
-  await expect(panel.getByRole('status')).toContainText('Verified 0 of 1 fields');
+  await decide('Enter draft');
+  // The original binding is stale: a new observation and a separate review are required.
+  await expect(review).toContainText('Sachin');
   await expect(site.getByRole('textbox',{name:'Full name'})).toHaveValue('');
+  await decide('Cancel');
+  await expect(panel.getByRole('status')).toContainText('not approved');
 
   await run('Fill "Full name" with "Sachin"');
-  await expect(panel.getByRole('region',{name:'Form draft'}).getByRole('textbox',{name:'Full name'})).toHaveValue('Sachin');
+  await expect(review).toContainText('Sachin');
   await expect(site.getByRole('textbox',{name:'Full name'})).toHaveValue('');
-  await decide('Fill these fields');
+  await decide('Enter draft');
   await expect(site.getByRole('textbox',{name:'Full name'})).toHaveValue('Sachin');
+  await expect(panel.getByRole('status')).toContainText('Draft verified');
   await expect(site.getByLabel('Password')).toHaveValue('fixture-only-never-read');
 
   await run('Could you open the role details and check the role details for the training budget?');
-  await expect(panel.getByRole('region',{name:'Link review'})).toContainText('https://example.com/details');
+  await expect(panel.getByRole('region',{name:'Website access review'})).toContainText('https://example.com/details');
   await expect(site).toHaveURL('https://example.com/');
-  await decide('Open this link');
+  await decide('Open and continue');
   await expect(site).toHaveURL('https://example.com/details');
-  await expect(panel.getByRole('region',{name:'Disclosure review'})).toContainText('Benefits');
-  await expect(site.locator('details')).not.toHaveAttribute('open','');
-  await decide('Expand and continue');
   await expect(site.locator('details')).toHaveAttribute('open','');
   await expect(panel.getByRole('status')).toContainText('Verified: training budget is available.');
 
