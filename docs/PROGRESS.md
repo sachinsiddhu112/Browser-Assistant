@@ -214,3 +214,9 @@ Use the **Dynamic agent preview** checkbox, then Run task. Try a non-sensitive d
 - Added native tab actions, public search, reviewed native dropdown selection and bounded wait. Legacy Gmail, site comparison, and YouTube playback are not feature-parity claims in this branch. Full browser regression migration and live-provider smoke testing are required before replacing the production build.
 
 The first complete cutover run passed the composer regression but failed 21 older browser checks. The follow-up keeps those checks enabled, preserves the payment-markup block before inference, updates website-access fixtures to the unified planner API, and restores initial Gmail preview/search through an on-device-only, read-only tool. Full browser parity, inbox continuation, and live model tests are not yet established.
+
+### Item and media review follow-up
+
+- Opening or playing a catalog item requires a successful local resolution for the current task, matching action and a still-current, document-bound catalog. An ambiguous lookup pauses for a local choice and continues within the active task; it does not survive closing the panel or expiration. The full list is checked again after review.
+- Generic navigation verifies origin **and** path, query and fragment, with a trailing-slash equivalence and the explicit YouTube homepage hostname alias. Unexpected redirects, including same-origin login landings, stop execution rather than reporting success.
+- Description matching uses normalized wording from visible titles, not rich attributes or semantic ranking. The media adapter supports YouTube search results only. Playback that Chrome blocks is reported as incomplete and is not recorded as verified playback.

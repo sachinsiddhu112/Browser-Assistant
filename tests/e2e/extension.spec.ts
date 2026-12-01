@@ -184,7 +184,8 @@ test('free-form goal chooses next steps from the real browser, and drafts withou
        if(element('link','Off-site details'))throw Error('Unexpected off-site link');
        if(observation.text.includes('Training budget is available.'))decision=finish('Verified: training budget is available.');
        else if(observation.text.includes('Role details page'))decision={kind:'expand',element:element('disclosure').id,observation:observation.id};
-       else decision={kind:'open_link',element:element('link','Role details').id,observation:observation.id,placement:'current'};
+       else decision=observation.resolvedItem?{kind:'open_link',element:observation.resolvedItem,observation:observation.id,placement:'current'}:
+        {kind:'resolve_item',observation:observation.id,referenceType:'title',value:'role details',group:''};
       }else if(/name/i.test(goal)){
        decision=history.length?finish('Draft entered.'): {kind:'draft',element:element('editable','Full name').id,observation:observation.id,text:'Sachin'};
       }else if(observation.text.includes('Applications close on Friday.')){
@@ -281,7 +282,8 @@ test('one Run task click uses automatic fallback and retains link review',async(
     if(body.goal==='Scroll down')decision=history.length?{kind:'finish',status:'done',message:'Page scrolled'}:{kind:'scroll',direction:'down'};
     else if(body.goal.includes('guide'))decision=history.some((h:any)=>h.kind==='open_link')?
      {kind:'finish',status:'partial',message:'Opened the guide; page text stays local.'}:
-     {kind:'open_link',observation:body.observation.id,element:body.observation.elements.find((e:any)=>e.kind==='link').id,placement:'current'};
+     body.observation.resolvedItem?{kind:'open_link',observation:body.observation.id,element:body.observation.resolvedItem,placement:'current'}:
+     {kind:'resolve_item',observation:body.observation.id,referenceType:'title',value:'guide',group:''};
     else decision={kind:'finish',status:'partial',message:'Page text stays local.'};
     return Response.json({decision});
    };
@@ -325,7 +327,7 @@ test('one Run task click uses automatic fallback and retains link review',async(
   await panel.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
   await expect(site).toHaveURL('https://example.com/guide');
   await expect(panel.getByRole('status')).toContainText('Opened the guide; page text stays local.');
-  expect(await calls()).toHaveLength(5);
+  expect(await calls()).toHaveLength(6);
   await panel.reload();
   await expect(panel.getByRole('status')).toContainText('Opened the guide; page text stays local.');
   await expect(panel.getByRole('complementary',{name:'Privacy note'})).toBeVisible();
@@ -369,6 +371,7 @@ test('compound site command opens a separate tab, then reads the verified destin
  try{
   const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
   await context.route('https://example.com/**',r=>r.fulfill({contentType:'text/html',body:'<main><h1>Starting fixture</h1></main>'}));
+  await context.route('https://example.com/redirect',r=>r.fulfill({status:302,headers:{location:'https://example.com/login'}}));
   const source=await context.newPage();await source.goto('https://example.com/source');
   const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
   await panel.evaluate(()=>{
@@ -383,6 +386,7 @@ test('compound site command opens a separate tab, then reads the verified destin
     availability:async()=> 'available',
     create:async()=>({destroy(){},prompt:async(raw:string)=>{
      const {goal,observation,candidates,history}=JSON.parse(raw);
+     if(goal.startsWith('Open https://example.com/redirect'))return JSON.stringify({decision:{kind:'navigate',candidate:candidates[0].id}});
      if(!goal.endsWith('describe the page'))throw Error('Compound goal was lost');
      if(!history.length){
       if(candidates.length!==1||observation.text.includes('Documentation fixture'))throw Error('Expected source and one literal destination');
@@ -407,6 +411,14 @@ test('compound site command opens a separate tab, then reads the verified destin
   await panel.evaluate(()=>(globalThis as any).releaseFixture());
   await expect(source).toHaveURL('https://example.com/source');
   await expect(panel.getByRole('status')).toContainText('Verified the opened documentation page.');
+  await panel.getByRole('textbox',{name:'Command'}).fill('Open https://example.com/redirect in this tab');
+  await source.bringToFront();
+  await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  await expect(panel.getByRole('region',{name:'Website access review'})).toContainText('https://example.com/redirect');
+  await panel.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
+  await expect(source).toHaveURL('https://example.com/login');
+  await expect(panel.getByRole('status')).toContainText('Could not verify the destination');
+
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
 

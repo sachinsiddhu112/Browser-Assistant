@@ -1,7 +1,7 @@
 import {agentDecisionSchema,agentPrompt,objectRecord,parseAgentDecision,type AgentContext} from '@browser-assistant/shared';
 import {createLocalTaskModel,checkGuidedModel} from '../guided-model';
 import {assertSiteAccess,pageTarget} from '../page-access';
-import {requestedTab} from '../navigation-intent';
+import {requestedTab,verifiedNavigationDestination} from '../navigation-intent';
 import {googleResultsPage,visibleSearchLinks} from '../page-links';
 import {parseResearch,publicResearchUrl,type ResearchSource} from '../research';
 import {applicationIntent} from '../application-intent';
@@ -20,6 +20,7 @@ import {decideWithCloud} from './planner';
 type Options={
  windowId:number;goal:string;signal:AbortSignal;previous?:string;incognito?:boolean;
  selectSite(name:string,placement:TabPlacement):Promise<SiteIntent>;
+ selectItem(items:{id:string;title:string;url:string;position:number;groupId:string}[]):Promise<string|undefined>;
  reviewSite(site:SiteIntent,needsPermission:boolean):Promise<void>;
  reviewDraft(draft:{origin:string;label:string;text:string;operation:'draft'|'send'|'select'|'expand'|'play'}):Promise<boolean|string>;
  pendingMail?:ReturnType<typeof pendingQuestion>;
@@ -66,7 +67,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult>{
   let expected:{id:number;url?:string}|undefined, bound:Awaited<ReturnType<typeof pageTarget>>|undefined;
   let observed:AgentContext['observation'];
   let items:BoundItem[]=[];
-  let selected:{id:string;key:string}|undefined,selectionInvalid=false;
+  let selected:{id:string;key:string;reviewed:boolean;action:'open'|'play'}|undefined,selectionInvalid=false;
   const itemKey=(all:readonly BoundItem[],doc:string,url:string)=>JSON.stringify([doc,url,all.map(({id,url,title,groupId,position,kind})=>[id,url,title,groupId,position,kind])]);
   const active=async()=>{
    signal.throwIfAborted();
@@ -120,7 +121,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult>{
    signal.throwIfAborted();
    const next=site.tab==='current'?await browser.tabs.update(tab.id,{url:site.url}):
     await browser.tabs.create({url:site.url,active:true,windowId});
-   if(next?.id===undefined||!await waitForTab(next.id,url=>new URL(url).origin===site.origin||site.origin==='https://youtube.com'&&new URL(url).origin==='https://www.youtube.com'))
+   if(next?.id===undefined||!await waitForTab(next.id,url=>verifiedNavigationDestination(site.url,url)))
     return status('Could not verify the destination. No later step ran.','uncertain');
    return status('Verified destination opened.');
   }
@@ -264,24 +265,31 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult>{
       if(!tab.url||!bound||!goalContains(goal,d.value))return status('That item reference was not specified in your request.','blocked');
       // A model cannot disambiguate an unnamed group by silently picking an opaque ID.
       const matches=resolveItem(items.filter(i=>observed.elements.some(e=>e.id===i.id)),d.referenceType,d.value);
-      if(matches.length!==1)return {...status('Catalog lookup completed.'),
-       ...(matches.length>1?{question:'More than one visible item matches. Which title or section did you mean?'}:{finalResult:'No eligible visible item matched. Nothing was opened.'})};
-      const item=matches[0];
-      if(d.group&&d.group!==item.groupId)return status('The proposed group does not match the visible item.','blocked');
-      selected={id:item.id,key:itemKey(items,bound.documentIds[0],tab.url)};selectionInvalid=false;
+      if(!matches.length)return {...status('Catalog lookup completed.'),finalResult:'No eligible visible item matched. Nothing was opened.'};
+      let item=matches[0],reviewed=false;
+      if(matches.length>1){
+       const id=await options.selectItem(matches.map(({id,title,url,groupId,position})=>({id,title,url,groupId,position})));
+       signal.throwIfAborted();
+       const picked=matches.find(candidate=>candidate.id===id);
+       if(!picked)return status('No item was chosen. Nothing was opened or played.','blocked');
+       if(!await recheckItem(picked,tab,d.observation))return status('The choices changed. Run the request again.','blocked');
+       item=picked;reviewed=true;
+      }else if(d.group&&d.group!==item.groupId)return status('The proposed group does not match the visible item.','blocked');
+      selected={id:item.id,key:itemKey(items,bound.documentIds[0],tab.url),reviewed,action:/\b(?:play|listen|watch)\b/i.test(goal)&&item.kind==='video'?'play':'open'};selectionInvalid=false;
       return status('Resolved the current visible item '+item.id+'.');
      },
      open_link:async d=>{
       const tab=await same(),item=items.find(x=>x.id===d.element);
       if(!tab.url||!bound||!item||item.kind==='video')return status('The public link is no longer available.','blocked');
-      if(selectionInvalid||selected&&selected.id!==item.id)return status('The proposed link differs from the resolved item. Nothing was opened.','blocked');
+      if(selectionInvalid||!selected||selected.id!==item.id||selected.action!=='open')
+       return status('The link was not resolved and bound to this request. Nothing was opened.','blocked');
       if(!await recheckItem(item,tab,d.observation))return status('The visible items changed. Re-run the request.','blocked');
       const place=requestedTab(goal,d.placement);
       const site=parseSiteIntent('Open '+item.url+' in '+(place==='current'?'the same':'a new')+' tab');
       if(!site||publicResearchUrl(item.url)!==item.url)return status('The link is not a supported public destination.','blocked');
       await assertSiteAccess(site.url);
       const permission=await browser.permissions.contains({origins:[site.origin+'/*']});
-      if(!permission||!explicitItemOpen(goal,item,items))await options.reviewSite(site,!permission);
+      if(!permission||!selected.reviewed&&!explicitItemOpen(goal,item,items))await options.reviewSite(site,!permission);
       if(!await recheckItem(item,tab,d.observation))return status('The approved result changed. No link opened.','blocked');
       const outcome=await navigate(site,true);
       if(outcome.status!=='verified')return outcome;
@@ -290,7 +298,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult>{
      },
      play_media:async d=>{
       const tab=await same(),item=items.find(x=>x.id===d.element);
-      if(!tab.url||!bound||!item||item.kind!=='video'||!(/\b(?:play|watch|listen)\b/i.test(goal))||selectionInvalid||selected&&selected.id!==item.id)
+      if(!tab.url||!bound||!item||item.kind!=='video'||!(/\b(?:play|watch|listen)\b/i.test(goal))||selectionInvalid||!selected||selected.id!==item.id||selected.action!=='play')
        return status('No eligible video matched the request. Nothing played.','blocked');
       const media=mediaDestination(item);
       if(!media||!await recheckItem(item,tab,d.observation))return status('The visible video changed. Nothing played.','blocked');

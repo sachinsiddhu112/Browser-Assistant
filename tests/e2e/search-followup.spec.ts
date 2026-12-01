@@ -39,8 +39,10 @@ test('a search follow-up uses observed results and opens the requested tab once 
       {kind:'search',text:'agents-kart',placement:'current'}});
     }
     const results=b.observation.elements.filter((e:{purpose:string})=>e.purpose==='search_result');
-    if(results.length!==2||b.history.length)throw Error('The current page must expose exactly two eligible organic results');
-    return Response.json({decision:{kind:'open_link',observation:b.observation.id,element:results[0].id,placement:'current'}});
+    if(results.length!==2||b.history.length>1)throw Error('The current page must expose exactly two eligible organic results');
+    return Response.json({decision:b.observation.resolvedItem?
+     {kind:'open_link',observation:b.observation.id,element:b.observation.resolvedItem,placement:'current'}:
+     {kind:'resolve_item',observation:b.observation.id,referenceType:'position',value:'first',group:''}});
    };
   });
   const command=panel.getByRole('textbox',{name:'Command'});
@@ -63,7 +65,7 @@ test('a search follow-up uses observed results and opens the requested tab once 
   await expect(panel.getByRole('status')).toContainText('Opened Visible search result 1: Agents Kart in a new tab');
   await expect(panel.getByRole('region',{name:'Link review'})).toHaveCount(0);
   const calls=await panel.evaluate(()=>(globalThis as any).fixtureCalls);
-  expect(calls).toHaveLength(3);
+  expect(calls).toHaveLength(4);
   expect(JSON.stringify(calls)).not.toContain('https://example.com/agents');
   expect(JSON.stringify(calls)).not.toContain('Sponsored');
   expect(JSON.stringify(calls)).not.toContain('Agents Kart');

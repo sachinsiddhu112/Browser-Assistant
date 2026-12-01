@@ -145,6 +145,19 @@ function App(){
    signal.addEventListener('abort',abort,{once:true});
   });
  }
+ type ItemChoice={id:string;title:string;url:string;position:number;groupId:string};
+ const [itemChoices,setItemChoices]=useState<ItemChoice[]|null>(null);
+ const itemGate=useRef<((id?:string)=>void)|null>(null);
+ function pickItem(items:ItemChoice[],signal:AbortSignal){
+  signal.throwIfAborted();
+  return new Promise<string|undefined>(resolve=>{
+   const abort=()=>finish();
+   function finish(id?:string){
+    signal.removeEventListener('abort',abort);itemGate.current=null;setItemChoices(null);resolve(id);
+   }
+   itemGate.current=finish;setItemChoices(items);signal.addEventListener('abort',abort,{once:true});
+  });
+ }
  const [agentProgress,setAgentProgress]=useState('');
  const [composerReview,setComposerReview]=useState<{origin:string;label:string;text:string;operation:'draft'|'send'|'select'|'expand'|'play'}|null>(null);
  const [composerText,setComposerText]=useState('');
@@ -302,6 +315,7 @@ function App(){
    const result=await runChromeAgent({windowId:window.id,goal,signal,incognito:window.incognito,
     previous:past?.turns.length?modelContext(past):undefined,progress:setAgentProgress,
     selectSite:(name,placement)=>chooseSiteForPlan(name,placement,signal),
+    selectItem:items=>pickItem(items,signal),
     reviewSite:(site,permission)=>reviewPlanSite(site,permission,signal),
     reviewDraft:draft=>approveComposer(draft,signal),
     pendingMail:past?pendingQuestion(past):undefined,
@@ -400,7 +414,7 @@ function App(){
  const changeCommand=(value:string)=>{setMailAnswer(null);setIntentQuestion('');setCommand(value);research.clear();application.clear();setSiteReview(null);setSiteChoices(null);setDraftNotice('');setError('')};
  const savedQuestion=chat?.turns.at(-1)?.note;
  const question=intentQuestion||(!session&&savedQuestion?.kind==='question'?savedQuestion.result:'');
- const phase=(siteReview||siteChoices||composerReview)?'waiting-confirmation':guiding&&!running?'thinking':question?'needs-input':mailAnswer?'answered':session?.phase??'idle';
+ const phase=(siteReview||siteChoices||itemChoices||composerReview)?'waiting-confirmation':guiding&&!running?'thinking':question?'needs-input':mailAnswer?'answered':session?.phase??'idle';
  const savedResult=(!session&&savedQuestion?.kind==='result'&&savedQuestion.result!=='A private inbox result was shown locally.')?savedQuestion.result:undefined;
  const result=(siteReview||siteChoices)?'Review the destination below.':guiding&&!running?(agentProgress||'Planning or verifying browser steps…'):question||(mailAnswer?.text??session?.message??savedResult??'Your result will appear here.');
  return <main className="panel">
@@ -447,6 +461,14 @@ function App(){
    {reviewGate.current?.needsPermission&&<p className="muted">{privateMailbox(siteReview.url)?'Only visible inbox previews are read. They stay on this device.':'Chrome needs access to this site for the next planned step.'}</p>}
    <button className="primary full" type="button" disabled={pending} onClick={confirmPlanSite}>Open and continue <Icon name="arrow"/></button>
    <button className="quiet full" type="button" onClick={()=>reviewGate.current?.resolve(false)}>Cancel</button>
+  </section>}
+  {itemChoices&&<section className="card review" aria-label="Choose a visible item">
+   <h2>Which title or section did you mean?</h2>
+   <ul className="choice-list">{itemChoices.map(item=><li key={item.id}>
+    <button type="button" className="secondary full application-destination" onClick={()=>itemGate.current?.(item.id)}>
+     {item.title}<small>{item.url}</small>
+    </button></li>)}</ul>
+   <button type="button" className="quiet" onClick={()=>itemGate.current?.()}>Cancel</button>
   </section>}
   {siteChoices&&<section className="card review" aria-label="Website choices">
    <h2>Which website is {siteChoices.name}?</h2>

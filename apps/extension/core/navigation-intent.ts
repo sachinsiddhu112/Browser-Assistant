@@ -29,3 +29,17 @@ export function requestedTab(goal:string,proposal?:'current'|'new'){
  if(current||fresh)return current?'current':'new';
  return proposal??'current';
 }
+
+/** Check the requested resource, not merely the domain. Accept a trailing-slash
+ * canonicalization and the known YouTube home host alias only. */
+export function verifiedNavigationDestination(requested:string,landed:string){
+ try{
+  const a=new URL(requested),b=new URL(landed);
+  if(a.protocol!=='https:'||b.protocol!=='https:'||a.username||a.password||b.username||b.password)return false;
+  if(a.search!==b.search||a.hash!==b.hash)return false;
+  if(a.origin==='https://youtube.com'&&b.origin==='https://www.youtube.com'&&a.pathname==='/'&&b.pathname==='/')return true;
+  const samePath=a.pathname===b.pathname||
+   (!a.pathname.endsWith('/')&&a.pathname+'/'===b.pathname)||(!b.pathname.endsWith('/')&&b.pathname+'/'===a.pathname);
+  return a.origin===b.origin&&samePath;
+ }catch{return false}
+}

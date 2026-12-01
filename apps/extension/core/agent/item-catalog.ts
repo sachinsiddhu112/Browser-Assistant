@@ -33,6 +33,7 @@ export function goalContains(goal:string,value:string){
  return !!term&&(' '+norm(goal)+' ').includes(' '+term+' ');
 }
 export function explicitItemOpen(goal:string,item:BoundItem,items:readonly BoundItem[]){
+ if(/\b(?:and|then|after that)\b/i.test(goal))return false;
  const group=items.filter(x=>x.groupId===item.groupId),index=group.findIndex(x=>x.id===item.id);
  if(index<0)return false;
  if(items.filter(x=>norm(x.title)===norm(item.title)).length===1&&clearNavigationReference(goal,item.title,index,group.map(x=>({label:x.title}))))return true;

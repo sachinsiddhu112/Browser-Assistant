@@ -61,6 +61,8 @@ test('resolves regular page cards by title or position and verifies a reviewed Y
     }
     const play=goal.startsWith('Play');
     if(play&&items.filter((i:{kind:string})=>i.kind==='video').length!==3)throw Error('Unexpected video catalog');
+    if(play&&g.badPick==='skip')return Response.json({decision:{kind:'play_media',observation:id,element:items[1].id}});
+    if(play&&g.badPick==='resolved'&&resolvedItem)return Response.json({decision:{kind:'play_media',observation:id,element:items[1].id}});
     if(resolvedItem)return Response.json({decision:play?{kind:'play_media',observation:id,element:resolvedItem}:
      {kind:'open_link',observation:id,element:resolvedItem,placement:'current'}});
     const position=['first','second','third'].find(value=>goal.includes(value));
@@ -99,10 +101,23 @@ test('resolves regular page cards by title or position and verifies a reviewed Y
   await expect(site).toHaveURL('https://example.com/catalog');
   await site.goto('https://example.com/ambiguous');
   await run('Open the first item');
-  await expect(panel.getByRole('status')).toContainText('Which title or section');
+  const choices=panel.getByRole('region',{name:'Choose a visible item'});
+  await expect(choices).toContainText('Which title or section');
   await expect(site).toHaveURL('https://example.com/ambiguous');
+  await site.route('https://example.com/alpha',r=>r.fulfill({contentType:'text/html',body:'<main><h1>Alpha opened</h1></main>'}));
+  await choices.getByRole('button',{name:/^Guide/}).evaluate((button:HTMLButtonElement)=>button.click());
+  await expect(site).toHaveURL('https://example.com/alpha');
+  await expect(panel.getByRole('status')).toContainText('Opened Guide');
   await run('Search YouTube for example music');
   await expect(panel.getByRole('status')).toContainText('YouTube search results opened');
+  for(const badPick of ['skip','resolved']){
+   await panel.evaluate(value=>{(globalThis as any).badPick=value},badPick);
+   await run('Play the third one');
+   await expect(panel.getByRole('status')).toContainText('Nothing played');
+   await expect(review).toHaveCount(0);
+   expect(loads).toEqual([]);
+  }
+  await panel.evaluate(()=>{(globalThis as any).badPick=undefined});
   await run('Play the third one');
   await expect(review).toContainText('Third song');
   await expect(site).toHaveURL('https://www.youtube.com/results?search_query=example%20music');
