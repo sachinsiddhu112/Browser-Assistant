@@ -1,4 +1,4 @@
-import {step,stubOrderedPlan} from './ordered-fixtures';
+import {stubAgentPlan} from './agent-fixtures';
 import {test,expect,chromium,type Page} from '@playwright/test';
 import {resolve} from 'node:path';
 import {mkdtemp,readFile,rm} from 'node:fs/promises';
@@ -156,11 +156,12 @@ test('validate native setup and speech playback, and measure dictation capabilit
     nativeSpeak(utterance);
    };
   });
-  await stubOrderedPlan(panel,{'Scroll down':[step('scroll_down')]});
+  await stubAgentPlan(panel,{'Scroll down':[{kind:'scroll',direction:'down'},{kind:'finish',status:'done',message:'Page scrolled'}]});
   await panel.getByRole('textbox',{name:'Command'}).fill('Scroll down');
   await site.bringToFront();
   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
   await expect(panel.locator('.result-message')).toHaveText('Page scrolled');
+  await expect.poll(()=>site.evaluate(()=>scrollY)).toBeGreaterThan(200);
   const localVoices=await panel.evaluate(()=>speechSynthesis.getVoices().filter(v=>v.localService).length);
   const manual=panel.getByRole('button',{name:'Play result',exact:true});
   if(fixture&&await panel.getByText('Playback needs a click.',{exact:false}).count())await manual.click();
