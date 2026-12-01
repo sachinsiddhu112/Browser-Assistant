@@ -1,0 +1,108 @@
+import type {AgentContext,AgentDecision,AgentTaskState} from '@browser-assistant/shared';
+import {parseNamedSite,parseSiteIntent,type SiteIntent} from '../site-intent';
+
+type Action=AgentDecision['kind'];
+type Requirement='navigate'|'draft'|'send_prompt';
+type Objective={id:string;dependsOn:readonly string[];requirement:Requirement;target?:string;
+ status:'pending'|'in_progress'|'verified'|'partial'|'blocked'};
+type Receipt={actionId:number;kind:Action;observationId:string;objectiveId?:string};
+type Status='running'|'waiting_approval'|'recovering'|'verified'|'partial'|'blocked'|'cancelled';
+const navigation=/^(?:(?:please|could you|can you|would you)\s+)*(?:open(?: up)?|go to|launch|visit|navigate to|(?:pull|bring) up|take me to)\s+/i;
+const follow=/\b(?:and(?: then)?|then|after that)\s+(?:please\s+)?(ask|prompt|send|submit|draft|type|enter)\b/i;
+const directDraft=/^(?:(?:please|could you|can you|would you)\s+)*(?:draft|type|enter|fill)\b/i;
+
+/** A narrow explicit multi-site case. Each clause must independently authorize
+ * a valid literal destination. Do not infer destinations from follow-up text. */
+export function explicitDestinationSequence(goal:string):SiteIntent[]{
+ const parts=goal.trim().split(/(?:,\s*then\s+|\s+(?:and then|then|and)\s+)/i);
+ if(parts.length<2||parts.length>4)return [];
+ const sites=parts.map(part=>parseSiteIntent(part));
+ if(sites.some(site=>!site||site.goal)||new Set(sites.map(site=>site?.url)).size!==sites.length)return [];
+ return sites as SiteIntent[];
+}
+
+/** Phase 1: mandatory outcomes for explicit navigation and recognized draft/send.
+ * No model output is allowed to create authority or mark an objective verified. */
+export class TaskState {
+ readonly receipts:Receipt[]=[];
+ readonly objectives:Objective[];
+ status:Status='running';
+ private verifiedCandidates=new Set<string>();
+ constructor(goal:string,targets:readonly string[]=[]){
+  const next=navigation.test(goal)?follow.exec(goal):null;
+  const site=parseSiteIntent(goal);
+  const required:Requirement[]=targets.length?targets.map(()=> 'navigate' as const):
+   next?['navigate','draft',...(/^(?:ask|prompt|send|submit)$/i.test(next[1])?['send_prompt' as const]:[])]:
+   directDraft.test(goal)?['draft']:site&&!site.goal||parseNamedSite(goal)?['navigate']:[];
+  this.objectives=required.map((requirement,i)=>({id:'o'+(i+1),dependsOn:i?['o'+i]:[],requirement,
+   ...(targets[i]?{target:targets[i]}:{}),status:i?'pending':'in_progress'}));
+ }
+ get required(){return this.objectives.map(o=>o.requirement)}
+ get phase():AgentTaskState['phase']{
+  return this.has('send_prompt')?'sent':this.has('draft')?'drafted':this.has('navigate')?'navigated':
+   this.has('resolve_site')||this.has('resolve')?'resolved':'start';
+ }
+ has(kind:Action){return this.receipts.some(receipt=>receipt.kind===kind)}
+ get current(){return this.objectives.find(o=>o.status!=='verified'&&o.dependsOn.every(id=>this.objectives.some(dep=>dep.id===id&&dep.status==='verified')))}
+ get active(){return this.current?.requirement}
+ get objective():AgentTaskState['objective']{
+  return this.required.includes('send_prompt')?'ai_prompt':this.active==='navigate'?'navigation':this.required.includes('draft')?'draft':'page_task';
+ }
+ get navigationComplete(){return this.required.includes('navigate')&&!this.objectives.some(o=>o.requirement==='navigate'&&o.status!=='verified')}
+ alreadyNavigated(candidate:string){return this.verifiedCandidates.has(candidate)}
+ candidatesFor(candidates:AgentContext['candidates']){
+  const target=this.current?.target;
+  return candidates.filter(candidate=>!this.alreadyNavigated(candidate.id)&&(!target||candidate.id===target));
+ }
+ verify(kind:Action,observationId:string,actionId:number,candidate?:string){
+  const active=this.current;
+  const fills=active&&kind===active.requirement&&(!active.target||candidate===active.target)&&
+   !(kind==='navigate'&&candidate&&this.alreadyNavigated(candidate));
+  this.receipts.push({actionId,kind,observationId,...(active?{objectiveId:active.id}:{})});
+  if(kind==='navigate'&&candidate)this.verifiedCandidates.add(candidate);
+  if(fills){active.status='verified';if(this.current)this.current.status='in_progress'}
+  return this.receipts.at(-1)!;
+ }
+ complete(status:'verified'|'partial'|'blocked'|'cancelled'){
+  this.status=status==='verified'&&this.current?'partial':status;
+  if(this.current)this.current.status=status==='blocked'||status==='cancelled'?'blocked':'partial';
+ }
+ available(observation:AgentContext['observation'],candidates:AgentContext['candidates'],cloud=false){
+  const any=(kind:AgentContext['observation']['elements'][number]['kind'])=>observation.elements.some(element=>element.kind===kind);
+  const actions:Action[]=['ask','finish','wait','tab','scroll'];
+  if(!this.navigationComplete&&!this.current?.target)actions.push('resolve','resolve_site');
+  if(this.candidatesFor(candidates).length&&!this.navigationComplete)actions.push('navigate');
+  if(any('editable')&&(!this.required.includes('send_prompt')||observation.elements.some(e=>e.kind==='editable'&&e.purpose==='composer'))&&!observation.mailbox&&this.active!=='navigate'&&this.active!=='send_prompt')actions.push('draft');
+  if(observation.canSend&&this.has('draft')&&!this.has('send_prompt'))actions.push('send_prompt');
+  if(any('select'))actions.push('select_option');
+  if(any('disclosure'))actions.push('expand');
+  if(any('link'))actions.push('open_link');
+  if(observation.items?.length)actions.push('resolve_item');
+  if(observation.items?.some(item=>item.kind==='video'))actions.push('play_media');
+  actions.push('search','youtube_search','research','youtube_play');
+  if(!cloud){
+   actions.push('application_lookup');
+   if(observation.mailbox)actions.push('mail_preview','mail_find');
+   if(observation.mailContinuation)actions.push('mail_next');
+  }
+  if(this.required.includes('navigate')){
+   const scoped:Action[]=this.active==='navigate'?['resolve','resolve_site','navigate','wait','ask','finish']:
+    this.active==='draft'?['draft','wait','ask','finish']:
+    this.active==='send_prompt'?['send_prompt','wait','ask','finish']:['wait','ask','finish'];
+   return actions.filter(kind=>scoped.includes(kind));
+  }
+  return actions;
+ }
+ projection(observation:AgentContext['observation'],candidates:AgentContext['candidates'],cloud=false):AgentTaskState{
+  const availableActions=this.available(observation,candidates,cloud);
+  const readiness=this.active==='draft'&&!availableActions.includes('draft')||this.active==='send_prompt'&&!availableActions.includes('send_prompt')?'waiting' as const:'ready' as const;
+  return {objective:this.objective,phase:this.phase,readiness,availableActions,
+   completedActions:[...new Set(this.receipts.map(r=>r.kind))].slice(-10)};
+ }
+ partial(){
+  if(this.active==='navigate')return this.has('navigate')?'A requested site opened, but a later destination was not verified.':'The requested website was not verified. No later action ran.';
+  if(this.active==='draft')return (this.has('navigate')?'The site opened, but ':'')+'the requested draft was not verified.';
+  if(this.active==='send_prompt')return 'Draft verified, not sent.';
+  return undefined;
+ }
+}

@@ -163,6 +163,7 @@ function App(){
  }
  const [agentProgress,setAgentProgress]=useState('');
  const [executionLog,setExecutionLog]=useState<Diagnostic[]>([]);
+ const [diagnosticCopy,setDiagnosticCopy]=useState('');
  const [composerReview,setComposerReview]=useState<{origin:string;label:string;text:string;operation:'draft'|'send'|'select'|'expand'|'play'}|null>(null);
  const [composerText,setComposerText]=useState('');
  const composerGate=useRef<((allow:boolean|string)=>void)|null>(null);
@@ -302,10 +303,22 @@ function App(){
   if(startingChat.current||resetting||!goal||guidedAbort.current||research.busy||research.review||application.busy||application.review||pending||preparing||listening||session&&!terminal(session))return;
   const controller=new AbortController(),signal=controller.signal;
   guidedAbort.current=controller;
-  setGuiding(true);setAgentProgress('');setExecutionLog([]);setError('');setIntentQuestion('');setSession(null);setMailAnswer(null);setDraftNotice('');
+  setGuiding(true);setAgentProgress('');setExecutionLog([]);setDiagnosticCopy('');setError('');setIntentQuestion('');setSession(null);setMailAnswer(null);setDraftNotice('');
   if(speakingEnabled)offlineVoice.arm();
   speaker.cancel();speechArmed.current=true;lastSpoken.current=answer?.id??'';ignoredSession.current=session?.id??'';setSpeechNotice('');
-  const deadline=setTimeout(()=>controller.abort('timeout'),180000);
+  let activeRemaining=180_000,activeSince=performance.now();
+  let deadline=setTimeout(()=>controller.abort('timeout'),activeRemaining);
+  async function withApproval<T>(work:()=>Promise<T>){
+   clearTimeout(deadline);
+   activeRemaining-=performance.now()-activeSince;
+   const approvalDeadline=setTimeout(()=>controller.abort('timeout'),600_000);
+   try{return await work()}
+   finally{
+    clearTimeout(approvalDeadline);
+    activeSince=performance.now();
+    if(!signal.aborted)deadline=setTimeout(()=>controller.abort('timeout'),Math.max(0,activeRemaining));
+   }
+  }
   try{
    const window=await browser.windows.getCurrent();
    windowRef.current=window.id;
@@ -319,10 +332,10 @@ function App(){
    const result=await runChromeAgent({windowId:window.id,goal,signal,incognito:window.incognito,
     chatId:past?.id,previous:past?.turns.length?modelContext(past):undefined,progress:setAgentProgress,
     diagnostic:event=>setExecutionLog(items=>[...items.slice(-39),event]),
-    selectSite:(name,placement)=>chooseSiteForPlan(name,placement,signal),
-    selectItem:items=>pickItem(items,signal),
-    reviewSite:(site,permission,remember,discover)=>reviewPlanSite(site,permission,signal,remember,discover),
-    reviewDraft:draft=>approveComposer(draft,signal),
+    selectSite:(name,placement)=>withApproval(()=>chooseSiteForPlan(name,placement,signal)),
+    selectItem:items=>withApproval(()=>pickItem(items,signal)),
+    reviewSite:(site,permission,remember,discover)=>withApproval(()=>reviewPlanSite(site,permission,signal,remember,discover)),
+    reviewDraft:draft=>withApproval(()=>approveComposer(draft,signal)),
     pendingMail:past?pendingQuestion(past):undefined,
     previousSources:past?chatSources(past):[],
     startResearch:async plan=>{
@@ -389,7 +402,7 @@ function App(){
   try{
    const r=await rawMessage('CHAT_RESET',{},false);
    setChat(WorkingChat.parse(r.chat));setSession(null);research.clear();application.clear();
-   setCommand('');setMailAnswer(null);setIntentQuestion('');setSiteReview(null);setSiteChoices(null);setError('');setDraftNotice('');setExecutionLog([]);
+   setCommand('');setMailAnswer(null);setIntentQuestion('');setSiteReview(null);setSiteChoices(null);setError('');setDraftNotice('');setExecutionLog([]);setDiagnosticCopy('');
   }catch(e){setError(e instanceof Error?e.message:'Could not clear the current chat.')}
   finally{setResetting(false)}
  }
@@ -508,9 +521,11 @@ function App(){
    {!!executionLog.length&&<details className="execution-log">
     <summary>Execution log</summary>
     <p className="muted helper">This task only. No commands, draft text, or page contents are recorded here.</p>
+    <button type="button" className="quiet" onClick={()=>void navigator.clipboard.writeText(JSON.stringify(executionLog,null,2)).then(()=>setDiagnosticCopy('Copied.'),()=>setDiagnosticCopy('Could not copy the report.'))}>Copy diagnostic report</button>
+    {diagnosticCopy&&<small aria-live="polite">{diagnosticCopy}</small>}
     <ol>{executionLog.map((row,index)=><li key={index}>
-     <div>{row.provider} · {row.action} · {row.stage}</div>
-     <small>{row.verification.replace('_',' ')} · {row.recovery} recoveries{row.code&&<> · {row.code}</>}{row.validationStage&&<> · {row.validationStage}</>}{row.validationRule&&<> · {row.validationRule}</>}</small>
+     <div>{row.provider} · {row.action} · {row.stage}{row.objective&&<> · {row.objective}</>}</div>
+     <small>{row.verification.replace('_',' ')} · {row.recovery} recoveries{row.code&&<> · {row.code}</>}{row.validationStage&&<> · {row.validationStage}</>}{row.validationRule&&<> · {row.validationRule}</>}{row.durationMs!==undefined&&<> · {row.durationMs} ms</>}{row.eligibleControls!==undefined&&<> · {row.eligibleControls} controls</>}</small>
      {row.correlationId&&<div><small>Request ID: <code>{row.correlationId}</code></small></div>}
     </li>)}</ol>
    </details>}
