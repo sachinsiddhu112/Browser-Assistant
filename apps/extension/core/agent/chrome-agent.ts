@@ -116,6 +116,12 @@ export async function runChromeAgent(options:Options){
      resolve:async d=>{
       const named=parseNamedSite('Open '+d.name+' in '+(d.placement==='current'?'the same':'a new')+' tab');
       if(!named)return status('The proposed site name is not usable. Pass an official HTTPS address.','blocked');
+      const normalize=(text:string)=>text.normalize('NFKC').toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+      const grounded=(' '+normalize(goal)+' ').includes(' '+normalize(named.name)+' ');
+      // Local page text is not allowed to supply a string that the extension sends
+      // to the search engine. Known sites may be proposed but still need review.
+      if(!named.known&&(!grounded||localOnly))
+       return status('Confirm the site name or paste its official HTTPS address. No search was sent.','blocked');
       const source=await same();
       const site=named.known??await options.selectSite(named.name,d.placement);
       const current=await same();
