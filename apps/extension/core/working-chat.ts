@@ -13,7 +13,7 @@ export const VerifiedOutcome=z.object({
 }).strict();
 export type VerifiedOutcome=z.infer<typeof VerifiedOutcome>;
 export const ChatNote=z.object({
- result:short,kind:z.enum(['result','question','status']),page:z.object({tabId:z.number().int().nonnegative(),url:z.string().url().max(1500),documentId:z.string().min(1).max(100),completedSteps:z.number().int().min(0).max(5).optional()}).strict().optional(),sources:z.array(Source).max(3).optional(),verified:z.array(VerifiedOutcome).max(4).optional()
+ result:short,kind:z.enum(['result','question','status']),page:z.object({tabId:z.number().int().nonnegative(),url:z.string().url().max(1500),documentId:z.string().min(1).max(100),completedSteps:z.number().int().min(0).max(5).optional()}).strict().optional(),mail:z.object({query:z.string().min(1).max(100),application:z.boolean(),page:z.number().int().min(1).max(8),fingerprint:z.string().regex(/^\d{1,10}$/)}).strict().optional(),sources:z.array(Source).max(3).optional(),verified:z.array(VerifiedOutcome).max(4).optional()
 }).strict();
 export type ChatNote=z.infer<typeof ChatNote>;
 const Turn=z.object({id:z.string().uuid(),input:short,resumes:z.string().uuid().optional(),note:ChatNote.optional()}).strict();
@@ -39,7 +39,7 @@ export function addChatNote(chat:WorkingChat,turnId:string,note:ChatNote,resumes
   return url?[{url,title:contextText(s.title).slice(0,110)}]:[];
  });
  return {...chat,turns:chat.turns.map(t=>t.id===turnId?{...t,...(resumes?{resumes}:{}),
-  note:{result:contextText(note.result),kind:note.kind,...(note.page&&note.kind==='question'?{page:note.page}:{}),...(sources?.length?{sources}:{}),...(note.verified?.length?{verified:note.verified.map(v=>({...v,label:contextText(v.label).slice(0,160)}))}:{})}}:t)};
+  note:{result:contextText(note.result),kind:note.kind,...(note.mail&&note.kind==='question'?{mail:note.mail}:{}),...(note.page&&note.kind==='question'?{page:note.page}:{}),...(sources?.length?{sources}:{}),...(note.verified?.length?{verified:note.verified.map(v=>({...v,label:contextText(v.label).slice(0,160)}))}:{})}}:t)};
 }
 export function chatSources(chat:WorkingChat){
  return chat.turns.findLast(t=>t.note?.sources?.length)?.note?.sources??[];
@@ -49,7 +49,7 @@ export function pendingQuestion(chat:WorkingChat){
  const latest=chat.turns.findLast(t=>t.note?.kind==='question'&&!answered.has(t.resumes??t.id));
  if(!latest?.note)return undefined;
  const prior=latest.resumes?chat.turns.find(t=>t.id===latest.resumes):undefined;
- return {id:latest.resumes??latest.id,request:prior?.input??latest.input,question:latest.note.result,page:latest.note.page};
+ return {id:latest.resumes??latest.id,request:prior?.input??latest.input,question:latest.note.result,page:latest.note.page,mail:latest.note.mail};
 }
 export function modelContext(chat:WorkingChat,answer?:string,visibleResults:readonly string[]=[],catalogKind:'search_results'|'video_results'|'visible_items'='search_results'){
  const pending=pendingQuestion(chat);

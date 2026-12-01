@@ -103,3 +103,57 @@ test('dictated clarification and Gmail preview use the model plan but keep the i
   expect(JSON.stringify(await worker.evaluate(()=>chrome.storage.session.get(null)))).not.toContain('Private fixture subject');
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
+
+test('mail lookup reuses Gmail, scans rows, asks before paging, and keeps content local',async()=>{
+ const dir=await mkdtemp(resolve(tmpdir(),'assistant-adaptive-mail-'));
+ const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',args});
+ try{
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  const site=await context.newPage();
+  const row=(sender:string,subject:string)=>'<tr class="zA" style="height:40px"><td><span class="yP">'+sender+'</span> <span class="bog">'+subject+'</span> <span class="y2">Fixture private preview</span></td></tr>';
+  const first=Array.from({length:42},(_,i)=>row('Fixture sender','Random subject '+i)).concat(row('Itron fan','News about a product')).join('');
+  const second=row('Itron Careers','Application received for Staff Software Engineer')+row('Rubrik Careers','Job application update');
+  await context.route('https://mail.google.com/**',async r=>{
+   const page2=new URL(r.request().url()).pathname.endsWith('/page2');
+   await r.fulfill({contentType:'text/html',body:`<main role="main" aria-label="Inbox"><table>${page2?second:first}</table></main>`+
+    (page2?'':'<button style="position:fixed;top:1px" aria-label="Older" onclick="location.href=\'/mail/u/0/page2\'">Older</button>')});
+  });
+  await site.goto('https://mail.google.com/mail/u/0/');
+  const panel=await context.newPage();
+  await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  await panel.evaluate(()=>{
+   const inputs:unknown[]=[];(window as any).mailPlans=inputs;
+   Object.defineProperty(window,'LanguageModel',{configurable:true,value:{
+    availability:async()=> 'available',
+    create:async()=>({destroy:()=>{},prompt:async(raw:string)=>{
+     const body=JSON.parse(raw);inputs.push(body);
+     const go=body.goal==='Yes, check the next page';
+     const fresh=body.goal.includes('Rubrik');
+     return JSON.stringify({question:null,resume:go,steps:go?[{action:'mail_next',value:null,tab:'default'}]:[
+      {action:'ensure_site',value:'Gmail',tab:'new'},{action:'mail_find_application',value:fresh?'Rubrik':'Itron',tab:'default'},
+     ]});
+    }}),
+   }});
+   globalThis.fetch=async()=>{throw Error('Cloud must not get mailbox samples')};
+  });
+  const run=async(text:string)=>{
+   await panel.getByRole('textbox',{name:'Command'}).fill(text);
+   await site.bringToFront();
+   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  };
+  await run('Could you find my application update from Itron?');
+  await expect(panel.locator('.result-message')).toContainText('43 email previews checked');
+  await expect(panel.locator('.result-message')).toContainText('Check the next page?');
+  await expect(site).toHaveURL('https://mail.google.com/mail/u/0/');
+  await run('Yes, check the next page');
+  await expect(site).toHaveURL('https://mail.google.com/mail/u/0/page2');
+  await expect(panel.locator('.result-message')).toContainText('Application received for Staff Software Engineer');
+  await expect(panel.locator('.result-message')).not.toContainText('Rubrik');
+  const plans=await panel.evaluate(()=>(window as any).mailPlans);
+  expect(plans).toHaveLength(2);
+  expect(plans[0].state).toEqual({view:'gmail',completed:[],remaining:[],pendingMail:false});
+  expect(plans[1].state.pendingMail).toBe(true);
+  expect(JSON.stringify(plans)).not.toContain('Fixture private preview');
+  expect(JSON.stringify(await worker.evaluate(()=>chrome.storage.session.get(null)))).not.toContain('Fixture private preview');
+ }finally{await context.close();await rm(dir,{recursive:true,force:true})}
+});

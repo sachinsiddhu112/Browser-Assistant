@@ -30,3 +30,55 @@ export function captureMailPreviews(count:number,expectedUrl:string){
  }
  return found;
 }
+
+export type MailSearch={query:string;application:boolean};
+export type MailMatch={sender:string;subject:string;snippet:string};
+/** Uses the Gmail list only, including rendered rows below the viewport.
+ * Results never leave the extension UI. The action never opens a thread. */
+export function mailboxPage(expectedUrl:string,search:MailSearch,advance=false,expectedPage?:string){
+ if(location.origin!=='https://mail.google.com'||location.href!==expectedUrl)return null;
+ const main=document.querySelector('main,[role="main"]');
+ if(!main)return null;
+ const normalize=(s:string)=>s.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+ const term=normalize(search.query);
+ if(!term)return null;
+ const visible=(node:Element)=>{
+  const box=node.getBoundingClientRect();
+  return !!box.width&&!!box.height&&getComputedStyle(node).visibility==='visible'&&!node.closest('[hidden],[aria-hidden="true"]');
+ };
+ const read=(node:Element|null,max:number)=>node?.textContent?.replace(/\s+/g,' ').trim().slice(0,max)??'';
+ const role=main.getAttribute('aria-label');
+ const rows:MailMatch[]=[];
+ for(const row of main.querySelectorAll('tr.zA,[role="row"]')){
+  if(!visible(row))continue;
+  const sender=read(row.querySelector('.yP,.zF,[email]'),80);
+  const subject=read(row.querySelector('.bog,.y6 span,[data-legacy-thread-id]'),180);
+  if(!sender||!subject)continue;
+  rows.push({sender,subject,snippet:read(row.querySelector('.y2'),220).replace(/^[-–]\s*/,'')});
+  if(rows.length>=150)break;
+ }
+ const controls=Array.from(document.querySelectorAll('[role="button"][aria-label],button[aria-label],[role="button"][data-tooltip],button[data-tooltip]')).filter(el=>
+  visible(el)&&[el.getAttribute('aria-label'),el.getAttribute('data-tooltip')].some(x=>x==='Older')&&
+  !el.matches('[disabled],[aria-disabled="true"]')) as HTMLElement[];
+ // Only the known enabled Gmail toolbar control, never a model-supplied selector.
+ const next=controls.length===1?controls[0]:undefined;
+ const range=read(document.querySelector('[role="navigation"] .Dj,.Dj'),80);
+ const list=!!rows.length||!!range||role==='Inbox'||[...main.querySelectorAll('[role="status"]')].some(n=>
+  visible(n)&&/^(?:Your .+ tab is empty|No conversations|No messages match your search)[.!]?$/i.test(read(n,120)));
+ // Volatile result-set fingerprint; never sent to the planner or persisted with mail data.
+ let hash=2166136261;
+ for(const char of [range,...rows.flatMap(r=>[r.sender,r.subject])].join('\u001f')){
+  hash=Math.imul(hash^char.charCodeAt(0),16777619);
+ }
+ const page=String(hash>>>0);
+ if(advance){
+  if(!next||!list||page!==expectedPage)return null;
+  next.click();return {page,next:true,scanned:0,matches:[] as MailMatch[],total:0};
+ }
+ const application=/\b(?:applicants?|applications?|applied|assessment|interviews?|recruit(?:er|ing|ment)?|hiring|candidate|job|workday|greenhouse)\b/;
+ const matches=rows.filter(row=>{
+  const info=normalize([row.sender,row.subject,row.snippet].join(' '));
+  return (' '+info+' ').includes(' '+term+' ')&&(!search.application||application.test(info));
+ });
+ return list?{page,next:!!next,scanned:rows.length,matches:matches.slice(0,12),total:matches.length}:null;
+}

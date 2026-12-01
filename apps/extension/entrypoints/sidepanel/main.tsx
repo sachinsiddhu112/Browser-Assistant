@@ -1,5 +1,6 @@
-import {executeOrdered,localOrderedFormat,orderedPrompt,orderedSites,prepareOrderedPlan} from '../../core/ordered-plan';
-import {captureMailPreviews,privateMailbox} from '../../core/private-mail';
+import {Replan,runAdaptive,type AdaptiveState,type PlanView} from '../../core/adaptive-plan';
+import {localOrderedFormat,orderedPrompt,orderedSites,prepareOrderedPlan} from '../../core/ordered-plan';
+import {captureMailPreviews,mailboxPage,privateMailbox,type MailSearch} from '../../core/private-mail';
 import {chatKey,chatSources,contextAfterNavigation,modelContext,pendingQuestion,taskKey,WorkingChat,type ChatNote} from '../../core/working-chat';
 import React,{useEffect,useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
@@ -13,7 +14,7 @@ import {WebsiteAccess} from './website-access';
 import {GuidedSnapshot} from '../../core/guided-contract';
 import {runGuided} from '../../core/guided-planner';
 import {checkGuidedModel,createGuidedModel,createLocalTaskModel,GUIDE_TIMEOUT,type LocalModelAvailability} from '../../core/guided-model';
-import {askCloud,askOrderedCloud,cloudPayload} from '../../core/cloud-client';
+import {askCloud,askOrderedCloud,cloudPayload,InvalidOrderedReply} from '../../core/cloud-client';
 import {BUNDLED_VOICES,createResultSpeech,installedResultVoices,readVoicePreference} from '../../core/result-speech';
 import {createBundledVoice} from '../../core/bundled-voice';
 import {discoverResearchSources,parseResearch,validateResearchSources} from '../../core/research';
@@ -322,6 +323,18 @@ function App(){
    const lines=capture.result.map((row,index)=>(index+1)+'. '+[row.sender,row.subject,row.snippet].filter(Boolean).join(' · '));
    setMailAnswer({id:crypto.randomUUID(),text:'Visible email previews ('+lines.length+' of '+count+' requested). No messages were opened.\n\n'+lines.join('\n')});
   }
+  type MailTab={id:number;url?:string};
+  async function inspectMail(search:MailSearch,tab:MailTab,advance=false,fingerprint?:string){
+   const expected=requireWebTab(tab,true);
+   if(!privateMailbox(expected.url))throw new Error('Open your Gmail inbox before searching it.');
+   const bound=await pageTarget({tabId:expected.id});
+   const [capture]=await browser.scripting.executeScript({target:bound,func:mailboxPage,args:[expected.url,search,advance,fingerprint]});
+   signal.throwIfAborted();
+   const latest=await active();
+   if(latest.id!==expected.id||capture?.documentId!==bound.documentIds[0]||!latest.url||!privateMailbox(latest.url)||
+     (!advance&&latest.url!==expected.url))throw new Error('The Gmail tab changed. No results were used.');
+   return {tab:latest,bound,snapshot:capture?.result};
+  }
   let resumePage:ChatNote['page'];
   async function pageTask(taskGoal:string,tab:{id:number;url?:string;incognito?:boolean}){
    const expectedTab=requireWebTab(tab,true);
@@ -386,39 +399,90 @@ function App(){
    }else chatTurn.current=undefined;
    workingContextRef.current=past?.turns.length?modelContext(past):undefined;
    const previous=past?pendingQuestion(past):undefined;
-   const knownSites=orderedSites(goal);
    const availability=await checkGuidedModel();
    signal.throwIfAborted();
-   let prepared:ReturnType<typeof prepareOrderedPlan>|undefined;
-   if(availability==='available'){
-    let local:Awaited<ReturnType<typeof createLocalTaskModel>>|undefined;
+   const readyPreviousMail=previous?.mail&&previous.page&&focus.id===previous.page.tabId&&focus.url===previous.page.url&&!!focus.url&&privateMailbox(focus.url);
+   let didResume=false;
+   const requestedSites=orderedSites(goal);
+   const readonlyMailContext=readyPreviousMail&&previous?JSON.stringify({recent:[],pending:{request:previous.request,question:'Check the next inbox page?'}}):undefined;
+   const view=():PlanView=>{
+    if(!focus.url||focus.url==='about:blank'||focus.url.startsWith('chrome://newtab'))return 'blank';
+    if(privateMailbox(focus.url))return 'gmail';
+    return focus.url.startsWith('https://')?'web':'restricted';
+   };
+   function checkPlan(raw:unknown,state:AdaptiveState){
     try{
-     local=await createLocalTaskModel(orderedPrompt,signal);
-     const raw=await local.prompt(JSON.stringify({goal,source,sites:knownSites.map(site=>site.origin),
-      ...(workingContextRef.current?{workingChat:JSON.parse(workingContextRef.current)}:{})}),{signal,responseConstraint:localOrderedFormat});
-     if(raw.length>9000)throw new Error('Local plan too large');
-     prepared=prepareOrderedPlan(JSON.parse(raw),goal,source,previous);
-    }catch{signal.throwIfAborted()}finally{local?.destroy()}
+     const reply=raw as {steps?:{action?:string}[]};
+     const mailFlow=Array.isArray(reply?.steps)&&reply.steps.some(x=>x?.action==='mail_find'||x?.action==='mail_find_application');
+     const prepared=prepareOrderedPlan(raw,goal,source,previous,{replanning:state.completed.length>0,mailFlow,canFinish:state.remaining.length===0&&state.completed.some(x=>x.outcome==='verified')&&state.completed.at(-1)?.outcome==='verified'});
+     if(prepared.resume&&previous?.mail&&(!readyPreviousMail||!prepared.question&&!prepared.steps.some(x=>x.kind==='mail-next')))
+      throw new Error('The previous inbox page is no longer available. Start the mail search again.');
+     if(prepared.resume&&previous&&!didResume){
+      didResume=true;resumePage=previous.mail?undefined:previous.page;
+     }
+     return prepared;
+    }catch(error){
+     throw new Replan('invalid_plan',error instanceof Error?error.message:'The model returned an invalid plan.');
+    }
    }
-   if(!prepared){
+   async function plan(state:AdaptiveState){
+    let validation:Replan|undefined;
+    if(availability==='available'){
+     let local:Awaited<ReturnType<typeof createLocalTaskModel>>|undefined;
+     try{
+      local=await createLocalTaskModel(orderedPrompt,signal);
+      const raw=await local.prompt(JSON.stringify({goal,source,state,sites:requestedSites.map(site=>site.origin),
+       ...(workingContextRef.current?{workingChat:JSON.parse(workingContextRef.current)}:{})}),{signal,responseConstraint:localOrderedFormat});
+      if(raw.length>9000)throw new Replan('invalid_plan','The local plan was too large.');
+      let json:unknown;
+      try{json=JSON.parse(raw)}catch{throw new Replan('invalid_plan','The local planner did not return a valid plan.')}
+      return checkPlan(json,state);
+     }catch(e){signal.throwIfAborted();if(e instanceof Replan)validation=e}finally{local?.destroy()}
+    }
+    if(validation)throw validation;
     if(window.incognito||parseFormIntent(goal)||/\b(?:password|passcode|otp|secret|api\s*key|access token|fill|enter|type)\b/i.test(goal))
      throw new Error('This command needs Chrome’s on-device model. It was not sent to the cloud.');
-    // Cloud intent is based on the command only, not content captured from the active page.
-    prepared=prepareOrderedPlan(await askOrderedCloud(goal,source,knownSites,signal,focus.url&&privateMailbox(focus.url)?undefined:workingContextRef.current),goal,source,previous);
+    try{return checkPlan(await askOrderedCloud(goal,source,requestedSites,signal,
+     state.view==='gmail'?readonlyMailContext:workingContextRef.current,fetch,state),state)}
+    catch(error){if(error instanceof InvalidOrderedReply)throw new Replan('invalid_plan',error.message);throw error}
    }
-   if(prepared.question){
-    setIntentQuestion(prepared.question);
-    await noteChat({kind:'question',result:prepared.question});
-    return;
+   async function foundMail(search:MailSearch,page:number,captured:Awaited<ReturnType<typeof inspectMail>>){
+    const result=captured.snapshot;
+    if(!result)throw new Error('I couldn’t verify a Gmail message list. Open the inbox list and try again.');
+    if(result.total){
+     const lines=result.matches.map(row=>[row.subject,row.sender,row.snippet].filter(Boolean).join(' · '));
+     setMailAnswer({id:crypto.randomUUID(),text:`Found ${result.total} matching email preview${result.total===1?'':'s'} on inbox page ${page}`+
+      (result.total>lines.length?` (showing ${lines.length})`:'')+'. No messages were opened.\n\n'+lines.join('\n')});
+     await noteChat({kind:'result',result:'Matching email previews found locally.'},didResume?previous?.id:undefined);
+     return 'verified' as const;
+    }
+    if(result.next&&page<8){
+     const question=`No match on inbox page ${page} (${result.scanned} email previews checked). Check the next page?`;
+     setIntentQuestion(question);
+     await noteChat({kind:'question',result:question,mail:{...search,page,fingerprint:result.page},
+      page:{tabId:captured.tab.id,url:captured.tab.url!,documentId:captured.bound.documentIds[0]}},didResume?previous?.id:undefined);
+     return 'needs-input' as const;
+    }
+    setMailAnswer({id:crypto.randomUUID(),text:`No match on inbox page ${page} (${result.scanned} preview${result.scanned===1?'':'s'} checked). `+
+     (result.next?'I reached the page limit for this search.':'No next page was verified.')});
+    await noteChat({kind:'result',result:'No matching email previews on the checked page.'},didResume?previous?.id:undefined);
+    return 'verified' as const;
    }
-   if(prepared.resume&&previous){
-    resumePage=previous.page;
-    if(past)workingContextRef.current=modelContext(past,goal);
-    await noteChat({kind:'status',result:'Continuing the previous request.'},previous.id);
-   }
-   await executeOrdered(prepared.steps,async(step,index)=>{
+   await runAdaptive({pendingMail:!!readyPreviousMail,view:async()=>view(),plan,signal,
+    ask:async(question,resume)=>{
+     setIntentQuestion(question);
+     if(resume&&readyPreviousMail&&previous?.mail&&previous.page)
+      await noteChat({kind:'question',result:question,mail:previous.mail,page:previous.page},previous.id);
+     else await noteChat({kind:'question',result:question});
+    },
+    perform:async(step,continuation)=>{
     const observed=await active();
-    if(observed.id!==focus.id||observed.url!==focus.url)throw new Error('The active tab changed outside this plan. Run the rest again from the intended tab.');
+    if(observed.id!==focus.id||observed.url!==focus.url){
+     focus=observed;
+     if(step.kind==='mail-next')throw new Error('The previous inbox page changed. Start a new mail search.');
+     throw new Replan('tab_changed','The active tab changed. I could not safely continue.');
+    }
+    if(didResume&&!previous?.mail&&resumePage&&past)workingContextRef.current=modelContext(past,goal);
     if(step.kind==='native'){
      if(step.newFirst){
       const blank=await skill('Open a blank new tab',focus);
@@ -440,27 +504,49 @@ function App(){
      const site=step.site??(restored?{...restored,tab:step.tab}:await chooseSiteForPlan(step.name!,step.tab,signal));
      signal.throwIfAborted();
      await assertSiteAccess(site.url);
-     const continuation=prepared.steps[index+1];
-     const readsNext=continuation?.kind==='page'||continuation?.kind==='mail'||
+     if(step.reuse&&focus.url&&new URL(focus.url).origin===site.origin)return 'verified';
+     const readsNext=continuation?.kind==='page'||continuation?.kind==='mail'||continuation?.kind==='mail-find'||
       continuation?.kind==='native'&&/^(?:Inspect page|Scroll |Page |Fill )/.test(continuation.command)||
       continuation?.kind==='workflow'&&continuation.workflow==='profile';
      const origin=site.origin+'/*';
      const needsPermission=readsNext&&!await browser.permissions.contains({origins:[origin]});
      if(step.review||needsPermission)await reviewPlanSite({...site,goal:
       continuation?.kind==='page'?continuation.goal:continuation?.kind==='mail'?'Read '+continuation.count+' visible inbox previews':
-      continuation?.kind==='native'?continuation.command:undefined},needsPermission,signal);
+      continuation?.kind==='mail-find'?'Find matching email previews locally':continuation?.kind==='native'?continuation.command:undefined},needsPermission,signal);
      const before=await active();
      if(before.id!==focus.id||before.url!==focus.url)throw new Error('The starting tab changed before navigation.');
      const result=await skill(siteCommand(site),focus);
      if(!verified(result))return 'needs-input';
      const next=await active();
-     if(next.id!==result.tabId||continuation&&(!next.url||new URL(next.url).origin!==site.origin))
-      throw new Error('The opened destination was not verified for the next step. Sign in or switch to the intended page, then try again.');
      focus=next;
+     if(next.id!==result.tabId||continuation&&(!next.url||new URL(next.url).origin!==site.origin))
+      throw new Replan('destination_changed','The destination was not verified for the next step.',true);
     }else if(step.kind==='mail'){
      await mailPreview(step.count,focus);
+    }else if(step.kind==='mail-find'){
+     if(!focus.url||!privateMailbox(focus.url))throw new Replan('destination_changed','Open Gmail before looking for a matching email.');
+     return foundMail(step,1,await inspectMail(step,focus));
+    }else if(step.kind==='mail-next'){
+     if(!previous?.mail||!previous.page||!readyPreviousMail)throw new Error('The previous inbox page is no longer available.');
+     const search=previous.mail;
+     const before=await inspectMail(search,focus);
+     if(before.bound.documentIds[0]!==previous.page.documentId||before.snapshot?.page!==search.fingerprint)
+      throw new Error('The inbox page changed. Start a new search before continuing.');
+     const moved=await inspectMail(search,focus,true,search.fingerprint);
+     if(!moved.snapshot)throw new Error('Gmail no longer shows a verified next-page control.');
+     for(let i=0;i<25;i++){
+      signal.throwIfAborted();
+      const current=await active();
+      if(current.id!==focus.id||!current.url||!privateMailbox(current.url))throw new Error('The Gmail tab changed during pagination.');
+      const captured=await inspectMail(search,current);
+      if(captured.snapshot&&captured.snapshot.page!==search.fingerprint&&captured.snapshot.scanned>0){
+       focus=current;return foundMail(search,search.page+1,captured);
+      }
+      await new Promise(resolve=>setTimeout(resolve,160));
+     }
+     throw new Error('The next inbox page could not be verified. No further page was opened.');
     }else if(step.kind==='page'){
-     const result=await pageTask(step.goal,focus);
+     const result=await pageTask(goal.toLowerCase().includes(step.goal.toLowerCase())?step.goal:'User request: '+(didResume&&previous?previous.request:goal)+'\nPerform only this part of the request: '+step.goal,focus);
      if(!result)return 'needs-input';
      focus=await active();
      if(focus.id!==result.tabId)throw new Error('The tab changed after the page operation.');
@@ -478,7 +564,7 @@ function App(){
      return 'needs-input';
     }
     return 'verified';
-   },signal);
+   }});
   }catch(e){
    if(signal.reason==='timeout'){await rawMessage('STOP').catch(()=>{});setError('The ordered task timed out. No later steps ran.');}
    else if(!signal.aborted)setError(e instanceof Error?e.message:'The ordered task stopped.');

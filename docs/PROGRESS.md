@@ -1,5 +1,11 @@
 # Browser Assistant status
 
+## 0.11.0 — Adaptive ordered plans and local inbox lookup
+
+Initial planning receives a coarse browser-view type. Verified steps run without further model calls. The executor requests a bounded replacement plan on classified deviations (invalid plan, external tab change, or an unexpected destination), reporting completed and remaining action identifiers without URLs, text or private page contents. It does not automatically retry opaque browser failures. Literal typed/search values and verified target/permission checks are retained; descriptive page operations can be rephrased within the original goal.
+
+An inferred mail lookup reuses the current Gmail view or opens Gmail if necessary. It checks the current list of rendered message previews locally and reports matches from sender, subject and snippet only. No threads are opened. If no match is found, it asks before using the on-page Older control; a subsequent reply must refer to the same verified document and unchanged inbox page. A corrected query starts a new plan. No mail rows or summaries go to cloud planning or temporary chat. The backend change is additive, but deploy it before using v0.11.0 with cloud fallback. No additional Chrome permissions or environment variables.
+
 ## 0.10.0 — LLM-first ordered command planning
 
 Run task sends every typed or dictated command to Chrome’s on-device model, falling back to the new ordered backend mode when available and permitted. The model returns up to eight typed ordered steps or a clarification. The executor validates the plan and prepares bounded browser skills, verifies each tab handoff, and stops on failed verification or a review-dependent workflow. Corrected service names from dictation require a destination review. Inbox previews remain local and do not enter the planner. This version requires a backend deploy for cloud planning; the previous endpoint modes remain available to older builds.
