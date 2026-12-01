@@ -1,6 +1,6 @@
 import {describe,expect,it} from 'vitest';
 import {contextualOrdinal,itemIdentity,ordinal,presentedCount,reconcilePresented,referenceKey,type BoundItem} from './item-catalog';
-import {addChatNote,beginChatTurn,freshChat,lastPresentedCollection,modelContext,type PresentedCollection} from '../working-chat';
+import {addChatNote,beginChatTurn,freshChat,lastPresentedCollection,relevantCollections,cloudConversation,modelContext,type PresentedCollection} from '../working-chat';
 
 const first={id:'e1',kind:'search_result',position:1,observationId:'fresh',groupId:'g1',collection:'content',
  title:'Agents Kart',url:'https://example.org/agents'} as const satisfies BoundItem;
@@ -35,6 +35,25 @@ describe('presented result references',()=>{
   expect(modelContext(saved)).not.toMatch(/example.org|Another result|document"/);
   const expired=addChatNote(chat,turn.id,{kind:'result',result:'List',collection:{...stored,createdAt:Date.now()-16*60_000}});
   expect(await reconcilePresented(lastPresentedCollection(expired)!,1,source,[first,next])).toHaveProperty('error','REFERENCE_COLLECTION_STALE');
+ });
+ it('can retain a proved list across multiple follow-ups, but an independent turn supersedes it',async()=>{
+  const collection=await presentation();
+  const initial=beginChatTurn(freshChat(),'Show the first two results');
+  let recent=addChatNote(initial.chat,initial.turn.id,{kind:'result',result:'Presented two results',collection});
+  for(const command of ['Open the first result in a new tab','Open the second result']){
+   const follow=beginChatTurn(recent,command);
+   expect(relevantCollections(follow.past)).toEqual([collection]);
+   recent=addChatNote(follow.chat,follow.turn.id,{kind:'result',result:'Verified original result',collection});
+  }
+  expect(relevantCollections(recent)).toEqual([collection]);
+  const structural=JSON.stringify(cloudConversation(recent,relevantCollections(recent)));
+  expect(structural).toContain('"collection":"c1"');
+  for(const value of [collection.id,collection.documentId+'"',collection.sourceKey,collection.items[0].identity])
+   expect(structural).not.toContain(value);
+  const independent=beginChatTurn(recent,'Scroll down');
+  expect(relevantCollections(independent.chat)).toEqual([]);
+  const updated=addChatNote(independent.chat,independent.turn.id,{kind:'result',result:'Scrolled'});
+  expect(relevantCollections(updated)).toEqual([]);
  });
  it('bounds explicit list requests',()=>{
   expect(presentedCount('Open a new tab and search for Agents-Kart and tell me what are the first 3 items.')).toBe(3);

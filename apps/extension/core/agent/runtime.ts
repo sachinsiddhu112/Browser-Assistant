@@ -52,7 +52,8 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
  const state=new TaskState(input.goal,input.navigationTargets,{list:input.listOutcome,contextualAction:input.contextualAction});
  const budget=new RecoveryBudget();
  let draftPending=false,sent=false,lastDraftStale=false,actions=0,sequence=0;
- let correlationId:string|undefined;
+ let correlationId:string|undefined,listReadAttempts=0;
+ let lastListObservationId:string|undefined;
  const outcomeOverrides=new Map<string,Partial<ObjectiveOutcome>>();
  const emit=(event:Omit<Diagnostic,'provider'|'recovery'>)=>input.diagnostic?.({provider:input.provider??'on-device',
   recovery:budget.total,taskId:input.taskId,actionId:sequence,objective:state.active??state.objective,objectiveId:state.current?.id,...event});
@@ -180,13 +181,16 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   const initial=result(outcome.summary,'NAVIGATION_NOT_DISPATCHED');
   let spent=false;
   const correctOutcome:CorrectOutcome=async (requested,signal)=>{
-   if(spent||signal.aborted||requested.length!==1||requested[0]!==id||state.current?.id!==id||state.alreadyNavigated(candidate))
+   if(spent||requested.length!==1||requested[0]!==id||state.current?.id!==id||state.alreadyNavigated(candidate))
     return {message:'That objective is not eligible for this correction. No browser action ran.',outcome:currentReport()};
    spent=true;
-   await input.checkpoint({history,inFlight:true});
+   // Consume the displayed capability before any cancellation, checkpoint, or browser API can throw.
+   outcomeOverrides.set(id,{code:'NAVIGATION_NOT_DISPATCHED'});
+   if(signal.aborted)return {message:'Correction cancelled before dispatch. No browser action ran.',outcome:currentReport()};
+   try{await input.checkpoint({history,inFlight:true})}
+   catch{return {message:'The correction could not be recorded safely. No navigation was attempted.',outcome:currentReport()}}
    if(signal.aborted){
-    outcomeOverrides.set(id,{code:'NAVIGATION_NOT_DISPATCHED'});
-    await input.checkpoint({history,inFlight:false});
+    await input.checkpoint({history,inFlight:false}).catch(()=>{});
     return {message:'Correction cancelled before dispatch. No browser action ran.',outcome:currentReport()};
    }
    let correction:NavigationCorrection;
@@ -197,14 +201,16 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
     outcomeOverrides.set(id,{revision:2});
     const receipt=state.verify('navigate',correction.observationId,sequence,candidate);
     history.push({kind:'navigate',status:'verified',summary:'Verified the selected corrected navigation.'});
-    await input.checkpoint({history,inFlight:false,receipt:{actionId:sequence,kind:'navigate',objectiveId:receipt.objectiveId}});
+    const saved=await input.checkpoint({history,inFlight:false,receipt:{actionId:sequence,kind:'navigate',objectiveId:receipt.objectiveId}})
+     .then(()=>true,()=>false);
     emit({action:'navigate',stage:'verification',objectiveId:id,requirementId:'destination_matches',verification:'verified',sideEffect:'confirmed'});
     const report=currentReport();
-    return {message:correction.message+(report.status!=='completed'?' No other objective was retried.':''),outcome:report};
+    return {message:correction.message+(!saved?' The confirmed result could not be recorded for later use.':'')+
+     (report.status!=='completed'?' No other objective was retried.':''),outcome:report};
    }
    const uncertain=correction.status!=='blocked';
    outcomeOverrides.set(id,{status:uncertain?'uncertain':'blocked',code:uncertain?'OUTCOME_UNVERIFIED':'NAVIGATION_NOT_DISPATCHED'});
-   await input.checkpoint({history,inFlight:uncertain});
+   await input.checkpoint({history,inFlight:uncertain}).catch(()=>{});
    emit({action:'navigate',stage:'verification',objectiveId:id,requirementId:'destination_matches',verification:uncertain?'uncertain':'stopped',
     sideEffect:uncertain?'possible':'none',code:uncertain?'OUTCOME_UNVERIFIED':'NAVIGATION_NOT_DISPATCHED'});
    return {message:correction.message,outcome:currentReport()};
@@ -266,29 +272,37 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    const {expectedCount}=input.listOutcome;
    if(!Number.isInteger(expectedCount)||expectedCount<1||expectedCount>12)
     return result('The requested item count is outside the supported range.','OUTCOME_UNVERIFIED');
+   if(observation.id===lastListObservationId)return result('The list read did not refresh the browser observation.','OBSERVATION_MISMATCH');
+   lastListObservationId=observation.id;
+   listReadAttempts++;
+   const retryListRead=async(message:string)=>{
+    if(!recover('list_items','observation','OBSERVATION_TRANSIENT',message))return false;
+    await (input.pause??(ms=>new Promise<void>(resolve=>setTimeout(resolve,ms))))(250);
+    return true;
+   };
    let read:Awaited<ReturnType<ListVerification['verify']>>;
    try{read=await input.listOutcome.verify(observation,input.signal)}
    catch(error){
     input.signal.throwIfAborted();
     const classified=classifyBrowserPreflight(error);
-    if(classified?.code==='OBSERVATION_TRANSIENT'&&recover('list_items','observation',classified.code,classified.message))continue;
+    if(classified?.code==='OBSERVATION_TRANSIENT'&&await retryListRead(classified.message))continue;
     return result('The visible list could not be checked safely on this page.',classified?.code??'OUTCOME_UNVERIFIED');
    }
    input.signal.throwIfAborted();
    if(!read){
-    if(recover('list_items','observation','OBSERVATION_TRANSIENT','The requested list has not been verified yet.')){
-     await (input.pause??(ms=>new Promise<void>(resolve=>setTimeout(resolve,ms))))(250);continue;
-    }
+    if(await retryListRead('The requested list has not been verified yet.'))continue;
     return result('I couldn’t verify one unambiguous list of visible items.','OUTCOME_UNVERIFIED');
    }
    if(read.observationId!==observation.id||read.titles.length>expectedCount||read.titles.some(t=>!t.trim()||t.length>300))
     return result('The list evidence did not match the browser observation.','OBSERVATION_MISMATCH');
    const actualCount=read.titles.length,match=actualCount===expectedCount;
+   if(!match&&await retryListRead('The visible list is shorter than requested. Checking the current page again.'))continue;
    const code=match?undefined:'EXPECTED_COUNT_MISMATCH' as const;
-   const evidence={kind:'read' as const,revision:1,attempt:1,observationId:observation.id};
-   outcomeOverrides.set(objective.id,{status:match?'verified':actualCount?'partial':'failed',expectedCount,actualCount,code,checks:1,...(match?{evidence}:{})});
+   const evidence={kind:'read' as const,revision:1,attempt:listReadAttempts,observationId:observation.id};
+   outcomeOverrides.set(objective.id,{status:match?'verified':actualCount?'partial':'failed',expectedCount,actualCount,code,
+    checks:listReadAttempts,...(match?{evidence}:{})});
    emit({action:'list_items',stage:'verification',objectiveId:objective.id,requirementId:'result_count_matches',
-    verification:match?'verified':'stopped',code,sideEffect:'none'});
+    verification:match?'verified':'stopped',code,outcomeAttempt:listReadAttempts,sideEffect:'none'});
    if(match){
     const receipt=state.verify('list_items',observation.id,sequence,undefined,false,true);
     await input.checkpoint({history,inFlight:false,receipt:{actionId:sequence,kind:'list_items',objectiveId:receipt.objectiveId,read:true}});

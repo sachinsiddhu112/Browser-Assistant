@@ -41,7 +41,7 @@ type Options={
  diagnostic?(event:Diagnostic):void;
 };
 export function agentCheckpointKey(windowId:number){return 'assistant.agent.'+windowId}
-export async function runChromeAgent(options:Options):Promise<AgentRunResult>{
+export async function runChromeAgent(options:Options):Promise<AgentRunResult & {continuedCollection?:PresentedCollection}>{
  const {signal,goal,windowId}=options;
  return navigator.locks.request('browser-assistant-agent-'+windowId,{ifAvailable:true},async lock=>{
   if(!lock)throw new Error('A dynamic task is already running in this window.');
@@ -846,6 +846,9 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult>{
      },
     },
    });
+   if(result.kind==='result'&&saved&&result.outcome?.objectives.some(row=>
+    (row.requirement==='item_identity_matches'||row.requirement==='media_playback_confirmed')&&row.status==='verified'))
+    return {...result,continuedCollection:saved};
    return result;
   }catch(error){
    if(verifiedPrompt)return {kind:'result' as const,message:'Prompt submission verified. Check the AI tab for its response.'};

@@ -64,7 +64,7 @@ export function relevantCollections(chat:WorkingChat){
  if(!latest?.note?.collection)return [];
  const current=latest.note.collection;
  const prior=chat.turns.slice(0,-1).at(-1)?.note?.collection;
- if(prior&&prior.kind!==current.kind&&prior.tabId===current.tabId&&prior.documentId===current.documentId)
+ if(prior&&prior.id!==current.id&&prior.kind!==current.kind&&prior.tabId===current.tabId&&prior.documentId===current.documentId)
   return [current,prior];
  return [current];
 }

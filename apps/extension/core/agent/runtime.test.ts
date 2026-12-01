@@ -270,11 +270,30 @@ it.each([
  {observationId:'stale',status:'failed',message:'did not match the browser observation'},
 ])('does not count a short or stale visible collection as complete',async({observationId,status,message})=>{
  const {input}=fixture([]);
- const result=await runBrowserAgent({...input,goal:'Show the first three items',listOutcome:{expectedCount:3,requiresSearch:false,
-  verify:async()=>({observationId,titles:['Only result']})}});
+ let observations=0;
+ const result=await runBrowserAgent({...input,goal:'Show the first three items',pause:async()=>{},
+  observe:async()=>({...observation,id:'fresh-'+(++observations)}),listOutcome:{expectedCount:3,requiresSearch:false,
+   verify:async obs=>({observationId:observationId==='o'?obs.id:observationId,titles:['Only result']})}});
  expect(result).toMatchObject({kind:'result',outcome:{status,verified:0,required:1}});
  expect(result.message).toContain(message);
  expect(input.decide).not.toHaveBeenCalled();
+ expect(observations).toBe(observationId==='o'?3:1);
+});
+it('reobserves a growing short list without replaying the verified search',async()=>{
+ const {input}=fixture([{kind:'search',text:'Agents-Kart',placement:'new'}]);
+ let observations=0;
+ const verify=vi.fn<NonNullable<Parameters<typeof runBrowserAgent>[0]['listOutcome']>['verify']>()
+  .mockImplementationOnce(async obs=>({observationId:obs.id,titles:['Rendered first']}))
+  .mockImplementationOnce(async obs=>({observationId:obs.id,titles:['Rendered first','Second','Third']}));
+ const result=await runBrowserAgent({...input,goal:'Search for Agents-Kart and show the first three items',pause:async()=>{},
+  observe:async()=>({...observation,id:'fresh-'+(++observations)}),listOutcome:{expectedCount:3,requiresSearch:true,verify}});
+ expect(result).toMatchObject({kind:'result',outcome:{status:'completed',verified:2,objectives:[
+  {id:'o1',status:'verified'},
+  {id:'o2',status:'verified',checks:2,evidence:{kind:'read',attempt:2,observationId:'fresh-3'}},
+ ]}});
+ expect(verify.mock.calls.map(([obs])=>obs.id)).toEqual(['fresh-2','fresh-3']);
+ expect(input.tools.search).toHaveBeenCalledTimes(1);
+ expect(input.decide).toHaveBeenCalledTimes(1);
 });
 it('does not take a planner finish as proof that a search or a contextual pick happened',async()=>{
  const done={kind:'finish' as const,status:'done' as const,message:'Succeeded.'};
@@ -353,4 +372,27 @@ it('shows an explicitly cancelled site response without blaming task cancellatio
  expect(result.message).toContain('The AI site cancelled generation');
  expect(result).toMatchObject({kind:'result',outcome:{status:'cancelled',verified:3,required:5}});
  expect(input.tools.send_prompt).toHaveBeenCalledTimes(1);
+});
+
+it.each(['pre-checkpoint','cancelled','callback-throws','final-checkpoint'] as const)(
+ 'clears a consumed navigation capability on %s (without replaying)',async failure=>{
+ const {input}=fixture([{kind:'navigate',candidate:'site-1'}]);
+ const controller=new AbortController();
+ const correctNavigation=vi.fn(async()=>{
+  if(failure==='callback-throws')throw new Error('Unknown browser state');
+  return {status:'verified' as const,message:'Approved site reached.',observationId:'fresh'};
+ });
+ const navigate=vi.fn(async()=>({status:'blocked' as const,summary:'Not dispatched',code:'NAVIGATION_NOT_DISPATCHED' as const,correctNavigation}));
+ const initial=await runBrowserAgent({...input,goal:'Open example.com',navigationTargets:['site-1'],tools:{...input.tools,navigate}});
+ if(initial.kind!=='result'||!initial.correctOutcome)throw new Error('No correction offered');
+ if(failure==='pre-checkpoint')input.checkpoint.mockRejectedValueOnce(new Error('Storage stopped'));
+ if(failure==='cancelled')input.checkpoint.mockImplementationOnce(async()=>{controller.abort()});
+ if(failure==='final-checkpoint')input.checkpoint.mockImplementationOnce(async()=>{}).mockRejectedValueOnce(new Error('Storage stopped'));
+ const corrected=await initial.correctOutcome(['o1'],controller.signal);
+ expect(corrected.outcome.objectives[0].retryEligible).toBeUndefined();
+ expect(corrected.outcome.objectives[0].status).toBe(
+  failure==='callback-throws'?'uncertain':failure==='final-checkpoint'?'verified':'blocked');
+ const second=await initial.correctOutcome(['o1'],new AbortController().signal);
+ expect(second.outcome.objectives[0].retryEligible).toBeUndefined();
+ expect(correctNavigation).toHaveBeenCalledTimes(failure==='callback-throws'||failure==='final-checkpoint'?1:0);
 });

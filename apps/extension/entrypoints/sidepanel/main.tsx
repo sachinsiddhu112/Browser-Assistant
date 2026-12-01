@@ -372,7 +372,8 @@ function App(){
    const mailQuestion=result.kind==='question'&&result.mail&&result.page?{mail:result.mail,page:result.page}:undefined;
    const privateResult=result.kind==='result'&&result.private;
    const resumes=pending?.mail&&approvesNextMailPage(goal)&&(privateResult||mailQuestion)?pending.id:undefined;
-   const collection=result.kind==='result'?result.collection:undefined;
+   const presented=result.kind==='result'?result.collection:undefined;
+   const collection=presented??result.continuedCollection;
    const rows=result.kind==='result'?result.outcome?.objectives:undefined;
    const objectiveKinds=[...new Set(rows?.map(row=>row.requirement==='destination_matches'?'navigation' as const:
     row.requirement==='text_matches'?'draft' as const:['submission_confirmed','response_generation_completed','requested_criteria_satisfied'].includes(row.requirement)?'ai_prompt' as const:'page_task' as const))];
@@ -383,7 +384,8 @@ function App(){
      row.status==='pending'?'pending' as const:'partial' as const,
    }));
    await noteChat({kind:result.kind,result:privateResult?'A private inbox result was shown locally.':
-    collection?'A verified list of '+collection.items.length+' items was shown locally.':result.message.slice(0,600),
+    presented?'A verified list of '+presented.items.length+' items was shown locally.':
+    collection?'A reference to the earlier list was resolved locally.':result.message.slice(0,600),
     ...(collection?{collection}:{}),...(objectiveKinds.length?{objectiveKinds}:{}),...(outcomeKinds?.length?{outcomeKinds}:{}),...mailQuestion},resumes);
 
   }catch(e){
@@ -399,13 +401,20 @@ function App(){
   if(guidedAbort.current||pending||operation==='response'&&!recheck||operation==='submission'&&!reconcile||
     operation==='correction'&&(!correct||!objectiveId))return;
   const controller=new AbortController();guidedAbort.current=controller;
+  if(operation==='correction'){
+   // The runtime's callable is one-shot. Clear the control before awaiting it
+   // so cancellation/timeout cannot leave UI pointing at a spent attempt.
+   objectiveCorrection.current=undefined;
+   setTaskOutcome(previous=>previous?{...previous,objectives:previous.objectives.map(row=>
+    row.id===objectiveId?{...row,retryEligible:undefined}:row)}:null);
+  }
   setGuiding(true);setAgentProgress(operation==='correction'?'Retrying only the selected objective…':
    operation==='submission'?'Checking the original submission without resending…':'Checking for the response without resending…');setError('');
   const timer=setTimeout(()=>controller.abort('timeout'),15_000);
   try{
    const result=operation==='response'?await recheck!(controller.signal):operation==='submission'?
     await reconcile!(controller.signal):await correct!([objectiveId!],controller.signal);
-   if(guidedAbort.current!==controller||controller.signal.aborted)return;
+   if(guidedAbort.current!==controller||controller.signal.aborted&&operation!=='correction')return;
    setTaskOutcome(result.outcome);setMailAnswer({id:crypto.randomUUID(),text:result.message});
    if(operation==='submission'&&'recheckOutcome' in result)responseRecheck.current=result.recheckOutcome;
    if(operation==='submission'&&result.outcome.objectives.some(row=>row.requirement==='submission_confirmed'&&row.status==='verified'))

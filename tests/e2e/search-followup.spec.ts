@@ -3,8 +3,8 @@ import {resolve} from 'node:path';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 
-for(const mode of ['legacy-cloud','context-cloud','context-local'] as const){
- const contextual=mode!=='legacy-cloud';
+for(const mode of ['legacy-cloud','context-cloud','context-local','context-chain','context-delay'] as const){
+ const contextual=mode!=='legacy-cloud',chain=mode==='context-chain',delayed=mode==='context-delay';
 test((contextual?'a presented search list survives DOM reordering and resolves very first item ('+mode+')':'a search follow-up uses observed results and opens the requested tab once without redundant review'),async()=>{
  const dir=await mkdtemp(resolve(tmpdir(),'assistant-search-followup-'));
  const extension=resolve('apps/extension/.output/chrome-mv3-test');
@@ -15,7 +15,8 @@ test((contextual?'a presented search list survives DOM reordering and resolves v
   await context.route('https://www.google.com/search?**',route=>route.fulfill({contentType:'text/html',body:
    '<main><div id="tads"><a href="https://example.org/ad"><h3>Sponsored</h3></a></div>'+
    '<div id="search"><a href="/url?q=https%3A%2F%2Fexample.com%2Fagents"><h3>Agents Kart</h3></a>'+
-   '<a href="https://example.org/other"><h3>Other result</h3></a>'+(contextual?'<a href="https://example.org/third"><h3>Third result</h3></a>':'')+'</div></main>'}));
+   '<a href="https://example.org/other"><h3>Other result</h3></a>'+(contextual&&!delayed?'<a href="https://example.org/third"><h3>Third result</h3></a>':'')+'</div></main>'}));
+  await context.route('https://example.org/other',route=>route.fulfill({contentType:'text/html',body:'<main><h1>Other result destination</h1></main>'}));
   await context.route('https://example.com/agents',route=>route.fulfill({contentType:'text/html',body:'<main><h1>Agents Kart destination</h1></main>'}));
   const search=await context.newPage();
   await context.route('https://example.com/',route=>route.fulfill({contentType:'text/html',body:'<main><h1>Start here</h1></main>'}));
@@ -65,6 +66,15 @@ test((contextual?'a presented search list survives DOM reordering and resolves v
    await expect.poll(()=>panel.evaluate(()=>typeof (globalThis as any).releaseGoogleFixture)).toBe('function');
    await page.goto('https://www.google.com/search?q=agents-kart');
    await panel.evaluate(()=>(globalThis as any).releaseGoogleFixture());
+   if(delayed){
+    await expect(panel.getByRole('status')).toContainText('Rechecking the current step');
+    await page.evaluate(()=>{
+     const link=document.createElement('a');
+     link.href='https://example.org/third';
+     const heading=document.createElement('h3');heading.textContent='Third result';link.append(heading);
+     document.querySelector('#search')!.append(link);
+    });
+   }
    return page;
   })():(await submit(),search);
   await expect(results).toHaveURL('https://www.google.com/search?q=agents-kart');
@@ -74,8 +84,8 @@ test((contextual?'a presented search list survives DOM reordering and resolves v
    await results.evaluate(()=>{const group=document.querySelector('#search')!;group.prepend(group.lastElementChild!)});
    await expect.poll(()=>panel.evaluate(async()=>{const [w]=await chrome.windows.getAll();const key='assistant.chat.'+w.id;const state=(await chrome.storage.session.get(key))[key];return state?.turns.at(-1)?.note?.collection?.items.length})).toBe(3);
   }
-  await command.fill(contextual?'Open very first item.':'Open first one result came in agents-kart search result in a new tab');
-  if(contextual){
+  await command.fill(chain?'Open very first item in a new tab':contextual?'Open very first item.':'Open first one result came in agents-kart search result in a new tab');
+  if(contextual&&!chain){
    const tabCount=context.pages().length;
    await submit();
    await expect(results).toHaveURL('https://example.com/agents');
@@ -92,7 +102,18 @@ test((contextual?'a presented search list survives DOM reordering and resolves v
    await panel.evaluate(()=>(globalThis as any).releaseSearchFixture());
    await expect(result).toHaveURL('https://example.com/agents');
    await expect(results).toHaveURL('https://www.google.com/search?q=agents-kart');
-   await expect(panel.getByRole('status')).toContainText('Opened Visible search result 1: Agents Kart in a new tab');
+   await expect(panel.getByRole('status')).toContainText(chain?'Agents Kart in a new tab':'Opened Visible search result 1: Agents Kart in a new tab');
+  }
+  if(chain){
+   await expect.poll(()=>panel.evaluate(async()=>{const [w]=await chrome.windows.getAll();const key='assistant.chat.'+w.id;
+    return (await chrome.storage.session.get(key))[key]?.turns.at(-1)?.note?.result;
+   })).toBe('A reference to the earlier list was resolved locally.');
+   await results.bringToFront();
+   await command.fill('Open the second result.');
+   await submit();
+   await expect(results).toHaveURL('https://example.org/other');
+   await expect(panel.getByRole('status')).toContainText('Other result in this tab');
+   await expect(panel.locator('.task-outcome summary')).toContainText('completed (1/1 verified)');
   }
   await expect(panel.getByRole('region',{name:'Link review'})).toHaveCount(0);
   const calls=await panel.evaluate(()=>(globalThis as any).fixtureCalls);
