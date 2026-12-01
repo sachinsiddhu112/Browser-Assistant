@@ -1,5 +1,5 @@
-import {describe,expect,it} from 'vitest';
-import {mailPreviewCount,privateMailbox} from './private-mail';
+import {describe,expect,it,vi} from 'vitest';
+import {mailboxPage,mailPreviewCount,privateMailbox} from './private-mail';
 describe('local inbox preview',()=>{
  it('recognizes common count and preview requests without interpreting mutations',()=>{
   expect(mailPreviewCount('read first five mails')).toBe(5);
@@ -12,4 +12,29 @@ describe('local inbox preview',()=>{
   expect(privateMailbox('https://mail.google.com.example.org/')).toBe(false);
   expect(privateMailbox('https://accounts.google.com/')).toBe(false);
  });
+});
+
+it('checks local list rows below the viewport, filters applications, and binds the Older click',()=>{
+ const element=(value='')=>({textContent:value,getBoundingClientRect:()=>({width:80,height:20,top:5000}),closest:()=>null});
+ const rows=[
+  ['Itron Careers','Application update','Your application was received'],
+  ['Itron sales','Product newsletter','New product'],
+  ['Rubrik Careers','Job application update','Under review'],
+ ].map(([sender,subject,snippet])=>({...element(),querySelector:(q:string)=>element(q.startsWith('.yP')?sender:q.startsWith('.bog')?subject:snippet)}));
+ const click=vi.fn();
+ const older={...element(),click,getAttribute:(k:string)=>k==='aria-label'?'Older':null,matches:()=>false};
+ const url='https://mail.google.com/mail/u/0/#inbox';
+ const list={getAttribute:()=>null,querySelectorAll:(q:string)=>q==='[role="status"]'?[]:rows};
+ vi.stubGlobal('location',{origin:'https://mail.google.com',href:url});
+ vi.stubGlobal('document',{querySelector:(q:string)=>q.startsWith('main')?list:null,querySelectorAll:()=>[older]});
+ vi.stubGlobal('getComputedStyle',()=>({visibility:'visible'}));
+ try{
+  const search={query:'Itron',application:true};
+  const result=mailboxPage(url,search);
+  expect(result).toMatchObject({scanned:3,next:true,total:1,matches:[{subject:'Application update'}]});
+  expect(mailboxPage(url,search,true,'wrong')).toBeNull();
+  expect(click).not.toHaveBeenCalled();
+  expect(mailboxPage(url,search,true,result?.page??null)).toMatchObject({next:true});
+  expect(click).toHaveBeenCalledOnce();
+ }finally{vi.unstubAllGlobals()}
 });

@@ -223,3 +223,21 @@ test('ordered command mode validates a bounded ordered model plan and rejects ex
  }) as typeof fetch;
  assert.deepEqual(await requestCloudStep(parseOrderedInput(body),{apiKey:'fake',model:'fake'},send),plan);
 });
+
+test('adaptive requests carry bounded action outcomes, preserve legacy replies, and reject private snapshot fields',async()=>{
+ const {parseOrderedInput,parseOrderedReply}=await import('./ordered-plan');
+ const state={view:'gmail',pendingMail:false,remaining:['mail_find'],completed:[{action:'ensure_site',outcome:'verified'}]};
+ const body={mode:'ordered',goal:'Find my Itron application',source:'typed',sites:[],state};
+ const plan={steps:[{action:'mail_find_application',value:'Itron',tab:'default'}],question:null,resume:false};
+ assert.throws(()=>parseOrderedInput({...body,state:{...state,inbox:['private preview']}}));
+ assert.throws(()=>parseOrderedInput({...body,state:{...state,completed:[{...state.completed[0],url:'https://mail.google.com/private'}]}}));
+ assert.throws(()=>parseOrderedReply(plan));
+ const send:typeof fetch=async(_url,init)=>{
+  const provider=JSON.parse(String(init?.body));
+  assert.equal(provider.text.format.name,'adaptive_browser_plan');
+  assert.equal(provider.store,false);
+  assert.match(provider.input[1].content,/ensure_site/);
+  return new Response(JSON.stringify({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify({decision:plan})}]}]}));
+ };
+ assert.deepEqual(await requestCloudStep(parseOrderedInput(body),{apiKey:'fake',model:'fake'},send),plan);
+});

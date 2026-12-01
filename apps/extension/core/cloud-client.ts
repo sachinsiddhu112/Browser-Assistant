@@ -1,3 +1,4 @@
+import type {AdaptiveState} from './adaptive-plan';
 import {parseGuidedDecision,type GuidedDecision,type GuidedSnapshot} from './guided-contract';
 import {PLANNER_ORIGIN} from './cloud-config';
 import {assertOriginAllowed} from './blocked-origins';
@@ -69,19 +70,24 @@ function sanitizeOrderedContext(context:string|undefined){
   return safe.length<=2400?safe:undefined;
  }catch{return undefined}
 }
-export async function askOrderedCloud(goal:string,source:'typed'|'dictated',sites:{origin:string}[],signal:AbortSignal,workingChat?:string,send:typeof fetch=fetch){
+export class InvalidOrderedReply extends Error {}
+export async function askOrderedCloud(goal:string,source:'typed'|'dictated',sites:{origin:string}[],signal:AbortSignal,workingChat?:string,send:typeof fetch=fetch,state?:AdaptiveState){
  await assertOriginAllowed(PLANNER_ORIGIN);
  signal.throwIfAborted();
  const context=sanitizeOrderedContext(workingChat);
  const response=await send(PLANNER_ORIGIN+'/planner/next',{method:'POST',headers:{'Content-Type':'application/json'},cache:'no-store',
   credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',signal,
-  body:JSON.stringify({mode:'ordered',goal:maskCloudText(goal),source,sites:sites.map(site=>new URL(site.origin).hostname),...(context?{workingChat:context}:{})})});
+  body:JSON.stringify({mode:'ordered',goal:maskCloudText(goal),source,sites:sites.map(site=>new URL(site.origin).hostname),...(context?{workingChat:context}:{}),...(state?{state}:{})})});
  if(response.status===400||response.status===404)throw new Error('The backend does not support ordered planning yet. Use on-device AI or update the backend.');
  if(response.status===429){
   const body=await response.json().catch(()=>null) as {message?:unknown}|null;
   throw new Error(body?.message==='Public planner daily limit reached'?'The shared cloud planning limit is used up for today.':
    'The cloud planner reached a request limit. Try again shortly.');
  }
- if(!response.ok)throw new Error('The cloud planner could not produce an ordered plan. Nothing was executed.');
+ if(response.status===502){
+  const problem=await response.json().catch(()=>null) as {message?:unknown}|null;
+  if(problem?.message==='Cloud model did not return a safe step')throw new InvalidOrderedReply('The cloud planner returned an invalid operation.');
+ }
+ if(!response.ok)throw new Error('The cloud planner could not produce the next plan. No later steps ran.');
  return (await response.json() as {decision?:unknown}).decision;
 }
