@@ -2,7 +2,7 @@ import type {AgentContext,AgentDecision} from '@browser-assistant/shared';
 
 export class InvalidAgentDecision extends Error {}
 type Action=Exclude<AgentDecision,{kind:'ask'|'finish'}>;
-type Outcome={status:'verified'|'stale'|'uncertain'|'blocked';summary:string;privateResult?:string};
+type Outcome={status:'verified'|'stale'|'uncertain'|'blocked';summary:string;privateResult?:string;finalResult?:string};
 type Input={
  signal:AbortSignal;goal:string;previous?:string;
  observe():Promise<AgentContext['observation']>;
@@ -64,6 +64,7 @@ export async function runBrowserAgent(input:Input){
   history.push({kind:decision.kind,status:result.status,summary:result.summary});
   await input.checkpoint({history,inFlight:false});
   input.signal.throwIfAborted();
+  if(result.status==='verified'&&result.finalResult!==undefined)return {kind:'result' as const,message:result.finalResult};
   if(result.status==='verified'&&result.privateResult!==undefined)
    return {kind:'result' as const,message:result.privateResult,private:true as const};
   if(decision.kind==='draft'&&result.status==='verified')draftPending=true;

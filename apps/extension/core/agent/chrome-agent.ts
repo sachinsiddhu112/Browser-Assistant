@@ -1,6 +1,9 @@
 import {agentDecisionSchema,agentPrompt,objectRecord,parseAgentDecision,type AgentContext} from '@browser-assistant/shared';
 import {createLocalTaskModel,checkGuidedModel} from '../guided-model';
 import {assertSiteAccess,pageTarget} from '../page-access';
+import {clearNavigationReference,requestedTab} from '../navigation-intent';
+import {googleResultsPage,visibleSearchLinks} from '../page-links';
+import {nextZoom} from '../tab-operations';
 import {assertTabOriginAllowed} from '../blocked-origins';
 import {captureMailPreviews,mailboxPage,privateMailbox} from '../private-mail';
 import {commandSites} from '../command-intent';
@@ -50,6 +53,7 @@ export async function runChromeAgent(options:Options){
   if(objectRecord(checkpoint[key])&&checkpoint[key].inFlight)options.progress('The earlier action may have run. Check the page before continuing; no earlier step will be replayed.');
   let expected:{id:number;url?:string}|undefined, bound:Awaited<ReturnType<typeof pageTarget>>|undefined;
   let observed:AgentContext['observation'];
+  let searchLinks:Awaited<ReturnType<typeof visibleSearchLinks>>=[];
   const active=async()=>{
    signal.throwIfAborted();
    const [tab]=await browser.tabs.query({active:true,windowId});
@@ -117,7 +121,7 @@ export async function runChromeAgent(options:Options){
     },
     observe:async()=>{
      const tab=await same(),id=crypto.randomUUID();
-     bound=undefined;
+     bound=undefined;searchLinks=[];
      observed={id,elements:[],text:[]};
      if(!tab.url?.startsWith('https:'))return observed;
      if(privateMailbox(tab.url))return {...observed,mailbox:true};
@@ -126,6 +130,11 @@ export async function runChromeAgent(options:Options){
       await same();
       const [observation]=await browser.scripting.executeScript({target:bound,func:semanticPage,args:[tab.url,{kind:'observe',id,draftText:draft?.documentId===bound.documentIds[0]?draft?.text:undefined,allowSend:allowPromptSend()}]});
       if(observation?.result?.kind==='observation')observed=observation.result;
+      if(googleResultsPage(tab.url)){
+       searchLinks=await visibleSearchLinks(bound,tab.url);
+       observed={...observed,elements:[...searchLinks.map(({label},i)=>({id:'e'+(i+33),kind:'link' as const,purpose:'search_result' as const,label})),
+        ...observed.elements.filter(e=>e.kind!=='link')].slice(0,32)};
+      }
      }catch(error){
       bound=undefined;
       // Only a missing host grant can produce an empty observation. All policy,
@@ -160,11 +169,39 @@ export async function runChromeAgent(options:Options){
       return candidate?navigate(candidate.site,candidate.reviewed):status('Website candidate is unavailable.','blocked');
      },
      open_link:async d=>{
+      const tab=await same();
+      const index=Number(d.element.slice(1))-33;
+      if(index>=0&&tab.url&&bound&&searchLinks[index]){
+       const snapshot=searchLinks[index];
+       const read=async()=>visibleSearchLinks(await pageTarget(bound!),tab.url!);
+       const current=await read();
+       if(JSON.stringify(current)!==JSON.stringify(searchLinks))return status('The search result list changed.','stale');
+       const placement=requestedTab(goal,d.placement);
+       const site=parseSiteIntent('Open '+snapshot.url+' in '+(placement==='current'?'the same':'a new')+' tab');
+       if(!site)return status('The search result is not a supported destination.','blocked');
+       const words=['first','second','third','fourth','fifth','sixth','seventh','eighth','ninth','tenth'];
+       const title=snapshot.label.replace(/^Visible search result \d+: /,'');
+       const refs=[words[index],title,'result '+(index+1),String(index+1)+(['st','nd','rd'][index]??'th')];
+       const items=current.map(item=>({...item,kind:'search_result'}));
+       const grounded=refs.some(ref=>clearNavigationReference(goal,ref,index,items));
+       // Recheck the same catalog again after any review and just before navigation.
+       await assertSiteAccess(site.url);
+       const permission=await browser.permissions.contains({origins:[site.origin+'/*']});
+       if(!permission||!grounded)await options.reviewSite(site,!permission);
+       if(JSON.stringify(await read())!==JSON.stringify(current))return status('The reviewed search result changed. Run the command again.','blocked');
+       const outcome=await navigate(site,true);
+       if(outcome.status!=='verified')return outcome;
+       const message='Opened '+snapshot.label+' '+(placement==='new'?'in a new tab.':'in this tab.');
+       // A request to open one search result is complete; do not let the
+       // planner continue on the destination and start opening other links.
+       if(!/\b(?:then|after that|and)\b/i.test(goal))return {...status(message),finalResult:message};
+       return status(message);
+      }
       const result=await target(d,'target');
       if(result?.kind!=='link')return status('The visible link changed.','stale');
       const site=parseSiteIntent('Open '+result.url+' in '+(d.placement==='current'?'the same':'a new')+' tab');
       if(!site)return status('The link is not a supported destination.','blocked');
-      return navigate(site,false);
+      return navigate({...site,tab:requestedTab(goal,d.placement)},false);
      },
      expand:async d=>(await target(d,'expand'))?.kind==='verified'?status('Native section is expanded.'):status('The section changed.','stale'),
      scroll:async d=>{
@@ -254,9 +291,13 @@ export async function runChromeAgent(options:Options){
        const muted=d.operation==='mute';await browser.tabs.update(tab.id,{muted});await same();
        if((await browser.tabs.get(tab.id)).mutedInfo?.muted!==muted)return status('The audio setting could not be verified.','uncertain');
       }else{
-       const old=await browser.tabs.getZoom(tab.id);
-       await browser.tabs.setZoom(tab.id,Math.min(3,Math.max(.25,old+(d.operation==='zoom_in'?.1:-.1))));
-       await same();if(await browser.tabs.getZoom(tab.id)===old)return status('The zoom level did not change.','blocked');
+       if(!tab.url?.startsWith('https:'))return status('Select a regular HTTPS page before zooming.','blocked');
+       const old=await browser.tabs.getZoom(tab.id),zoom=nextZoom(old,d.operation==='zoom_in'?'in':'out');
+       await same();
+       await browser.tabs.setZoomSettings(tab.id,{mode:'automatic',scope:'per-tab'});
+       await browser.tabs.setZoom(tab.id,zoom);
+       await same();if(Math.abs((await browser.tabs.getZoom(tab.id))-zoom)>.01)return status('The zoom level could not be verified.','uncertain');
+       return status('Page zoom is '+Math.round(zoom*100)+'%.');
       }
       return status('Verified tab operation.');
      },

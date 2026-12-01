@@ -19,7 +19,7 @@ jobs:
       - run: pnpm exec playwright install --with-deps chromium
       - run: node tests/e2e/prepare-extension.mjs
       - name: Unified-agent browser regression
-        run: xvfb-run -a pnpm exec playwright test tests/e2e/dynamic-agent.spec.ts tests/e2e/website-access.spec.ts
+        run: xvfb-run -a pnpm exec playwright test tests/e2e/dynamic-agent.spec.ts tests/e2e/website-access.spec.ts tests/e2e/search-followup.spec.ts
       - name: Full browser suite
         run: xvfb-run -a pnpm exec playwright test
       - run: pnpm audit --audit-level high

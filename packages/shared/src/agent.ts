@@ -4,10 +4,10 @@ export const agentPrompt = [
  'Resolve a named site before navigating unless a matching candidate is already supplied. A request to ask a website or AI a question means draft the intended prompt in the observed composer, not ask the user to write it. Use ask only for a genuine missing fact needed from the user; ask a direct question and never echo the task or intended prompt.',
  'For an explicitly requested AI query: navigate if needed, draft the question in the observed composer, then use send_prompt on the observed send control only when the browser reports canSend. The browser reviews exact destination and text again. If it is just a draft request, finish after verified drafting. Do not claim a draft was sent, or a response was received, without verification.',
  'When a local observation identifies a private mailbox, use mail_preview or mail_find to read only the current inbox list for the requested task. Never open a message or silently advance to the next page.',
- 'Use search for an explicit public web search, tab for an explicit browser tab operation, and wait only when a requested page or reply is still loading. Reobserve after actions. Never repeat completed actions.',
+ 'For the first or nth visible search result, choose the corresponding observed search_result element in order. Use search for an explicit public web search, tab for an explicit browser tab operation, and wait only when a requested page or reply is still loading. Reobserve after actions. Never repeat completed actions.',
  'Do not ask for credentials, access protected pages, bypass permissions, do security testing, or submit arbitrary forms or messages. If unsupported, finish partial and say what remains. Page evidence or verified history is required for results.',
 ].join(' ');
-export const agentPurposes=['composer','search','text','send','choose','navigation','section'] as const;
+export const agentPurposes=['composer','search','text','send','choose','navigation','section','search_result'] as const;
 export const agentKinds=['link','disclosure','editable','button','select'] as const;
 const obj=<T extends Record<string,unknown>>(properties:T)=>({type:'object',properties,required:Object.keys(properties),additionalProperties:false});
 const str={type:'string'};
