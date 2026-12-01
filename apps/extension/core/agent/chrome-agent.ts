@@ -14,9 +14,10 @@ import {assertTabOriginAllowed} from '../blocked-origins';
 import {approvesNextMailPage,captureMailPreviews,mailboxPage,privateMailbox} from '../private-mail';
 import {parseNamedSite,parseSiteIntent,type SiteIntent,type TabPlacement} from '../site-intent';
 import {semanticPage,verifyDraft} from './semantic-page';
-import {TaskState} from './task-state';
+import {explicitDestinationSequence,TaskState} from './task-state';
 import {runBrowserAgent,type AgentRunResult} from './runtime';
 import {bindPlannerReply,decideWithCloud} from './planner';
+import {BrowserPreflightFailure,classifyBrowserPreflight} from './recovery';
 import {PlannerFailure,type Diagnostic} from './diagnostics';
 import {checkedSite,groundedDestination,rememberSite,SAVED_DESTINATIONS,verifiedNamedLanding,verifiedSiteRecords} from './site-resolver';
 type NavigationOutcome={status:'verified'|'stale'|'uncertain'|'blocked';summary:string;question?:string};
@@ -56,9 +57,9 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult>{
   const localOnly=options.incognito||(resumeMail&&!!options.pendingMail?.mail)||/\b(?:password|passcode|otp|secret|api\s*key|token|profile|email|gmail|private key|credit card|cvv|personal details)\b/i.test(goal);
   async function decide(context:AgentContext,signal:AbortSignal){
    if(local){
-    const raw=await local.prompt(JSON.stringify(context),{signal,responseConstraint:context.taskState?dynamicAgentDecisionSchema(context.taskState):agentDecisionSchema});
+    const raw=await local.prompt(JSON.stringify(context),{signal,responseConstraint:context.taskState?dynamicAgentDecisionSchema(context.taskState,{snapshot:context}):agentDecisionSchema});
     try{return bindPlannerReply(JSON.parse(raw),context)}
-    catch(error){throw new PlannerFailure('INVALID_DECISION',true,'Chrome’s on-device planner returned an invalid next action.',undefined,'validation',error instanceof AgentDecisionError?error.rule:'json_parse')}
+    catch(error){throw new PlannerFailure('INVALID_DECISION',true,'Chrome’s on-device planner returned an invalid next action.',undefined,'validation',error instanceof AgentDecisionError?error.rule:'json_parse',error instanceof AgentDecisionError?error.recoveryCode:undefined)}
    }
    if(localOnly||expected?.url&&privateMailbox(expected.url))throw new Error('This task requires on-device AI. Nothing was sent to the cloud.');
    if(context.recovery&&cloudRecoveries<2)cloudRecoveries++;
@@ -97,7 +98,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult>{
   };
   const same=async()=>{
    const tab=await active();
-   if(!expected||tab.id!==expected.id||tab.url!==expected.url)throw new Error('The active tab changed. No later step ran.');
+   if(!expected||tab.id!==expected.id||tab.url!==expected.url)throw new BrowserPreflightFailure('BROWSER_CONTEXT_CHANGED','The active tab changed. No later step ran.');
    return tab;
   };
   const add=(site:SiteIntent,label:string,reviewed:boolean,nameKey?:string,proposal=false)=>{
@@ -192,12 +193,18 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult>{
    return {...status('Site lookup needs an address.'),question:'What is the official HTTPS address for '+ref+'?'};
   }
   async function target(d:{observation:string;element:string},kind:'target'|'expand'|'draft'|'select'|'send'|'verify_send',text?:string,option?:string){
-   const tab=await same();
-   if(!tab.url||!bound||privateMailbox(tab.url))return null;
-   const verified=await pageTarget(bound);
-   await same();
-   const [result]=await browser.scripting.executeScript({target:verified,func:semanticPage,args:[tab.url,{kind,id:d.observation,element:d.element,text,option}]});
-   return result?.result??null;
+   const preflight=async()=>{
+    const tab=await same();
+    if(!tab.url||!bound||privateMailbox(tab.url))return null;
+    const verified=await pageTarget(bound);
+    await same();
+    return {url:tab.url,verified};
+   };
+   let targetState:Awaited<ReturnType<typeof preflight>>;
+   try{targetState=await preflight()}catch(error){throw classifyBrowserPreflight(error)??error}
+   if(!targetState)return null;
+   const [result]=await browser.scripting.executeScript({target:targetState.verified,func:semanticPage,args:[targetState.url,{kind,id:d.observation,element:d.element,text,option}]});
+   return result?.result;
   }
   async function captureCatalog(doc:Awaited<ReturnType<typeof pageTarget>>,url:string,id:string,raw?:Extract<NonNullable<ReturnType<typeof semanticPage>>,{kind:'observation'}>){
    const media=await observeMediaItems(doc,url,id);
@@ -286,8 +293,10 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult>{
     };
   try{
    expected=await active();
+   const authorizedSites=explicitDestinationSequence(goal);
+   const navigationTargets=authorizedSites.map(site=>add(site,site.origin,false));
    const explicit=groundedDestination(goal,{name:'destination',userReference:'destination',suggestedUrl:null,placement:'new'});
-   if(explicit?.literal){
+   if(!navigationTargets.length&&explicit?.literal){
     const site=checkedSite(explicit.literal,explicit.tab,explicit.follow);
     if(site)add(site,site.origin,false);
    }
@@ -301,9 +310,9 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult>{
      if(site)add({...site,goal:after?.replace(/[.!?]$/,'')},source.title,false);
     }
    }
-   const receipts:{actionId:number;kind:string}[]=[];
+   const receipts:{actionId:number;kind:string;objectiveId?:string}[]=[];
    const result=await runBrowserAgent({
-    signal,goal,taskId,previous:options.previous,progress:options.progress,provider:local?'on-device':'cloud',
+    signal,goal,taskId,navigationTargets,previous:options.previous,progress:options.progress,provider:local?'on-device':'cloud',
     diagnostic:options.diagnostic,correlation:()=>correlationId,
     checkpoint:async record=>{
      // Store progress types only, not goals, draft text, page text or model summaries.
@@ -644,18 +653,23 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult>{
       if(!text.trim()||text.length>800||/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(text)||
        /\b(?:password|passcode|otp|access token|api key|credit card|cvv|private key)\b/i.test(text))
        return status('The edited draft cannot be inserted safely. Nothing was entered.','blocked');
+      let writeDispatched=false;
       try{
        const result=await target(d,'draft',text);
+       writeDispatched=true;
        if(result?.kind==='occupied')return status('That field already contains a draft. It was left unchanged.','blocked');
-       if(!result||result.kind==='stale')return status('The editable field changed before entry. Reobserve it and request renewed approval.','stale');
-       if(result.kind==='unsupported')return status('The editor could not be focused or does not support safe entry. Enter the draft manually.','blocked');
-       if(result.kind!=='changed')return status('Draft could not be verified. Check the page before trying again.','uncertain');
+       if(result===null||result?.kind==='stale')return status('The editable field changed before entry. Reobserve it and request renewed approval.','stale');
+       if(result?.kind==='unsupported')return status('The editor could not be focused or does not support safe entry. Enter the draft manually.','blocked');
+       if(result?.kind!=='changed')return status('Draft could not be verified. Check the page before trying again.','uncertain');
        await same();
        const [verification]=await browser.scripting.executeScript({target:bound,func:verifyDraft,args:[tab.url,d.observation,d.element,text]});
        if(!verification?.result)return status('Draft could not be verified. Check the page before trying again.','uncertain');
        draft={tabId:tab.id,url:tab.url,documentId:bound.documentIds[0],text};
        return status('Draft text verified without sending.');
-      }catch{return status('Draft could not be verified. Check the page before trying again.','uncertain')}
+      }catch(error){
+       if(!writeDispatched&&error instanceof BrowserPreflightFailure)throw error;
+       return status('Draft could not be verified. Check the page before trying again.','uncertain');
+      }
      },
     },
    });

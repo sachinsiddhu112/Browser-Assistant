@@ -3,7 +3,7 @@ import {adaptiveInstructions,adaptiveResponse,orderedInstructions,orderedRespons
 import {randomUUID,timingSafeEqual} from 'node:crypto';
 import {Body,Controller,Headers,HttpException,Post,Header,HttpCode,Logger,Req,Res} from '@nestjs/common';
 import type {IncomingMessage,ServerResponse} from 'node:http';
-import {AgentDecisionError,type PlannerErrorCode,type PlannerErrorStage,type PlannerValidationRule} from './agent-contract.generated';
+import {AgentDecisionError,type PlannerErrorCode,type PlannerErrorStage,type PlannerRecoveryCode,type PlannerValidationRule} from './agent-contract.generated';
 import {PlannerBudget,plannerBudgetConfig,plannerClientIp} from './planner-budget';
 
 type PlanInput={goal:string;workingChat?:string;text:string[];links?:string[];canScrollUp:boolean;canScrollDown:boolean;previousDirections:('up'|'down')[]};
@@ -148,14 +148,14 @@ function networkReason(error:unknown):string{
  const cause=error.cause as {code?:unknown}|undefined;
  return typeof cause?.code==='string'&&networkCodes.has(cause.code)?cause.code:'unknown';
 }
-function logProviderResponse(kind:'http'|'invalid_response',response:Response,correlationId:string,stage:PlannerErrorStage,rule?:PlannerValidationRule){
+function logProviderResponse(kind:'http'|'invalid_response',response:Response,correlationId:string,stage:PlannerErrorStage,rule?:PlannerValidationRule,recoveryCode?:PlannerRecoveryCode){
  const requestId=response.headers.get('x-request-id');
  // Only accept the provider request ID shape; never log arbitrary header values.
  const identity=requestId&&/^req_[a-f0-9]{16,64}$/.test(requestId)?' request_id='+requestId:'';
- providerLog.warn('openai_request_failed kind='+kind+' status='+response.status+identity+' stage='+stage+' correlation_id='+correlationId+(rule?' rule='+rule:''));
+ providerLog.warn('openai_request_failed kind='+kind+' status='+response.status+identity+' stage='+stage+' correlation_id='+correlationId+(rule?' rule='+rule:'')+(recoveryCode?' recovery_code='+recoveryCode:''));
 }
-function plannerFailure(statusCode:number,message:string,code:PlannerErrorCode,retryable:boolean,stage:PlannerErrorStage,correlationId:string,rule?:PlannerValidationRule){
- return new HttpException({statusCode,message,code,retryable,stage,correlationId,...(rule?{rule}:{})},statusCode);
+function plannerFailure(statusCode:number,message:string,code:PlannerErrorCode,retryable:boolean,stage:PlannerErrorStage,correlationId:string,rule?:PlannerValidationRule,recoveryCode?:PlannerRecoveryCode){
+ return new HttpException({statusCode,message,code,retryable,stage,correlationId,...(rule?{rule}:{}),...(recoveryCode?{recoveryCode}:{})},statusCode);
 }
 function parseDecisionText(text:string){
  try{return JSON.parse(text) as unknown}catch{throw new AgentDecisionError('json_parse')}
@@ -177,7 +177,7 @@ export async function requestCloudStep(payload:PlanInput|IntentInput|OrderedInpu
    body:JSON.stringify({model:config.model,store:false,input:[
     {role:'system',content:(preview?previewPrompt(dynamicSites,taskState):ordered?(adaptive?adaptiveInstructions:orderedInstructions):classifying?intentInstructions:instructions)+'\nPut the reply inside the decision field.'+(preview?' Copy allowed opaque IDs exactly. Do not add optional or extra fields.':' Use null for fields the response schema requires but the request does not use.')},
     {role:'user',content:'Task context (JSON):\n'+JSON.stringify(preview?previewContext(payload):workingChat?{...payload,workingChat:JSON.parse(workingChat)}:payload)},
-   ],max_output_tokens:ordered||preview?1200:800,text:{format:preview?previewFormat(dynamicSites,taskState):ordered?(adaptive?adaptiveResponse:orderedResponse):replyFormat(classifying)}}),
+   ],max_output_tokens:ordered||preview?1200:800,text:{format:preview?previewFormat(dynamicSites,taskState,payload):ordered?(adaptive?adaptiveResponse:orderedResponse):replyFormat(classifying)}}),
   });
  }catch(error){
   providerLog.warn('openai_request_failed kind=connection code='+networkReason(error)+' correlation_id='+correlationId);
@@ -221,7 +221,7 @@ export async function requestCloudStep(payload:PlanInput|IntentInput|OrderedInpu
   // JSON escapes can expand correctly bounded text (e.g. a multiline draft).
   // The decision parser remains the semantic length boundary.
   if(!bounded(text,preview?8192:3000))throw new AgentDecisionError('output_length');
-  if(preview){stage='ordered_validation';return parsePreviewDecision(parseDecisionText(text),dynamicSites,taskState);}
+  if(preview){stage='ordered_validation';return parsePreviewDecision(parseDecisionText(text),dynamicSites,taskState,payload);}
   if(ordered){
    stage='ordered_wrapper';
    const wrapper=parseDecisionText(text);
@@ -241,10 +241,11 @@ export async function requestCloudStep(payload:PlanInput|IntentInput|OrderedInpu
   return step;
  }catch(error){
   const rule=error instanceof AgentDecisionError?error.rule:stage==='decode'?'response_json':stage==='ordered_validation'?'ordered_rule':'legacy_step_rule';
-  logProviderResponse('invalid_response',response,correlationId,stage,rule);
+  const recoveryCode=error instanceof AgentDecisionError?error.recoveryCode:undefined;
+  logProviderResponse('invalid_response',response,correlationId,stage,rule,recoveryCode);
   const transient=stage==='decode'&&['timeout','aborted','ETIMEDOUT','ECONNRESET','UND_ERR_BODY_TIMEOUT','UND_ERR_SOCKET'].includes(networkReason(error));
   const code=stage==='refusal'?'PROVIDER_REFUSAL':transient||providerFailureRetryable?'TRANSIENT_INFERENCE':providerFailed?'PROVIDER_REJECTED':'INVALID_DECISION';
-  throw plannerFailure(502,'Cloud model did not return a safe step',code,stage!=='refusal'&&(!providerFailed||providerFailureRetryable),stage,correlationId,rule);
+  throw plannerFailure(502,'Cloud model did not return a safe step',code,stage!=='refusal'&&(!providerFailed||providerFailureRetryable),stage,correlationId,rule,recoveryCode);
  }
 }
 

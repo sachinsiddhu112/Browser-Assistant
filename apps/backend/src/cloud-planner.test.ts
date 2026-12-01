@@ -441,7 +441,7 @@ test('task-state clients get a narrow observation-free decision contract and leg
  await assert.rejects(()=>requestCloudStep(payload,cfg,async()=>responseWith({...draft,observation:'another-prompt-observation'})),
   (e:unknown)=>(e as {getResponse():{rule:string}}).getResponse().rule==='decision_extra_key');
  await assert.rejects(()=>requestCloudStep(payload,cfg,async()=>responseWith({kind:'send_prompt',element:'e1'})),
-  (e:unknown)=>(e as {getResponse():{rule:string}}).getResponse().rule==='field.kind.enum');
+  (e:unknown)=>(e as {getResponse():{rule:string}}).getResponse().rule==='target_validation');
  const legacy={...draft,observation:editorObservation.id};
  assert.deepEqual(await requestCloudStep(parseAgentPreview(agentHttpBody),cfg,async(_url,request)=>{
   assert.ok(String(request?.body).includes(editorObservation.id));
@@ -468,4 +468,50 @@ test('task-state projection rejects raw state, private tools, unknown phases, du
  const observation={...editorObservation,canSend:true,elements:[...editorObservation.elements,{id:'e2',kind:'button',purpose:'send'}]};
  assert.deepEqual(previewContext(parseAgentPreview({...agentHttpBody,draftPending:true,observation,taskState:ready})).taskState?.availableActions,['send_prompt','finish']);
  assert.deepEqual(previewContext(parseAgentPreview({...agentHttpBody,draftPending:false,observation,taskState:ready})).taskState?.availableActions,['finish']);
+});
+
+test('taskState exposes only eligible opaque targets and reports semantic recovery reasons without leaking operands',async()=>{
+ const {parseAgentPreview}=await import('./agent-preview');
+ const {validateAgentDecisionTarget}=await import('./agent-contract.generated');
+ const cfg={apiKey:'fixture-key',model:'fixture-model'};
+ const observation={...editorObservation,elements:[...editorObservation.elements,
+  {id:'e2',kind:'editable',purpose:'search'},{id:'e3',kind:'link',purpose:'navigation'},{id:'e4',kind:'editable',purpose:'text'}]};
+ const seed={...agentHttpBody,observation,candidates:[{id:'site-1'}],
+  taskState:{objective:'ai_prompt',phase:'navigated',readiness:'ready',availableActions:['draft','finish','wait','navigate']}};
+ const payload=parseAgentPreview(seed);
+ const draft={kind:'draft',element:'e1',text:'Synthetic draft only'};
+ await requestCloudStep(payload,cfg,async(_url,request)=>{
+  const variants=JSON.parse(String(request?.body)).text.format.schema.properties.decision.anyOf;
+  assert.deepEqual(variants.find((v: any)=>v.properties.kind.enum[0]==='draft').properties.element.enum,['e1']);
+  assert.deepEqual(variants.find((v: any)=>v.properties.kind.enum[0]==='finish').properties.status.enum,['partial']);
+  assert.ok(!variants.some((v: any)=>v.properties.kind.enum[0]==='navigate'));
+  return responseWith(draft);
+ });
+ const waiting=parseAgentPreview({...seed,observation:{...observation,elements:[]},taskState:{...seed.taskState,readiness:'waiting'}});
+ const resolved=parseAgentPreview({...seed,taskState:{...seed.taskState,objective:'navigation',phase:'navigated'}});
+ await requestCloudStep(resolved,cfg,async(_url,request)=>{
+  const variants=JSON.parse(String(request?.body)).text.format.schema.properties.decision.anyOf;
+  assert.deepEqual(variants.find((v: any)=>v.properties.kind.enum[0]==='navigate').properties.candidate.enum,['site-1']);
+  return responseWith({kind:'navigate',candidate:'site-1'});
+ });
+ for(const [ctx,decision,expected] of [
+  [payload,{...draft,element:'e99'},'INVALID_ELEMENT_REFERENCE'],
+  [payload,{...draft,element:'e2'},'WRONG_TARGET_PURPOSE'],
+  [payload,{...draft,element:'e3'},'WRONG_ELEMENT_KIND'],
+  [payload,{...draft,element:'e4'},'WRONG_TARGET_PURPOSE'],
+  [payload,{kind:'navigate',candidate:'site-1'},'OBJECTIVE_ALREADY_COMPLETE'],
+  [payload,{kind:'finish',status:'done',message:'Synthetic'},'PREMATURE_FINISH'],
+  [waiting,draft,'PAGE_NOT_READY'],
+  [resolved,{kind:'navigate',candidate:'site-9'},'INVALID_TARGET'],
+  [resolved,{kind:'finish',status:'done',message:'Synthetic'},'PREMATURE_FINISH'],
+ ] as const)await assert.rejects(()=>requestCloudStep(ctx,cfg,async()=>responseWith(decision)),error=>{
+  const result=(error as {getResponse():Record<string,unknown>}).getResponse();
+  assert.equal(result.recoveryCode,expected);
+  assert.equal(result.code,'INVALID_DECISION');
+  assert.equal(result.rule,'target_validation');
+  assert.ok(!JSON.stringify(result).includes('Synthetic'));
+  return true;
+ });
+ assert.throws(()=>validateAgentDecisionTarget({kind:'draft',element:'e1',text:'Synthetic',observation:'old-id'},payload),
+  {recoveryCode:'OBSERVATION_MISMATCH'});
 });

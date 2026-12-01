@@ -51,13 +51,16 @@ const decisionVariants=[
  obj({kind:en('finish'),status:en('done','partial'),message:prose}),
 ];
 const privateDecisions=['mail_preview','mail_find','mail_next','application_lookup'] as const;
-const contract=(dynamic:boolean,cloud=false,taskState?:AgentTaskState)=>obj({decision:{anyOf:decisionVariants
- .filter(v=>v.properties.kind.enum[0]!== (dynamic?'resolve':'resolve_site')&&(!cloud||!privateDecisions.some(kind=>kind===v.properties.kind.enum[0]))&&(!taskState||taskState.availableActions.some(kind=>kind===v.properties.kind.enum[0])))
+const contract=(dynamic:boolean,cloud=false,taskState?:AgentTaskState,snapshot?:AgentTargetSnapshot)=>obj({decision:{anyOf:decisionVariants
+ .filter(v=>v.properties.kind.enum[0]!== (dynamic?'resolve':'resolve_site')&&(!cloud||!privateDecisions.some(kind=>kind===v.properties.kind.enum[0]))&&(!taskState||taskState.availableActions.some(kind=>kind===v.properties.kind.enum[0])&&(!snapshot||!agentActionBlock(v.properties.kind.enum[0] as AgentActionKind,snapshot,taskState))))
  .map(v=>{
   if(cloud&&!taskState)return v;
   // Chrome's local schema constraint accepts the shape; the same spec supplies
   // bounds to the prompt and shared parser, even if the local API ignores them.
   return obj(Object.fromEntries(Object.entries(v.properties).filter(([key])=>!taskState||key!=='observation').map(([k,val])=>{
+   const aliases=snapshot&&(k==='element'||k==='candidate')?agentDecisionTargetIds(v.properties.kind.enum[0] as AgentActionKind,snapshot,taskState):undefined;
+   if(aliases)return [k,en(...aliases)];
+   if(taskState&&k==='status'&&v.properties.kind.enum[0]==='finish'&&!agentMayFinish(taskState,snapshot))return [k,en('partial')];
    const {minLength,maxLength,...shape}=val as FieldSchema;
    return [k,cloud?val:shape];
   })));
@@ -78,8 +81,8 @@ export type AgentTaskState={
  availableActions:readonly AgentActionKind[];
  completedActions?:readonly AgentActionKind[];
 };
-type DynamicOptions={cloud?:boolean;siteResolution?:boolean};
-export const dynamicAgentDecisionSchema=(state:AgentTaskState,options?:DynamicOptions)=>contract(options?.siteResolution!==false,options?.cloud===true,state);
+type DynamicOptions={cloud?:boolean;siteResolution?:boolean;snapshot?:AgentTargetSnapshot};
+export const dynamicAgentDecisionSchema=(state:AgentTaskState,options?:DynamicOptions)=>contract(options?.siteResolution!==false,options?.cloud===true,state,options?.snapshot);
 export const dynamicAgentTaskPrompt='Use only actions in taskState.availableActions and the current opaque element or candidate IDs. Never include an observation ID in a decision because the browser binds it locally. Continue from the verified phase and completed actions; do not repeat verified actions or treat draft text as a send receipt.';
 
 export type AgentDecision=
@@ -114,18 +117,18 @@ const decisionFields=['kind','name','userReference','suggestedUrl','placement','
 type DecisionField=typeof decisionFields[number];
 const fieldIssues=['missing','type','length','blank','enum'] as const;
 type FieldIssue=typeof fieldIssues[number];
-const structuralRules=['json_parse','decision_wrapper','decision_object','decision_extra_key','decision_private_tool','decision_contract_version','output_missing','output_length','provider_incomplete','provider_refusal','response_json','response_shape','ordered_wrapper','ordered_rule','legacy_step_rule'] as const;
+const structuralRules=['json_parse','decision_wrapper','decision_object','decision_extra_key','decision_private_tool','decision_contract_version','output_missing','output_length','provider_incomplete','provider_refusal','response_json','response_shape','ordered_wrapper','ordered_rule','legacy_step_rule','target_validation'] as const;
 export const plannerValidationRules=[...structuralRules,...decisionFields.flatMap(field=>fieldIssues.map(issue=>`field.${field}.${issue}` as const))];
 export type PlannerValidationRule=typeof plannerValidationRules[number];
 export const plannerErrorCodes=['INVALID_DECISION','TRANSIENT_INFERENCE','PROVIDER_REFUSAL','PROVIDER_REJECTED','PLANNER_BUSY','PLANNER_RATE_LIMITED','PLANNER_UNAVAILABLE','PLANNER_BAD_REQUEST','PLANNER_UNAUTHORIZED'] as const;
 export const plannerErrorStages=['request','budget','connection','provider_http','decode','incomplete','refusal','output_text','ordered_wrapper','ordered_validation','step_validation'] as const;
-export const plannerRecoveryCodes=['INVALID_DECISION','TRANSIENT_INFERENCE','PLANNER_BUSY','STALE_TARGET'] as const;
+export const plannerRecoveryCodes=['INVALID_DECISION','TRANSIENT_INFERENCE','PLANNER_BUSY','STALE_TARGET','INVALID_ELEMENT_REFERENCE','OBSERVATION_MISMATCH','WRONG_ELEMENT_KIND','WRONG_TARGET_PURPOSE','OBJECTIVE_ALREADY_COMPLETE','ACTION_UNAVAILABLE','OBSERVATION_TRANSIENT','PAGE_NOT_READY','PREMATURE_FINISH','INVALID_TARGET'] as const;
 export type PlannerErrorCode=typeof plannerErrorCodes[number];
 export type PlannerErrorStage=typeof plannerErrorStages[number];
 export type PlannerRecoveryCode=typeof plannerRecoveryCodes[number];
 export type PlannerRecovery={code:PlannerRecoveryCode;attempt:number};
 export class AgentDecisionError extends Error{
- constructor(readonly rule:PlannerValidationRule){super('Invalid agent decision')}
+ constructor(readonly rule:PlannerValidationRule,readonly recoveryCode?:PlannerRecoveryCode){super('Invalid agent decision')}
 }
 const fieldError=(field:DecisionField,issue:FieldIssue):never=>{throw new AgentDecisionError(`field.${field}.${issue}`)};
 type StripObservation<T>=T extends {observation:string}?Omit<T,'observation'>:T;
@@ -139,7 +142,8 @@ function parseDecision(value:unknown,taskState?:AgentTaskState,options?:DynamicO
  const variant=decisionVariants.find(entry=>entry.properties.kind.enum[0]===d.kind);
  if(!variant)throw new AgentDecisionError('field.kind.enum');
  if(taskState&&((options?.siteResolution===false?d.kind==='resolve_site':d.kind==='resolve')||
-   options?.cloud&&isPrivateAgentDecision(d.kind as string)||!taskState.availableActions.some(kind=>kind===d.kind)))fieldError('kind','enum');
+   options?.cloud&&isPrivateAgentDecision(d.kind as string)))fieldError('kind','enum');
+ if(taskState&&!options?.snapshot&&!taskState.availableActions.some(kind=>kind===d.kind))fieldError('kind','enum');
  const required=taskState?variant.required.filter(key=>key!=='observation'):variant.required;
  for(const field of required){
   const key=field as DecisionField;
@@ -156,7 +160,9 @@ function parseDecision(value:unknown,taskState?:AgentTaskState,options?:DynamicO
 }
 export function parseAgentDecision(value:unknown):AgentDecision{return parseDecision(value) as AgentDecision}
 export function parseDynamicAgentDecision(value:unknown,state:AgentTaskState,options?:DynamicOptions):DynamicAgentDecision{
- return parseDecision(value,state,options) as DynamicAgentDecision;
+ const decision=parseDecision(value,state,options) as DynamicAgentDecision;
+ if(options?.snapshot)validateAgentDecisionTarget(decision,options.snapshot,state);
+ return decision;
 }
 export function bindAgentDecision(decision:DynamicAgentDecision,observationId:string):AgentDecision{
  if(!boundedString(observationId,80))fieldError('observation','type');
@@ -176,3 +182,65 @@ export type AgentContext={
  recovery?:PlannerRecovery;
  taskState?:AgentTaskState;
 };
+
+
+export type AgentTargetSnapshot={
+ observation:{id?:string;elements:readonly {id:string;kind:string;purpose?:string|null}[];items?:readonly unknown[];resolvedItem?:string;canSend?:boolean};
+ candidates:readonly {id:string}[];
+ draftPending?:boolean;
+};
+const targetKinds:Partial<Record<AgentActionKind,readonly AgentElementKind[]>>={
+ draft:['editable'],send_prompt:['button'],open_link:['link'],play_media:['link'],expand:['disclosure'],select_option:['select'],
+};
+const targetPurposes:Partial<Record<AgentActionKind,readonly AgentPurpose[]>>={
+ draft:['composer','text'],send_prompt:['send'],play_media:['video_result'],
+};
+function purposeEligible(kind:AgentActionKind,purpose:string|null|undefined,state?:AgentTaskState){
+ if(kind==='draft'&&state?.objective==='ai_prompt')return purpose==='composer';
+ const allowed=targetPurposes[kind];
+ return !allowed||allowed.some(value=>value===purpose);
+}
+export function agentDecisionTargetIds(kind:AgentActionKind,snapshot:AgentTargetSnapshot,state?:AgentTaskState):string[]|undefined{
+ if(kind==='navigate')return [...new Set(snapshot.candidates.map(candidate=>candidate.id))];
+ const kinds=targetKinds[kind];
+ if(!kinds)return undefined;
+ return [...new Set(snapshot.observation.elements.filter(element=>kinds.some(value=>value===element.kind)&&purposeEligible(kind,element.purpose,state)).map(element=>element.id))];
+}
+export function agentActionBlock(kind:AgentActionKind,snapshot:AgentTargetSnapshot,state:AgentTaskState):PlannerRecoveryCode|undefined{
+ const {objective,phase,readiness}=state;
+ const navigation=['resolve','resolve_site','navigate'].some(action=>action===kind);
+ const pendingNavigation=kind==='navigate'&&objective==='navigation'&&phase==='navigated'&&
+  snapshot.candidates.length===1&&state.availableActions.includes('navigate');
+ if((objective!=='page_task'&&['navigated','drafted','sent'].includes(phase)&&navigation&&!pendingNavigation)||
+    (objective==='ai_prompt'&&phase==='sent'&&(kind==='draft'||kind==='send_prompt'))||
+    (objective==='draft'&&phase==='drafted'&&kind==='draft'))return 'OBJECTIVE_ALREADY_COMPLETE';
+ if(kind==='draft'&&readiness!=='ready')return readiness==='waiting'?'PAGE_NOT_READY':'ACTION_UNAVAILABLE';
+ if(kind==='send_prompt'&&(phase!=='drafted'||!snapshot.draftPending||!snapshot.observation.canSend))return readiness==='waiting'?'PAGE_NOT_READY':'ACTION_UNAVAILABLE';
+ if(kind==='resolve_item'&&!snapshot.observation.items?.length)return 'ACTION_UNAVAILABLE';
+ if(agentDecisionTargetIds(kind,snapshot,state)?.length===0)return readiness==='waiting'?'PAGE_NOT_READY':'ACTION_UNAVAILABLE';
+ return state.availableActions.includes(kind)?undefined:'ACTION_UNAVAILABLE';
+}
+function agentMayFinish(state:AgentTaskState,snapshot?:AgentTargetSnapshot){
+ switch(state.objective){
+  case 'ai_prompt':return state.phase==='sent';
+  case 'draft':return state.phase==='drafted'||state.phase==='sent';
+  case 'navigation':return ['navigated','drafted','sent'].includes(state.phase)&&
+   !(snapshot?.candidates.length&&state.availableActions.includes('navigate'));
+  default:return true;
+ }
+}
+export function validateAgentDecisionTarget(decision:DynamicAgentDecision|AgentDecision,snapshot:AgentTargetSnapshot,state?:AgentTaskState):void{
+ const fail=(code:PlannerRecoveryCode):never=>{throw new AgentDecisionError('target_validation',code)};
+ if('observation' in decision&&decision.observation!==snapshot.observation.id)fail('OBSERVATION_MISMATCH');
+ if(state){
+  if(decision.kind==='finish'&&decision.status==='done'&&!agentMayFinish(state,snapshot))fail('PREMATURE_FINISH');
+  const block=agentActionBlock(decision.kind,snapshot,state);
+  if(block)fail(block);
+ }
+ if('candidate' in decision&&!snapshot.candidates.some(candidate=>candidate.id===decision.candidate))fail('INVALID_TARGET');
+ if('element' in decision){
+  const element=snapshot.observation.elements.find(candidate=>candidate.id===decision.element)??fail('INVALID_ELEMENT_REFERENCE');
+  if(!targetKinds[decision.kind]?.some(kind=>kind===element.kind))fail('WRONG_ELEMENT_KIND');
+  if(!purposeEligible(decision.kind,element.purpose,state))fail('WRONG_TARGET_PURPOSE');
+ }
+}

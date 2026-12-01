@@ -1,7 +1,7 @@
 import type {AgentContext,AgentDecision} from '@browser-assistant/shared';
 
 import {TaskState} from './task-state';
-import {RecoveryBudget} from './recovery';
+import {BrowserPreflightFailure,classifyBrowserPreflight,RecoveryBudget} from './recovery';
 import {PlannerFailure,type Diagnostic,type PlannerProvider} from './diagnostics';
 import type {ChatNote} from '../working-chat';
 
@@ -13,6 +13,7 @@ type Input={
  observe():Promise<AgentContext['observation']>;
  ready?(requirement:'draft'|'send_prompt',initial:AgentContext['observation']):Promise<AgentContext['observation']>;
  taskId?:string;
+ navigationTargets?:readonly string[];
  candidates():AgentContext['candidates'];
  decide(context:AgentContext,signal:AbortSignal):Promise<AgentDecision>;
  tools:{[K in Action['kind']]:(decision:Extract<Action,{kind:K}>)=>Promise<Outcome>};
@@ -21,7 +22,7 @@ type Input={
  diagnostic?(event:Diagnostic):void;
  correlation?():string|undefined;
  pause?(ms:number):Promise<void>;
- checkpoint(record:{history:AgentContext['history'];inFlight:boolean;receipt?:{actionId:number;kind:AgentDecision['kind']}}):Promise<void>;
+ checkpoint(record:{history:AgentContext['history'];inFlight:boolean;receipt?:{actionId:number;kind:AgentDecision['kind'];objectiveId?:string}}):Promise<void>;
 };
 export type AgentRunResult=
  |{kind:'handoff';message?:never}
@@ -30,26 +31,28 @@ export type AgentRunResult=
 export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
  const history:AgentContext['history']=[];
  const performed=new Set<string>();
- const state=new TaskState(input.goal);
+ const state=new TaskState(input.goal,input.navigationTargets);
  const budget=new RecoveryBudget();
- let draftPending=false,sent=false,actions=0,sequence=0;
+ let draftPending=false,sent=false,lastDraftStale=false,actions=0,sequence=0;
  let correlationId:string|undefined;
  const emit=(event:Omit<Diagnostic,'provider'|'recovery'>)=>input.diagnostic?.({provider:input.provider??'on-device',
-  recovery:budget.total,taskId:input.taskId,actionId:sequence,objective:state.active??state.objective,...event});
+  recovery:budget.total,taskId:input.taskId,actionId:sequence,objective:state.active??state.objective,objectiveId:state.current?.id,...event});
  const result=(message:string,code?:Diagnostic['code'])=>{
-  state.status=code?'partial':'verified';
+  state.complete(code==='POLICY_BLOCKED'||code==='BROWSER_CONTEXT_CHANGED'?'blocked':code?'partial':'verified');
   emit({action:'finish',stage:'completion',verification:code?'stopped':'verified',code});
   return {kind:'result' as const,message};
  };
- let nextRecovery:AgentContext['recovery'], lastFailure:string|undefined;
+ let nextRecovery:AgentContext['recovery'], lastFailure:string|undefined, terminalCode:Diagnostic['code'];
  const recover=(action:Diagnostic['action'],stage:Diagnostic['stage'],code:NonNullable<Diagnostic['code']>,
    summary:string,retryable=true,error?:PlannerFailure)=>{
-  const bucket=(state.active??state.phase)+':'+(error?'provider':'browser');
+  const domain=stage==='observation'||code==='PAGE_NOT_READY'||code==='OBSERVATION_TRANSIENT'?'readiness':
+   code==='TRANSIENT_INFERENCE'||code==='PLANNER_BUSY'?'provider':'validation';
+  const bucket=(state.current?.id??state.phase)+':'+domain;
   nextRecovery=budget.try({stage,code,sideEffect:'none',retryable},bucket);
   state.status=nextRecovery?'recovering':'partial';
   emit({action,stage,code,verification:nextRecovery?'not_attempted':'stopped',sideEffect:'none',
    correlationId:error?.correlationId??correlationId,validationStage:error?.validationStage,validationRule:error?.validationRule});
-  lastFailure=summary;
+  lastFailure=summary;terminalCode=code;
   if(nextRecovery){
    history.push({kind:action==='observe'?'plan':action,status:'stale',summary});
    input.progress('Rechecking the current step ('+nextRecovery.attempt+'/2)…');
@@ -68,15 +71,25 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
     if(initial.readiness==='waiting'){
      emit({action:'observe',stage:'observation',code:'PAGE_NOT_READY',verification:'not_attempted',eligibleControls:observation.elements.length});
      observation=await input.ready(requirement,observation);
+     if(state.projection(observation,input.candidates(),input.provider==='cloud').readiness==='waiting'){
+      emit({action:'observe',stage:'observation',code:'PAGE_NOT_READY',verification:'stopped',eligibleControls:observation.elements.length,sideEffect:'none'});
+      return result(state.partial()??'The required page control did not become ready. No later action ran.','PAGE_NOT_READY');
+     }
     }
    }
   }catch(error){
    input.signal.throwIfAborted();
-   emit({action:'observe',stage:'observation',code:'EXECUTION_STOPPED',verification:'stopped',sideEffect:'none'});
+   const classified=classifyBrowserPreflight(error);
+   if(classified?.code==='OBSERVATION_TRANSIENT'){
+    if(!recover('observe','observation',classified.code,classified.message))break;
+    continue;
+   }
+   terminalCode=classified?.code??'EXECUTION_STOPPED';
+   emit({action:'observe',stage:'observation',code:terminalCode,verification:'stopped',sideEffect:'none'});
    throw error;
   }
   input.signal.throwIfAborted();
-  const candidates=input.candidates();
+  const allCandidates=input.candidates(),candidates=state.candidatesFor(allCandidates);
   const taskState=state.projection(observation,candidates,input.provider==='cloud');
   emit({action:'observe',stage:'observation',verification:'verified',eligibleControls:observation.elements.length});
   let decision:AgentDecision;
@@ -86,11 +99,12 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    input.signal.throwIfAborted();
    if(sent)return result('Prompt submission verified. No further action ran.');
    if(!(error instanceof InvalidAgentDecision)&&!(error instanceof PlannerFailure)){
-    emit({action:'plan',stage:'planning',code:'EXECUTION_STOPPED',verification:'stopped',sideEffect:'none'});
+    terminalCode=classifyBrowserPreflight(error)?.code??'EXECUTION_STOPPED';
+    emit({action:'plan',stage:'planning',code:terminalCode,verification:'stopped',sideEffect:'none'});
     throw error;
    }
    const failure=error instanceof PlannerFailure?error:new PlannerFailure('INVALID_DECISION',true,error.message);
-   if(!recover('plan',failure.code==='INVALID_DECISION'?'validation':'planning',failure.code,failure.message,failure.retryable,failure))break;
+   if(!recover('plan',failure.code==='INVALID_DECISION'?'validation':'planning',failure.recoveryCode??failure.code,failure.message,failure.retryable,failure))break;
    if(failure.code!=='INVALID_DECISION')await (input.pause??(ms=>new Promise<void>(resolve=>setTimeout(resolve,ms))))(nextRecovery!.attempt*220);
    continue;
   }
@@ -100,6 +114,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   if(sent&&decision.kind!=='finish'&&decision.kind!=='wait')return result('Prompt submission verified. No further action ran.');
   if(decision.kind==='ask'){
    if(/\?\s*$/.test(decision.message)&&!/^\s*(?:(?:please|can you|could you|would you)\s+)*(?:write|draft|compose|generate|create|tell me|explain|summari[sz]e)\b/i.test(decision.message)){
+    state.complete('partial');
     emit({action:'ask',stage:'completion',verification:'stopped'});
     return {kind:'question' as const,message:decision.message};
    }
@@ -107,7 +122,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    continue;
   }
   if(decision.kind==='finish'){
-   if(history.findLast(step=>step.kind==='draft')?.status==='stale')
+   if(lastDraftStale)
     return result('The editable field changed. No text was entered into the replacement.','STALE_TARGET');
    const partial=state.partial();
    if(partial){
@@ -122,7 +137,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   }
   const kind=decision.kind;
   const repeatableKey=kind==='navigate'?'navigate:'+decision.candidate:kind==='resolve'||kind==='resolve_site'?'resolve:'+decision.name.normalize('NFKC').trim().toLowerCase():undefined;
-  const dup=repeatableKey&&performed.has(repeatableKey)||state.has('navigate')&&state.required.includes('navigate')&&
+  const dup=repeatableKey&&performed.has(repeatableKey)||state.navigationComplete&&
    (kind==='navigate'||kind==='resolve_site'||kind==='resolve');
   if(dup){
    if(!recover(kind,'validation','OBJECTIVE_ALREADY_COMPLETE','The destination is already verified. Continue on the current page instead of reopening it.'))break;
@@ -146,6 +161,12 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
     if(!recover(kind,'validation','WRONG_ELEMENT_KIND','Choose a control with the required capability.'))break;
     continue;
    }
+   if(kind==='draft'&&(state.required.includes('send_prompt')?target.purpose!=='composer':target.purpose!=='composer'&&target.purpose!=='text')||
+      kind==='send_prompt'&&target.purpose!=='send'||
+      kind==='play_media'&&target.purpose!=='video_result'){
+    if(!recover(kind,'validation','WRONG_TARGET_PURPOSE','Choose a control with the required purpose.'))break;
+    continue;
+   }
   }
   if(!taskState.availableActions.includes(kind)){
    if(!recover(kind,'validation','ACTION_UNAVAILABLE','That action is unavailable for the current objective and browser state.'))break;
@@ -160,10 +181,22 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   let outcome:Outcome;
   try{outcome=await tool(decision)}
   catch(error){
-   if(!input.signal.aborted)emit({action:kind,stage:'execution',code:'EXECUTION_STOPPED',verification:'stopped',sideEffect:'possible',correlationId});
+   input.signal.throwIfAborted();
+   if(error instanceof BrowserPreflightFailure){
+    await input.checkpoint({history,inFlight:false});
+    if(error.code==='OBSERVATION_TRANSIENT'){
+     if(!recover(kind,'execution',error.code,error.message))break;
+     continue;
+    }
+    emit({action:kind,stage:'authorization',code:error.code,verification:'stopped',sideEffect:'none',correlationId});
+    return result(error.message,error.code);
+   }
+   terminalCode='UNVERIFIED';
+   emit({action:kind,stage:'execution',code:terminalCode,verification:'uncertain',sideEffect:'possible',correlationId});
    throw error;
   }
   if(outcome.status==='stale'){
+   if(kind==='draft')lastDraftStale=true;
    await input.checkpoint({history,inFlight:false});
    if(!recover(kind,'execution',outcome.code??'STALE_TARGET',outcome.summary))break;
    continue;
@@ -176,31 +209,33 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    await input.checkpoint({history,inFlight:outcome.status==='uncertain'});
    return result(outcome.summary,outcome.status==='uncertain'?'UNVERIFIED':'POLICY_BLOCKED');
   }
-  state.verify(kind,observation.id,sequence);
+  const receipt=state.verify(kind,observation.id,sequence,decision.kind==='navigate'?decision.candidate:undefined);
   history.push({kind,status:'verified',summary:outcome.summary});
-  await input.checkpoint({history,inFlight:false,receipt:{actionId:sequence,kind}});
+  await input.checkpoint({history,inFlight:false,receipt:{actionId:sequence,kind,objectiveId:receipt.objectiveId}});
   input.signal.throwIfAborted();
   nextRecovery=undefined;
-  lastFailure=undefined;
+  lastFailure=undefined;terminalCode=undefined;
   if(repeatableKey)performed.add(repeatableKey);
   if(outcome.question||outcome.mailQuestion){
+   state.complete('partial');
    emit({action:kind,stage:'completion',verification:'stopped'});
    return outcome.mailQuestion?{kind:'question' as const,message:outcome.summary,...outcome.mailQuestion}:{kind:'question' as const,message:outcome.question!};
   }
-  if(outcome.handoff){emit({action:kind,stage:'completion',verification:'stopped'});return {kind:'handoff' as const}}
+  if(outcome.handoff){state.complete('partial');emit({action:kind,stage:'completion',verification:'stopped'});return {kind:'handoff' as const}}
   if(outcome.finalResult!==undefined)return result(outcome.finalResult);
   if(outcome.privateResult!==undefined){emit({action:kind,stage:'completion',verification:'verified'});return {kind:'result' as const,message:outcome.privateResult,private:true as const}}
-  if(kind==='draft')draftPending=true;
+  if(kind==='draft'){draftPending=true;lastDraftStale=false}
   if(kind==='send_prompt'){
    draftPending=false;sent=true;
    if(state.required.includes('send_prompt'))return result('Prompt submission verified. Check the AI tab for its response.');
   }
  }}catch(error){
+  state.complete(input.signal.aborted?'cancelled':'blocked');
   if(input.signal.aborted)emit({action:'finish',stage:'completion',code:input.signal.reason==='timeout'?'BUDGET_EXHAUSTED':'TASK_CANCELLED',verification:'stopped'});
-  else emit({action:'finish',stage:'completion',code:'EXECUTION_STOPPED',verification:'stopped'});
+  else emit({action:'finish',stage:'completion',code:terminalCode??'EXECUTION_STOPPED',verification:'stopped'});
   throw error;
  }
  const partial=state.partial();
  return result(lastFailure?(draftPending?'Draft verified, not sent. ':state.has('navigate')?'The site is open. ':'')+lastFailure+' No later action ran.':
-  partial??(draftPending?'Draft verified, not sent. No later steps ran.':'Reached the browser task limit or could not verify the next action. No later steps ran.'),'BUDGET_EXHAUSTED');
+  partial??(draftPending?'Draft verified, not sent. No later steps ran.':'Reached the browser task limit or could not verify the next action. No later steps ran.'),terminalCode??'BUDGET_EXHAUSTED');
 }

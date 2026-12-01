@@ -3,7 +3,8 @@ import {resolve} from 'node:path';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 
-test('the reported compound task waits for a delayed editor and recovers on the verified destination',async()=>{
+for(const provider of ['local','cloud'] as const){
+test('the '+provider+' planner waits for a delayed editor and recovers on the verified destination',async()=>{
  const goal='Open ChatGPT in new tab and ask to write a morning greeting post for X.';
  const prompt='Write a short morning greeting post for X.';
  const pageOnly='fixture page headline must not appear in execution diagnostics';
@@ -18,8 +19,8 @@ test('the reported compound task waits for a delayed editor and recovers on the 
   await source.goto('https://example.org/');
   const panel=await context.newPage();
   await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
-  await panel.evaluate(prompt=>{
-   const fixture={creates:0,postNavigation:[] as {id:string;action:string}[]};
+  await panel.evaluate(({prompt,provider,pageOnly})=>{
+   const fixture={creates:0,postNavigation:[] as {id:string;action:string;recovery?:number;hasComposer:boolean}[]};
    Object.assign(window,{continuityFixture:fixture});
    const create=chrome.tabs.create.bind(chrome.tabs);
    chrome.tabs.create=async options=>{
@@ -30,8 +31,7 @@ test('the reported compound task waits for a delayed editor and recovers on the 
    };
    let candidate:string|undefined;
    let sentInvalid=false,sentRepeat=false;
-   const decide=(raw:string)=>{
-    const state=JSON.parse(raw);
+   const decide=(state:any)=>{
     const {observation,history,candidates}=state;
     // Local planning receives taskState after negotiation. Existing protocol
     // fixtures retain explicit observation IDs for legacy compatibility.
@@ -44,7 +44,8 @@ test('the reported compound task waits for a delayed editor and recovers on the 
      return {kind:'resolve_site',name:'ChatGPT',userReference:'ChatGPT',suggestedUrl:'https://chatgpt.com/',placement:'new'};
     }
     const report=<D extends {kind:string}>(action:D)=>{
-     fixture.postNavigation.push({id:observation.id,action:action.kind});
+     fixture.postNavigation.push({id:observation.id,action:action.kind,recovery:state.recovery?.attempt,
+      hasComposer:observation.elements.some((e:{kind:string;purpose:string})=>e.kind==='editable'&&e.purpose==='composer')});
      return action;
     };
     if(!sentInvalid){
@@ -65,11 +66,22 @@ test('the reported compound task waits for a delayed editor and recovers on the 
     return editor?report({kind:'draft',...target(editor.id),text:prompt}):report({kind:'wait'});
    };
    Object.defineProperty(window,'LanguageModel',{configurable:true,value:{
-    availability:async()=> 'available',
-    create:async()=>({destroy(){},prompt:async (raw:string)=>JSON.stringify({decision:decide(raw)})}),
+    availability:async()=> provider==='local'?'available':'unavailable',
+    create:async()=>({destroy(){},prompt:async (raw:string)=>JSON.stringify({decision:decide(JSON.parse(raw))})}),
    }});
-   globalThis.fetch=async()=>{throw Error('The local fixture must not call cloud planning.')};
-  },prompt);
+   globalThis.fetch=async (url,init)=>{
+    if(provider==='local')throw Error('The local fixture must not call cloud planning.');
+    if(!String(url).endsWith('/planner/next')||init?.method!=='POST')throw Error('Unexpected cloud request.');
+    const raw=String(init.body);
+    const state=JSON.parse(raw);
+    if(state.mode!=='agent'||!state.taskState||raw.includes(pageOnly)||raw.includes(prompt))
+     throw Error('Expected adaptive, redacted cloud payload.');
+    // Simulate actual 200 response envelopes. These shapes pass wire parsing
+    // but are not safe to execute against the current browser observation.
+    const decision=decide(state);
+    return Response.json({decision,correlationId:'278544b2-39d1-4f38-b122-6bdd46ccde58'});
+   };
+  },{prompt,provider,pageOnly});
   await panel.getByRole('textbox',{name:'Command'}).fill(goal);
   await source.bringToFront();
   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
@@ -109,9 +121,11 @@ test('the reported compound task waits for a delayed editor and recovers on the 
   await destination.evaluate(()=>(window as any).armFixtureEditor());
   const review=panel.getByRole('region',{name:'Review browser draft'});
   await expect(review.getByRole('textbox',{name:'Draft text'})).toHaveValue(prompt,{timeout:15000});
-  const evidence=await panel.evaluate(()=>(window as any).continuityFixture as {creates:number;postNavigation:{id:string;action:string}[]});
+  const evidence=await panel.evaluate(()=>(window as any).continuityFixture as {creates:number;postNavigation:{id:string;action:string;recovery?:number;hasComposer:boolean}[]});
   expect(evidence.creates).toBe(1);
   expect(evidence.postNavigation.slice(0,2).map(x=>x.action)).toEqual(['draft','navigate']);
+  expect(evidence.postNavigation[0].hasComposer).toBe(true);
+  expect(evidence.postNavigation.slice(0,3).map(x=>x.recovery)).toEqual([undefined,1,2]);
   expect(new Set(evidence.postNavigation.map(x=>x.id)).size).toBe(evidence.postNavigation.length);
   expect(evidence.postNavigation.filter(x=>x.action==='draft')).toHaveLength(2);
   await expect(source).toHaveURL('https://example.org/');
@@ -131,8 +145,10 @@ test('the reported compound task waits for a delayed editor and recovers on the 
   const logs=panel.locator('.execution-log');
   await expect(logs).toContainText('INVALID_ELEMENT_REFERENCE');
   await expect(logs).toContainText('OBJECTIVE_ALREADY_COMPLETE');
+  if(provider==='cloud')await expect(logs).toContainText('278544b2-39d1-4f38-b122-6bdd46ccde58');
   await expect(logs).not.toContainText(prompt);
   await expect(logs).not.toContainText(pageOnly);
   await expect(logs).not.toContainText(goal);
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
+}

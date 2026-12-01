@@ -1,4 +1,4 @@
-import {AgentDecisionError,agentActionKinds,bindAgentDecision,objectRecord,parseAgentDecision,parseDynamicAgentDecision,plannerErrorStages,plannerValidationRules,type AgentContext,type PlannerErrorStage,type PlannerValidationRule} from '@browser-assistant/shared';
+import {AgentDecisionError,agentActionKinds,bindAgentDecision,objectRecord,parseAgentDecision,parseDynamicAgentDecision,plannerErrorStages,plannerRecoveryCodes,plannerValidationRules,type AgentContext,type PlannerErrorStage,type PlannerValidationRule} from '@browser-assistant/shared';
 import {assertOriginAllowed} from '../blocked-origins';
 import {maskCloudText} from '../cloud-client';
 import {PLANNER_ORIGIN} from '../cloud-config';
@@ -24,7 +24,8 @@ export function parsePlannerFailure(status:number,body:unknown){
  const safeRetry=(status>=500||status===429&&code==='PLANNER_BUSY')&&parsed.retryable===true&&retryCodes.has(code);
  const stage=plannerErrorStages.find(value=>value===parsed.stage) as PlannerErrorStage|undefined;
  const rule=plannerValidationRules.find(value=>value===parsed.rule) as PlannerValidationRule|undefined;
- return new PlannerFailure(code,safeRetry,failureMessages[code],safeCorrelation(parsed.correlationId),stage,rule);
+ const recoveryCode=code==='INVALID_DECISION'?plannerRecoveryCodes.find(value=>value===parsed.recoveryCode):undefined;
+ return new PlannerFailure(code,safeRetry,failureMessages[code],safeCorrelation(parsed.correlationId),stage,rule,recoveryCode);
 }
 export function bindPlannerReply(value:unknown,context:AgentContext){
  // Accept exact legacy replies for older fixtures/clients, but never overwrite
@@ -71,5 +72,5 @@ export async function decideWithCloud(context:AgentContext,signal:AbortSignal){
  try{
   if(Object.keys(record).some(k=>k!=='decision'&&k!=='correlationId'))throw new Error();
   return {decision:bindPlannerReply({decision:record.decision},context),correlationId};
- }catch(error){throw new PlannerFailure('INVALID_DECISION',true,failureMessages.INVALID_DECISION,correlationId,'validation',error instanceof AgentDecisionError?error.rule:undefined)}
+ }catch(error){throw new PlannerFailure('INVALID_DECISION',true,failureMessages.INVALID_DECISION,correlationId,'validation',error instanceof AgentDecisionError?error.rule:undefined,error instanceof AgentDecisionError?error.recoveryCode:undefined)}
 }

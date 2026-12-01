@@ -40,3 +40,9 @@ describe('cloud planner transport',()=>{
   expect(await decideWithCloud(context,new AbortController().signal)).toEqual({decision,correlationId});
  });
 });
+
+it('propagates a server-side validation reason without accepting arbitrary error text',()=>{
+ const error=parsePlannerFailure(502,{code:'INVALID_DECISION',retryable:true,recoveryCode:'WRONG_TARGET_PURPOSE',rule:'target_validation',correlationId});
+ expect(error).toMatchObject({retryable:true,code:'INVALID_DECISION',recoveryCode:'WRONG_TARGET_PURPOSE',validationRule:'target_validation'});
+ expect(parsePlannerFailure(502,{code:'INVALID_DECISION',retryable:true,recoveryCode:'arbitrary provider string'}).recoveryCode).toBeUndefined();
+});

@@ -1,13 +1,13 @@
 import {describe,expect,it,vi} from 'vitest';
 import {parseAgentDecision,type AgentDecision} from '@browser-assistant/shared';
 import {runBrowserAgent} from './runtime';
-const observation={id:'o',canSend:true,elements:[{id:'e1',kind:'editable' as const},{id:'e2',kind:'button' as const}]};
+const observation={id:'o',canSend:true,elements:[{id:'e1',kind:'editable' as const,purpose:'text' as const},{id:'e2',kind:'button' as const,purpose:'send' as const}]};
 function fixture(steps:AgentDecision[]){
  const controller=new AbortController();
  const ok=async()=>({status:'verified' as const,summary:'Verified'});
  return {controller,input:{signal:controller.signal,goal:'Draft a question',observe:async()=>observation,
   decide:vi.fn(async()=>steps.shift()!),candidates:()=>[{id:'site-1'}],
-  checkpoint:vi.fn(async()=>{}),progress:vi.fn(),
+  checkpoint:vi.fn(async (_entry:Parameters<Parameters<typeof runBrowserAgent>[0]['checkpoint']>[0])=>{}),progress:vi.fn(),
   tools:{resolve_item:vi.fn(ok),play_media:vi.fn(ok),youtube_search:vi.fn(ok),mail_next:vi.fn(ok),research:vi.fn(ok),application_lookup:vi.fn(ok),youtube_play:vi.fn(ok),mail_preview:vi.fn(ok),mail_find:vi.fn(ok),send_prompt:vi.fn(ok),select_option:vi.fn(ok),search:vi.fn(ok),tab:vi.fn(ok),wait:vi.fn(ok),draft:vi.fn(ok),resolve:vi.fn(ok),resolve_site:vi.fn(ok),navigate:vi.fn(ok),open_link:vi.fn(ok),expand:vi.fn(ok),scroll:vi.fn(ok)},
  }};
 }
@@ -48,7 +48,7 @@ describe('dynamic browser preview',()=>{
   const {input}=fixture([{kind:'navigate',candidate:'site-9'},{kind:'navigate',candidate:'site-9'},{kind:'navigate',candidate:'site-9'}]);
   const diagnostics=vi.fn();
   expect((await runBrowserAgent({...input,diagnostic:diagnostics})).message).toContain('did not match');
-  expect(diagnostics.mock.calls.filter(([r])=>r.code==='INVALID_TARGET')).toHaveLength(3);
+  expect(diagnostics.mock.calls.filter(([r])=>r.code==='INVALID_TARGET'&&r.stage==='validation')).toHaveLength(3);
   expect(input.tools.navigate).not.toHaveBeenCalled();
  });
  it('never retries an uncertain outcome',async()=>{
@@ -84,7 +84,7 @@ describe('planner and execution recovery',()=>{
      return {kind:'navigate',candidate:'site-1'};
     case 4:throw new PlannerFailure('TRANSIENT_INFERENCE',true,'Timed out.');
     case 5:
-     expect(ctx.recovery).toEqual({code:'TRANSIENT_INFERENCE',attempt:2});
+     expect(ctx.recovery).toEqual({code:'TRANSIENT_INFERENCE',attempt:1});
      return {kind:'draft',observation:ctx.observation.id,element:'e1',text:'Fixture draft'};
     default:return {kind:'finish',status:'done',message:'Ready'};
    }
@@ -128,7 +128,7 @@ describe('planner and execution recovery',()=>{
  });
  it('reobserves a replaced pre-entry target, requiring a different approval and a fresh opaque reference',async()=>{
   const {input}=fixture([]);
-  const observations=[{id:'before',elements:[{id:'e1',kind:'editable' as const}]},{id:'after',elements:[{id:'e2',kind:'editable' as const}]}];
+  const observations=[{id:'before',elements:[{id:'e1',kind:'editable' as const,purpose:'text' as const}]},{id:'after',elements:[{id:'e2',kind:'editable' as const,purpose:'text' as const}]}];
   const draft=vi.fn(async (action:Extract<AgentDecision,{kind:'draft'}>)=>action.observation==='before'?
    {status:'stale' as const,summary:'Replaced before entry'}:{status:'verified' as const,summary:'Entered',finalResult:'Draft verified'});
   const decide:Parameters<typeof runBrowserAgent>[0]['decide']=async ctx=>({kind:'draft',observation:ctx.observation.id,element:ctx.observation.elements[0].id,text:'Reviewed text'});
@@ -146,4 +146,57 @@ it('requires a navigation, draft and send receipt for a compound prompt request'
  expect(events).toHaveBeenCalledWith(expect.objectContaining({code:'PREMATURE_FINISH',sideEffect:'none'}));
  expect(input.tools.navigate).toHaveBeenCalledTimes(1);
  expect(input.tools.send_prompt).not.toHaveBeenCalled();
+});
+
+it('records the exact wrong-purpose recovery and never enters a site prompt in a search field',async()=>{
+ const {input}=fixture([]);
+ const diag=vi.fn();
+ const steps:AgentDecision[]=[{kind:'navigate',candidate:'site-1'},
+  {kind:'draft',observation:'o',element:'e9',text:'Draft text'},
+  {kind:'finish',status:'partial',message:'Stopped'}];
+ const decide:Parameters<typeof runBrowserAgent>[0]['decide']=async ctx=>{
+  if(steps.length===1)expect(ctx.recovery).toEqual({code:'WRONG_TARGET_PURPOSE',attempt:1});
+  return steps.shift()!;
+ };
+ const result=await runBrowserAgent({...input,goal:'Open ChatGPT and ask for a summary',decide,diagnostic:diag,observe:async()=>({...observation,
+  elements:[{id:'e9',kind:'editable',purpose:'search'},{id:'e1',kind:'editable',purpose:'composer'}]})});
+ expect(result.message).toContain('draft was not verified');
+ expect(input.tools.draft).not.toHaveBeenCalled();
+ expect(diag).toHaveBeenCalledWith(expect.objectContaining({code:'WRONG_TARGET_PURPOSE',objectiveId:'o2'}));
+});
+it('requires distinct verified receipts for two authorized navigations',async()=>{
+ const {input}=fixture([{kind:'navigate',candidate:'site-1'},{kind:'navigate',candidate:'site-1'},
+  {kind:'finish',status:'done',message:'Both opened.'},{kind:'navigate',candidate:'site-2'},
+  {kind:'finish',status:'done',message:'Both opened.'}]);
+ const events=vi.fn();
+ const result=await runBrowserAgent({...input,goal:'Open example.com and then open example.org',navigationTargets:['site-1','site-2'],
+  candidates:()=>[{id:'site-1'},{id:'site-2'}],diagnostic:events});
+ expect(result.message).toBe('Both opened.');
+ expect(input.tools.navigate).toHaveBeenCalledTimes(2);
+ expect(input.checkpoint.mock.calls.filter(([entry])=>entry.receipt).map(([entry])=>entry.receipt?.objectiveId)).toEqual(['o1','o2']);
+ expect(events).toHaveBeenCalledWith(expect.objectContaining({code:'PREMATURE_FINISH',objectiveId:'o2'}));
+});
+it.each([
+ ['Please go to https://example.org in the same tab','requested website was not verified'],
+ ['Could you fill in the title?', 'requested draft was not verified'],
+])('refuses completion without the mandatory receipt: %s',async(goal,message)=>{
+ const done={kind:'finish',status:'done',message:'Success.'} as const;
+ const {input}=fixture([done,done,done]);
+ expect((await runBrowserAgent({...input,goal})).message).toContain(message);
+});
+it('reobserves a read-only race but preserves a non-retryable terminal reason',async()=>{
+ const {input}=fixture([]);
+ const {PlannerFailure}=await import('./diagnostics');
+ const events=vi.fn();let retries=0;
+ const decide:Parameters<typeof runBrowserAgent>[0]['decide']=async ctx=>{
+  expect(ctx.recovery).toEqual({code:'OBSERVATION_TRANSIENT',attempt:1});
+  throw new PlannerFailure('PROVIDER_REFUSAL',false,'Request declined.');
+ };
+ const result=await runBrowserAgent({...input,decide,diagnostic:events,observe:async()=>{
+  if(!retries++)throw new Error('The page changed during the safety check.');
+  return observation;
+ }});
+ expect(retries).toBe(2);
+ expect(result.message).toContain('Request declined.');
+ expect(events.mock.calls.at(-1)?.[0]).toMatchObject({stage:'completion',code:'PROVIDER_REFUSAL'});
 });

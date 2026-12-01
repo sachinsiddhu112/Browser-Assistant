@@ -1,5 +1,5 @@
 import {HttpException} from '@nestjs/common';
-import {agentKinds,agentPurposes,cloudAgentPrompt,cloudAgentDecisionSchema,boundedString,objectRecord,parseAgentDecision,AgentDecisionError,isPrivateAgentDecision,plannerRecoveryCodes,type PlannerRecovery,agentActionKinds,agentTaskObjectives,agentTaskPhases,agentTaskReadiness,type AgentTaskState,parseDynamicAgentDecision,dynamicAgentDecisionSchema,dynamicAgentTaskPrompt} from './agent-contract.generated';
+import {agentKinds,agentPurposes,cloudAgentPrompt,cloudAgentDecisionSchema,boundedString,objectRecord,parseAgentDecision,AgentDecisionError,isPrivateAgentDecision,plannerRecoveryCodes,type PlannerRecovery,agentActionKinds,agentTaskObjectives,agentTaskPhases,agentTaskReadiness,type AgentTaskState,parseDynamicAgentDecision,dynamicAgentDecisionSchema,dynamicAgentTaskPrompt,agentActionBlock,type AgentTargetSnapshot} from './agent-contract.generated';
 
 type AgentInput={mode:'agent-preview'|'agent';draftPending?:boolean;siteResolution?:1;diagnostics?:1;recovery?:PlannerRecovery;taskState?:AgentTaskState;goal:string;observation:{id:string;canSend?:boolean;items?:unknown[];resolvedItem?:string;elements:{id:string;kind:string;purpose?:string|null}[]};candidates:{id:string}[];history:{kind:string;status:string}[]};
 const keys=(x:unknown,allowed:string[]):x is Record<string,unknown>=>objectRecord(x)&&Object.keys(x).length===allowed.length&&allowed.every(k=>Object.hasOwn(x,k));
@@ -30,7 +30,9 @@ export function parseAgentPreview(body:unknown):AgentInput{
   throw new HttpException('Invalid agent preview request',400);
  const input=body as AgentInput;
  if(!Object.hasOwn(body,'taskState'))return input;
- if(body.diagnostics!==1)throw new HttpException('Invalid agent preview request',400);
+ if(body.diagnostics!==1||
+   new Set(input.observation.elements.map(e=>e.id)).size!==input.observation.elements.length||
+   new Set(input.candidates.map(c=>c.id)).size!==input.candidates.length)throw new HttpException('Invalid agent preview request',400);
  const taskState=projectTaskState(body.taskState,input);
  return {...input,taskState};
 }
@@ -49,24 +51,16 @@ function projectTaskState(value:unknown,input:AgentInput):AgentTaskState{
       (input.siteResolution===1?v==='resolve':v==='resolve_site')))throw fail();
   return raw as AgentTaskState['availableActions'];
  };
- const available=actions(value.availableActions,agentActionKinds.length).filter(kind=>{
-  const elements=input.observation.elements;
-  switch(kind){
-   case 'navigate':return !!input.candidates.length;
-   case 'draft':return value.phase!=='sent'&&elements.some(e=>e.kind==='editable');
-   case 'send_prompt':return value.phase==='drafted'&&input.draftPending===true&&input.observation.canSend===true&&elements.some(e=>e.kind==='button'&&e.purpose==='send');
-   case 'open_link':
-   case 'play_media':return elements.some(e=>e.kind==='link');
-   case 'resolve_item':return !!input.observation.items?.length;
-   case 'expand':return elements.some(e=>e.kind==='disclosure');
-   case 'select_option':return elements.some(e=>e.kind==='select');
-   default:return true;
-  }
- });
+ const state={
+  objective:value.objective as AgentTaskState['objective'],
+  phase:value.phase as AgentTaskState['phase'],
+  readiness:value.readiness as AgentTaskState['readiness'],
+  availableActions:actions(value.availableActions,agentActionKinds.length),
+ };
+ const available=state.availableActions.filter(kind=>!agentActionBlock(kind,input,state));
  if(!available.length)throw fail();
  // Avoid spreading caller-owned objects into the inference context.
- return {objective:value.objective as AgentTaskState['objective'],phase:value.phase as AgentTaskState['phase'],
-  readiness:value.readiness as AgentTaskState['readiness'],availableActions:available,
+ return {...state,availableActions:available,
   ...(Object.hasOwn(value,'completedActions')?{completedActions:actions(value.completedActions,10)}:{})};
 }
 
@@ -80,9 +74,9 @@ export function previewContext(input:AgentInput){
 }
 const cloudSafeguard=' Cloud context has structural control types and locally classified purposes only, no page text, labels, titles, options, draft body or URLs. Never guess between multiple controls; ask for a local review or report that the task is unsupported. Do not fabricate page answers.';
 export const previewPrompt=(dynamic:boolean,taskState?:AgentTaskState)=>cloudAgentPrompt(dynamic)+cloudSafeguard+' When drafting a prompt for a destination, write the concise prompt, not an answer you expect the destination to return. A recovery reason, when present, describes the prior failed step. Continue from verified history using the new observation; do not repeat verified steps.'+(taskState?' '+dynamicAgentTaskPrompt:'');
-export const previewFormat=(dynamic:boolean,taskState?:AgentTaskState)=>({type:'json_schema',name:'agent_preview_decision',strict:true,schema:taskState?dynamicAgentDecisionSchema(taskState,{cloud:true,siteResolution:dynamic}):cloudAgentDecisionSchema(dynamic)});
-export function parsePreviewDecision(value:unknown,dynamic=false,taskState?:AgentTaskState){
- if(taskState)return parseDynamicAgentDecision(value,taskState,{cloud:true,siteResolution:dynamic});
+export const previewFormat=(dynamic:boolean,taskState?:AgentTaskState,snapshot?:AgentTargetSnapshot)=>({type:'json_schema',name:'agent_preview_decision',strict:true,schema:taskState?dynamicAgentDecisionSchema(taskState,{cloud:true,siteResolution:dynamic,snapshot}):cloudAgentDecisionSchema(dynamic)});
+export function parsePreviewDecision(value:unknown,dynamic=false,taskState?:AgentTaskState,snapshot?:AgentTargetSnapshot){
+ if(taskState)return parseDynamicAgentDecision(value,taskState,{cloud:true,siteResolution:dynamic,snapshot});
  const decision=parseAgentDecision(value);
  if(dynamic&&decision.kind==='resolve'||!dynamic&&decision.kind==='resolve_site')throw new AgentDecisionError('decision_contract_version');
  if(isPrivateAgentDecision(decision.kind))throw new AgentDecisionError('decision_private_tool');
