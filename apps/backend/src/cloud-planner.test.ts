@@ -288,3 +288,26 @@ test('unified cloud planner accepts control-purpose enums and never accepts raw 
  });
  assert.deepEqual(result,decision);
 });
+
+test('only clients opting into site resolution receive the dynamic URL decision schema',async()=>{
+ const {parseAgentPreview}=await import('./agent-preview');
+ const body={mode:'agent',goal:'Open Excalidraw',observation:{id:'e3921e28-5eca-4db2-8a30-24ca8162ab5c',canSend:false,elements:[]},
+  candidates:[],draftPending:false,history:[]};
+ const decision={kind:'resolve_site',name:'Excalidraw',userReference:'Excalidraw',suggestedUrl:null,placement:'new'};
+ const legacy={kind:'resolve',name:'Excalidraw',placement:'new'};
+ const response=(d:unknown)=>Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify({decision:d})}]}]});
+ const conf={apiKey:'fake',model:'fake'};
+ for(const dynamic of [true,false]){
+  const input=parseAgentPreview(dynamic?{...body,siteResolution:1,history:[{kind:'resolve_site',status:'stale'}]}:body);
+  const out=await requestCloudStep(input,conf,async(_url,request)=>{
+   const req=JSON.parse(String(request?.body));
+   const choices=req.text.format.schema.properties.decision.anyOf.map((x:{properties:{kind:{enum:string[]}}})=>x.properties.kind.enum[0]);
+   assert.equal(choices.includes('resolve_site'),dynamic);
+   assert.equal(choices.includes('resolve'),!dynamic);
+   return response(dynamic?decision:legacy);
+  });
+  assert.deepEqual(out,dynamic?decision:legacy);
+ }
+ assert.throws(()=>parseAgentPreview({...body,siteResolution:true}));
+ assert.throws(()=>parseAgentPreview({...body,history:[{kind:'resolve_site',status:'verified'}]}));
+});

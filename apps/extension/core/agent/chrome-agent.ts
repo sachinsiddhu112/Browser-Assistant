@@ -12,16 +12,17 @@ import {mediaDestination,observeMediaItems,verifyMediaPlayback} from './media-ad
 import {nextZoom} from '../tab-operations';
 import {assertTabOriginAllowed} from '../blocked-origins';
 import {approvesNextMailPage,captureMailPreviews,mailboxPage,privateMailbox} from '../private-mail';
-import {commandSites} from '../command-intent';
-import {parseNamedSite,parseSiteIntent,tabPlacement,type SiteIntent,type TabPlacement} from '../site-intent';
+import {parseNamedSite,parseSiteIntent,type SiteIntent,type TabPlacement} from '../site-intent';
 import {semanticPage,verifyDraft} from './semantic-page';
 import {InvalidAgentDecision,runBrowserAgent,type AgentRunResult} from './runtime';
 import {decideWithCloud} from './planner';
+import {checkedSite,groundedDestination,rememberSite,SAVED_DESTINATIONS,verifiedNamedLanding,verifiedSiteRecords} from './site-resolver';
+type NavigationOutcome={status:'verified'|'stale'|'uncertain'|'blocked';summary:string;question?:string};
 type Options={
- windowId:number;goal:string;signal:AbortSignal;previous?:string;incognito?:boolean;
+ windowId:number;goal:string;signal:AbortSignal;previous?:string;incognito?:boolean;chatId?:string;
  selectSite(name:string,placement:TabPlacement):Promise<SiteIntent>;
  selectItem(items:{id:string;title:string;url:string;position:number;groupId:string}[]):Promise<string|undefined>;
- reviewSite(site:SiteIntent,needsPermission:boolean):Promise<void>;
+ reviewSite(site:SiteIntent,needsPermission:boolean,rememberEligible?:boolean,canDiscover?:boolean):Promise<boolean|'search'|void>;
  reviewDraft(draft:{origin:string;label:string;text:string;operation:'draft'|'send'|'select'|'expand'|'play'}):Promise<boolean|string>;
  pendingMail?:ReturnType<typeof pendingQuestion>;
  previousSources?:ResearchSource[];
@@ -59,7 +60,15 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult>{
    if(++cloudCalls>8)throw new Error('The task reached its cloud planning limit. No later action ran.');
    return decideWithCloud(context,signal);
   }
-  const candidates=new Map<string,{site:SiteIntent;reviewed:boolean;label:string}>();
+  const candidates=new Map<string,{site:SiteIntent;reviewed:boolean;label:string;nameKey?:string;proposal?:boolean}>();
+  const discoveries=new Set<string>();
+  const conversationKey=options.chatId?'assistant.verifiedSites.'+windowId:undefined;
+  const cacheAllowed=!localOnly&&!!conversationKey;
+  let verifiedInChat:ReturnType<typeof verifiedSiteRecords>=[];
+  if(cacheAllowed&&conversationKey){
+   const saved=(await browser.storage.session.get(conversationKey))[conversationKey];
+   if(objectRecord(saved)&&saved.chatId===options.chatId)verifiedInChat=verifiedSiteRecords(saved.sites);
+  }
   const key=agentCheckpointKey(windowId);
   const taskId=crypto.randomUUID();
   const checkpoint=await browser.storage.session.get(key);
@@ -83,11 +92,11 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult>{
    if(!expected||tab.id!==expected.id||tab.url!==expected.url)throw new Error('The active tab changed. No later step ran.');
    return tab;
   };
-  const add=(site:SiteIntent,label:string,reviewed:boolean)=>{
+  const add=(site:SiteIntent,label:string,reviewed:boolean,nameKey?:string,proposal=false)=>{
    const existing=[...candidates].find(([,c])=>c.site.url===site.url&&c.site.tab===site.tab);
    if(existing)return existing[0];
    const id='site-'+(candidates.size+1);
-   candidates.set(id,{site,label,reviewed});return id;
+   candidates.set(id,{site,label,reviewed,nameKey,proposal});return id;
   };
   const status=(summary:string,status:'verified'|'stale'|'uncertain'|'blocked'='verified')=>({status,summary});
   function mailOutcome(result:NonNullable<ReturnType<typeof mailboxPage>>,search:{query:string;application:boolean},page:number,
@@ -113,17 +122,66 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult>{
    }
    return false;
   }
-  async function navigate(site:SiteIntent,reviewed:boolean){
+  async function navigate(site:SiteIntent,reviewed:boolean,nameKey?:string,discoveryReference?:string):Promise<NavigationOutcome>{
    await assertSiteAccess(site.url);
    const permission=await browser.permissions.contains({origins:[site.origin+'/*']});
-   if(!reviewed||!permission)await options.reviewSite(site,!permission);
+   const canDiscover=!!(discoveryReference&&nameKey&&!localOnly&&!discoveries.has(nameKey));
+   const remember=(!reviewed||!permission)&&await options.reviewSite(site,!permission,cacheAllowed&&!!nameKey,canDiscover);
+   if(remember==='search'&&canDiscover&&discoveryReference&&nameKey){
+    await same();
+    return discoverSite(discoveryReference,nameKey,site.tab??'new',site.goal,async found=>{
+     // The search choice is explicit review, but Chrome permission is still required.
+     return navigate(found,true,nameKey);
+    });
+   }
+   if(remember==='search')return status('No other address was chosen. Nothing opened.','blocked');
    const tab=await same();
+   await assertSiteAccess(site.url);
    signal.throwIfAborted();
    const next=site.tab==='current'?await browser.tabs.update(tab.id,{url:site.url}):
     await browser.tabs.create({url:site.url,active:true,windowId});
-   if(next?.id===undefined||!await waitForTab(next.id,url=>verifiedNavigationDestination(site.url,url)))
+   const verify=nameKey?verifiedNamedLanding:verifiedNavigationDestination;
+   if(next?.id===undefined||!await waitForTab(next.id,url=>verify(site.url,url)))
     return status('Could not verify the destination. No later step ran.','uncertain');
+   const landed=expected?.url;
+   if(nameKey&&landed){
+    const finalSite=checkedSite(landed,site.tab??'new');
+    if(!finalSite)return status('The destination changed. No later step ran.','uncertain');
+    if(finalSite.origin!==site.origin&&!await browser.permissions.contains({origins:[finalSite.origin+'/*']})){
+     await options.reviewSite({...finalSite,goal:site.goal},true);
+     await same();
+    }
+    if(cacheAllowed&&conversationKey){
+     try{
+      verifiedInChat=rememberSite(verifiedInChat,nameKey,finalSite.url);
+      await browser.storage.session.set({[conversationKey]:{chatId:options.chatId,sites:verifiedInChat}});
+      if(remember)await navigator.locks.request('browser-assistant-destination-cache',async()=>{
+       const stored=(await browser.storage.local.get(SAVED_DESTINATIONS))[SAVED_DESTINATIONS];
+       await browser.storage.local.set({[SAVED_DESTINATIONS]:rememberSite(stored,nameKey,finalSite.url)});
+      });
+     }catch{/* An optional cache must not affect an already verified landing. */}
+    }
+   }
    return status('Verified destination opened.');
+  }
+  async function discoverSite(ref:string,nameKey:string,tab:TabPlacement,follow:string|undefined,onFound:(site:SiteIntent)=>NavigationOutcome|Promise<NavigationOutcome>):Promise<NavigationOutcome>{
+   if(!localOnly&&!discoveries.has(nameKey)){
+    discoveries.add(nameKey);
+    let safe:SiteIntent|null=null;
+    try{
+     const found=await options.selectSite(ref,tab);
+     await same();
+     safe=checkedSite(found.url,tab,follow);
+     if(safe)await assertSiteAccess(safe.url);
+    }catch(error){
+     signal.throwIfAborted();
+     await same();
+     if(error instanceof Error&&error.message.startsWith('No website was chosen'))return status(error.message,'blocked');
+     safe=null;
+    }
+    if(safe)return onFound(safe);
+   }
+   return {...status('Site lookup needs an address.'),question:'What is the official HTTPS address for '+ref+'?'};
   }
   async function target(d:{observation:string;element:string},kind:'target'|'expand'|'draft'|'select'|'send'|'verify_send',text?:string,option?:string){
    const tab=await same();
@@ -182,7 +240,11 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult>{
   }
   try{
    expected=await active();
-   for(const site of commandSites(goal))add({...site,tab:tabPlacement(goal)},site.origin,false);
+   const explicit=groundedDestination(goal,{name:'destination',userReference:'destination',suggestedUrl:null,placement:'new'});
+   if(explicit?.literal){
+    const site=checkedSite(explicit.literal,explicit.tab,explicit.follow);
+    if(site)add(site,site.origin,false);
+   }
    const requestedSource=/\b(?:open|visit|view) (?:the )?(first|second|third) (?:verified )?source\b/i.exec(goal);
    if(requestedSource&&!options.incognito&&!/\b(?:not|never|don't|unless|or)\b/i.test(goal)){
     const source=options.previousSources?.[['first','second','third'].indexOf(requestedSource[1].toLowerCase())];
@@ -239,6 +301,39 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult>{
     candidates:()=>[...candidates].map(([id,{label}])=>({id,label})),
     decide,
     tools:{
+     resolve_site:async d=>{
+      const request=groundedDestination(goal,d);
+      if(!request)return status('Use the website reference from the user’s navigation clause, or ask which address they intend.','stale');
+      const source=await same();
+      const bind=(site:SiteIntent,reviewed:boolean,rememberName=true,proposal=false)=>{
+       const id=add({...site,tab:request.tab,goal:request.follow},request.reference,reviewed,rememberName?request.key:undefined,proposal);
+       return status('Resolved '+id+'; choose it to navigate.');
+      };
+      if(request.literal){
+       const literal=checkedSite(request.literal,request.tab);
+       if(!literal)return {...status('The user’s explicit address is not an eligible public HTTPS destination.','blocked')};
+       await assertSiteAccess(literal.url);
+       return bind(literal,false,false);
+      }
+      const stored=cacheAllowed?(await browser.storage.local.get(SAVED_DESTINATIONS))[SAVED_DESTINATIONS]:undefined;
+      const trusted=[...verifiedInChat,...verifiedSiteRecords(stored)].filter(v=>v.key===request.key);
+      for(const saved of trusted){
+       const site=checkedSite(saved.url,request.tab);
+       if(!site)continue;
+       try{await assertSiteAccess(site.url)}catch{continue}
+       await same();
+       return bind(site,true);
+      }
+      if(d.suggestedUrl){
+       const proposal=checkedSite(d.suggestedUrl,request.tab);
+       if(proposal){
+        try{await assertSiteAccess(proposal.url);await same();return bind(proposal,false,true,true)}
+        catch(error){signal.throwIfAborted();if((await same()).id!==source.id)throw error}
+       }
+      }
+      // Discovery sends only the verbatim website phrase, never the task tail or model URL.
+      return discoverSite(request.reference,request.key,request.tab,request.follow,site=>bind(site,true));
+     },
      resolve:async d=>{
       const named=parseNamedSite('Open '+d.name+' in '+(d.placement==='current'?'the same':'a new')+' tab');
       if(!named)return status('The proposed site name is not usable. Pass an official HTTPS address.','blocked');
@@ -258,7 +353,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult>{
      },
      navigate:async d=>{
       const candidate=candidates.get(d.candidate);
-      return candidate?navigate(candidate.site,candidate.reviewed):status('Website candidate is unavailable.','blocked');
+      return candidate?navigate(candidate.site,candidate.reviewed,candidate.nameKey,candidate.proposal?candidate.label:undefined):status('Website candidate is unavailable.','blocked');
      },
      resolve_item:async d=>{
       const tab=await same();

@@ -60,7 +60,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    if(++stale>=3)break;
    continue;
   }
-  const key=decision.kind==='navigate'||decision.kind==='resolve'?JSON.stringify(decision):undefined;
+  const key=decision.kind==='navigate'||decision.kind==='resolve'||decision.kind==='resolve_site'?JSON.stringify(decision):undefined;
   if(key&&performed.has(key))return {kind:'result' as const,message:'Stopped rather than repeating a verified navigation step.'};
   input.progress('Working on step '+(i+1)+': '+decision.kind.replace('_',' '));
   await input.checkpoint({history,inFlight:true});
