@@ -5,6 +5,7 @@ export type SiteIntent={url:string;origin:string;goal?:string;tab?:TabPlacement}
 // search candidate may become an executable destination.
 const knownSites:Record<string,string>={
  'gmail':'https://mail.google.com/',
+ 'chatgpt':'https://chatgpt.com/',
  'youtube':'https://www.youtube.com/',
  'google mail':'https://mail.google.com/',
  'github':'https://github.com/',

@@ -201,3 +201,7 @@ Keep recent commands, outcomes, one pending clarification, and verified comparis
 ### v0.8.1: local English dictation setup
 
 Show a download button when the browser offers its local English speech pack. Installing never turns on the microphone; click Dictate again after the pack is ready. Differentiate unavailable, blocked, downloading and microphone permission failures. Recognition still requires on-device processing and never falls back to cloud audio. Extension only.
+
+### Dynamic agent preview (draft)
+
+Use the **Dynamic agent preview** checkbox, then Run task. Try a non-sensitive draft on a permitted page. Review the exact text and destination, then use the website's Send button only if desired. Disable the preview for the existing Gmail, YouTube and reviewed-form workflows. No new manifests, permissions, secrets, or migrations are needed. Deploy the matching backend before using preview cloud fallback; Chrome AI can run the local preview independently. No production merge or deploy is part of this draft.

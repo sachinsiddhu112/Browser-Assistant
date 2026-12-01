@@ -2,11 +2,11 @@
   "name": "@browser-assistant/backend",
   "private": true,
   "scripts": {
-    "dev": "tsx watch src/main.ts",
-    "build": "tsc",
+    "dev": "node ../../tools/prepare-agent-contract.mjs && tsx watch src/main.ts",
+    "build": "node ../../tools/prepare-agent-contract.mjs && tsc",
     "start": "node dist/main.js",
-    "typecheck": "tsc --noEmit",
-    "test": "tsc --outDir .local-cache/test-dist && node --test .local-cache/test-dist/cloud-planner.test.js"
+    "typecheck": "node ../../tools/prepare-agent-contract.mjs && tsc --noEmit",
+    "test": "node ../../tools/prepare-agent-contract.mjs && tsc --outDir .local-cache/test-dist && node --test .local-cache/test-dist/cloud-planner.test.js"
   },
   "dependencies": {
     "@nestjs/common": "^11.0.0",

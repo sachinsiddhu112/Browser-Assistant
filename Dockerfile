@@ -8,6 +8,8 @@ COPY packages/shared/package.json packages/shared/package.json
 RUN pnpm --filter @browser-assistant/backend install --frozen-lockfile --ignore-scripts
 COPY apps/backend/tsconfig.json apps/backend/tsconfig.json
 COPY apps/backend/src apps/backend/src
+COPY packages/shared/src/agent.ts packages/shared/src/agent.ts
+COPY tools/prepare-agent-contract.mjs tools/prepare-agent-contract.mjs
 RUN pnpm --filter @browser-assistant/backend build \
  && pnpm --filter @browser-assistant/backend deploy --legacy --prod /runtime
 

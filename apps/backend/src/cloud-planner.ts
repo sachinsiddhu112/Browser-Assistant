@@ -1,3 +1,4 @@
+import {parseAgentPreview,parsePreviewDecision,previewFormat,previewPrompt} from './agent-preview';
 import {adaptiveInstructions,adaptiveResponse,orderedInstructions,orderedResponse,parseOrderedInput,parseOrderedReply,type OrderedInput} from './ordered-plan';
 import {timingSafeEqual} from 'node:crypto';
 import {Body,Controller,Headers,HttpException,HttpStatus,Post,Header,HttpCode,Logger,Req} from '@nestjs/common';
@@ -153,19 +154,21 @@ function logProviderResponse(kind:'http'|'invalid_response',response:Response,st
  providerLog.warn('openai_request_failed kind='+kind+' status='+response.status+identity+(stage?' stage='+stage:''));
 }
 
-export async function requestCloudStep(payload:PlanInput|IntentInput|OrderedInput,config:{apiKey:string;model:string},send:typeof fetch=fetch){
+export async function requestCloudStep(payload:PlanInput|IntentInput|OrderedInput|ReturnType<typeof parseAgentPreview>,config:{apiKey:string;model:string},send:typeof fetch=fetch){
  const classifying='mode' in payload;
  const ordered=classifying&&payload.mode==='ordered';
  const adaptive=ordered&&!!payload.state;
+ const preview=classifying&&payload.mode==='agent-preview';
+ const workingChat='workingChat' in payload?payload.workingChat:undefined;
  let response:Response;
  try{
   response=await send('https://api.openai.com/v1/responses',{
    method:'POST',redirect:'error',signal:AbortSignal.timeout(10_000),
    headers:{Authorization:'Bearer '+config.apiKey,'Content-Type':'application/json'},
    body:JSON.stringify({model:config.model,store:false,input:[
-    {role:'system',content:(ordered?(adaptive?adaptiveInstructions:orderedInstructions):classifying?intentInstructions:instructions)+'\nPut the reply inside the decision field. Use null for fields the response schema requires but the request does not use.'},
-    {role:'user',content:'Task context (JSON):\n'+JSON.stringify(payload.workingChat?{...payload,workingChat:JSON.parse(payload.workingChat)}:payload)},
-   ],max_output_tokens:ordered?1200:800,text:{format:ordered?(adaptive?adaptiveResponse:orderedResponse):replyFormat(classifying)}}),
+    {role:'system',content:(preview?previewPrompt:ordered?(adaptive?adaptiveInstructions:orderedInstructions):classifying?intentInstructions:instructions)+'\nPut the reply inside the decision field. Use null for fields the response schema requires but the request does not use.'},
+    {role:'user',content:'Task context (JSON):\n'+JSON.stringify(workingChat?{...payload,workingChat:JSON.parse(workingChat)}:payload)},
+   ],max_output_tokens:ordered||preview?1200:800,text:{format:preview?previewFormat:ordered?(adaptive?adaptiveResponse:orderedResponse):replyFormat(classifying)}}),
   });
  }catch(error){
   providerLog.warn('openai_request_failed kind=connection code='+networkReason(error));
@@ -184,6 +187,7 @@ export async function requestCloudStep(payload:PlanInput|IntentInput|OrderedInpu
   stage=content.some(x=>x.type==='refusal')?'refusal':'output_text';
   const text=content.find(x=>x.type==='output_text')?.text;
   if(!bounded(text,3000))throw new Error();
+  if(preview){stage='ordered_validation';return parsePreviewDecision(JSON.parse(text));}
   if(ordered){
    stage='ordered_wrapper';
    const wrapper:unknown=JSON.parse(text);
@@ -193,7 +197,10 @@ export async function requestCloudStep(payload:PlanInput|IntentInput|OrderedInpu
   }
   stage='step_validation';
   const reply=readStructuredReply(text);
-  if(classifying)return parseCloudIntent(reply,payload.sites.length,payload.workingChat);
+  if('mode' in payload){
+   if('sites' in payload)return parseCloudIntent(reply,payload.sites.length,workingChat);
+   throw new Error('Unhandled planner mode');
+  }
   const step=parseCloudStep(reply);
   if((step.type==='open_link'||step.type==='follow_link'||step.type==='play_link')&&!payload.links?.[step.link])throw new Error('Link is not present in this view');
   if(step.type==='play_link'&&!/^Visible video \d+:/.test(payload.links?.[step.link]??''))throw new Error('Playback target is not a visible video');
@@ -223,7 +230,7 @@ export class CloudPlannerController{
    if(!token||!/^[-_\w]{32,128}$/.test(token))throw new HttpException('Cloud planner is not configured',503);
    if(!bearerMatches(auth,token))throw new HttpException('Invalid planner access token',401);
   }
-  const data=body&&typeof body==='object'&&'mode' in body?(body.mode==='ordered'?parseOrderedInput(body):parseIntentInput(body)):parsePlanInput(body);
+  const data=body&&typeof body==='object'&&'mode' in body?(body.mode==='ordered'?parseOrderedInput(body):body.mode==='agent-preview'?parseAgentPreview(body):parseIntentInput(body)):parsePlanInput(body);
   if(this.inFlight>=2)throw new HttpException('Planner is busy; try again shortly',429);
   if(anonymous){
    const config=plannerBudgetConfig(process.env);

@@ -1,3 +1,4 @@
+import {runChromeAgent} from '../../core/agent/chrome-agent';
 import {Replan,runAdaptive,type AdaptiveState,type PlanView} from '../../core/adaptive-plan';
 import {localOrderedFormat,orderedPrompt,orderedSites,prepareOrderedPlan} from '../../core/ordered-plan';
 import {captureMailPreviews,mailboxPage,privateMailbox,type MailSearch} from '../../core/private-mail';
@@ -153,6 +154,22 @@ function App(){
    signal.addEventListener('abort',abort,{once:true});
   });
  }
+ const [agentPreview,setAgentPreview]=useState(false);
+ const [agentProgress,setAgentProgress]=useState('');
+ const [composerReview,setComposerReview]=useState<{origin:string;label:string;text:string}|null>(null);
+ const composerGate=useRef<((allow:boolean)=>void)|null>(null);
+ function approveComposer(draft:{origin:string;label:string;text:string},signal:AbortSignal){
+  signal.throwIfAborted();
+  return new Promise<boolean>(resolve=>{
+   const abort=()=>complete(false);
+   const complete=(allow:boolean)=>{
+    signal.removeEventListener('abort',abort);
+    composerGate.current=null;setComposerReview(null);resolve(allow);
+   };
+   composerGate.current=complete;setComposerReview(draft);
+   signal.addEventListener('abort',abort,{once:true});
+  });
+ }
  const [intentQuestion,setIntentQuestion]=useState('');
  const [mailAnswer,setMailAnswer]=useState<{id:string;text:string}|null>(null);
  const [chat,setChat]=useState<WorkingChat|null>(null);
@@ -280,7 +297,7 @@ function App(){
   if(startingChat.current||resetting||!goal||guidedAbort.current||research.busy||research.review||application.busy||application.review||pending||preparing||listening||session&&!terminal(session))return;
   const controller=new AbortController(),signal=controller.signal;
   guidedAbort.current=controller;
-  setGuiding(true);setError('');setIntentQuestion('');setSession(null);setMailAnswer(null);setDraftNotice('');
+  setGuiding(true);setAgentProgress('');setError('');setIntentQuestion('');setSession(null);setMailAnswer(null);setDraftNotice('');
   if(speakingEnabled)offlineVoice.arm();
   speaker.cancel();speechArmed.current=true;lastSpoken.current=answer?.id??'';ignoredSession.current=session?.id??'';setSpeechNotice('');
   const deadline=setTimeout(()=>controller.abort('timeout'),180000);
@@ -399,6 +416,21 @@ function App(){
     setChat(WorkingChat.parse(started.chat));
    }else chatTurn.current=undefined;
    workingContextRef.current=past?.turns.length?modelContext(past):undefined;
+   if(agentPreview){
+    if(window.id===undefined)throw new Error('Chrome window unavailable.');
+    const result=await runChromeAgent({windowId:window.id,goal,signal,incognito:window.incognito,
+     previous:workingContextRef.current,progress:setAgentProgress,
+     selectSite:(name,placement)=>chooseSiteForPlan(name,placement,signal),
+     reviewSite:(site,permission)=>reviewPlanSite(site,permission,signal),
+     reviewDraft:draft=>approveComposer(draft,signal),
+     skill:async(command,tab)=>{const done=await skill(command,tab);return {ok:verified(done),tabId:done.tabId}},
+    });
+    if(result.kind==='question')setIntentQuestion(result.message);
+    else setMailAnswer({id:crypto.randomUUID(),text:result.message});
+    await noteChat({kind:result.kind,result:result.message.slice(0,650)});
+    return;
+   }
+
    const previous=past?pendingQuestion(past):undefined;
    const availability=await checkGuidedModel();
    signal.throwIfAborted();
@@ -584,8 +616,8 @@ function App(){
     return 'verified';
    }});
   }catch(e){
-   if(signal.reason==='timeout'){await rawMessage('STOP').catch(()=>{});setError('The ordered task timed out. No later steps ran.');}
-   else if(!signal.aborted)setError(e instanceof Error?e.message:'The ordered task stopped.');
+   if(signal.reason==='timeout'){await rawMessage('STOP').catch(()=>{});setError('The browser task timed out. No later steps ran.');}
+   else if(!signal.aborted)setError(e instanceof Error?e.message:'The browser task stopped.');
   }finally{
    clearTimeout(deadline);
    if(guidedAbort.current===controller){guidedAbort.current=null;setGuiding(false)}
@@ -652,7 +684,7 @@ function App(){
  const savedQuestion=chat?.turns.at(-1)?.note;
  const question=intentQuestion||(!session&&savedQuestion?.kind==='question'?savedQuestion.result:'');
  const phase=(siteReview||siteChoices)?'waiting-confirmation':guiding&&!running?'thinking':question?'needs-input':mailAnswer?'answered':session?.phase??'idle';
- const result=(siteReview||siteChoices)?'Review the destination below.':guiding&&!running?'Planning or verifying browser steps…':question||(mailAnswer?.text??session?.message??'Your result will appear here.');
+ const result=(siteReview||siteChoices)?'Review the destination below.':guiding&&!running?(agentProgress||'Planning or verifying browser steps…'):question||(mailAnswer?.text??session?.message??'Your result will appear here.');
  return <main className="panel">
   <header className="hero">
    <div className="brand-row"><span className="mark"><Icon name="brand"/></span><span className="eyebrow">CHROME EXTENSION</span></div>
@@ -673,6 +705,7 @@ function App(){
    <div className="examples" aria-label="Example commands">
     {QUICK_COMMANDS.map(label=><button className="chip" key={label} type="button" disabled={busy} onClick={()=>changeCommand(label==='YouTube in new tab'?'Open YouTube in a new tab':label)}>{label}</button>)}
    </div>
+   <label><input type="checkbox" checked={agentPreview} disabled={busy} onChange={e=>setAgentPreview(e.target.checked)}/> Dynamic agent preview</label>
    <div className="composer-actions">
     {!siteReview&&!siteChoices&&<button className="primary" type="submit" disabled={busy||!command.trim()}>Run task <Icon name="arrow"/></button>}
     <button className="secondary mic" type="button" disabled={installingSpeechPack||pending||running||guiding||preparing||research.busy||application.busy||!!application.review} onClick={()=>void dictate()} title={listening?'Stop listening':'Dictate locally (English)'} aria-label={listening?'Stop listening':'Dictate locally (English)'}><Icon name="mic"/>{listening?'Stop listening':'Dictate'}</button>
@@ -684,6 +717,12 @@ function App(){
    {draftNotice&&<p className="muted helper">{draftNotice}</p>}
   </form>
 
+  {composerReview&&<section className="card review" aria-label="Review browser draft">
+   <h2>Enter this draft without sending?</h2>
+   <p>{composerReview.label} on {composerReview.origin}</p><p>{composerReview.text}</p>
+   <button type="button" className="primary" onClick={()=>composerGate.current?.(true)}>Enter draft</button>
+   <button type="button" className="quiet" onClick={()=>composerGate.current?.(false)}>Cancel draft</button>
+  </section>}
   {siteReview&&<section className="card review" aria-label="Website access review">
    <h2>{siteReview.tab==='current'?'Open this site in the current tab?':'Open this site in a new tab?'}</h2><p className="target">{siteReview.url}</p>
    {siteReview.goal&&<p>After it loads: {siteReview.goal}</p>}
