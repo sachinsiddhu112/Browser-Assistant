@@ -252,14 +252,15 @@ test('one Run task click uses automatic fallback and retains link review',async(
    globalThis.fetch=async (input,init)=>{
     const body=JSON.parse(String(init?.body));
     globals.fixtureCalls.push({url:String(input),body,authorization:new Headers(init?.headers).get('Authorization')});
-    if(body.mode==='ordered'){
-     if(body.text||body.links)throw new Error('Intent routing must not read the page');
-     const step=body.goal==='Scroll down'?{action:'scroll_down',value:null,tab:'default'}:{action:'page_task',value:body.goal,tab:'default'};
-     return new Response(JSON.stringify({decision:{steps:[step],question:null,resume:false}}));
-    }
-    const decision=body.goal.includes('guide')&&!body.text.includes('Public guide fixture')?
-     {type:'follow_link',link:body.links.indexOf('Guide'),after:'read the guide'}:{type:'finish',answer:body.goal.includes('guide')?'Read the public guide.':'Cloud fixture answer'};
-    return new Response(JSON.stringify({decision}),{headers:{'Content-Type':'application/json'}});
+    if(body.mode!=='agent'||body.observation.text||body.previous)throw Error('Expected minimized unified agent context');
+    const history=body.history;
+    let decision;
+    if(body.goal==='Scroll down')decision=history.length?{kind:'finish',status:'done',message:'Page scrolled'}:{kind:'scroll',direction:'down'};
+    else if(body.goal.includes('guide'))decision=history.some((h:any)=>h.kind==='open_link')?
+     {kind:'finish',status:'partial',message:'Opened the guide; page text stays local.'}:
+     {kind:'open_link',observation:body.observation.id,element:body.observation.elements.find((e:any)=>e.kind==='link').id,placement:'current'};
+    else decision={kind:'finish',status:'partial',message:'Page text stays local.'};
+    return Response.json({decision});
    };
   });
   await panel.setViewportSize({width:340,height:900});
@@ -271,60 +272,54 @@ test('one Run task click uses automatic fallback and retains link review',async(
   await site.bringToFront();
   const submit=()=>panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
   const calls=()=>panel.evaluate(()=>(globalThis as any).fixtureCalls);
-  await expect(panel.getByRole('complementary',{name:'Privacy note'})).toContainText('may send your command and visible page excerpts');
+  await expect(panel.getByRole('complementary',{name:'Privacy note'})).toContainText('not page text or form values');
   await panel.getByRole('button',{name:'Hide privacy note'}).evaluate((button:HTMLButtonElement)=>button.click());
-  await expect(panel.getByRole('complementary',{name:'Privacy note'})).toHaveCount(0);
-  await expect(panel.getByLabel('Chrome AI availability')).toHaveCount(0);
+  await expect(panel.getByRole('complementary',{name:'Privacy note'})).toBeHidden();
   expect(await calls()).toEqual([]);
   await panel.getByRole('button',{name:'Scroll down',exact:true}).evaluate((button:HTMLButtonElement)=>button.click());
   await expect(command).toHaveValue('Scroll down');
-  await expect(panel.getByRole('status')).toContainText('idle');
   await submit();
-  await expect(panel.getByRole('status')).toContainText('success');
-  expect(await calls()).toHaveLength(1);
+  await expect(panel.getByRole('status')).toContainText('Page scrolled');
+  expect(await site.evaluate(()=>scrollY)).toBeGreaterThan(0);
+  expect(await calls()).toHaveLength(2);
   await site.evaluate(()=>window.scrollTo(0,0));
   await command.fill('Tell me about the visible fixture.');
-  expect(await calls()).toHaveLength(1);
   await submit();
-  await expect(panel.getByRole('status')).toContainText('Cloud fixture answer');
-  await expect(panel.getByRole('status')).toContainText('answered');
-  await expect(panel.getByRole('button',{name:'Approve and continue'})).toHaveCount(0);
-  const requests=(await calls()).slice(1);
-  expect(requests).toHaveLength(2);
-  expect(requests[0].body).toMatchObject({mode:'ordered',goal:'Tell me about the visible fixture.',sites:[]});
-  expect(JSON.parse(requests[0].body.workingChat).recent).toContainEqual({request:'Scroll down',kind:'result',output:'Page scrolled'});
-  expect(requests[0].url).toBe('https://browser-assistant-api-production.up.railway.app/planner/next');
-  expect(requests[0].authorization).toBeNull();
-  expect(requests[0].body.goal).toBe('Tell me about the visible fixture.');
-  expect(JSON.stringify(requests[0].body)).not.toContain('test-only-private-value');
-  expect(JSON.stringify(requests[0].body)).not.toContain('Private fixture label');
+  await expect(panel.getByRole('status')).toContainText('Page text stays local.');
+  const requests=await calls();
+  expect(requests).toHaveLength(3);
+  expect(requests[2].body).toMatchObject({mode:'agent',goal:'Tell me about the visible fixture.'});
+  expect(requests[2].url).toBe('https://browser-assistant-api-production.up.railway.app/planner/next');
+  expect(requests[2].authorization).toBeNull();
+  expect(JSON.stringify(requests)).not.toContain('test-only-private-value');
+  expect(JSON.stringify(requests)).not.toContain('Private fixture label');
+  expect(JSON.stringify(requests)).not.toContain('Public fixture');
 
   await command.fill('Find the guide and read the guide.');
   await submit();
-  await expect(panel.getByRole('region',{name:'Link review'})).toContainText('https://example.com/guide');
-  expect(await calls()).toHaveLength(5);
+  await expect(panel.getByRole('region',{name:'Website access review'})).toContainText('https://example.com/guide');
   await expect(site).toHaveURL('https://example.com/');
-  await panel.getByRole('button',{name:'Open this link'}).evaluate((button:HTMLButtonElement)=>button.click());
+  await panel.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
   await expect(site).toHaveURL('https://example.com/guide');
-  await expect(panel.getByRole('status')).toContainText('Read the public guide.');
-  expect(await calls()).toHaveLength(6);
+  await expect(panel.getByRole('status')).toContainText('Opened the guide; page text stays local.');
+  expect(await calls()).toHaveLength(5);
   await panel.reload();
-  await expect(panel.getByRole('status')).toContainText('Read the public guide.');
   await expect(panel.getByRole('complementary',{name:'Privacy note'})).toBeVisible();
   await context.route('https://www.youtube.com/**',route=>route.fulfill({contentType:'text/html',body:'<h1>YouTube fixture</h1>'}));
-  // Reload removed the mocked provider; use a fresh stub for command-only routing.
   await panel.evaluate(()=>{
    Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{availability:async()=> 'unavailable'}});
    globalThis.fetch=async(_input,init)=>{
     const body=JSON.parse(String(init?.body));
-    if(body.mode!=='ordered'||body.goal!=='Please pop YouTube into its own tab')throw new Error('Expected minimized command-only request');
-    return new Response('{"decision":{"steps":[{"action":"open","value":"YouTube","tab":"new"}],"question":null,"resume":false}}');
+    if(body.mode!=='agent'||body.goal!=='Please pop YouTube into its own tab')throw Error('Expected minimized unified request');
+    return Response.json({decision:body.history.some((h:any)=>h.kind==='navigate')?{kind:'finish',status:'done',message:'Opened YouTube in a new tab'}:
+     body.candidates.length?{kind:'navigate',candidate:body.candidates[0].id}:{kind:'resolve',name:'YouTube',placement:'new'}});
    };
   });
   await command.fill('Please pop YouTube into its own tab');
   await site.bringToFront();
   const newTab=context.waitForEvent('page');
   await submit();
+  await panel.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
   await expect(await newTab).toHaveURL('https://www.youtube.com/');
   await expect(site).toHaveURL('https://example.com/guide');
   await expect(panel.getByRole('status')).toContainText('in a new tab');
