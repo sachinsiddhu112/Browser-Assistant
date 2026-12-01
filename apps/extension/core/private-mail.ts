@@ -35,7 +35,7 @@ export type MailSearch={query:string;application:boolean};
 export type MailMatch={sender:string;subject:string;snippet:string};
 /** Uses the Gmail list only, including rendered rows below the viewport.
  * Results never leave the extension UI. The action never opens a thread. */
-export function mailboxPage(expectedUrl:string,search:MailSearch,advance=false,expectedPage?:string){
+export function mailboxPage(expectedUrl:string,search:MailSearch,advance=false,expectedPage:string|null=null){
  if(location.origin!=='https://mail.google.com'||location.href!==expectedUrl)return null;
  const main=document.querySelector('main,[role="main"]');
  if(!main)return null;

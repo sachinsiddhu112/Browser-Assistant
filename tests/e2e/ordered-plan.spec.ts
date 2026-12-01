@@ -145,6 +145,9 @@ test('mail lookup reuses Gmail, scans rows, asks before paging, and keeps conten
   await expect(panel.locator('.result-message')).toContainText('43 email previews checked');
   await expect(panel.locator('.result-message')).toContainText('Check the next page?');
   await expect(site).toHaveURL('https://mail.google.com/mail/u/0/');
+  const stored=await worker.evaluate(()=>chrome.storage.session.get(null));
+  const saved=Object.entries(stored).find(([key])=>key.startsWith('assistant.chat.'))?.[1] as {turns?:{note?:{mail?:Record<string,unknown>}}[]}|undefined;
+  expect(saved?.turns?.at(-1)?.note?.mail).toEqual({query:'Itron',application:true,page:1,fingerprint:expect.any(String)});
   await run('Yes, check the next page');
   await expect(site).toHaveURL('https://mail.google.com/mail/u/0/page2');
   await expect(panel.locator('.result-message')).toContainText('Application received for Staff Software Engineer');

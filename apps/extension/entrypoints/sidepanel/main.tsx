@@ -328,7 +328,7 @@ function App(){
    const expected=requireWebTab(tab,true);
    if(!privateMailbox(expected.url))throw new Error('Open your Gmail inbox before searching it.');
    const bound=await pageTarget({tabId:expected.id});
-   const [capture]=await browser.scripting.executeScript({target:bound,func:mailboxPage,args:[expected.url,search,advance,fingerprint]});
+   const [capture]=await browser.scripting.executeScript({target:bound,func:mailboxPage,args:[expected.url,{query:search.query,application:search.application},advance,fingerprint??null]});
    signal.throwIfAborted();
    const latest=await active();
    if(latest.id!==expected.id||capture?.documentId!==bound.documentIds[0]||!latest.url||!privateMailbox(latest.url)||
@@ -402,7 +402,7 @@ function App(){
    const availability=await checkGuidedModel();
    signal.throwIfAborted();
    const readyPreviousMail=previous?.mail&&previous.page&&focus.id===previous.page.tabId&&focus.url===previous.page.url&&!!focus.url&&privateMailbox(focus.url);
-   let didResume=false;
+   let didResume=false,resumeRecorded=false;
    const requestedSites=orderedSites(goal);
    const readonlyMailContext=readyPreviousMail&&previous?JSON.stringify({recent:[],pending:{request:previous.request,question:'Check the next inbox page?'}}):undefined;
    const view=():PlanView=>{
@@ -459,7 +459,7 @@ function App(){
     if(result.next&&page<8){
      const question=`No match on inbox page ${page} (${result.scanned} email previews checked). Check the next page?`;
      setIntentQuestion(question);
-     await noteChat({kind:'question',result:question,mail:{...search,page,fingerprint:result.page},
+     await noteChat({kind:'question',result:question,mail:{query:search.query,application:search.application,page,fingerprint:result.page},
       page:{tabId:captured.tab.id,url:captured.tab.url!,documentId:captured.bound.documentIds[0]}},didResume?previous?.id:undefined);
      return 'needs-input' as const;
     }
@@ -482,7 +482,11 @@ function App(){
      if(step.kind==='mail-next')throw new Error('The previous inbox page changed. Start a new mail search.');
      throw new Replan('tab_changed','The active tab changed. I could not safely continue.');
     }
-    if(didResume&&!previous?.mail&&resumePage&&past)workingContextRef.current=modelContext(past,goal);
+    if(didResume&&previous&&!previous.mail&&!resumeRecorded){
+     if(past)workingContextRef.current=modelContext(past,goal);
+     await noteChat({kind:'status',result:'Continuing the previous request.'},previous.id);
+     resumeRecorded=true;
+    }
     if(step.kind==='native'){
      if(step.newFirst){
       const blank=await skill('Open a blank new tab',focus);
@@ -546,7 +550,9 @@ function App(){
      }
      throw new Error('The next inbox page could not be verified. No further page was opened.');
     }else if(step.kind==='page'){
-     const result=await pageTask(goal.toLowerCase().includes(step.goal.toLowerCase())?step.goal:'User request: '+(didResume&&previous?previous.request:goal)+'\nPerform only this part of the request: '+step.goal,focus);
+     const original=didResume&&previous?previous.request:goal;
+     const literal=[original,goal].some(text=>text.toLowerCase().includes(step.goal.toLowerCase()));
+     const result=await pageTask(literal?step.goal:'User request: '+original+'\nPerform only this part of the request: '+step.goal,focus);
      if(!result)return 'needs-input';
      focus=await active();
      if(focus.id!==result.tabId)throw new Error('The tab changed after the page operation.');

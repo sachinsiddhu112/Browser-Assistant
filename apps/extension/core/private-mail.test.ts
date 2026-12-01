@@ -34,7 +34,7 @@ it('checks local list rows below the viewport, filters applications, and binds t
   expect(result).toMatchObject({scanned:3,next:true,total:1,matches:[{subject:'Application update'}]});
   expect(mailboxPage(url,search,true,'wrong')).toBeNull();
   expect(click).not.toHaveBeenCalled();
-  expect(mailboxPage(url,search,true,result?.page)).toMatchObject({next:true});
+  expect(mailboxPage(url,search,true,result?.page??null)).toMatchObject({next:true});
   expect(click).toHaveBeenCalledOnce();
  }finally{vi.unstubAllGlobals()}
 });
