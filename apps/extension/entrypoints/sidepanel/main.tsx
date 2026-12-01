@@ -1,3 +1,4 @@
+import type {Diagnostic} from '../../core/agent/diagnostics';
 import {runChromeAgent} from '../../core/agent/chrome-agent';
 import {approvesNextMailPage,privateMailbox} from '../../core/private-mail';
 import {chatKey,chatSources,modelContext,pendingQuestion,taskKey,WorkingChat,type ChatNote} from '../../core/working-chat';
@@ -161,6 +162,7 @@ function App(){
   });
  }
  const [agentProgress,setAgentProgress]=useState('');
+ const [executionLog,setExecutionLog]=useState<Diagnostic[]>([]);
  const [composerReview,setComposerReview]=useState<{origin:string;label:string;text:string;operation:'draft'|'send'|'select'|'expand'|'play'}|null>(null);
  const [composerText,setComposerText]=useState('');
  const composerGate=useRef<((allow:boolean|string)=>void)|null>(null);
@@ -300,7 +302,7 @@ function App(){
   if(startingChat.current||resetting||!goal||guidedAbort.current||research.busy||research.review||application.busy||application.review||pending||preparing||listening||session&&!terminal(session))return;
   const controller=new AbortController(),signal=controller.signal;
   guidedAbort.current=controller;
-  setGuiding(true);setAgentProgress('');setError('');setIntentQuestion('');setSession(null);setMailAnswer(null);setDraftNotice('');
+  setGuiding(true);setAgentProgress('');setExecutionLog([]);setError('');setIntentQuestion('');setSession(null);setMailAnswer(null);setDraftNotice('');
   if(speakingEnabled)offlineVoice.arm();
   speaker.cancel();speechArmed.current=true;lastSpoken.current=answer?.id??'';ignoredSession.current=session?.id??'';setSpeechNotice('');
   const deadline=setTimeout(()=>controller.abort('timeout'),180000);
@@ -316,6 +318,7 @@ function App(){
    }else chatTurn.current=undefined;
    const result=await runChromeAgent({windowId:window.id,goal,signal,incognito:window.incognito,
     chatId:past?.id,previous:past?.turns.length?modelContext(past):undefined,progress:setAgentProgress,
+    diagnostic:event=>setExecutionLog(items=>[...items.slice(-39),event]),
     selectSite:(name,placement)=>chooseSiteForPlan(name,placement,signal),
     selectItem:items=>pickItem(items,signal),
     reviewSite:(site,permission,remember,discover)=>reviewPlanSite(site,permission,signal,remember,discover),
@@ -386,7 +389,7 @@ function App(){
   try{
    const r=await rawMessage('CHAT_RESET',{},false);
    setChat(WorkingChat.parse(r.chat));setSession(null);research.clear();application.clear();
-   setCommand('');setMailAnswer(null);setIntentQuestion('');setSiteReview(null);setSiteChoices(null);setError('');setDraftNotice('');
+   setCommand('');setMailAnswer(null);setIntentQuestion('');setSiteReview(null);setSiteChoices(null);setError('');setDraftNotice('');setExecutionLog([]);
   }catch(e){setError(e instanceof Error?e.message:'Could not clear the current chat.')}
   finally{setResetting(false)}
  }
@@ -502,6 +505,15 @@ function App(){
    {error&&<p className="error" role="alert">{error}</p>}
    {speechNotice&&<p className="muted helper" role="status">{speechNotice}</p>}
    {speakingEnabled&&answer&&<button className="quiet replay-result" type="button" disabled={listening} onClick={()=>{offlineVoice.arm();playResult(answer)}}>Play result</button>}
+   {!!executionLog.length&&<details className="execution-log">
+    <summary>Execution log</summary>
+    <p className="muted helper">This task only. No commands, draft text, or page contents are recorded here.</p>
+    <ol>{executionLog.map((row,index)=><li key={index}>
+     <div>{row.provider} · {row.action} · {row.stage}</div>
+     <small>{row.verification.replace('_',' ')} · {row.recovery} recoveries{row.code&&<> · {row.code}</>}{row.validationStage&&<> · {row.validationStage}</>}{row.validationRule&&<> · {row.validationRule}</>}</small>
+     {row.correlationId&&<div><small>Request ID: <code>{row.correlationId}</code></small></div>}
+    </li>)}</ol>
+   </details>}
   </section>
   <ResearchCards research={research}/>
   <ApplicationCards flow={application}/>

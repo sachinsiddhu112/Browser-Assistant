@@ -5,7 +5,11 @@ type Entry={node:HTMLElement;kind:AgentElementKind;purpose:AgentPurpose;label:st
 /** Runs in Chrome's isolated world. References never leave the document. */
 export function semanticPage(expectedUrl:string,request:PageRequest){
  if(location.href!==expectedUrl)return null;
- const host=globalThis as typeof globalThis & {baAgentObservation?:{id:string;map:Map<string,Entry>};baVerifiedEditor?:HTMLElement};
+ const host=globalThis as typeof globalThis & {
+  baAgentObservation?:{id:string;map:Map<string,Entry>};
+  baVerifiedEditor?:HTMLElement;
+  baPendingDraft?:{id:string;element:string;node:HTMLElement};
+ };
  const visible=(el:HTMLElement)=>{
   const r=el.getBoundingClientRect();
   return !!r.width&&!!r.height&&r.bottom>0&&r.top<innerHeight&&r.right>0&&r.left<innerWidth&&
@@ -65,10 +69,10 @@ export function semanticPage(expectedUrl:string,request:PageRequest){
  const editorSelector='input,textarea,[contenteditable]';
  const sentState=host as typeof host & {baPendingSend?:{id:string;element:string;field:HTMLElement}};
  const exactVisibleCopy=(text:string)=>Array.from(document.querySelectorAll<HTMLElement>('main *,[role="main"] *,[role="log"] *,article,article *')).slice(0,3500)
-  .some(node=>node.childElementCount===0&&!node.closest('form,[contenteditable],textarea,input,button,[role="button"]')&&visible(node)&&node.innerText?.trim()===text.trim());
+  .some(node=>node.childElementCount===0&&!node.closest('form,[contenteditable],textarea,input,button,[role="button"]')&&visible(node)&&node.innerText?.trim()===text.replace(/\r\n?/g,'\n').trim());
  const composePair=(button:Entry,text:string)=>{
   const editors=Array.from(document.querySelectorAll<HTMLElement>(editorSelector)).slice(0,300)
-   .flatMap(n=>{const e=classify(n);return e?.kind==='editable'&&e.purpose!=='search'&&n===host.baVerifiedEditor&&fieldValue(n)===text?[e]:[]});
+   .flatMap(n=>{const e=classify(n);return e?.kind==='editable'&&e.purpose!=='search'&&n===host.baVerifiedEditor&&fieldValue(n)===text.replace(/\r\n?/g,'\n')?[e]:[]});
   if(editors.length!==1)return;
   const field=editors[0];
   if(button.container||field.container)return button.container&&button.container===field.container?field.node:undefined;
@@ -111,8 +115,14 @@ export function semanticPage(expectedUrl:string,request:PageRequest){
  }
  const registry=host.baAgentObservation;
  const original=registry?.id===request.id?registry.map.get(request.element):undefined;
- const current=original?.node.isConnected?classify(original.node):undefined;
- if(!current||!original||current.kind!==original.kind||current.target!==original.target||current.label!==original.label||current.container!==original.container||current.purpose!==original.purpose||current.group!==original.group)return null;
+ const currentEntry=()=>{
+  const fresh=original?.node.isConnected?classify(original.node):undefined;
+  if(!fresh||!original||fresh.kind!==original.kind||fresh.target!==original.target||fresh.label!==original.label||
+     fresh.container!==original.container||fresh.purpose!==original.purpose||fresh.group!==original.group)return undefined;
+  return fresh;
+ };
+ const current=currentEntry();
+ if(!current||!original)return request.kind==='draft'?{kind:'stale' as const}:null;
  if(request.kind==='target'&&current.kind==='link')return {kind:'link' as const,url:current.target!};
  if(request.kind==='expand'&&current.kind==='disclosure'&&current.node instanceof HTMLDetailsElement){
   current.node.open=true;
@@ -138,28 +148,98 @@ export function semanticPage(expectedUrl:string,request:PageRequest){
  }
  if(request.kind==='draft'&&current.kind==='editable'&&request.text){
   const node=current.node;
-  if(!hit(node))return null;
+  const text=request.text.replace(/\r\n?/g,'\n');
   const field=node instanceof HTMLInputElement||node instanceof HTMLTextAreaElement;
-  const before=field?node.value:node.innerText;
-  if(before.trim())return {kind:'occupied' as const};
-  if(field){
-   const proto=node instanceof HTMLInputElement?HTMLInputElement.prototype:HTMLTextAreaElement.prototype;
-   const setter=Object.getOwnPropertyDescriptor(proto,'value')?.set;
-   if(!setter)return null;
-   setter.call(node,request.text);
-  }else node.textContent=request.text;
-  node.dispatchEvent(new InputEvent('input',{bubbles:true,composed:true,inputType:'insertText',data:request.text}));
+  const occupied=()=>!!fieldValue(node).trim()||(!field&&!!node.querySelector(
+   'img,svg,video,audio,iframe,object,embed,canvas,input,textarea,select'
+  ));
+  if(occupied())return {kind:'occupied' as const};
+  if(!hit(node))return {kind:'stale' as const};
+  if(node instanceof HTMLInputElement&&text.includes('\n'))return {kind:'unsupported' as const};
+  const setter=field?Object.getOwnPropertyDescriptor(
+   node instanceof HTMLInputElement?HTMLInputElement.prototype:HTMLTextAreaElement.prototype,'value'
+  )?.set:undefined;
+  if(field?!setter:typeof document.execCommand!=='function')return {kind:'unsupported' as const};
+  try{node.focus({preventScroll:true})}catch{return {kind:'unsupported' as const}}
+  // Focus handlers may synchronously replace the editor or make it read-only.
+  // Never apply approval for this node to its replacement, even with the same label.
+  if(location.href!==expectedUrl||!currentEntry()||!hit(node))return {kind:'stale' as const};
+  if(document.activeElement!==node)return {kind:'unsupported' as const};
+  if(occupied())return {kind:'occupied' as const};
+  if(!field){
+   const selection=document.getSelection();
+   if(!selection)return {kind:'unsupported' as const};
+   const ownsCaret=()=>selection.isCollapsed&&!!selection.anchorNode&&node.contains(selection.anchorNode)&&
+    !(selection.anchorNode instanceof Element?selection.anchorNode:selection.anchorNode.parentElement)?.closest('[contenteditable="false"]');
+   // Preserve the editor's own caret after focus. If there is no caret in the
+   // editing host, establish one without selecting or clearing its DOM.
+   if(!ownsCaret()){
+    try{
+     const range=document.createRange();
+     let block=node;
+     for(let depth=0;depth<8;depth++){
+      const child=block.firstElementChild;
+      if(!(child instanceof HTMLElement)||!child.isContentEditable||!child.matches('div,p,li,blockquote,pre'))break;
+      block=child;
+     }
+     range.setStart(block,0);
+     range.collapse(true);
+     selection.removeAllRanges();
+     selection.addRange(range);
+    }catch{return {kind:'unsupported' as const}}
+   }
+   if(location.href!==expectedUrl||!currentEntry()||!hit(node)||document.activeElement!==node||!ownsCaret())
+    return {kind:'stale' as const};
+   if(occupied())return {kind:'occupied' as const};
+  }
+  delete host.baVerifiedEditor;
+  const ticket={id:request.id,element:request.element,node};
+  host.baPendingDraft=ticket;
+  try{
+   if(field){
+    setter!.call(node,text);
+    node.dispatchEvent(new InputEvent('input',{bubbles:true,composed:true,inputType:'insertText',data:text}));
+   }else if(!document.execCommand('insertText',false,text)){
+    // The page may have reacted to an attempted edit even when the command
+    // reports failure. Never fall back to assigning innerHTML/textContent.
+    delete host.baPendingDraft;
+    return {kind:'uncertain' as const};
+   }
+  }catch{
+   delete host.baPendingDraft;
+   return {kind:'uncertain' as const};
+  }
   return {kind:'changed' as const};
  }
  return null;
 }
 
-export function verifyDraft(expectedUrl:string,id:string,element:string,text:string){
- if(location.href!==expectedUrl)return false;
- const host=globalThis as typeof globalThis & {baAgentObservation?:{id:string;map:Map<string,Entry>};baVerifiedEditor?:HTMLElement};
- const registry=host.baAgentObservation;
- const node=registry?.id===id?registry.map.get(element)?.node:undefined;
- const verified=!!node?.isConnected&&(node instanceof HTMLInputElement||node instanceof HTMLTextAreaElement?node.value:node.innerText)===text;
- host.baVerifiedEditor=verified?node:undefined;
- return verified;
+export async function verifyDraft(expectedUrl:string,id:string,element:string,text:string){
+ const host=globalThis as typeof globalThis & {
+  baAgentObservation?:{id:string;map:Map<string,Entry>};
+  baVerifiedEditor?:HTMLElement;
+  baPendingDraft?:{id:string;element:string;node:HTMLElement};
+ };
+ const ticket=host.baPendingDraft;
+ if(!ticket||ticket.id!==id||ticket.element!==element)return false;
+ const {node}=ticket;
+ const expected=text.replace(/\r\n?/g,'\n');
+ const read=()=>node instanceof HTMLInputElement||node instanceof HTMLTextAreaElement?node.value:node.innerText;
+ // Observe through async framework reconciliation; require the exact text to
+ // survive a minimum dwell, and reject all replacements after an attempted edit.
+ let consecutive=0;
+ try{
+  for(let sample=0;sample<=10;sample++){
+   const registry=host.baAgentObservation;
+   if(location.href!==expectedUrl||!node.isConnected||host.baPendingDraft!==ticket||registry?.id!==id||
+      registry.map.get(element)?.node!==node||node.matches(':disabled,[readonly],[aria-readonly="true"]')||
+      node.closest('[inert],[hidden],[aria-hidden="true"],[aria-disabled="true"],fieldset:disabled')||
+      (!(node instanceof HTMLInputElement)&&!(node instanceof HTMLTextAreaElement)&&!node.isContentEditable)||
+      !node.getClientRects().length||getComputedStyle(node).visibility!=='visible')return false;
+   consecutive=read()===expected?consecutive+1:0;
+   if(sample>=4&&consecutive>=4){host.baVerifiedEditor=node;return true}
+   if(sample<10)await new Promise<void>(resolve=>setTimeout(resolve,100));
+  }
+  return false;
+ }finally{if(host.baPendingDraft===ticket)delete host.baPendingDraft}
 }

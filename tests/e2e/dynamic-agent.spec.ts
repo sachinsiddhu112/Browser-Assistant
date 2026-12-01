@@ -5,10 +5,14 @@ import {tmpdir} from 'node:os';
 
 const goal='Open ChatGPT in new tab and ask it to write a post for X as founder to connect other solo founders';
 const message='Write a post for X as a founder looking to connect with other solo founders.';
-for(const [provider,name,markup,button,decline] of [
- ['local','textarea','<textarea placeholder="Your message" aria-label="Message"></textarea>','<button type="button" aria-label="Send message" disabled>Send</button>',false],
- ['cloud','contenteditable','<div style="min-height:30px" contenteditable="true" role="textbox" aria-label="Ask the assistant"></div>','<span style="display:block;cursor:pointer" role="button" aria-label="Send prompt" aria-disabled="true">Go</span>',false],
- ['local','textarea (declined)','<textarea aria-label="Message"></textarea>','<button type="button" aria-label="Send message" disabled>Send</button>',true],
+const rich='<div style="min-height:30px" contenteditable="true" role="textbox" aria-label="Ask the assistant"><p data-rich-paragraph><br></p></div>';
+const sendRole='<span style="display:block;cursor:pointer" role="button" aria-label="Send prompt" aria-disabled="true">Go</span>';
+for(const [provider,name,markup,button,mode] of [
+ ['local','textarea','<textarea placeholder="Your message" aria-label="Message"></textarea>','<button type="button" aria-label="Send message" disabled>Send</button>','normal'],
+ ['cloud','contenteditable',rich,sendRole,'controlled'],
+ ['local','editor replaced on focus',rich,sendRole,'replace-before'],
+ ['local','editor replaced after native input',rich,sendRole,'replace-after'],
+ ['local','textarea (declined)','<textarea aria-label="Message"></textarea>','<button type="button" aria-label="Send message" disabled>Send</button>','decline'],
 ] as const){
  test('unified '+provider+' planner verifies AI composer flow: '+name,async()=>{
   const directory=await mkdtemp(resolve(tmpdir(),'assistant-dynamic-'));
@@ -20,13 +24,47 @@ for(const [provider,name,markup,button,decline] of [
    const site=await context.newPage();
    const body='<main><div id="transcript" role="log"></div><section>'+markup+button+'</section></main>'+`
     <script>
-     const box=document.querySelector('textarea,[contenteditable]');
+     const mode=${JSON.stringify(mode)};
+     let box=document.querySelector('textarea,[contenteditable]');
      const send=document.querySelector('button,[role="button"]');
      const val=()=>box.value??box.innerText;
-     box.addEventListener('input',()=>{
-      if('disabled' in send)send.disabled=!val();
-      else send.setAttribute('aria-disabled',String(!val()));
-     });
+     const rich=box.isContentEditable;
+     const replace=()=>{
+      const next=box.cloneNode(false);
+      next.setAttribute('aria-label','Ask the replacement editor');
+      next.innerHTML='<p data-rich-paragraph><br></p>';
+      box.replaceWith(next);
+      box=next;
+      document.body.dataset.replaced='yes';
+      listen();
+     };
+     const listen=()=>{
+      box.addEventListener('input',event=>{
+       if(rich&&(!event.isTrusted||document.activeElement!==box||!document.getSelection().isCollapsed))return;
+       if(rich)document.body.dataset.validNativeInput='yes';
+       document.body.dataset.writes=String(1+Number(document.body.dataset.writes??0));
+       if(mode==='replace-after')return void setTimeout(replace,170);
+       if(mode==='controlled'){
+        const content=val();
+        const retained=!!box.querySelector('[data-rich-paragraph]');
+        // Framework deliberately clears/reconciles the content asynchronously.
+        // Wait for the new controlled render on the same editing host.
+        setTimeout(()=>{box.textContent=''},100);
+        setTimeout(()=>{
+         const next=document.createElement('p');
+         next.textContent=content;
+         box.replaceChildren(next);
+         document.body.dataset.reconciled=String(retained);
+         send.setAttribute('aria-disabled','false');
+        },240);
+        return;
+       }
+       if('disabled' in send)send.disabled=!val();
+       else send.setAttribute('aria-disabled',String(!val()));
+      });
+     };
+     listen();
+     if(mode==='replace-before')box.addEventListener('focus',replace,{once:true});
      send.addEventListener('click',()=>{
       if(!val())return;
       const row=document.createElement('p');
@@ -51,6 +89,8 @@ for(const [provider,name,markup,button,decline] of [
     };
     let echoed=false;
     let calls=0;
+    let failedObservation:string|undefined;
+    const failureId='f3b009d8-8b70-41c9-999c-45d2e6870b07';
     const decision=(context:Record<string,any>)=>{
      calls++;
      const {observation,history,candidates}=context;
@@ -79,6 +119,13 @@ for(const [provider,name,markup,button,decline] of [
      if(payload.mode!=='agent'||payload.siteResolution!==1||payload.previous||payload.observation.text||
         payload.observation.elements.some((e:Record<string,unknown>)=>Object.keys(e).some(k=>!['id','kind','purpose'].includes(k)))||
         JSON.stringify(payload).includes('chatgpt.com'))throw Error('Unexpected cloud payload');
+     const navigated=payload.history.some((step:{kind:string;status:string})=>step.kind==='navigate'&&step.status==='verified');
+     if(navigated&&!failedObservation){
+      failedObservation=payload.observation.id;
+      return Response.json({code:'INVALID_DECISION',retryable:true,stage:'ordered_validation',rule:'field.text.length',correlationId:failureId},{status:502});
+     }
+     if(payload.recovery?.code==='INVALID_DECISION'&&(!navigated||payload.observation.id===failedObservation))
+      throw Error('Expected fresh browser observation after a planner failure');
      return Response.json({decision:decision(payload)});
     };
    },{provider,message});
@@ -97,16 +144,44 @@ for(const [provider,name,markup,button,decline] of [
    await expect(destination).toHaveURL('https://chatgpt.com/');
    await expect(site).toHaveURL('https://example.org/');
    const draft=panel.getByRole('region',{name:'Review browser draft'});
+   if(provider==='cloud'){
+    await panel.getByText('Execution log',{exact:true}).evaluate((summary:HTMLElement)=>summary.click());
+    const diag=panel.locator('.execution-log');
+    await expect(diag).toContainText('INVALID_DECISION');
+    await expect(diag).toContainText('f3b009d8-8b70-41c9-999c-45d2e6870b07');
+    await expect(diag).toContainText('field.text.length');
+    await expect(diag).not.toContainText(message);
+   }
+
    await expect(draft.getByRole('textbox',{name:'Draft text'})).toHaveValue(message);
    const editor=destination.getByRole('textbox');
    const content=()=>editor.evaluate(el=>el instanceof HTMLTextAreaElement?el.value:el.textContent);
    expect(await content()).toBe('');
    await draft.getByRole('button',{name:'Enter draft'}).evaluate((el:HTMLButtonElement)=>el.click());
+   if(mode==='replace-before'){
+    await expect(destination.locator('body')).toHaveAttribute('data-replaced','yes');
+    await expect(draft).toContainText('Ask the replacement editor');
+    await expect.poll(content).toBe('');
+    await expect(destination.locator('#transcript')).toBeEmpty();
+    await draft.getByRole('button',{name:'Enter draft'}).evaluate((el:HTMLButtonElement)=>el.click());
+   }
+   if(mode==='replace-after'){
+    await expect(destination.locator('body')).toHaveAttribute('data-replaced','yes');
+    await expect(panel.locator('.result-message')).toContainText('Draft could not be verified');
+    await expect(destination.locator('body')).toHaveAttribute('data-writes','1');
+    await expect(destination.locator('#transcript')).toBeEmpty();
+    await expect(draft.getByRole('button',{name:'Send prompt'})).toHaveCount(0);
+    return;
+   }
    await expect.poll(content).toBe(message);
    await expect(draft).toContainText('Send this prompt to the AI site?');
+   if(mode==='controlled'){
+    await expect(destination.locator('body')).toHaveAttribute('data-valid-native-input','yes');
+    await expect(destination.locator('body')).toHaveAttribute('data-reconciled','true');
+   }
    await expect(draft).toContainText('https://chatgpt.com');
    await expect(destination.locator('#transcript')).toBeEmpty();
-   if(decline){
+   if(mode==='decline'){
     await draft.getByRole('button',{name:'Cancel',exact:true}).evaluate((el:HTMLButtonElement)=>el.click());
     await expect(panel.locator('.result-message')).toContainText('not sent');
     await expect(destination.locator('#transcript')).toBeEmpty();

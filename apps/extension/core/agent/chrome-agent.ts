@@ -1,4 +1,4 @@
-import {agentDecisionSchema,agentPrompt,objectRecord,parseAgentDecision,type AgentContext} from '@browser-assistant/shared';
+import {AgentDecisionError,agentDecisionSchema,agentPrompt,objectRecord,parseAgentDecision,type AgentContext} from '@browser-assistant/shared';
 import {createLocalTaskModel,checkGuidedModel} from '../guided-model';
 import {assertSiteAccess,pageTarget} from '../page-access';
 import {requestedTab,verifiedNavigationDestination} from '../navigation-intent';
@@ -14,8 +14,9 @@ import {assertTabOriginAllowed} from '../blocked-origins';
 import {approvesNextMailPage,captureMailPreviews,mailboxPage,privateMailbox} from '../private-mail';
 import {parseNamedSite,parseSiteIntent,type SiteIntent,type TabPlacement} from '../site-intent';
 import {semanticPage,verifyDraft} from './semantic-page';
-import {InvalidAgentDecision,runBrowserAgent,type AgentRunResult} from './runtime';
+import {runBrowserAgent,type AgentRunResult} from './runtime';
 import {decideWithCloud} from './planner';
+import {PlannerFailure,type Diagnostic} from './diagnostics';
 import {checkedSite,groundedDestination,rememberSite,SAVED_DESTINATIONS,verifiedNamedLanding,verifiedSiteRecords} from './site-resolver';
 type NavigationOutcome={status:'verified'|'stale'|'uncertain'|'blocked';summary:string;question?:string};
 type Options={
@@ -30,6 +31,7 @@ type Options={
  startApplication(intent:NonNullable<ReturnType<typeof applicationIntent>>):Promise<void>;
  startYouTube(text:string,tab:{id:number;url?:string}):Promise<void>;
  progress(message:string):void;
+ diagnostic?(event:Diagnostic):void;
 };
 export function agentCheckpointKey(windowId:number){return 'assistant.agent.'+windowId}
 export async function runChromeAgent(options:Options):Promise<AgentRunResult>{
@@ -41,7 +43,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult>{
   if(await checkGuidedModel()==='available'){
    try{local=await createLocalTaskModel(agentPrompt,signal)}catch{signal.throwIfAborted()}
   }
-  let cloudCalls=0;
+  let cloudCalls=0,cloudRecoveries=0;
+  let correlationId:string|undefined;
   let draft:{tabId:number;url:string;documentId:string;text:string}|undefined;
   let sentPrompt=false,verifiedPrompt=false,waited=0;
   // This is an outbound authorization policy, not a planner workflow or site selector.
@@ -54,11 +57,15 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult>{
    if(local){
     const raw=await local.prompt(JSON.stringify(context),{signal,responseConstraint:agentDecisionSchema});
     try{return parseAgentDecision(JSON.parse(raw))}
-    catch{throw new InvalidAgentDecision('Invalid local agent decision.')}
+    catch(error){throw new PlannerFailure('INVALID_DECISION',true,'Chrome’s on-device planner returned an invalid next action.',undefined,'validation',error instanceof AgentDecisionError?error.rule:'json_parse')}
    }
    if(localOnly||expected?.url&&privateMailbox(expected.url))throw new Error('This task requires on-device AI. Nothing was sent to the cloud.');
-   if(++cloudCalls>8)throw new Error('The task reached its cloud planning limit. No later action ran.');
-   return decideWithCloud(context,signal);
+   if(context.recovery&&cloudRecoveries<2)cloudRecoveries++;
+   else if(++cloudCalls>8)throw new Error('The task reached its cloud planning limit. No later action ran.');
+   correlationId=undefined;
+   const planned=await decideWithCloud(context,signal);
+   correlationId=planned.correlationId;
+   return planned.decision;
   }
   const candidates=new Map<string,{site:SiteIntent;reviewed:boolean;label:string;nameKey?:string;proposal?:boolean}>();
   const discoveries=new Set<string>();
@@ -256,7 +263,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult>{
     }
    }
    const result=await runBrowserAgent({
-    signal,goal,previous:options.previous,progress:options.progress,
+    signal,goal,previous:options.previous,progress:options.progress,provider:local?'on-device':'cloud',
+    diagnostic:options.diagnostic,correlation:()=>correlationId,
     checkpoint:async record=>{
      // Store progress types only, not goals, draft text, page text or model summaries.
      await browser.storage.session.set({[key]:{taskId,inFlight:record.inFlight,
@@ -605,7 +613,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult>{
      },
      draft:async d=>{
       const tab=await same(),element=observed.elements.find(x=>x.id===d.element);
-      if(!tab.url||!bound||!element||privateMailbox(tab.url))return status('There is no permitted editable field to draft into.','blocked');
+      if(!tab.url||privateMailbox(tab.url))return status('There is no permitted editable field to draft into.','blocked');
+      if(!bound||!element)return status('The editable field changed before entry. Reobserve the page.','stale');
       if(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(d.text)||
        /\b(?:password|passcode|otp|access token|api key|credit card|cvv|private key)\b/i.test(goal+' '+d.text))
        return status('This draft may contain credentials or payment data. Enter it yourself.','blocked');
@@ -618,7 +627,9 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult>{
       try{
        const result=await target(d,'draft',text);
        if(result?.kind==='occupied')return status('That field already contains a draft. It was left unchanged.','blocked');
-       if(result?.kind!=='changed')return status('The editable field changed. Nothing was entered.','blocked');
+       if(!result||result.kind==='stale')return status('The editable field changed before entry. Reobserve it and request renewed approval.','stale');
+       if(result.kind==='unsupported')return status('The editor could not be focused or does not support safe entry. Enter the draft manually.','blocked');
+       if(result.kind!=='changed')return status('Draft could not be verified. Check the page before trying again.','uncertain');
        await same();
        const [verification]=await browser.scripting.executeScript({target:bound,func:verifyDraft,args:[tab.url,d.observation,d.element,text]});
        if(!verification?.result)return status('Draft could not be verified. Check the page before trying again.','uncertain');

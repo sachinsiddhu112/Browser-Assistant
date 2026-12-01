@@ -1,6 +1,8 @@
 import * as assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {Logger} from '@nestjs/common';
+import {Logger,Module} from '@nestjs/common';
+import {NestFactory} from '@nestjs/core';
+import {randomUUID} from 'node:crypto';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -61,7 +63,7 @@ test('disabled, unauthenticated, invalid and rate-limited calls do not reach pro
  }
 });
 
-test('logs only bounded diagnostics for upstream failures, leaving public errors unchanged',async t=>{
+test('logs only bounded diagnostics for upstream failures, retaining public messages without including private data',async t=>{
  const warning=t.mock.method(Logger.prototype,'warn',(_message:unknown)=>{});
  const config={apiKey:'fixture-private-key',model:'fixture-model'};
  const payload=parsePlanInput(input);
@@ -83,13 +85,13 @@ test('logs only bounded diagnostics for upstream failures, leaving public errors
  }),{status:502});
  await assert.rejects(()=>requestCloudStep(payload,config,async()=>new Response('{}',{headers:{'x-request-id':providerId}})),
   {status:502,message:'Cloud model did not return a safe step'});
- assert.deepEqual(warning.mock.calls.map(call=>call.arguments[0]),[
-  'openai_request_failed kind=http status=401 request_id='+providerId,
-  'openai_request_failed kind=http status=403',
-  'openai_request_failed kind=connection code=ECONNRESET',
-  'openai_request_failed kind=connection code=unknown',
-  'openai_request_failed kind=connection code=timeout',
-  'openai_request_failed kind=invalid_response status=200 request_id='+providerId+' stage=incomplete',
+ assert.deepEqual(warning.mock.calls.map(call=>String(call.arguments[0]).replace(/ correlation_id=[a-f0-9-]{36}/g,' correlation_id=<id>')),[
+  'openai_request_failed kind=http status=401 request_id='+providerId+' stage=provider_http correlation_id=<id>',
+  'openai_request_failed kind=http status=403 stage=provider_http correlation_id=<id>',
+  'openai_request_failed kind=connection code=ECONNRESET correlation_id=<id>',
+  'openai_request_failed kind=connection code=unknown correlation_id=<id>',
+  'openai_request_failed kind=connection code=timeout correlation_id=<id>',
+  'openai_request_failed kind=invalid_response status=200 request_id='+providerId+' stage=incomplete correlation_id=<id> rule=provider_incomplete',
  ]);
 });
 
@@ -251,8 +253,8 @@ test('invalid ordered output logs the validation stage without recording mail de
  await assert.rejects(()=>requestCloudStep(request,{apiKey:'fixture',model:'fixture'},async()=>
   Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(reply)}]}]})),
   {status:502,message:'Cloud model did not return a safe step'});
- assert.deepEqual(warning.mock.calls.map(call=>call.arguments[0]),[
-  'openai_request_failed kind=invalid_response status=200 stage=ordered_validation',
+ assert.deepEqual(warning.mock.calls.map(call=>String(call.arguments[0]).replace(/ correlation_id=[a-f0-9-]{36}/g,' correlation_id=<id>')),[
+  'openai_request_failed kind=invalid_response status=200 stage=ordered_validation correlation_id=<id> rule=ordered_rule',
  ]);
 });
 
@@ -310,4 +312,98 @@ test('only clients opting into site resolution receive the dynamic URL decision 
  }
  assert.throws(()=>parseAgentPreview({...body,siteResolution:true}));
  assert.throws(()=>parseAgentPreview({...body,history:[{kind:'resolve_site',status:'verified'}]}));
+});
+
+@Module({controllers:[CloudPlannerController]})
+class PlannerHttpTestModule {}
+const editorObservation={id:'e3921e28-5eca-4db2-8a30-24ca8162ab5c',canSend:false,elements:[{id:'e1',kind:'editable',purpose:'composer'}]};
+const agentHttpBody={mode:'agent',siteResolution:1,diagnostics:1,goal:'Fixture only',observation:editorObservation,candidates:[],history:[{kind:'navigate',status:'verified'}],draftPending:false};
+const safeId=/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+const responseWith=(decision:unknown)=>Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify({decision})}]}]});
+
+test('planner HTTP correlates the exact rejected validation rule, timeout, and recovered result',async t=>{
+ const keys=['PLANNER_ACCESS_TOKEN','OPENAI_API_KEY','OPENAI_MODEL','PLANNER_PUBLIC_ENABLED'] as const;
+ const old=keys.map(k=>process.env[k]);
+ const client=globalThis.fetch;
+ const warning=t.mock.method(Logger.prototype,'warn',(_message:unknown)=>{});
+ const auth='fixture-token-'.repeat(3);
+ process.env.PLANNER_ACCESS_TOKEN=auth;
+ process.env.OPENAI_API_KEY='fixture-key';
+ process.env.OPENAI_MODEL='fixture-model';
+ delete process.env.PLANNER_PUBLIC_ENABLED;
+ const app=await NestFactory.create(PlannerHttpTestModule,{logger:false});
+ try{
+  await app.listen(0,'127.0.0.1');
+  const url=(await app.getUrl())+'/planner/next';
+  const draft={kind:'draft',observation:editorObservation.id,element:'e1',text:'This is a synthetic editor draft.'};
+  const requests:string[]=[];
+  globalThis.fetch=async (_url,options)=>{
+   requests.push(String(options?.body));
+   const attempt=requests.length;
+   if(attempt===1)return responseWith({...draft,text:'PRIVATE_PROVIDER_TEXT'.repeat(45)});
+   if(attempt===2)throw new DOMException('PRIVATE_TRANSPORT_TEXT','TimeoutError');
+   return responseWith(draft);
+  };
+  const send=(body:unknown)=>client(url,{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+auth},body:JSON.stringify(body)});
+  const correlation=(reply:Response,id:string)=>{
+   assert.match(id,safeId);
+   assert.equal(reply.headers.get('x-planner-correlation-id'),id);
+  };
+  const invalid=await send(agentHttpBody);
+  assert.equal(invalid.status,502);
+  const err=await invalid.json();
+  assert.deepEqual({...err,correlationId:null},{statusCode:502,message:'Cloud model did not return a safe step',code:'INVALID_DECISION',retryable:true,stage:'ordered_validation',rule:'field.text.length',correlationId:null});
+  correlation(invalid,err.correlationId);
+  const recovery={code:'INVALID_DECISION',attempt:1};
+  const timeout=await send({...agentHttpBody,recovery});
+  assert.equal(timeout.status,502);
+  const timeoutBody=await timeout.json();
+  assert.equal(timeoutBody.code,'TRANSIENT_INFERENCE');
+  assert.equal(timeoutBody.retryable,true);
+  assert.equal(timeoutBody.stage,'connection');
+  correlation(timeout,timeoutBody.correlationId);
+  assert.notEqual(timeoutBody.correlationId,err.correlationId);
+  const success=await send({...agentHttpBody,recovery:{code:'TRANSIENT_INFERENCE',attempt:2}});
+  assert.equal(success.status,200);
+  const ok=await success.json();
+  correlation(success,ok.correlationId);
+  assert.deepEqual(ok.decision,draft);
+  const request=JSON.parse(requests[1]);
+  const draftSchema=request.text.format.schema.properties.decision.anyOf.find((s:{properties:{kind:{enum:string[]}}})=>s.properties.kind.enum[0]==='draft');
+  assert.deepEqual(draftSchema.properties.text,{type:'string',maxLength:800,minLength:1});
+  assert.ok(!request.text.format.schema.properties.decision.anyOf.some((s:{properties:{kind:{enum:string[]}}})=>['mail_find','application_lookup'].includes(s.properties.kind.enum[0])));
+  const promptInput=JSON.parse(request.input[1].content.split('\n')[1]);
+  assert.deepEqual(promptInput.recovery,recovery);
+  assert.deepEqual(promptInput.history,agentHttpBody.history);
+  assert.equal(promptInput.correlationId,undefined);
+  const diagnostics=JSON.stringify(warning.mock.calls.map(call=>call.arguments[0]));
+  assert.ok(diagnostics.includes('rule=field.text.length')&&diagnostics.includes(err.correlationId)&&diagnostics.includes(timeoutBody.correlationId));
+  for(const secret of ['PRIVATE_PROVIDER_TEXT','PRIVATE_TRANSPORT_TEXT','Fixture only','fixture-key']) {
+   assert.ok(!diagnostics.includes(secret));
+   assert.ok(!JSON.stringify([err,timeoutBody]).includes(secret));
+  }
+  const {diagnostics:_diagnostics,...legacy}=agentHttpBody;
+  const legacyResponse=await send(legacy);
+  assert.equal(legacyResponse.status,200);
+  assert.deepEqual(await legacyResponse.json(),{decision:draft});
+ }finally{
+  await app.close();
+  globalThis.fetch=client;
+  keys.forEach((key,i)=>{if(old[i]===undefined)delete process.env[key];else process.env[key]=old[i]});
+ }
+});
+
+test('cloud fails closed on refusals, different contract variants, and malformed recovery input',async()=>{
+ const {parseAgentPreview}=await import('./agent-preview');
+ const cfg={apiKey:'fixture-key',model:'fixture-model'};
+ for(const recovery of [{code:'STALE_TARGET',attempt:3},{code:'personal text',attempt:1},{code:'STALE_TARGET',attempt:1,secret:'x'}])
+  assert.throws(()=>parseAgentPreview({...agentHttpBody,recovery}),{status:400});
+ const payload=parseAgentPreview(agentHttpBody);
+ const id=randomUUID();
+ await assert.rejects(()=>requestCloudStep(payload,cfg,async()=>responseWith({kind:'mail_find',query:'PRIVATE',scope:'any'}),id),
+  (e:unknown)=>{const x=e as {getResponse():Record<string,unknown>};return x.getResponse().rule==='decision_private_tool'});
+ await assert.rejects(()=>requestCloudStep(payload,cfg,async()=>responseWith({kind:'draft',observation:editorObservation.id,element:'e1',text:'🧪'.repeat(401)}),id),
+  (e:unknown)=>{const x=e as {getResponse():Record<string,unknown>};return x.getResponse().rule==='field.text.length'});
+ await assert.rejects(()=>requestCloudStep(payload,cfg,async()=>Response.json({status:'completed',output:[{type:'message',content:[{type:'refusal',refusal:'PRIVATE'},{type:'output_text',text:'{"decision":{"kind":"wait"}}'}]}]}),id),
+  (e:unknown)=>{const x=e as {getResponse():Record<string,unknown>};return x.getResponse().code==='PROVIDER_REFUSAL'&&x.getResponse().retryable===false});
 });
