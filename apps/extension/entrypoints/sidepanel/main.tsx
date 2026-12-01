@@ -1,26 +1,18 @@
 import {runChromeAgent} from '../../core/agent/chrome-agent';
-import {Replan,runAdaptive,type AdaptiveState,type PlanView} from '../../core/adaptive-plan';
-import {localOrderedFormat,orderedPrompt,orderedSites,prepareOrderedPlan} from '../../core/ordered-plan';
-import {captureMailPreviews,mailboxPage,privateMailbox,type MailSearch} from '../../core/private-mail';
-import {chatKey,chatSources,contextAfterNavigation,modelContext,pendingQuestion,taskKey,WorkingChat,type ChatNote} from '../../core/working-chat';
+import {privateMailbox} from '../../core/private-mail';
+import {chatKey,modelContext,taskKey,WorkingChat,type ChatNote} from '../../core/working-chat';
 import React,{useEffect,useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {Session,terminal} from '../../core/session';
 import {DictationUnavailable,installEnglishSpeechPack,startLocalDictation,suggestOnDevice,MAX_DICTATION_CHARS,type DictationControls,type DictationStatus} from '../../core/on-device';
-import {parseFormIntent} from '../../core/form-intent';
-import {parseSiteIntent,siteCommand,type SiteIntent,type TabPlacement} from '../../core/site-intent';
-import {assertOriginAllowed,assertTabOriginAllowed} from '../../core/blocked-origins';
-import {assertSiteAccess,pageTarget,requireWebTab} from '../../core/page-access';
+import {parseSiteIntent,type SiteIntent,type TabPlacement} from '../../core/site-intent';
+import {assertTabOriginAllowed} from '../../core/blocked-origins';
+import {assertSiteAccess,pageTarget} from '../../core/page-access';
 import {WebsiteAccess} from './website-access';
-import {GuidedSnapshot} from '../../core/guided-contract';
-import {runGuided} from '../../core/guided-planner';
-import {checkGuidedModel,createGuidedModel,createLocalTaskModel,GUIDE_TIMEOUT,type LocalModelAvailability} from '../../core/guided-model';
-import {askCloud,askOrderedCloud,cloudPayload,InvalidOrderedReply} from '../../core/cloud-client';
 import {BUNDLED_VOICES,createResultSpeech,installedResultVoices,readVoicePreference} from '../../core/result-speech';
 import {createBundledVoice} from '../../core/bundled-voice';
-import {discoverResearchSources,parseResearch,validateResearchSources} from '../../core/research';
+import {discoverResearchSources,validateResearchSources} from '../../core/research';
 import {ResearchCards,useResearch} from './research-ui';
-import {applicationIntent} from '../../core/application-intent';
 import {ApplicationCards,SavedDetails,useApplication} from './application-ui';
 import './style.css';
 const SPEAK_KEY='assistant.speakResults';
@@ -68,7 +60,6 @@ function App(){
  const lastSpoken=useRef(''),ignoredSession=useRef(''),speechArmed=useRef(false),speechPreferenceTouched=useRef(false);
  const [draftValues,setDraftValues]=useState<string[]>([]);
  const [draftSkipped,setDraftSkipped]=useState<number[]>([]);
- const commandSource=useRef<'typed'|'dictated'>('typed');
  const [session,setSession]=useState<Session|null>(null),[command,setCommand]=useState(''),[error,setError]=useState(''),[pending,setPending]=useState(false);
  const application=useApplication(setSession);
  const [preparing,setPreparing]=useState(false),[listening,setListening]=useState(false),[draftNotice,setDraftNotice]=useState('');
@@ -154,11 +145,10 @@ function App(){
    signal.addEventListener('abort',abort,{once:true});
   });
  }
- const [agentPreview,setAgentPreview]=useState(false);
  const [agentProgress,setAgentProgress]=useState('');
- const [composerReview,setComposerReview]=useState<{origin:string;label:string;text:string}|null>(null);
+ const [composerReview,setComposerReview]=useState<{origin:string;label:string;text:string;operation:'draft'|'send'|'select'}|null>(null);
  const composerGate=useRef<((allow:boolean)=>void)|null>(null);
- function approveComposer(draft:{origin:string;label:string;text:string},signal:AbortSignal){
+ function approveComposer(draft:{origin:string;label:string;text:string;operation:'draft'|'send'|'select'},signal:AbortSignal){
   signal.throwIfAborted();
   return new Promise<boolean>(resolve=>{
    const abort=()=>complete(false);
@@ -176,7 +166,6 @@ function App(){
  const [resetting,setResetting]=useState(false);
  const windowRef=useRef<number|undefined>(undefined),chatTurn=useRef<string|undefined>(undefined);
  const startingChat=useRef(false);
- const workingContextRef=useRef<string|undefined>(undefined);
  async function rawMessage(type:string,extra:object={},track=true){
   const windowId=windowRef.current??(await browser.windows.getCurrent()).id;
   if(windowId===undefined)throw new Error('The Chrome window is unavailable.');
@@ -192,13 +181,11 @@ function App(){
   await rawMessage('CHAT_NOTE',{turnId,note,...(resumes?{resumes}:{})},false);
  }
 
- const initialAvailability=useRef<Promise<LocalModelAvailability>|null>(null);
  const [guiding,setGuiding]=useState(false);
  const [noticeHidden,setNoticeHidden]=useState(false);
  const guidedAbort=useRef<AbortController|null>(null);
  const modelAbort=useRef<AbortController|null>(null),stopSpeech=useRef<DictationControls|null>(null),dictationAbort=useRef<AbortController|null>(null);
  useEffect(()=>{
-  initialAvailability.current=checkGuidedModel();
   return()=>{modelAbort.current?.abort();guidedAbort.current?.abort();dictationAbort.current?.abort();speaker.cancel();offlineVoice.dispose()};
  },[speaker,offlineVoice]);
  useEffect(()=>{
@@ -255,7 +242,7 @@ function App(){
   const controller=new AbortController();dictationAbort.current=controller;
   try{
    const controls=await startLocalDictation(
-   text=>{commandSource.current='dictated';setCommand(text);setDraftNotice('Dictated on this device. Review the draft before running it.')},
+   text=>{setCommand(text);setDraftNotice('Dictated on this device. Review the draft before running it.')},
    (reason,code)=>{
     if(dictationAbort.current!==controller)return;
     dictationAbort.current=null;stopSpeech.current=null;setListening(false);
@@ -301,320 +288,25 @@ function App(){
   if(speakingEnabled)offlineVoice.arm();
   speaker.cancel();speechArmed.current=true;lastSpoken.current=answer?.id??'';ignoredSession.current=session?.id??'';setSpeechNotice('');
   const deadline=setTimeout(()=>controller.abort('timeout'),180000);
-  const source=commandSource.current;
-  const wait=async(id:string,review='wait')=>{
-   while(true){
-    signal.throwIfAborted();
-    const response=await rawMessage('GET_STATE');
-    const current=Session.parse(response.session);
-    if(current.id!==id)throw new Error('Another browser task replaced this plan.');
-    if(terminal(current)||current.phase==='waiting-confirmation'&&review==='handoff')return current;
-    await new Promise(resolve=>setTimeout(resolve,120));
-   }
-  };
-  async function active(){
-   const [tab]=await browser.tabs.query({windowId:windowRef.current,active:true});
-   if(tab?.id===undefined)throw new Error('No active Chrome tab.');
-   await assertTabOriginAllowed(tab);
-   return {id:tab.id,url:tab.url,incognito:tab.incognito};
-  }
-  function verified(result:Session){
-   if(result.phase==='success'||result.phase==='answered')return true;
-   if(result.phase==='needs-input'||result.phase==='waiting-confirmation')return false;
-   throw new Error(result.message);
-  }
-  async function skill(commandValue:string,expected:{id:number;url?:string},handoff=false){
-   const started=Session.parse((await rawMessage('START',{command:commandValue,...(expected.url?{expectedTab:{id:expected.id,url:expected.url}}:{})})).session);
-   return wait(started.id,handoff?'handoff':'wait');
-  }
-  async function mailPreview(count:number,tab:{id:number;url?:string}){
-   const expected=requireWebTab(tab,true);
-   if(!privateMailbox(expected.url))throw new Error('The active destination is not the Gmail inbox. No message was read.');
-   const bound=await pageTarget({tabId:expected.id});
-   const [capture]=await browser.scripting.executeScript({target:bound,func:captureMailPreviews,args:[count,expected.url]});
-   signal.throwIfAborted();
-   const latest=await active();
-   if(latest.id!==expected.id||latest.url!==expected.url||capture?.documentId!==bound.documentIds[0]||!Array.isArray(capture.result))
-    throw new Error('The inbox changed. No preview was returned.');
-   if(!capture.result.length)throw new Error('No visible email rows found. Open the inbox and try again.');
-   const lines=capture.result.map((row,index)=>(index+1)+'. '+[row.sender,row.subject,row.snippet].filter(Boolean).join(' · '));
-   setMailAnswer({id:crypto.randomUUID(),text:'Visible email previews ('+lines.length+' of '+count+' requested). No messages were opened.\n\n'+lines.join('\n')});
-  }
-  type MailTab={id:number;url?:string};
-  const mailPageChanged='The Gmail tab changed. No results were used.';
-  async function inspectMail(search:MailSearch,tab:MailTab,advance=false,fingerprint?:string){
-   const expected=requireWebTab(tab,true);
-   if(!privateMailbox(expected.url))throw new Error('Open your Gmail inbox before searching it.');
-   const bound=await pageTarget({tabId:expected.id});
-   const [capture]=await browser.scripting.executeScript({target:bound,func:mailboxPage,args:[expected.url,{query:search.query,application:search.application},advance,fingerprint??null]});
-   signal.throwIfAborted();
-   const latest=await active();
-   if(latest.id!==expected.id||capture?.documentId!==bound.documentIds[0]||!latest.url||!privateMailbox(latest.url)||
-     (!advance&&latest.url!==expected.url))throw new Error(mailPageChanged);
-   return {tab:latest,bound,snapshot:capture?.result};
-  }
-  let resumePage:ChatNote['page'];
-  async function pageTask(taskGoal:string,tab:{id:number;url?:string;incognito?:boolean}){
-   const expectedTab=requireWebTab(tab,true);
-   if(privateMailbox(expectedTab.url))throw new Error('Ask for visible email previews instead. Inbox content is not sent to a planner.');
-   await pageTarget({tabId:expectedTab.id});
-   signal.throwIfAborted();
-   let reader:Awaited<ReturnType<typeof createGuidedModel>>|undefined;
-   if(await checkGuidedModel()==='available'){
-    try{reader=await createGuidedModel(signal)}catch{signal.throwIfAborted()}
-   }
-   if(!reader&&tab.incognito)throw new Error('Chrome’s on-device model is required in incognito.');
-   let activeSession:string|undefined;
-   let phaseGoal=taskGoal;
-   try{
-    await runGuided({
-     begin:async()=>{
-      const r=await rawMessage(reader?'START_GUIDED':'START_CLOUD',{mode:reader?'local':'cloud',goal:phaseGoal,expectedTab,...(resumePage?{resumePage}:{})});
-      activeSession=Session.parse(r.session).id;resumePage=undefined;
-      return {sessionId:activeSession,snapshot:GuidedSnapshot.parse(r.snapshot)};
-     },
-     step:async(sessionId,decision)=>{
-      let r=await rawMessage('STEP_GUIDED',{sessionId,decision});
-      if(decision.type==='follow_link'||decision.type==='expand'){
-       while(true){
-        signal.throwIfAborted();
-        const state=Session.parse((await rawMessage('GET_STATE')).session);
-        if(state.id!==sessionId)throw new Error('The page task changed.');
-        if(state.phase==='thinking')break;
-        if(terminal(state))throw new Error(state.message);
-        await new Promise(resolve=>setTimeout(resolve,140));
-       }
-       r=await rawMessage('RESUME_GUIDED',{sessionId});
-       if(decision.type==='follow_link')phaseGoal=decision.after;
-      }
-      return r.snapshot===undefined?undefined:GuidedSnapshot.parse(r.snapshot);
-     },
-     fail:async sessionId=>{await rawMessage('FAIL_GUIDED',{sessionId})},
-    },async input=>{
-     const target=await active();
-     const state=Session.parse((await rawMessage('GET_STATE')).session);
-     if(state.id!==activeSession||target.id!==state.tabId||target.url!==state.guided?.url||!target.url||privateMailbox(target.url))throw new Error('This page cannot be processed by the general planner.');
-     return reader?reader.propose(phaseGoal,{...input,workingChat:workingContextRef.current}):
-      askCloud(cloudPayload(phaseGoal,input.snapshot,input.previous,workingContextRef.current),input.signal);
-    },signal);
-    if(!activeSession)throw new Error('No page task was started.');
-    const latest=Session.parse((await rawMessage('GET_STATE')).session);
-    // Form reviews stay with the existing draft UI; never execute later steps past a draft.
-    if(latest.draft)return null;
-    const final=await wait(activeSession);
-    return verified(final)?final:null;
-   }finally{reader?.close()}
-  }
   try{
    const window=await browser.windows.getCurrent();
    windowRef.current=window.id;
-   let focus=await active();
+   if(window.id===undefined)throw new Error('Chrome window unavailable.');
    let past:WorkingChat|null=null;
    if(!window.incognito){
     const started=await rawMessage('CHAT_BEGIN',{input:goal},false);
     chatTurn.current=started.turn?.id;past=WorkingChat.parse(started.past);
     setChat(WorkingChat.parse(started.chat));
    }else chatTurn.current=undefined;
-   workingContextRef.current=past?.turns.length?modelContext(past):undefined;
-   if(agentPreview){
-    if(window.id===undefined)throw new Error('Chrome window unavailable.');
-    const result=await runChromeAgent({windowId:window.id,goal,signal,incognito:window.incognito,
-     previous:workingContextRef.current,progress:setAgentProgress,
-     selectSite:(name,placement)=>chooseSiteForPlan(name,placement,signal),
-     reviewSite:(site,permission)=>reviewPlanSite(site,permission,signal),
-     reviewDraft:draft=>approveComposer(draft,signal),
-     skill:async(command,tab)=>{const done=await skill(command,tab);return {ok:verified(done),tabId:done.tabId}},
-    });
-    if(result.kind==='question')setIntentQuestion(result.message);
-    else setMailAnswer({id:crypto.randomUUID(),text:result.message});
-    await noteChat({kind:result.kind,result:result.message.slice(0,650)});
-    return;
-   }
-
-   const previous=past?pendingQuestion(past):undefined;
-   const availability=await checkGuidedModel();
-   signal.throwIfAborted();
-   const readyPreviousMail=previous?.mail&&previous.page&&focus.id===previous.page.tabId&&focus.url===previous.page.url&&!!focus.url&&privateMailbox(focus.url);
-   let didResume=false,resumeRecorded=false;
-   const requestedSites=orderedSites(goal);
-   const readonlyMailContext=readyPreviousMail&&previous?JSON.stringify({recent:[],pending:{request:previous.request,question:'Check the next inbox page?'}}):undefined;
-   const view=():PlanView=>{
-    if(!focus.url||focus.url==='about:blank'||focus.url.startsWith('chrome://newtab'))return 'blank';
-    if(privateMailbox(focus.url))return 'gmail';
-    return focus.url.startsWith('https://')?'web':'restricted';
-   };
-   function checkPlan(raw:unknown,state:AdaptiveState){
-    try{
-     const reply=raw as {steps?:{action?:string}[]};
-     const mailFlow=Array.isArray(reply?.steps)&&reply.steps.some(x=>x?.action==='mail_find'||x?.action==='mail_find_application');
-     const prepared=prepareOrderedPlan(raw,goal,source,previous,{replanning:state.completed.length>0,mailFlow,canFinish:state.remaining.length===0&&state.completed.some(x=>x.outcome==='verified')&&state.completed.at(-1)?.outcome==='verified'});
-     if(prepared.resume&&previous?.mail&&(!readyPreviousMail||!prepared.question&&!prepared.steps.some(x=>x.kind==='mail-next')))
-      throw new Error('The previous inbox page is no longer available. Start the mail search again.');
-     if(prepared.resume&&previous&&!didResume){
-      didResume=true;resumePage=previous.mail?undefined:previous.page;
-     }
-     return prepared;
-    }catch(error){
-     throw new Replan('invalid_plan',error instanceof Error?error.message:'The model returned an invalid plan.');
-    }
-   }
-   async function plan(state:AdaptiveState){
-    let validation:Replan|undefined;
-    if(availability==='available'){
-     let local:Awaited<ReturnType<typeof createLocalTaskModel>>|undefined;
-     try{
-      local=await createLocalTaskModel(orderedPrompt,signal);
-      const raw=await local.prompt(JSON.stringify({goal,source,state,sites:requestedSites.map(site=>site.origin),
-       ...(workingContextRef.current?{workingChat:JSON.parse(workingContextRef.current)}:{})}),{signal,responseConstraint:localOrderedFormat});
-      if(raw.length>9000)throw new Replan('invalid_plan','The local plan was too large.');
-      let json:unknown;
-      try{json=JSON.parse(raw)}catch{throw new Replan('invalid_plan','The local planner did not return a valid plan.')}
-      return checkPlan(json,state);
-     }catch(e){signal.throwIfAborted();if(e instanceof Replan)validation=e}finally{local?.destroy()}
-    }
-    if(validation)throw validation;
-    if(window.incognito||parseFormIntent(goal)||/\b(?:password|passcode|otp|secret|api\s*key|access token|fill|enter|type)\b/i.test(goal))
-     throw new Error('This command needs Chrome’s on-device model. It was not sent to the cloud.');
-    try{return checkPlan(await askOrderedCloud(goal,source,requestedSites,signal,
-     state.view==='gmail'?readonlyMailContext:workingContextRef.current,fetch,state),state)}
-    catch(error){if(error instanceof InvalidOrderedReply)throw new Replan('invalid_plan',error.message);throw error}
-   }
-   async function foundMail(search:MailSearch,page:number,captured:Awaited<ReturnType<typeof inspectMail>>){
-    const result=captured.snapshot;
-    if(!result)throw new Error('I couldn’t verify a Gmail message list. Open the inbox list and try again.');
-    if(result.total){
-     const lines=result.matches.map(row=>[row.subject,row.sender,row.snippet].filter(Boolean).join(' · '));
-     setMailAnswer({id:crypto.randomUUID(),text:`Found ${result.total} matching email preview${result.total===1?'':'s'} on inbox page ${page}`+
-      (result.total>lines.length?` (showing ${lines.length})`:'')+'. No messages were opened.\n\n'+lines.join('\n')});
-     await noteChat({kind:'result',result:'Matching email previews found locally.'},didResume?previous?.id:undefined);
-     return 'verified' as const;
-    }
-    if(result.next&&page<8){
-     const question=`No match on inbox page ${page} (${result.scanned} email previews checked). Check the next page?`;
-     setIntentQuestion(question);
-     await noteChat({kind:'question',result:question,mail:{query:search.query,application:search.application,page,fingerprint:result.page},
-      page:{tabId:captured.tab.id,url:captured.tab.url!,documentId:captured.bound.documentIds[0]}},didResume?previous?.id:undefined);
-     return 'needs-input' as const;
-    }
-    setMailAnswer({id:crypto.randomUUID(),text:`No match on inbox page ${page} (${result.scanned} preview${result.scanned===1?'':'s'} checked). `+
-     (result.next?'I reached the page limit for this search.':'No next page was verified.')});
-    await noteChat({kind:'result',result:'No matching email previews on the checked page.'},didResume?previous?.id:undefined);
-    return 'verified' as const;
-   }
-   await runAdaptive({pendingMail:!!readyPreviousMail,view:async()=>view(),plan,signal,
-    ask:async(question,resume)=>{
-     setIntentQuestion(question);
-     if(resume&&readyPreviousMail&&previous?.mail&&previous.page)
-      await noteChat({kind:'question',result:question,mail:previous.mail,page:previous.page},previous.id);
-     else await noteChat({kind:'question',result:question});
-    },
-    perform:async(step,continuation)=>{
-    const observed=await active();
-    if(observed.id!==focus.id||observed.url!==focus.url){
-     focus=observed;
-     if(step.kind==='mail-next')throw new Error('The previous inbox page changed. Start a new mail search.');
-     throw new Replan('tab_changed','The active tab changed. I could not safely continue.');
-    }
-    if(didResume&&previous&&!previous.mail&&!resumeRecorded){
-     if(past)workingContextRef.current=modelContext(past,goal);
-     await noteChat({kind:'status',result:'Continuing the previous request.'},previous.id);
-     resumeRecorded=true;
-    }
-    if(step.kind==='native'){
-     if(step.newFirst){
-      const blank=await skill('Open a blank new tab',focus);
-      if(!verified(blank))return 'needs-input';
-      focus=await active();
-      if(focus.id!==blank.tabId)throw new Error('The new tab changed before the next step.');
-     }
-     const result=await skill(step.command,focus,step.handoff);
-     if(!verified(result))return 'needs-input';
-     const next=await active();
-     if(next.id!==result.tabId||!step.changesTab&&next.id!==focus.id)throw new Error('The browser did not stay on the verified tab.');
-     if(result.verified?.length)workingContextRef.current=contextAfterNavigation(workingContextRef.current,result.verified);
-     focus=next;
-    }else if(step.kind==='open'){
-     const saved=step.sourceIndex===undefined?undefined:past?chatSources(past)[step.sourceIndex]:undefined;
-     if(step.sourceIndex!==undefined&&!saved)throw new Error('That verified comparison source is no longer available.');
-     const restored=saved?parseSiteIntent('Open '+saved.url):null;
-     if(saved&&!restored)throw new Error('The comparison destination cannot be opened.');
-     const site=step.site??(restored?{...restored,tab:step.tab}:await chooseSiteForPlan(step.name!,step.tab,signal));
-     signal.throwIfAborted();
-     await assertSiteAccess(site.url);
-     if(step.reuse&&focus.url&&new URL(focus.url).origin===site.origin)return 'verified';
-     const readsNext=continuation?.kind==='page'||continuation?.kind==='mail'||continuation?.kind==='mail-find'||
-      continuation?.kind==='native'&&/^(?:Inspect page|Scroll |Page |Fill )/.test(continuation.command)||
-      continuation?.kind==='workflow'&&continuation.workflow==='profile';
-     const origin=site.origin+'/*';
-     const needsPermission=readsNext&&!await browser.permissions.contains({origins:[origin]});
-     if(step.review||needsPermission)await reviewPlanSite({...site,goal:
-      continuation?.kind==='page'?continuation.goal:continuation?.kind==='mail'?'Read '+continuation.count+' visible inbox previews':
-      continuation?.kind==='mail-find'?'Find matching email previews locally':continuation?.kind==='native'?continuation.command:undefined},needsPermission,signal);
-     const before=await active();
-     if(before.id!==focus.id||before.url!==focus.url)throw new Error('The starting tab changed before navigation.');
-     const result=await skill(siteCommand(site),focus);
-     if(!verified(result))return 'needs-input';
-     const next=await active();
-     focus=next;
-     if(next.id!==result.tabId||continuation&&(!next.url||new URL(next.url).origin!==site.origin))
-      throw new Replan('destination_changed','The destination was not verified for the next step.',true);
-    }else if(step.kind==='mail'){
-     await mailPreview(step.count,focus);
-    }else if(step.kind==='mail-find'){
-     if(!focus.url||!privateMailbox(focus.url))throw new Replan('destination_changed','Open Gmail before looking for a matching email.');
-     return foundMail(step,1,await inspectMail(step,focus));
-    }else if(step.kind==='mail-next'){
-     if(!previous?.mail||!previous.page||!readyPreviousMail)throw new Error('The previous inbox page is no longer available.');
-     const search=previous.mail;
-     const before=await inspectMail(search,focus);
-     if(before.bound.documentIds[0]!==previous.page.documentId||before.snapshot?.page!==search.fingerprint)
-      throw new Error('The inbox page changed. Start a new search before continuing.');
-     const moved=await inspectMail(search,focus,true,search.fingerprint);
-     if(!moved.snapshot)throw new Error('Gmail no longer shows a verified next-page control.');
-     for(let i=0;i<40;i++){
-      await new Promise(resolve=>setTimeout(resolve,160));
-      signal.throwIfAborted();
-      const current=await browser.tabs.get(focus.id);
-      if(!current.active||current.windowId!==window.id||!current.url||!privateMailbox(current.url))
-       throw new Error('The Gmail tab changed during pagination.');
-      await assertTabOriginAllowed(current);
-      if(current.status==='loading')continue;
-      try{
-       const captured=await inspectMail(search,{id:focus.id,url:current.url});
-       if(captured.snapshot&&captured.snapshot.page!==search.fingerprint&&captured.snapshot.scanned>0){
-        focus=captured.tab;return foundMail(search,search.page+1,captured);
-       }
-      }catch(error){
-       // The already-approved click can replace the document mid-probe.
-       // Retry only the read, never the click or any permission/security error.
-       if(!(error instanceof Error)||![
-        mailPageChanged,'The page changed during the safety check.','The frame was removed.',
-       ].includes(error.message))throw error;
-      }
-     }
-     throw new Error('The next inbox page could not be verified. No further page was opened.');
-    }else if(step.kind==='page'){
-     const original=didResume&&previous?previous.request:goal;
-     const literal=[original,goal].some(text=>text.toLowerCase().includes(step.goal.toLowerCase()));
-     const result=await pageTask(literal?step.goal:'User request: '+original+'\nPerform only this part of the request: '+step.goal,focus);
-     if(!result)return 'needs-input';
-     focus=await active();
-     if(focus.id!==result.tabId)throw new Error('The tab changed after the page operation.');
-    }else{
-     if(step.workflow==='profile')await send('DRAFT_PROFILE',{...(focus.url?{expectedTab:{id:focus.id,url:focus.url}}:{})});
-     else if(step.workflow==='job'){
-      const intent=applicationIntent(step.value??'')??applicationIntent(goal);
-      if(!intent)throw new Error('Specify the job title and company.');
-      await application.start(intent);
-     }else{
-      const intent=parseResearch(step.workflow+' '+step.value);
-      if(!intent)throw new Error('Specify the research topic or sources.');
-      await research.start(intent,workingContextRef.current);
-     }
-     return 'needs-input';
-    }
-    return 'verified';
-   }});
+   const result=await runChromeAgent({windowId:window.id,goal,signal,incognito:window.incognito,
+    previous:past?.turns.length?modelContext(past):undefined,progress:setAgentProgress,
+    selectSite:(name,placement)=>chooseSiteForPlan(name,placement,signal),
+    reviewSite:(site,permission)=>reviewPlanSite(site,permission,signal),
+    reviewDraft:draft=>approveComposer(draft,signal),
+   });
+   if(result.kind==='question')setIntentQuestion(result.message);
+   else setMailAnswer({id:crypto.randomUUID(),text:result.message});
+   await noteChat({kind:result.kind,result:result.message.slice(0,600)});
   }catch(e){
    if(signal.reason==='timeout'){await rawMessage('STOP').catch(()=>{});setError('The browser task timed out. No later steps ran.');}
    else if(!signal.aborted)setError(e instanceof Error?e.message:'The browser task stopped.');
@@ -649,7 +341,7 @@ function App(){
   if(resetting||startingChat.current)return;
   setResetting(true);
   guidedAbort.current?.abort('new chat');research.stop();application.stop();speaker.cancel();
-  modelAbort.current?.abort();dictationAbort.current?.abort();chatTurn.current=undefined;workingContextRef.current=undefined;
+  modelAbort.current?.abort();dictationAbort.current?.abort();chatTurn.current=undefined;
   try{
    const r=await rawMessage('CHAT_RESET',{},false);
    setChat(WorkingChat.parse(r.chat));setSession(null);research.clear();application.clear();
@@ -680,22 +372,22 @@ function App(){
  },[research.result?.id]);
  const running=!!session&&!terminal(session);
  const busy=resetting||pending||running||guiding||preparing||listening||research.busy||!!research.review||application.busy||!!application.review;
- const changeCommand=(value:string)=>{commandSource.current='typed';setMailAnswer(null);setIntentQuestion('');setCommand(value);research.clear();application.clear();setSiteReview(null);setSiteChoices(null);setDraftNotice('');setError('')};
+ const changeCommand=(value:string)=>{setMailAnswer(null);setIntentQuestion('');setCommand(value);research.clear();application.clear();setSiteReview(null);setSiteChoices(null);setDraftNotice('');setError('')};
  const savedQuestion=chat?.turns.at(-1)?.note;
  const question=intentQuestion||(!session&&savedQuestion?.kind==='question'?savedQuestion.result:'');
- const phase=(siteReview||siteChoices)?'waiting-confirmation':guiding&&!running?'thinking':question?'needs-input':mailAnswer?'answered':session?.phase??'idle';
+ const phase=(siteReview||siteChoices||composerReview)?'waiting-confirmation':guiding&&!running?'thinking':question?'needs-input':mailAnswer?'answered':session?.phase??'idle';
  const result=(siteReview||siteChoices)?'Review the destination below.':guiding&&!running?(agentProgress||'Planning or verifying browser steps…'):question||(mailAnswer?.text??session?.message??'Your result will appear here.');
  return <main className="panel">
   <header className="hero">
    <div className="brand-row"><span className="mark"><Icon name="brand"/></span><span className="eyebrow">CHROME EXTENSION</span></div>
    <h1>Browser Assistant</h1>
-   <p>Read pages and navigate with your approval.</p>
+   <p>Give a typed or spoken command to navigate or work on a page.</p>
    <button className="quiet" type="button" disabled={resetting||pending} onClick={()=>void resetChat()}>New chat</button>
   </header>
 
   <aside className="card privacy-note" aria-label="Privacy note" hidden={noticeHidden}>
    <Icon name="shield"/>
-   <p>Some tasks may send your command and visible page excerpts to our online service, along with relevant recent context. Use public pages and non-confidential commands.</p>
+   <p>If on-device AI is unavailable, the assistant may send your command and basic control types, not page text or form values, to its online planner. Keep commands non-confidential.</p>
    <button className="quiet" type="button" onClick={()=>setNoticeHidden(true)} aria-label="Hide privacy note">Hide</button>
   </aside>
 
@@ -705,7 +397,6 @@ function App(){
    <div className="examples" aria-label="Example commands">
     {QUICK_COMMANDS.map(label=><button className="chip" key={label} type="button" disabled={busy} onClick={()=>changeCommand(label==='YouTube in new tab'?'Open YouTube in a new tab':label)}>{label}</button>)}
    </div>
-   <label><input type="checkbox" checked={agentPreview} disabled={busy} onChange={e=>setAgentPreview(e.target.checked)}/> Dynamic agent preview</label>
    <div className="composer-actions">
     {!siteReview&&!siteChoices&&<button className="primary" type="submit" disabled={busy||!command.trim()}>Run task <Icon name="arrow"/></button>}
     <button className="secondary mic" type="button" disabled={installingSpeechPack||pending||running||guiding||preparing||research.busy||application.busy||!!application.review} onClick={()=>void dictate()} title={listening?'Stop listening':'Dictate locally (English)'} aria-label={listening?'Stop listening':'Dictate locally (English)'}><Icon name="mic"/>{listening?'Stop listening':'Dictate'}</button>
@@ -718,10 +409,10 @@ function App(){
   </form>
 
   {composerReview&&<section className="card review" aria-label="Review browser draft">
-   <h2>Enter this draft without sending?</h2>
+   <h2>{composerReview.operation==='send'?'Send this prompt to the AI site?':composerReview.operation==='select'?'Select this option?':'Enter this draft without sending?'}</h2>
    <p>{composerReview.label} on {composerReview.origin}</p><p>{composerReview.text}</p>
-   <button type="button" className="primary" onClick={()=>composerGate.current?.(true)}>Enter draft</button>
-   <button type="button" className="quiet" onClick={()=>composerGate.current?.(false)}>Cancel draft</button>
+   <button type="button" className="primary" onClick={()=>composerGate.current?.(true)}>{composerReview.operation==='send'?'Send prompt':composerReview.operation==='select'?'Select option':'Enter draft'}</button>
+   <button type="button" className="quiet" onClick={()=>composerGate.current?.(false)}>Cancel</button>
   </section>}
   {siteReview&&<section className="card review" aria-label="Website access review">
    <h2>{siteReview.tab==='current'?'Open this site in the current tab?':'Open this site in a new tab?'}</h2><p className="target">{siteReview.url}</p>

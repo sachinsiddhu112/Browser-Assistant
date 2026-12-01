@@ -205,3 +205,10 @@ Show a download button when the browser offers its local English speech pack. In
 ### Dynamic agent preview (draft)
 
 Use the **Dynamic agent preview** checkbox, then Run task. Try a non-sensitive draft on a permitted page. Review the exact text and destination, then use the website's Send button only if desired. Disable the preview for the existing Gmail, YouTube and reviewed-form workflows. No new manifests, permissions, secrets, or migrations are needed. Deploy the matching backend before using preview cloud fallback; Chrome AI can run the local preview independently. No production merge or deploy is part of this draft.
+
+### Unified command runtime (draft cutover)
+
+- Typed and dictated **Run task** use only the shared next-action engine; the panel has no preview switch or ordered/guided fallback. Retained backend API modes serve old installed extensions during migration; separately opened settings tools are not routed through Run task.
+- A request to ask a site is not itself a clarification prompt. The planner sees a fresh composer observation after opening the site and a fresh send control after reviewed text is verified. Cloud inference receives only control-purpose enums and opaque references, not page labels, DOM, or draft values.
+- AI prompt submission is a separate review of exact origin and draft. The generic send tool only runs on approved AI-service origins, with the same draft element, text, tab and document and a nearby enabled send control; it never presses an arbitrary key or submits general forms. A browser receipt requires a new visible copy of the outgoing prompt outside the composer and the editor clearing. An uncertain outcome is not retried. The product does not verify a completed AI response.
+- Added native tab actions, public search, reviewed native dropdown selection and bounded wait. Legacy Gmail, site comparison, and YouTube playback are not feature-parity claims in this branch. Full browser regression migration and live-provider smoke testing are required before replacing the production build.

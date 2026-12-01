@@ -4,7 +4,7 @@ import {assertSiteAccess,pageTarget} from '../page-access';
 import {assertTabOriginAllowed} from '../blocked-origins';
 import {privateMailbox} from '../private-mail';
 import {commandSites} from '../command-intent';
-import {parseNamedSite,parseSiteIntent,siteCommand,tabPlacement,type SiteIntent,type TabPlacement} from '../site-intent';
+import {parseNamedSite,parseSiteIntent,tabPlacement,type SiteIntent,type TabPlacement} from '../site-intent';
 import {semanticPage,verifyDraft} from './semantic-page';
 import {InvalidAgentDecision,runBrowserAgent} from './runtime';
 import {decideWithCloud} from './planner';
@@ -12,11 +12,10 @@ type Options={
  windowId:number;goal:string;signal:AbortSignal;previous?:string;incognito?:boolean;
  selectSite(name:string,placement:TabPlacement):Promise<SiteIntent>;
  reviewSite(site:SiteIntent,needsPermission:boolean):Promise<void>;
- reviewDraft(draft:{origin:string;label:string;text:string}):Promise<boolean>;
- skill(command:string,tab:{id:number;url?:string}):Promise<{ok:boolean;tabId:number}>;
+ reviewDraft(draft:{origin:string;label:string;text:string;operation:'draft'|'send'|'select'}):Promise<boolean>;
  progress(message:string):void;
 };
-export function agentCheckpointKey(windowId:number){return 'assistant.agent.preview.'+windowId}
+export function agentCheckpointKey(windowId:number){return 'assistant.agent.'+windowId}
 export async function runChromeAgent(options:Options){
  const {signal,goal,windowId}=options;
  return navigator.locks.request('browser-assistant-agent-'+windowId,{ifAvailable:true},async lock=>{
@@ -27,6 +26,12 @@ export async function runChromeAgent(options:Options){
    try{local=await createLocalTaskModel(agentPrompt,signal)}catch{signal.throwIfAborted()}
   }
   let cloudCalls=0;
+  let draft:{tabId:number;url:string;documentId:string;text:string}|undefined;
+  let sentPrompt=false,verifiedPrompt=false,waited=0;
+  // This is an outbound authorization policy, not a planner workflow or site selector.
+  // Other sites can receive reviewed drafts, but submission remains manual.
+  const aiOrigins=new Set(['https://chatgpt.com','https://claude.ai','https://gemini.google.com']);
+  const allowPromptSend=()=>!sentPrompt&&!localOnly&&!!draft&&aiOrigins.has(new URL(draft.url).origin);
   const localOnly=options.incognito||/\b(?:password|passcode|otp|secret|api\s*key|token|profile|email|gmail|private key|credit card|cvv|personal details)\b/i.test(goal);
   async function decide(context:AgentContext,signal:AbortSignal){
    if(local){
@@ -35,7 +40,7 @@ export async function runChromeAgent(options:Options){
     catch{throw new InvalidAgentDecision('Invalid local agent decision.')}
    }
    if(localOnly||expected?.url&&privateMailbox(expected.url))throw new Error('This task requires on-device AI. Nothing was sent to the cloud.');
-   if(++cloudCalls>4)throw new Error('The task reached its cloud planning limit. No later action ran.');
+   if(++cloudCalls>8)throw new Error('The task reached its cloud planning limit. No later action ran.');
    return decideWithCloud(context,signal);
   }
   const candidates=new Map<string,{site:SiteIntent;reviewed:boolean;label:string}>();
@@ -66,25 +71,38 @@ export async function runChromeAgent(options:Options){
    candidates.set(id,{site,label,reviewed});return id;
   };
   const status=(summary:string,status:'verified'|'stale'|'uncertain'|'blocked'='verified')=>({status,summary});
+  async function waitForTab(id:number,accept:(url:string)=>boolean){
+   const prior=expected?.url;
+   for(let i=0;i<55;i++){
+    signal.throwIfAborted();
+    const tab=await browser.tabs.get(id);
+    if(!tab.active||tab.windowId!==windowId)throw new Error('The active tab changed. No later step ran.');
+    await assertTabOriginAllowed(tab);
+    if(tab.url?.startsWith('https:'))await assertSiteAccess(tab.url);
+    if(tab.status==='complete'&&tab.url&&accept(tab.url)){expected={id,url:tab.url};return true}
+    if(tab.status==='complete'&&tab.url?.startsWith('https:')&&tab.url!==prior)return false;
+    await new Promise(resolve=>setTimeout(resolve,120));
+   }
+   return false;
+  }
   async function navigate(site:SiteIntent,reviewed:boolean){
    await assertSiteAccess(site.url);
    const permission=await browser.permissions.contains({origins:[site.origin+'/*']});
    if(!reviewed||!permission)await options.reviewSite(site,!permission);
    const tab=await same();
    signal.throwIfAborted();
-   const result=await options.skill(siteCommand(site),tab);
-   const next=await active();
-   if(!result.ok||next.id!==result.tabId||!next.url||new URL(next.url).origin!==site.origin)
+   const next=site.tab==='current'?await browser.tabs.update(tab.id,{url:site.url}):
+    await browser.tabs.create({url:site.url,active:true,windowId});
+   if(next?.id===undefined||!await waitForTab(next.id,url=>new URL(url).origin===site.origin))
     return status('Could not verify the destination. No later step ran.','uncertain');
-   expected=next;
    return status('Verified destination opened.');
   }
-  async function target(d:{observation:string;element:string},kind:'target'|'expand'|'draft',text?:string){
+  async function target(d:{observation:string;element:string},kind:'target'|'expand'|'draft'|'select'|'send'|'verify_send',text?:string,option?:string){
    const tab=await same();
    if(!tab.url||!bound||privateMailbox(tab.url))return null;
    await pageTarget(bound);
    await same();
-   const [result]=await browser.scripting.executeScript({target:bound,func:semanticPage,args:[tab.url,{kind,id:d.observation,element:d.element,text}]});
+   const [result]=await browser.scripting.executeScript({target:bound,func:semanticPage,args:[tab.url,{kind,id:d.observation,element:d.element,text,option}]});
    return result?.result??null;
   }
   try{
@@ -105,7 +123,7 @@ export async function runChromeAgent(options:Options){
      try{
       bound=await pageTarget({tabId:tab.id});
       await same();
-      const [observation]=await browser.scripting.executeScript({target:bound,func:semanticPage,args:[tab.url,{kind:'observe',id}]});
+      const [observation]=await browser.scripting.executeScript({target:bound,func:semanticPage,args:[tab.url,{kind:'observe',id,draftText:draft?.documentId===bound.documentIds[0]?draft?.text:undefined,allowSend:allowPromptSend()}]});
       if(observation?.result?.kind==='observation')observed=observation.result;
      }catch{bound=undefined}
      return observed;
@@ -146,10 +164,102 @@ export async function runChromeAgent(options:Options){
       const tab=await same();
       // Do not invoke even local generic skills on a private inbox.
       if(!tab.url||!bound||privateMailbox(tab.url))return status('Select a permitted web page.','blocked');
-      const done=await options.skill('Scroll '+d.direction,tab);
-      if(!done.ok||done.tabId!==tab.id)return status('Could not verify scrolling.','uncertain');
+      const [moved]=await browser.scripting.executeScript({target:bound,func:async(direction:string,url:string)=>{
+       if(location.href!==url)return false;
+       const before=scrollY;scrollBy({top:Math.round(innerHeight*.78)*(direction==='down'?1:-1),behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
+       await new Promise(resolve=>setTimeout(resolve,490));
+       return Math.abs(scrollY-before)>1;
+      },args:[d.direction,tab.url]});
+      if(!moved?.result)return status('The page did not scroll in that direction.','blocked');
       await same();
       return status('Scroll completed on the verified tab.');
+     },
+     wait:async ()=>{
+      if(++waited>2)return status('The page is still loading. No further action was taken.','blocked');
+      await new Promise(resolve=>setTimeout(resolve,650));signal.throwIfAborted();
+      return status('Waited briefly. Recheck the page.');
+     },
+     search:async d=>{
+      const norm=(t:string)=>(' '+t.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim()+' ');
+      if(localOnly||!/\b(?:search|look up|google|find)\b/i.test(goal)||!norm(goal).includes(norm(d.text))||d.text.length>200||/@|https?:|[\n\r]/.test(d.text))
+       return status('I could not ground that public search in your request. No search was sent.','blocked');
+      const tab=await same();const url='https://www.google.com/search?q='+encodeURIComponent(d.text);
+      await assertSiteAccess(url);
+      signal.throwIfAborted();
+      const next=d.placement==='new'?await browser.tabs.create({windowId,active:true,url}):await browser.tabs.update(tab.id,{url});
+      if(next?.id===undefined||!await waitForTab(next.id,raw=>{const u=new URL(raw);return u.origin==='https://www.google.com'&&u.pathname==='/search'&&u.searchParams.get('q')===d.text}))
+       return status('The search result page could not be verified.','uncertain');
+      return status('Opened verified public search results.');
+     },
+     tab:async d=>{
+      const tab=await same();
+      signal.throwIfAborted();
+      if(d.operation==='new'){
+       const next=await browser.tabs.create({windowId,active:true});
+       const actual=await active();
+       if(actual.id!==next.id)return status('Could not verify the new tab.','uncertain');
+       expected=actual;
+      }else if(d.operation==='next'||d.operation==='previous'){
+       const tabs=(await browser.tabs.query({windowId})).sort((a,b)=>a.index-b.index);
+       if(tabs.length<2)return status('There is no other tab in this window.','blocked');
+       const index=tabs.findIndex(t=>t.id===tab.id);
+       const next=tabs[(index+(d.operation==='next'?1:tabs.length-1))%tabs.length];
+       if(index<0||next.id===undefined)return status('Could not resolve the next tab.','stale');
+       await assertTabOriginAllowed(next);if(next.url?.startsWith('https:'))await assertSiteAccess(next.url);
+       await same();await browser.tabs.update(next.id,{active:true});
+       const actual=await active();if(actual.id!==next.id)return status('The tab switch could not be verified.','uncertain');
+       expected=actual;
+      }else if(d.operation==='back'){
+       return status('Go back manually. The prior destination cannot be checked before Chrome opens it.','blocked');
+      }else if(d.operation==='mute'||d.operation==='unmute'){
+       const muted=d.operation==='mute';await browser.tabs.update(tab.id,{muted});await same();
+       if((await browser.tabs.get(tab.id)).mutedInfo?.muted!==muted)return status('The audio setting could not be verified.','uncertain');
+      }else{
+       const old=await browser.tabs.getZoom(tab.id);
+       await browser.tabs.setZoom(tab.id,Math.min(3,Math.max(.25,old+(d.operation==='zoom_in'?.1:-.1))));
+       await same();if(await browser.tabs.getZoom(tab.id)===old)return status('The zoom level did not change.','blocked');
+      }
+      return status('Verified tab operation.');
+     },
+     select_option:async d=>{
+      const tab=await same(),element=observed.elements.find(e=>e.id===d.element);
+      const option=element?.options?.find(o=>o.id===d.option);
+      if(!tab.url||!option||!element)return status('The option is not on the current page.','stale');
+      if(!await options.reviewDraft({origin:new URL(tab.url).origin,label:element.label??'Dropdown',text:option.label,operation:'select'}))
+       return status('The selected option was not approved.','blocked');
+      try{
+       const result=await target(d,'select',undefined,d.option);
+       return result?.kind==='verified'?status('The reviewed dropdown option was selected.'):
+        result?.kind==='changed'?status('The dropdown change could not be verified. Check the page.','uncertain'):status('The dropdown changed.','stale');
+      }catch{return status('Could not verify the dropdown change. Check the page.','uncertain')}
+     },
+     send_prompt:async d=>{
+      const tab=await same(),approved=draft;
+      if(!tab.url||!bound||!approved||!allowPromptSend()||!observed.canSend||tab.id!==approved.tabId||tab.url!==approved.url||bound.documentIds[0]!==approved.documentId||
+       !/\b(?:ask|send|submit|prompt)\b/i.test(goal))
+       return status('The draft was not sent. Continue manually or explicitly ask to send a prompt to a supported AI site.','blocked');
+      if(!await options.reviewDraft({origin:new URL(tab.url).origin,label:'AI prompt',text:approved.text,operation:'send'}))
+       return status('Draft verified but not sent. You declined the send.','blocked');
+      try{
+       const fired=await target(d,'send',approved.text);
+       if(fired?.kind!=='changed')return status('The composer or send control changed. Nothing was sent.','blocked');
+       sentPrompt=true;
+       for(let i=0;i<28;i++){
+        signal.throwIfAborted();
+        const current=await active();
+        // A chat site can update only its URL with history.pushState on first send.
+        // Verify only in the same document and origin; never follow a redirect or retry the click.
+        if(!current.url||current.id!==approved.tabId||new URL(current.url).origin!==new URL(approved.url).origin)break;
+        const verified=await pageTarget(bound);
+        const [receipt]=await browser.scripting.executeScript({target:verified,func:semanticPage,args:[current.url,{kind:'verify_send',id:d.observation,element:d.element,text:approved.text}]});
+        if(receipt?.result?.kind==='verified'){
+         draft=undefined;expected=current;verifiedPrompt=true;
+         return status('Prompt submission verified in the conversation.');
+        }
+        await new Promise(resolve=>setTimeout(resolve,220));
+       }
+      }catch{/* The click may already have happened. Never send again. */}
+      return status('Could not verify that the prompt was sent. Check the conversation before retrying.','uncertain');
      },
      draft:async d=>{
       const tab=await same(),element=observed.elements.find(x=>x.id===d.element);
@@ -157,7 +267,7 @@ export async function runChromeAgent(options:Options){
       if(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(d.text)||
        /\b(?:password|passcode|otp|access token|api key|credit card|cvv|private key)\b/i.test(goal+' '+d.text))
        return status('This draft may contain credentials or payment data. Enter it yourself.','blocked');
-      if(!await options.reviewDraft({origin:new URL(tab.url).origin,label:element.label??'Editable field',text:d.text}))
+      if(!await options.reviewDraft({origin:new URL(tab.url).origin,label:element.label??'Editable field',text:d.text,operation:'draft'}))
        return status('Draft was not approved. Nothing was entered.','blocked');
       try{
        const result=await target(d,'draft',d.text);
@@ -165,12 +275,17 @@ export async function runChromeAgent(options:Options){
        if(result?.kind!=='changed')return status('The editable field changed.','stale');
        await same();
        const [verification]=await browser.scripting.executeScript({target:bound,func:verifyDraft,args:[tab.url,d.observation,d.element,d.text]});
-       return verification?.result?status('Draft text verified without sending.'):status('Draft could not be verified. Check the page before trying again.','uncertain');
+       if(!verification?.result)return status('Draft could not be verified. Check the page before trying again.','uncertain');
+       draft={tabId:tab.id,url:tab.url,documentId:bound.documentIds[0],text:d.text};
+       return status('Draft text verified without sending.');
       }catch{return status('Draft could not be verified. Check the page before trying again.','uncertain')}
      },
     },
    });
-   return result;
+   return verifiedPrompt?{kind:'result' as const,message:'Prompt submission verified. Check the AI tab for its response.'}:result;
+  }catch(error){
+   if(verifiedPrompt)return {kind:'result' as const,message:'Prompt submission verified. Check the AI tab for its response.'};
+   throw error;
   }finally{local?.destroy()}
  });
 }

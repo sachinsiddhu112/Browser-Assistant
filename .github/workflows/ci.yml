@@ -18,7 +18,10 @@ jobs:
       - run: pnpm build
       - run: pnpm exec playwright install --with-deps chromium
       - run: node tests/e2e/prepare-extension.mjs
-      - run: xvfb-run -a pnpm exec playwright test
+      - name: Unified-agent browser regression
+        run: xvfb-run -a pnpm exec playwright test tests/e2e/dynamic-agent.spec.ts
+      - name: Full browser suite
+        run: xvfb-run -a pnpm exec playwright test
       - run: pnpm audit --audit-level high
         if: always()
       - uses: actions/upload-artifact@v4

@@ -274,3 +274,17 @@ test('agent preview admits only structural browser context and validates the com
  }),decision);
  await assert.rejects(()=>requestCloudStep(input,config,async()=>makeResponse({...decision,submit:true})),{status:502});
 });
+
+test('unified cloud planner accepts control-purpose enums and never accepts raw page labels',async()=>{
+ const {parseAgentPreview}=await import('./agent-preview');
+ const observation={id:'e3921e28-5eca-4db2-8a30-24ca8162ab5c',canSend:true,elements:[{id:'e1',kind:'button',purpose:'send'}]};
+ const body={mode:'agent',goal:'Ask ChatGPT to write an article',observation,candidates:[],draftPending:true,history:[{kind:'draft',status:'verified'}]};
+ assert.throws(()=>parseAgentPreview({...body,observation:{...observation,elements:[{...observation.elements[0],purpose:'private account label'}]}}));
+ assert.throws(()=>parseAgentPreview({...body,observation:{...observation,elements:[{...observation.elements[0],label:'private account label'}]}}));
+ const decision={kind:'send_prompt',observation:observation.id,element:'e1'};
+ const result=await requestCloudStep(parseAgentPreview(body),{apiKey:'fake',model:'fake'},async(_url,request)=>{
+  assert.match(String(request?.body),/control types and locally classified purposes/);
+  return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify({decision})}]}]});
+ });
+ assert.deepEqual(result,decision);
+});
