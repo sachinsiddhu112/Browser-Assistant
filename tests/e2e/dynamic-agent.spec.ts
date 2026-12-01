@@ -120,3 +120,39 @@ for(const [provider,name,markup,button,decline] of [
   }finally{await context.close();await rm(directory,{recursive:true,force:true})}
  });
 }
+
+test('unified engine finds matching Gmail previews without model or chat exposure',async()=>{
+ const dir=await mkdtemp(resolve(tmpdir(),'assistant-agent-inbox-'));
+ const extension=resolve('apps/extension/.output/chrome-mv3-test');
+ const ctx=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
+  args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ try{
+  const worker=ctx.serviceWorkers()[0]??await ctx.waitForEvent('serviceworker');
+  const inbox=await ctx.newPage();
+  await inbox.route('https://mail.google.com/**',r=>r.fulfill({contentType:'text/html',body:
+   '<main aria-label="Inbox"><table><tr class="zA"><td class="yP">Itron Recruitment</td><td class="bog">Itron application update</td><td class="y2">Private fixture details</td></tr><tr class="zA"><td class="yP">Example Inc</td><td class="bog">Different application</td></tr></table></main>'}));
+  await inbox.goto('https://mail.google.com/mail/u/0/#inbox');
+  const panel=await ctx.newPage();
+  await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  await panel.evaluate(()=>{
+   Object.defineProperty(window,'LanguageModel',{configurable:true,value:{
+    availability:async()=> 'available',
+    create:async()=>({destroy(){},prompt:async(raw:string)=>{
+     const {observation}=JSON.parse(raw);
+     if(!observation.mailbox||raw.includes('Private fixture details'))throw Error('Private data reached the planner');
+     return JSON.stringify({decision:{kind:'mail_find',query:'Itron',scope:'applications'}});
+    }}),
+   }});
+   globalThis.fetch=async()=>{throw Error('The inbox must not use cloud planning')};
+  });
+  await panel.getByRole('textbox',{name:'Command'}).fill('Find my Itron job application in Gmail');
+  await inbox.bringToFront();
+  await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  await expect(panel.locator('.result-message')).toContainText('Itron application update');
+  await expect(panel.locator('.result-message')).not.toContainText('Different application');
+  await expect(inbox).toHaveURL('https://mail.google.com/mail/u/0/#inbox');
+  await expect.poll(async()=>JSON.stringify(await worker.evaluate(()=>chrome.storage.session.get(null)))).toContain('private inbox result was shown locally');
+  const stored=await worker.evaluate(()=>chrome.storage.session.get(null));
+  expect(JSON.stringify(stored)).not.toContain('Private fixture details');
+ }finally{await ctx.close();await rm(dir,{recursive:true,force:true})}
+});

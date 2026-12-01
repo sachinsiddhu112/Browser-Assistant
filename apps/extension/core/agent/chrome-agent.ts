@@ -2,7 +2,7 @@ import {agentDecisionSchema,agentPrompt,objectRecord,parseAgentDecision,type Age
 import {createLocalTaskModel,checkGuidedModel} from '../guided-model';
 import {assertSiteAccess,pageTarget} from '../page-access';
 import {assertTabOriginAllowed} from '../blocked-origins';
-import {privateMailbox} from '../private-mail';
+import {captureMailPreviews,mailboxPage,privateMailbox} from '../private-mail';
 import {commandSites} from '../command-intent';
 import {parseNamedSite,parseSiteIntent,tabPlacement,type SiteIntent,type TabPlacement} from '../site-intent';
 import {semanticPage,verifyDraft} from './semantic-page';
@@ -79,7 +79,7 @@ export async function runChromeAgent(options:Options){
     if(!tab.active||tab.windowId!==windowId)throw new Error('The active tab changed. No later step ran.');
     await assertTabOriginAllowed(tab);
     if(tab.url?.startsWith('https:'))await assertSiteAccess(tab.url);
-    if(tab.status==='complete'&&tab.url&&accept(tab.url)){expected={id,url:tab.url};return true}
+    if(tab.status==='complete'&&!tab.pendingUrl&&tab.url&&accept(tab.url)){expected={id,url:tab.url};return true}
     if(tab.status==='complete'&&tab.url?.startsWith('https:')&&tab.url!==prior)return false;
     await new Promise(resolve=>setTimeout(resolve,120));
    }
@@ -100,9 +100,9 @@ export async function runChromeAgent(options:Options){
   async function target(d:{observation:string;element:string},kind:'target'|'expand'|'draft'|'select'|'send'|'verify_send',text?:string,option?:string){
    const tab=await same();
    if(!tab.url||!bound||privateMailbox(tab.url))return null;
-   await pageTarget(bound);
+   const verified=await pageTarget(bound);
    await same();
-   const [result]=await browser.scripting.executeScript({target:bound,func:semanticPage,args:[tab.url,{kind,id:d.observation,element:d.element,text,option}]});
+   const [result]=await browser.scripting.executeScript({target:verified,func:semanticPage,args:[tab.url,{kind,id:d.observation,element:d.element,text,option}]});
    return result?.result??null;
   }
   try{
@@ -119,13 +119,20 @@ export async function runChromeAgent(options:Options){
      const tab=await same(),id=crypto.randomUUID();
      bound=undefined;
      observed={id,elements:[],text:[]};
-     if(!tab.url?.startsWith('https:')||privateMailbox(tab.url))return observed;
+     if(!tab.url?.startsWith('https:'))return observed;
+     if(privateMailbox(tab.url))return {...observed,mailbox:true};
      try{
       bound=await pageTarget({tabId:tab.id});
       await same();
       const [observation]=await browser.scripting.executeScript({target:bound,func:semanticPage,args:[tab.url,{kind:'observe',id,draftText:draft?.documentId===bound.documentIds[0]?draft?.text:undefined,allowSend:allowPromptSend()}]});
       if(observation?.result?.kind==='observation')observed=observation.result;
-     }catch{bound=undefined}
+     }catch(error){
+      bound=undefined;
+      // Only a missing host grant can produce an empty observation. All policy,
+      // active-tab and document verification failures stop the run before inference.
+      if(!(error instanceof Error)||!/(?:cannot access (?:contents of )?(?:the )?(?:page|url|frame)|missing host permission|extensions gallery cannot be scripted)/i.test(error.message))throw error;
+      await same();
+     }
      return observed;
     },
     candidates:()=>[...candidates].map(([id,{label}])=>({id,label})),
@@ -164,7 +171,9 @@ export async function runChromeAgent(options:Options){
       const tab=await same();
       // Do not invoke even local generic skills on a private inbox.
       if(!tab.url||!bound||privateMailbox(tab.url))return status('Select a permitted web page.','blocked');
-      const [moved]=await browser.scripting.executeScript({target:bound,func:async(direction:string,url:string)=>{
+      const target=await pageTarget(bound);
+      await same();
+      const [moved]=await browser.scripting.executeScript({target,func:async(direction:string,url:string)=>{
        if(location.href!==url)return false;
        const before=scrollY;scrollBy({top:Math.round(innerHeight*.78)*(direction==='down'?1:-1),behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
        await new Promise(resolve=>setTimeout(resolve,490));
@@ -173,6 +182,36 @@ export async function runChromeAgent(options:Options){
       if(!moved?.result)return status('The page did not scroll in that direction.','blocked');
       await same();
       return status('Scroll completed on the verified tab.');
+     },
+     mail_preview:async d=>{
+      const tab=await same();
+      if(!local||!tab.url||!privateMailbox(tab.url)||!/\b(?:gmail|e-?mails?|mails?|messages?|inbox)\b/i.test(goal))
+       return status('Inbox preview needs an explicit request, Gmail, and on-device AI.','blocked');
+      const target=await pageTarget({tabId:tab.id});await same();
+      const [capture]=await browser.scripting.executeScript({target,func:captureMailPreviews,args:[Number(d.count),tab.url]});
+      await same();
+      if(capture?.documentId!==target.documentIds[0]||!Array.isArray(capture.result))
+       return status('The inbox list could not be verified. No results were used.','blocked');
+      const previews=capture.result.map((r,i)=>(i+1)+'. '+[r.sender,r.subject,r.snippet].filter(Boolean).join(' · '));
+      return {...status('Inspected Gmail previews locally.'),privateResult:previews.length?
+       'Visible email previews ('+previews.length+' of '+d.count+'). No messages were opened.\n\n'+previews.join('\n'):
+       'No visible email previews found. Open your inbox list and try again.'};
+     },
+     mail_find:async d=>{
+      const tab=await same();
+      const normalize=(t:string)=>(' '+t.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim()+' ');
+      if(!local||!tab.url||!privateMailbox(tab.url)||!/\b(?:gmail|e-?mails?|mails?|messages?|inbox)\b/i.test(goal)||
+       !normalize(goal).includes(normalize(d.query)))
+       return status('Inbox search needs an explicit request, a search term from your command, Gmail, and on-device AI.','blocked');
+      const target=await pageTarget({tabId:tab.id});await same();
+      const [capture]=await browser.scripting.executeScript({target,func:mailboxPage,args:[tab.url,{query:d.query,application:d.scope==='applications'}]});
+      await same();
+      if(capture?.documentId!==target.documentIds[0]||!capture.result)
+       return status('The inbox list could not be verified. No results were used.','blocked');
+      const {total,scanned,matches,next}=capture.result;
+      return {...status('Checked the current Gmail list locally.'),privateResult:total?
+       'Found '+total+' matching email previews. No messages were opened.\n\n'+matches.map(r=>[r.subject,r.sender,r.snippet].filter(Boolean).join(' · ')).join('\n'):
+       'No match among '+scanned+' previews on this page.'+(next?' Open the next inbox page and rerun the search.':' No next page was verified.')};
      },
      wait:async ()=>{
       if(++waited>2)return status('The page is still loading. No further action was taken.','blocked');
@@ -205,12 +244,12 @@ export async function runChromeAgent(options:Options){
        const index=tabs.findIndex(t=>t.id===tab.id);
        const next=tabs[(index+(d.operation==='next'?1:tabs.length-1))%tabs.length];
        if(index<0||next.id===undefined)return status('Could not resolve the next tab.','stale');
-       await assertTabOriginAllowed(next);if(next.url?.startsWith('https:'))await assertSiteAccess(next.url);
+       await assertTabOriginAllowed(next,true);if(next.url?.startsWith('https:'))await assertSiteAccess(next.url);
        await same();await browser.tabs.update(next.id,{active:true});
        const actual=await active();if(actual.id!==next.id)return status('The tab switch could not be verified.','uncertain');
        expected=actual;
       }else if(d.operation==='back'){
-       return status('Go back manually. The prior destination cannot be checked before Chrome opens it.','blocked');
+       return status('The prior destination cannot be checked before Chrome opens it. Use Chrome’s Back button.','blocked');
       }else if(d.operation==='mute'||d.operation==='unmute'){
        const muted=d.operation==='mute';await browser.tabs.update(tab.id,{muted});await same();
        if((await browser.tabs.get(tab.id)).mutedInfo?.muted!==muted)return status('The audio setting could not be verified.','uncertain');

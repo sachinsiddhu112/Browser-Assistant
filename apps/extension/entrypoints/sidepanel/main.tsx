@@ -306,7 +306,7 @@ function App(){
    });
    if(result.kind==='question')setIntentQuestion(result.message);
    else setMailAnswer({id:crypto.randomUUID(),text:result.message});
-   await noteChat({kind:result.kind,result:result.message.slice(0,600)});
+   await noteChat({kind:result.kind,result:'private' in result?'A private inbox result was shown locally.':result.message.slice(0,600)});
   }catch(e){
    if(signal.reason==='timeout'){await rawMessage('STOP').catch(()=>{});setError('The browser task timed out. No later steps ran.');}
    else if(!signal.aborted)setError(e instanceof Error?e.message:'The browser task stopped.');

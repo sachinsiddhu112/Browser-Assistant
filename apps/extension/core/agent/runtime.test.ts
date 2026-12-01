@@ -8,7 +8,7 @@ function fixture(steps:AgentDecision[]){
  return {controller,input:{signal:controller.signal,goal:'Draft a question',observe:async()=>observation,
   decide:vi.fn(async()=>steps.shift()!),candidates:()=>[{id:'site-1'}],
   checkpoint:vi.fn(async()=>{}),progress:vi.fn(),
-  tools:{send_prompt:vi.fn(ok),select_option:vi.fn(ok),search:vi.fn(ok),tab:vi.fn(ok),wait:vi.fn(ok),draft:vi.fn(ok),resolve:vi.fn(ok),navigate:vi.fn(ok),open_link:vi.fn(ok),expand:vi.fn(ok),scroll:vi.fn(ok)},
+  tools:{mail_preview:vi.fn(ok),mail_find:vi.fn(ok),send_prompt:vi.fn(ok),select_option:vi.fn(ok),search:vi.fn(ok),tab:vi.fn(ok),wait:vi.fn(ok),draft:vi.fn(ok),resolve:vi.fn(ok),navigate:vi.fn(ok),open_link:vi.fn(ok),expand:vi.fn(ok),scroll:vi.fn(ok)},
  }};
 }
 describe('dynamic browser preview',()=>{
@@ -36,6 +36,13 @@ describe('dynamic browser preview',()=>{
   expect(input.tools.draft).toHaveBeenCalledTimes(1);
   expect(input.tools.send_prompt).toHaveBeenCalledTimes(1);
   expect(input.decide).toHaveBeenCalledTimes(4);
+ });
+ it('returns a private result directly without exposing inbox data to the model or checkpoint',async()=>{
+  const {input}=fixture([{kind:'mail_find',query:'Itron',scope:'applications'}]);
+  const result=await runBrowserAgent({...input,tools:{...input.tools,mail_find:async()=>({status:'verified',summary:'Local lookup',privateResult:'Example private inbox row'})}});
+  expect(result).toEqual({kind:'result',message:'Example private inbox row',private:true});
+  expect(input.decide).toHaveBeenCalledTimes(1);
+  expect(JSON.stringify(input.checkpoint.mock.calls)).not.toContain('Example private inbox row');
  });
  it('does not navigate to an invented candidate',async()=>{
   const {input}=fixture([{kind:'navigate',candidate:'site-9'}]);

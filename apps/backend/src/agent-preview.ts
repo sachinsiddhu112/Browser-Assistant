@@ -22,4 +22,8 @@ export function parseAgentPreview(body:unknown):AgentInput{
 }
 export const previewPrompt=agentPrompt+' Cloud context has structural control types and locally classified purposes only, no page text, labels, titles, options, draft body or URLs. Never guess between multiple controls; ask for a local review or report that the task is unsupported. Do not fabricate page answers.';
 export const previewFormat={type:'json_schema',name:'agent_preview_decision',strict:true,schema:agentDecisionSchema};
-export const parsePreviewDecision=parseAgentDecision;
+export function parsePreviewDecision(value:unknown){
+ const decision=parseAgentDecision(value);
+ if(decision.kind==='mail_preview'||decision.kind==='mail_find')throw new Error('Private mailbox tools require on-device inference');
+ return decision;
+}
