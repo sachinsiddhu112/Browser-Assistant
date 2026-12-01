@@ -79,10 +79,22 @@ export function invalidateOutcomeEvidence(objectives:readonly ObjectiveOutcome[]
 export async function evaluateOutcomes(definitions:readonly OutcomeDefinition[],options:EvaluationOptions){
  const chain=ordered(definitions),budget=options.budget??new RecoveryBudget();
  const rows=new Map<string,ObjectiveOutcome>();
+ function dependenciesVerified(row:ObjectiveOutcome):boolean{
+  return row.dependsOn.every(id=>{
+   const dependency=rows.get(id);
+   return !!dependency&&isVerified(dependency)&&dependenciesVerified(dependency);
+  });
+ }
+ function dependenciesStillChecking(row:ObjectiveOutcome,pending:ReadonlySet<string>):boolean{
+  return row.dependsOn.some(id=>pending.has(id)||dependenciesStillChecking(rows.get(id)!,pending));
+ }
  let eligible=new Set<string>();
  for(const d of chain){
   const {action,read,...spec}=d;
-  const dependenciesMet=spec.dependsOn.every(id=>isVerified(rows.get(id)!));
+  const dependenciesMet=spec.dependsOn.every(id=>{
+   const row=rows.get(id)!;
+   return isVerified(row)&&dependenciesVerified(row);
+  });
   const evidence=action?.evidence?.kind==='action'?action.evidence:undefined;
   const status=action?.status==='verified'?(evidence?'verified':'uncertain'):
    action?.status??(!dependenciesMet?'blocked':options.signal.aborted?'cancelled':'pending');
@@ -95,9 +107,10 @@ export async function evaluateOutcomes(definitions:readonly OutcomeDefinition[],
    if(!read||!eligible.has(id))continue;
    const row=rows.get(id)!;
    if(isVerified(row))continue;
-   if(!row.dependsOn.every(dep=>isVerified(rows.get(dep)!))){
+   if(!dependenciesVerified(row)){
     if(options.signal.aborted)rows.set(id,{...row,status:'cancelled'});
-    else if(row.dependsOn.some(dep=>eligible.has(dep)||next.has(dep)))next.add(id);
+    else if(dependenciesStillChecking(row,eligible)||dependenciesStillChecking(row,next))next.add(id);
+    else rows.set(id,{...row,status:'blocked'});
     continue;
    }
    if(options.signal.aborted){rows.set(id,{...row,status:'cancelled'});continue}
@@ -116,6 +129,13 @@ export async function evaluateOutcomes(definitions:readonly OutcomeDefinition[],
    if(retry)next.add(id);
   }
   eligible=next;
+ }
+ // A verified action receipt is historical evidence, not proof that an
+ // objective still matches an incomplete or invalidated prerequisite.
+ for(const {id} of chain){
+  const row=rows.get(id)!;
+  if(isVerified(row)&&!dependenciesVerified(row))
+   rows.set(id,{...row,status:'invalidated',code:'DEPENDENCY_INVALIDATED'});
  }
  // Preserve the original user-facing order, not internal topological sorting.
  return outcomeReport(definitions.map(d=>rows.get(d.id)!));

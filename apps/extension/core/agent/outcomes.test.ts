@@ -80,3 +80,16 @@ it('stops all further checks when cancelled',async()=>{
  expect(out).toMatchObject({status:'cancelled',verified:0});
  expect(other).not.toHaveBeenCalled();
 });
+it('a historical receipt cannot satisfy transitive dependencies when an upstream result fails',async()=>{
+ const dependent=vi.fn(async()=>ok);
+ const receipt={kind:'action' as const,actionId:4,observationId:'opaque'};
+ const report=await evaluateOutcomes([
+  readDefinition('o1',async()=>({status:'failed'})),
+  {id:'o2',label:'Sent',mandatory:true,requirement:'submission_confirmed',dependsOn:['o1'],action:{status:'verified',evidence:receipt}},
+  readDefinition('o3',dependent,['o2']),
+ ],{signal:signal()});
+ expect(dependent).not.toHaveBeenCalled();
+ expect(report.objectives.map(o=>o.status)).toEqual(['failed','invalidated','blocked']);
+ expect(report.objectives[1].evidence).toEqual(receipt);
+ expect(report.verified).toBe(0);
+});
