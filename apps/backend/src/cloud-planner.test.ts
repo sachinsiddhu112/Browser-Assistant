@@ -255,3 +255,22 @@ test('invalid ordered output logs the validation stage without recording mail de
   'openai_request_failed kind=invalid_response status=200 stage=ordered_validation',
  ]);
 });
+
+test('agent preview admits only structural browser context and validates the common decision',async()=>{
+ const {parseAgentPreview}=await import('./agent-preview');
+ const observation={id:'e3921e28-5eca-4db2-8a30-24ca8162ab5c',elements:[{id:'e1',kind:'editable'}]};
+ const body={mode:'agent-preview',goal:'Draft hello',observation,candidates:[],history:[]};
+ assert.throws(()=>parseAgentPreview({...body,observation:{...observation,text:['Private fixture']}}));
+ assert.throws(()=>parseAgentPreview({...body,observation:{...observation,elements:[{...observation.elements[0],label:'Private fixture'}]}}));
+ const decision={kind:'draft',observation:observation.id,element:'e1',text:'hello'};
+ const makeResponse=(d:unknown)=>Response.json({status:'completed',output:[{type:'message',content:[
+  {type:'output_text',text:JSON.stringify({decision:d})},
+ ]}]});
+ const config={apiKey:'fixture',model:'fixture'};
+ const input=parseAgentPreview(body);
+ assert.deepEqual(await requestCloudStep(input,config,async(_url,options)=>{
+  assert.equal(JSON.parse(String(options?.body)).text.format.name,'agent_preview_decision');
+  return makeResponse(decision);
+ }),decision);
+ await assert.rejects(()=>requestCloudStep(input,config,async()=>makeResponse({...decision,submit:true})),{status:502});
+});

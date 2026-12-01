@@ -13,3 +13,5 @@ test-results/
 
 # Offline voice generated from pinned Flite source.
 apps/extension/public/voice/
+
+/apps/backend/src/agent-contract.generated.ts
