@@ -524,7 +524,7 @@ test('application finder follows a reviewed link and only fills approved saved d
   await expect(settings).toContainText('Saved on this device.');
   await panel.getByRole('button',{name:'Saved details',exact:true}).click();
   const jobPrompt='Apply for the Backend Engineer role at Acme in Noida using my saved profile';
-  await stubOrderedPlan(panel,{[jobPrompt]:[step('job',jobPrompt)]});
+  await stubAgentPlan(panel,{[jobPrompt]:[{kind:'application_lookup'}]});
   await panel.getByRole('textbox',{name:'Command'}).fill(jobPrompt);
   await source.bringToFront();
   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
@@ -594,7 +594,7 @@ test('YouTube uses verified results after a URL rewrite and attempts only select
   const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
   const input=panel.getByRole('textbox',{name:'Command'});
   await panel.evaluate(()=>{globalThis.fetch=async()=>{throw new Error('Explicit play command should not need a planner')}});
-  await stubOrderedPlan(panel,{['play '+song+' on youtbue,']:[step('play_youtube',song)],'Play No fixture match on YouTube':[step('play_youtube','No fixture match')]});
+  await stubAgentPlan(panel,{['play '+song+' on youtbue,']:[{kind:'youtube_play',text:song}],'Play No fixture match on YouTube':[{kind:'youtube_play',text:'No fixture match'}]});
   await input.fill('play '+song+' on youtbue,');
   await site.bringToFront();
   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());

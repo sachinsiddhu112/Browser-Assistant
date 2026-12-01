@@ -3,6 +3,7 @@ import {createLocalTaskModel,checkGuidedModel} from '../guided-model';
 import {assertSiteAccess,pageTarget} from '../page-access';
 import {clearNavigationReference,requestedTab} from '../navigation-intent';
 import {googleResultsPage,visibleSearchLinks} from '../page-links';
+import {applicationIntent} from '../application-intent';
 import {nextZoom} from '../tab-operations';
 import {assertTabOriginAllowed} from '../blocked-origins';
 import {captureMailPreviews,mailboxPage,privateMailbox} from '../private-mail';
@@ -16,6 +17,8 @@ type Options={
  selectSite(name:string,placement:TabPlacement):Promise<SiteIntent>;
  reviewSite(site:SiteIntent,needsPermission:boolean):Promise<void>;
  reviewDraft(draft:{origin:string;label:string;text:string;operation:'draft'|'send'|'select'}):Promise<boolean>;
+ startApplication(intent:NonNullable<ReturnType<typeof applicationIntent>>):Promise<void>;
+ startYouTube(text:string,tab:{id:number;url?:string}):Promise<void>;
  progress(message:string):void;
 };
 export function agentCheckpointKey(windowId:number){return 'assistant.agent.'+windowId}
@@ -219,6 +222,23 @@ export async function runChromeAgent(options:Options){
       if(!moved?.result)return status('The page did not scroll in that direction.','blocked');
       await same();
       return status('Scroll completed on the verified tab.');
+     },
+     application_lookup:async ()=>{
+      const intent=applicationIntent(goal);
+      if(!local||options.incognito||!intent)
+       return status('Specify an application by job title and company. Application preparation requires on-device AI.','blocked');
+      await same();signal.throwIfAborted();await options.startApplication(intent);
+      return {...status('Handed off to the reviewed application finder.'),handoff:true as const};
+     },
+     youtube_play:async d=>{
+      const normalize=(t:string)=>(' '+t.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim()+' ');
+      if(localOnly||!/(?:^|\b)(?:play|listen to)\b/i.test(goal)||!/\b(?:youtube|youtbue|youtub|you tube)\b/i.test(goal)||
+       d.text.length>200||!normalize(goal).includes(normalize(d.text))||/[@\r\n]/.test(d.text))
+       return status('I could not ground the requested YouTube title. No search was sent.','blocked');
+      const tab=await same();
+      await assertSiteAccess('https://www.youtube.com/');
+      await same();signal.throwIfAborted();await options.startYouTube(d.text,tab);
+      return {...status('Handed off to the reviewed YouTube player.'),handoff:true as const};
      },
      mail_preview:async d=>{
       const tab=await same();

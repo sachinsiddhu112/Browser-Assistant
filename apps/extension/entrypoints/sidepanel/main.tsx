@@ -303,7 +303,18 @@ function App(){
     selectSite:(name,placement)=>chooseSiteForPlan(name,placement,signal),
     reviewSite:(site,permission)=>reviewPlanSite(site,permission,signal),
     reviewDraft:draft=>approveComposer(draft,signal),
+    startApplication:async intent=>{
+     const cancel=()=>application.stop();
+     signal.addEventListener('abort',cancel,{once:true});
+     try{signal.throwIfAborted();await application.start(intent)}finally{signal.removeEventListener('abort',cancel)}
+    },
+    startYouTube:async(text,tab)=>{
+     signal.throwIfAborted();
+     const response=await rawMessage('START',{command:'Play '+text+' on YouTube',...(tab.url?{expectedTab:{id:tab.id,url:tab.url}}:{})});
+     setSession(Session.parse(response.session));
+    },
    });
+   if(result.kind==='handoff')return;
    if(result.kind==='question')setIntentQuestion(result.message);
    else setMailAnswer({id:crypto.randomUUID(),text:result.message});
    await noteChat({kind:result.kind,result:'private' in result?'A private inbox result was shown locally.':result.message.slice(0,600)});

@@ -24,6 +24,6 @@ export const previewPrompt=agentPrompt+' Cloud context has structural control ty
 export const previewFormat={type:'json_schema',name:'agent_preview_decision',strict:true,schema:agentDecisionSchema};
 export function parsePreviewDecision(value:unknown){
  const decision=parseAgentDecision(value);
- if(decision.kind==='mail_preview'||decision.kind==='mail_find')throw new Error('Private mailbox tools require on-device inference');
+ if(decision.kind==='mail_preview'||decision.kind==='mail_find'||decision.kind==='application_lookup')throw new Error('Private tools require on-device inference');
  return decision;
 }
