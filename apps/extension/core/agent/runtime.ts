@@ -1,10 +1,11 @@
 import type {AgentContext,AgentDecision} from '@browser-assistant/shared';
 
+import {PlannerFailure,type Diagnostic,type PlannerProvider} from './diagnostics';
 import type {ChatNote} from '../working-chat';
 
 export class InvalidAgentDecision extends Error {}
 type Action=Exclude<AgentDecision,{kind:'ask'|'finish'}>;
-type Outcome={status:'verified'|'stale'|'uncertain'|'blocked';summary:string;privateResult?:string;finalResult?:string;handoff?:true;question?:string;mailQuestion?:{page:NonNullable<ChatNote['page']>;mail:NonNullable<ChatNote['mail']>}};
+type Outcome={code?:Diagnostic['code'];status:'verified'|'stale'|'uncertain'|'blocked';summary:string;privateResult?:string;finalResult?:string;handoff?:true;question?:string;mailQuestion?:{page:NonNullable<ChatNote['page']>;mail:NonNullable<ChatNote['mail']>}};
 type Input={
  signal:AbortSignal;goal:string;previous?:string;
  observe():Promise<AgentContext['observation']>;
@@ -12,6 +13,10 @@ type Input={
  decide(context:AgentContext,signal:AbortSignal):Promise<AgentDecision>;
  tools:{[K in Action['kind']]:(decision:Extract<Action,{kind:K}>)=>Promise<Outcome>};
  progress(message:string):void;
+ provider?:PlannerProvider;
+ diagnostic?(event:Diagnostic):void;
+ correlation?():string|undefined;
+ pause?(ms:number):Promise<void>;
  checkpoint(record:{history:AgentContext['history'];inFlight:boolean}):Promise<void>;
 };
 export type AgentRunResult=
@@ -21,28 +26,60 @@ export type AgentRunResult=
 export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
  const history:AgentContext['history']=[];
  const performed=new Set<string>();
- let stale=0,draftPending=false,sent=false;
- for(let i=0;i<10;i++){
+ const emit=(event:Omit<Diagnostic,'provider'|'recovery'>)=>input.diagnostic?.({provider:input.provider??'on-device',recovery,...event});
+ let stale=0,recovery=0,plannerFailures=0,draftPending=false,sent=false,actions=0;
+ let lastFailure:string|undefined;
+ let nextRecovery:AgentContext['recovery'];
+ for(let i=0;i<13&&actions<10;i++){
   input.signal.throwIfAborted();
-  const observation=await input.observe();
+  let observation:AgentContext['observation'];
+  try{observation=await input.observe()}
+  catch(error){
+   if(!input.signal.aborted)emit({action:'observe',stage:'observation',code:'EXECUTION_STOPPED',verification:'stopped'});
+   throw error;
+  }
   input.signal.throwIfAborted();
   let decision:AgentDecision;
-  try{decision=await input.decide({goal:input.goal,observation,candidates:input.candidates(),history:history.slice(-6),previous:input.previous,draftPending},input.signal)}
+  try{decision=await input.decide({goal:input.goal,observation,candidates:input.candidates(),history:history.slice(-6),previous:input.previous,draftPending,recovery:nextRecovery},input.signal)}
   catch(error){
    input.signal.throwIfAborted();
-   if(!(error instanceof InvalidAgentDecision))throw error;
-   history.push({kind:'plan',status:'stale',summary:'Invalid output. Return one supported decision.'});
-   if(++stale>=3)break;
+   if(sent)return {kind:'result' as const,message:'Prompt submission verified. No further action ran.'};
+   if(!(error instanceof InvalidAgentDecision)&&!(error instanceof PlannerFailure)){
+    emit({action:'plan',stage:'planning',code:'EXECUTION_STOPPED',verification:'stopped'});
+    throw error;
+   }
+   const failure=error instanceof PlannerFailure?error:new PlannerFailure('INVALID_DECISION',true,error.message);
+   const willRetry=failure.retryable&&plannerFailures<2;
+   if(willRetry){
+    plannerFailures++;recovery++;
+    if(failure.code==='INVALID_DECISION'||failure.code==='TRANSIENT_INFERENCE'||failure.code==='PLANNER_BUSY')
+     nextRecovery={code:failure.code,attempt:plannerFailures};
+   }
+   emit({action:'plan',stage:failure.code==='INVALID_DECISION'?'validation':'planning',code:failure.code,
+    verification:willRetry?'not_attempted':'stopped',correlationId:failure.correlationId,validationStage:failure.validationStage,validationRule:failure.validationRule});
+   lastFailure=failure.message;
+   if(!willRetry)break;
+   history.push({kind:'plan',status:'stale',summary:'Planning failed before any browser action. Continue from the last verified step with the fresh observation; never repeat completed actions.'});
+   input.progress('Rechecking the current step ('+plannerFailures+'/2)…');
+   if(failure.code!=='INVALID_DECISION')await (input.pause??(ms=>new Promise<void>(resolve=>setTimeout(resolve,ms))))(plannerFailures*220);
    continue;
   }
   input.signal.throwIfAborted();
+  lastFailure=undefined;
+  emit({action:decision.kind,stage:'planning',verification:'not_attempted',correlationId:input.correlation?.()});
   if(sent&&decision.kind!=='finish'&&decision.kind!=='wait')return {kind:'result' as const,message:'Prompt submission verified. No further action ran.'};
   if(decision.kind==='ask'){
    if(/\?\s*$/.test(decision.message)&&!/^\s*(?:(?:please|can you|could you|would you)\s+)*(?:write|draft|compose|generate|create|tell me|explain|summari[sz]e)\b/i.test(decision.message))
     return {kind:'question' as const,message:decision.message};
+   emit({action:'ask',stage:'validation',code:'INVALID_TARGET',verification:'not_attempted'});
    history.push({kind:'plan',status:'stale',summary:'That is not a question for the user. Draft the intended prompt in the observed composer, or report what is unsupported.'});
    if(++stale>=3)break;
    continue;
+  }
+  if(decision.kind==='finish'&&history.findLast(step=>step.kind==='draft')?.status==='stale'){
+   // A model's finish text is not evidence that a stale editor was written.
+   emit({action:'finish',stage:'validation',code:'STALE_TARGET',verification:'stopped',correlationId:input.correlation?.()});
+   return {kind:'result' as const,message:'The editable field changed. No text was entered into the replacement.'};
   }
   if(decision.kind==='finish')return {kind:'result' as const,message:
    !history.some(x=>x.status==='verified')&&!observation.text?.length?'No browser action or page evidence was verified. '+decision.message:
@@ -61,13 +98,30 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    continue;
   }
   const key=decision.kind==='navigate'||decision.kind==='resolve'||decision.kind==='resolve_site'?JSON.stringify(decision):undefined;
-  if(key&&performed.has(key))return {kind:'result' as const,message:'Stopped rather than repeating a verified navigation step.'};
-  input.progress('Working on step '+(i+1)+': '+decision.kind.replace('_',' '));
+  if(key&&performed.has(key)||nextRecovery&&history.some(step=>step.kind==='navigate'&&step.status==='verified')&&
+   (decision.kind==='navigate'||decision.kind==='resolve'||decision.kind==='resolve_site')){
+   if(!nextRecovery)return {kind:'result' as const,message:'Stopped rather than repeating a verified navigation step.'};
+   emit({action:decision.kind,stage:'validation',code:'INVALID_TARGET',verification:'not_attempted',correlationId:input.correlation?.()});
+   if(++stale>=3)break;
+   continue;
+  }
+  actions++;
+  input.progress('Working on step '+actions+': '+decision.kind.replace('_',' '));
   await input.checkpoint({history,inFlight:true});
   input.signal.throwIfAborted();
   // Dispatch only an already parsed operation, never a selector or arbitrary executable script.
   const tool=input.tools[decision.kind] as (action:Action)=>Promise<Outcome>;
-  const result=await tool(decision);
+  let result:Outcome;
+  try{result=await tool(decision)}
+  catch(error){
+   if(!input.signal.aborted)emit({action:decision.kind,stage:'execution',code:'EXECUTION_STOPPED',verification:'stopped'});
+   throw error;
+  }
+  if(result.status==='stale')recovery++;
+  emit({action:decision.kind,stage:result.status==='verified'||result.status==='uncertain'?'verification':'execution',
+   code:result.code??(result.status==='stale'?'STALE_TARGET':result.status==='uncertain'?'UNVERIFIED':result.status==='blocked'?'POLICY_BLOCKED':undefined),
+   verification:result.status==='verified'?'verified':result.status==='uncertain'?'uncertain':result.status==='blocked'?'stopped':'not_attempted',
+   correlationId:input.correlation?.()});
   if(result.status==='uncertain'||result.status==='blocked'){
    await input.checkpoint({history,inFlight:result.status==='uncertain'});
    return {kind:'result' as const,message:result.summary};
@@ -85,10 +139,12 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   if(decision.kind==='send_prompt'&&result.status==='verified'){draftPending=false;sent=true}
   if(result.status==='stale'){
    if(++stale>=3)break;
+   nextRecovery={code:'STALE_TARGET',attempt:stale};
   }else{
+   nextRecovery=undefined;
    if(key)performed.add(key);
    stale=0;
   }
  }
- return {kind:'result' as const,message:draftPending?'Draft verified, not sent. No later steps ran.':'Reached the browser task limit or could not verify the next action. No later steps ran.'};
+ return {kind:'result' as const,message:lastFailure?(draftPending?'Draft verified, not sent. ':history.some(h=>h.kind==='navigate'&&h.status==='verified')?'The site is open. ':'')+lastFailure+' No later action ran.':draftPending?'Draft verified, not sent. No later steps ran.':'Reached the browser task limit or could not verify the next action. No later steps ran.'};
 }

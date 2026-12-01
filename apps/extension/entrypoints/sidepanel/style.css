@@ -135,3 +135,7 @@ footer > svg { flex:none; }
 .blocked-list { padding:0; margin:0; list-style:none; }
 .blocked-list li { display:flex; justify-content:space-between; align-items:center; gap:6px; font-size:.83rem; }
 .blocked-list span { min-width:0; overflow-wrap:anywhere; }
+
+.execution-log { margin-top: .65rem; overflow-wrap: anywhere; }
+.execution-log summary { cursor: pointer; }
+.execution-log li { margin-block: .4rem; }

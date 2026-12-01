@@ -63,3 +63,74 @@ describe('dynamic browser preview',()=>{
   expect(input.tools.navigate).not.toHaveBeenCalled();
  });
 });
+
+describe('planner and execution recovery',()=>{
+ it('reobserves after a structured 502 and a transient failure without replaying verified navigation',async()=>{
+  const {input}=fixture([]);
+  const {PlannerFailure}=await import('./diagnostics');
+  const events=vi.fn(),pause=vi.fn(async()=>{});
+  let turn=0;
+  const ids:string[]=[];
+  const decide:Parameters<typeof runBrowserAgent>[0]['decide']=async ctx=>{
+   ids.push(ctx.observation.id);
+   switch(++turn){
+    case 1:return {kind:'navigate',candidate:'site-1'};
+    case 2:throw new PlannerFailure('INVALID_DECISION',true,'Invalid plan.','f3b009d8-8b70-41c9-999c-45d2e6870b07','ordered_validation');
+    case 3:
+     expect(ctx.history.some(step=>step.kind==='navigate'&&step.status==='verified')).toBe(true);
+     expect(ctx.recovery).toEqual({code:'INVALID_DECISION',attempt:1});
+     return {kind:'navigate',candidate:'site-1'};
+    case 4:throw new PlannerFailure('TRANSIENT_INFERENCE',true,'Timed out.');
+    case 5:
+     expect(ctx.recovery).toEqual({code:'TRANSIENT_INFERENCE',attempt:2});
+     return {kind:'draft',observation:ctx.observation.id,element:'e1',text:'Fixture draft'};
+    default:return {kind:'finish',status:'done',message:'Ready'};
+   }
+  };
+  let observed=0;
+  const result=await runBrowserAgent({...input,provider:'cloud',diagnostic:events,pause,decide,observe:async()=>({...observation,id:'o'+(++observed)})});
+  expect(result.message).toContain('Draft verified');
+  expect(new Set(ids).size).toBe(ids.length);
+  expect(input.tools.navigate).toHaveBeenCalledTimes(1);
+  expect(input.tools.draft).toHaveBeenCalledTimes(1);
+  expect(pause).toHaveBeenCalledTimes(1);
+  expect(JSON.stringify(events.mock.calls)).not.toContain('Fixture draft');
+  expect(events).toHaveBeenCalledWith(expect.objectContaining({provider:'cloud',code:'INVALID_DECISION',validationStage:'ordered_validation',recovery:1}));
+ });
+ it('halts on a policy denial, never retries a possibly changed editor, and bounds inference recovery',async()=>{
+  const {PlannerFailure}=await import('./diagnostics');
+  const {input}=fixture([]);
+  const decide=vi.fn(async()=>{throw new PlannerFailure('INVALID_DECISION',true,'Invalid plan.')});
+  expect((await runBrowserAgent({...input,decide})).message).toContain('Invalid plan.');
+  expect(decide).toHaveBeenCalledTimes(3);
+  const policy=vi.fn(async()=>{throw new PlannerFailure('PROVIDER_REFUSAL',false,'Request declined.')});
+  expect((await runBrowserAgent({...input,decide:policy})).message).toContain('Request declined.');
+  expect(policy).toHaveBeenCalledTimes(1);
+  for(const status of ['uncertain','blocked'] as const){
+   const draft=vi.fn(async()=>({status,summary:'Check editor'}));
+   const d=vi.fn(async()=>({kind:'draft' as const,observation:'o',element:'e1',text:'Reviewed text'}));
+   expect((await runBrowserAgent({...input,decide:d,tools:{...input.tools,draft}})).message).toBe('Check editor');
+   expect(draft).toHaveBeenCalledTimes(1);
+   expect(d).toHaveBeenCalledTimes(1);
+  }
+ });
+ it('does not claim a draft was entered when replanning after a stale editor returns finish',async()=>{
+  const {input}=fixture([{kind:'draft',observation:'o',element:'e1',text:'Reviewed draft'},
+   {kind:'finish',status:'done',message:'Draft entered.'}]);
+  const draft=vi.fn(async()=>({status:'stale' as const,summary:'Replaced before entry'}));
+  const result=await runBrowserAgent({...input,tools:{...input.tools,draft}});
+  expect(result.message).toBe('The editable field changed. No text was entered into the replacement.');
+  expect(result.message).not.toContain('Draft entered.');
+  expect(draft).toHaveBeenCalledTimes(1);
+  expect(input.tools.send_prompt).not.toHaveBeenCalled();
+ });
+ it('reobserves a replaced pre-entry target, requiring a different approval and a fresh opaque reference',async()=>{
+  const {input}=fixture([]);
+  const observations=[{id:'before',elements:[{id:'e1',kind:'editable' as const}]},{id:'after',elements:[{id:'e2',kind:'editable' as const}]}];
+  const draft=vi.fn(async (action:Extract<AgentDecision,{kind:'draft'}>)=>action.observation==='before'?
+   {status:'stale' as const,summary:'Replaced before entry'}:{status:'verified' as const,summary:'Entered',finalResult:'Draft verified'});
+  const decide:Parameters<typeof runBrowserAgent>[0]['decide']=async ctx=>({kind:'draft',observation:ctx.observation.id,element:ctx.observation.elements[0].id,text:'Reviewed text'});
+  expect((await runBrowserAgent({...input,observe:async()=>observations.shift()!,decide,tools:{...input.tools,draft}})).message).toBe('Draft verified');
+  expect(draft.mock.calls.map(([d])=>[d.observation,d.element])).toEqual([['before','e1'],['after','e2']]);
+ });
+});

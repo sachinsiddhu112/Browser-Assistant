@@ -1,8 +1,9 @@
 import {parseAgentPreview,parsePreviewDecision,previewFormat,previewPrompt} from './agent-preview';
 import {adaptiveInstructions,adaptiveResponse,orderedInstructions,orderedResponse,parseOrderedInput,parseOrderedReply,type OrderedInput} from './ordered-plan';
-import {timingSafeEqual} from 'node:crypto';
-import {Body,Controller,Headers,HttpException,HttpStatus,Post,Header,HttpCode,Logger,Req} from '@nestjs/common';
-import type {IncomingMessage} from 'node:http';
+import {randomUUID,timingSafeEqual} from 'node:crypto';
+import {Body,Controller,Headers,HttpException,Post,Header,HttpCode,Logger,Req,Res} from '@nestjs/common';
+import type {IncomingMessage,ServerResponse} from 'node:http';
+import {AgentDecisionError,type PlannerErrorCode,type PlannerErrorStage,type PlannerValidationRule} from './agent-contract.generated';
 import {PlannerBudget,plannerBudgetConfig,plannerClientIp} from './planner-budget';
 
 type PlanInput={goal:string;workingChat?:string;text:string[];links?:string[];canScrollUp:boolean;canScrollDown:boolean;previousDirections:('up'|'down')[]};
@@ -147,14 +148,20 @@ function networkReason(error:unknown):string{
  const cause=error.cause as {code?:unknown}|undefined;
  return typeof cause?.code==='string'&&networkCodes.has(cause.code)?cause.code:'unknown';
 }
-function logProviderResponse(kind:'http'|'invalid_response',response:Response,stage?:'decode'|'incomplete'|'refusal'|'output_text'|'ordered_wrapper'|'ordered_validation'|'step_validation'){
+function logProviderResponse(kind:'http'|'invalid_response',response:Response,correlationId:string,stage:PlannerErrorStage,rule?:PlannerValidationRule){
  const requestId=response.headers.get('x-request-id');
  // Only accept the provider request ID shape; never log arbitrary header values.
  const identity=requestId&&/^req_[a-f0-9]{16,64}$/.test(requestId)?' request_id='+requestId:'';
- providerLog.warn('openai_request_failed kind='+kind+' status='+response.status+identity+(stage?' stage='+stage:''));
+ providerLog.warn('openai_request_failed kind='+kind+' status='+response.status+identity+' stage='+stage+' correlation_id='+correlationId+(rule?' rule='+rule:''));
+}
+function plannerFailure(statusCode:number,message:string,code:PlannerErrorCode,retryable:boolean,stage:PlannerErrorStage,correlationId:string,rule?:PlannerValidationRule){
+ return new HttpException({statusCode,message,code,retryable,stage,correlationId,...(rule?{rule}:{})},statusCode);
+}
+function parseDecisionText(text:string){
+ try{return JSON.parse(text) as unknown}catch{throw new AgentDecisionError('json_parse')}
 }
 
-export async function requestCloudStep(payload:PlanInput|IntentInput|OrderedInput|ReturnType<typeof parseAgentPreview>,config:{apiKey:string;model:string},send:typeof fetch=fetch){
+export async function requestCloudStep(payload:PlanInput|IntentInput|OrderedInput|ReturnType<typeof parseAgentPreview>,config:{apiKey:string;model:string},send:typeof fetch=fetch,correlationId=randomUUID()){
  const classifying='mode' in payload;
  const ordered=classifying&&payload.mode==='ordered';
  const adaptive=ordered&&!!payload.state;
@@ -167,32 +174,57 @@ export async function requestCloudStep(payload:PlanInput|IntentInput|OrderedInpu
    method:'POST',redirect:'error',signal:AbortSignal.timeout(10_000),
    headers:{Authorization:'Bearer '+config.apiKey,'Content-Type':'application/json'},
    body:JSON.stringify({model:config.model,store:false,input:[
-    {role:'system',content:(preview?previewPrompt(dynamicSites):ordered?(adaptive?adaptiveInstructions:orderedInstructions):classifying?intentInstructions:instructions)+'\nPut the reply inside the decision field. Use null for fields the response schema requires but the request does not use.'},
+    {role:'system',content:(preview?previewPrompt(dynamicSites):ordered?(adaptive?adaptiveInstructions:orderedInstructions):classifying?intentInstructions:instructions)+'\nPut the reply inside the decision field.'+(preview?' Copy opaque IDs exactly. Do not add optional or extra fields.':' Use null for fields the response schema requires but the request does not use.')},
     {role:'user',content:'Task context (JSON):\n'+JSON.stringify(workingChat?{...payload,workingChat:JSON.parse(workingChat)}:payload)},
    ],max_output_tokens:ordered||preview?1200:800,text:{format:preview?previewFormat(dynamicSites):ordered?(adaptive?adaptiveResponse:orderedResponse):replyFormat(classifying)}}),
   });
  }catch(error){
-  providerLog.warn('openai_request_failed kind=connection code='+networkReason(error));
-  throw new HttpException('Cloud model is unavailable',502);
+  providerLog.warn('openai_request_failed kind=connection code='+networkReason(error)+' correlation_id='+correlationId);
+  // Certificate failures require operator action; connection loss and timeouts
+  // are safe to retry because inference never performs a browser operation.
+  const retryable=!/CERT|VERIFY_LEAF_SIGNATURE/i.test(networkReason(error));
+  throw plannerFailure(502,'Cloud model is unavailable',retryable?'TRANSIENT_INFERENCE':'PROVIDER_REJECTED',retryable,'connection',correlationId);
  }
  if(!response.ok){
-  logProviderResponse('http',response);
-  throw new HttpException('Cloud model is unavailable',502);
+  const retryable=response.status>=500||[408,409,429].includes(response.status);
+  logProviderResponse('http',response,correlationId,'provider_http');
+  throw plannerFailure(502,'Cloud model is unavailable',retryable?'TRANSIENT_INFERENCE':'PROVIDER_REJECTED',retryable,'provider_http',correlationId);
  }
- let stage:NonNullable<Parameters<typeof logProviderResponse>[2]>='decode';
+ let stage:PlannerErrorStage='decode';
+ let providerFailed=false,providerFailureRetryable=false;
  try{
-  const data=await response.json() as {status?:string;output?:{type?:string;content?:{type?:string;text?:string}[]}[]};
+  const decoded:unknown=await response.json();
+  if(!decoded||typeof decoded!=='object'||Array.isArray(decoded))throw new AgentDecisionError('response_shape');
+  const data=decoded as {status?:string;incomplete_details?:{reason?:string};error?:{code?:string};output?:{type?:string;content?:{type?:string;text?:string}[]}[]};
   stage='incomplete';
-  if(data.status!=='completed')throw new Error();
-  const content=data.output?.filter(x=>x.type==='message').flatMap(x=>x.content??[])??[];
-  stage=content.some(x=>x.type==='refusal')?'refusal':'output_text';
-  const text=content.find(x=>x.type==='output_text')?.text;
-  if(!bounded(text,3000))throw new Error();
-  if(preview){stage='ordered_validation';return parsePreviewDecision(JSON.parse(text),dynamicSites);}
+  if(data.status!=='completed'){
+   if(data.incomplete_details?.reason==='content_filter'){
+    stage='refusal';
+    throw new AgentDecisionError('provider_refusal');
+   }
+   if(data.status==='failed'){
+    providerFailed=true;
+    providerFailureRetryable=data.error?.code==='server_error'||data.error?.code==='rate_limit_exceeded';
+   }
+   throw new AgentDecisionError('provider_incomplete');
+  }
+  stage='output_text';
+  if(!Array.isArray(data.output))throw new AgentDecisionError('output_missing');
+  const content=data.output.filter(x=>x?.type==='message'&&Array.isArray(x.content)).flatMap(x=>x.content??[]);
+  if(content.some(x=>x?.type==='refusal')){
+   stage='refusal';
+   throw new AgentDecisionError('provider_refusal');
+  }
+  const text=content.find(x=>x?.type==='output_text')?.text;
+  if(typeof text!=='string'||!text.trim())throw new AgentDecisionError('output_missing');
+  // JSON escapes can expand correctly bounded text (e.g. a multiline draft).
+  // The decision parser remains the semantic length boundary.
+  if(!bounded(text,preview?8192:3000))throw new AgentDecisionError('output_length');
+  if(preview){stage='ordered_validation';return parsePreviewDecision(parseDecisionText(text),dynamicSites);}
   if(ordered){
    stage='ordered_wrapper';
-   const wrapper:unknown=JSON.parse(text);
-   if(!exact(wrapper,['decision']))throw new Error('Invalid ordered response');
+   const wrapper=parseDecisionText(text);
+   if(!exact(wrapper,['decision']))throw new AgentDecisionError('ordered_wrapper');
    stage='ordered_validation';
    return parseOrderedReply(wrapper.decision,adaptive);
   }
@@ -206,9 +238,12 @@ export async function requestCloudStep(payload:PlanInput|IntentInput|OrderedInpu
   if((step.type==='open_link'||step.type==='follow_link'||step.type==='play_link')&&!payload.links?.[step.link])throw new Error('Link is not present in this view');
   if(step.type==='play_link'&&!/^Visible video \d+:/.test(payload.links?.[step.link]??''))throw new Error('Playback target is not a visible video');
   return step;
- }catch{
-  logProviderResponse('invalid_response',response,stage);
-  throw new HttpException('Cloud model did not return a safe step',502);
+ }catch(error){
+  const rule=error instanceof AgentDecisionError?error.rule:stage==='decode'?'response_json':stage==='ordered_validation'?'ordered_rule':'legacy_step_rule';
+  logProviderResponse('invalid_response',response,correlationId,stage,rule);
+  const transient=stage==='decode'&&['timeout','aborted','ETIMEDOUT','ECONNRESET','UND_ERR_BODY_TIMEOUT','UND_ERR_SOCKET'].includes(networkReason(error));
+  const code=stage==='refusal'?'PROVIDER_REFUSAL':transient||providerFailureRetryable?'TRANSIENT_INFERENCE':providerFailed?'PROVIDER_REJECTED':'INVALID_DECISION';
+  throw plannerFailure(502,'Cloud model did not return a safe step',code,stage!=='refusal'&&(!providerFailed||providerFailureRetryable),stage,correlationId,rule);
  }
 }
 
@@ -223,21 +258,30 @@ export class CloudPlannerController{
  @HttpCode(200)
  @Header('Cache-Control','no-store')
  async next(@Headers('authorization') auth:string|undefined,@Body() body:unknown,
-  @Req() request?:Pick<IncomingMessage,'headers'|'socket'>) {
+  @Req() request?:Pick<IncomingMessage,'headers'|'socket'>,
+  @Res({passthrough:true}) response?:Pick<ServerResponse,'setHeader'>) {
+  const correlationId=randomUUID();
+  response?.setHeader('X-Planner-Correlation-Id',correlationId);
+  const failure=(status:number,message:string,code:PlannerErrorCode,retryable=false,stage:PlannerErrorStage='request')=>
+   plannerFailure(status,message,code,retryable,stage,correlationId);
   const {OPENAI_API_KEY:apiKey,OPENAI_MODEL:model,PLANNER_ACCESS_TOKEN:token,PLANNER_PUBLIC_ENABLED:enabled}=process.env;
-  if(!apiKey||!model)throw new HttpException('Cloud planner is not configured',HttpStatus.SERVICE_UNAVAILABLE);
+  if(!apiKey||!model)throw failure(503,'Cloud planner is not configured','PLANNER_UNAVAILABLE');
   const anonymous=enabled==='true';
   if(!anonymous){
-   if(!token||!/^[-_\w]{32,128}$/.test(token))throw new HttpException('Cloud planner is not configured',503);
-   if(!bearerMatches(auth,token))throw new HttpException('Invalid planner access token',401);
+   if(!token||!/^[-_\w]{32,128}$/.test(token))throw failure(503,'Cloud planner is not configured','PLANNER_UNAVAILABLE');
+   if(!bearerMatches(auth,token))throw failure(401,'Invalid planner access token','PLANNER_UNAUTHORIZED');
   }
-  const data=body&&typeof body==='object'&&'mode' in body?(body.mode==='ordered'?parseOrderedInput(body):(body.mode==='agent-preview'||body.mode==='agent')?parseAgentPreview(body):parseIntentInput(body)):parsePlanInput(body);
-  if(this.inFlight>=2)throw new HttpException('Planner is busy; try again shortly',429);
+  let data:Parameters<typeof requestCloudStep>[0];
+  try{data=body&&typeof body==='object'&&'mode' in body?(body.mode==='ordered'?parseOrderedInput(body):(body.mode==='agent-preview'||body.mode==='agent')?parseAgentPreview(body):parseIntentInput(body)):parsePlanInput(body)}catch(error){
+   if(error instanceof HttpException&&error.getStatus()===400)throw failure(400,'Invalid planner request','PLANNER_BAD_REQUEST');
+   throw error;
+  }
+  if(this.inFlight>=2)throw failure(429,'Planner is busy; try again shortly','PLANNER_BUSY',true,'budget');
   if(anonymous){
    const config=plannerBudgetConfig(process.env);
-   if(!config)throw new HttpException('Public planner budget is not configured',503);
+   if(!config)throw failure(503,'Public planner budget is not configured','PLANNER_UNAVAILABLE',false,'budget');
    const ip=plannerClientIp(request?.headers??{},request?.socket.remoteAddress,config.railway);
-   if(!ip)throw new HttpException('Could not determine client IP',400);
+   if(!ip)throw failure(400,'Could not determine client IP','PLANNER_BAD_REQUEST',false,'budget');
    let outcome:ReturnType<PlannerBudget['take']>;
    try{
     if(this.budgetFile!==config.file){
@@ -249,17 +293,20 @@ export class CloudPlannerController{
     }
     if(!this.budget)throw new Error('No budget');
     outcome=this.budget.take(ip,config.daily);
-   }catch{throw new HttpException('Public planner budget is unavailable',503)}
-   if(outcome==='ip')throw new HttpException('Per-IP limit reached (10 requests per minute)',429);
-   if(outcome==='daily')throw new HttpException('Public planner daily limit reached',429);
+   }catch{throw failure(503,'Public planner budget is unavailable','PLANNER_UNAVAILABLE',false,'budget')}
+   if(outcome==='ip')throw failure(429,'Per-IP limit reached (10 requests per minute)','PLANNER_RATE_LIMITED',false,'budget');
+   if(outcome==='daily')throw failure(429,'Public planner daily limit reached','PLANNER_RATE_LIMITED',false,'budget');
   }else{
    const now=Date.now();
    this.usedAt=this.usedAt.filter(t=>now-t<60_000);
-   if(this.usedAt.length>=12)throw new HttpException('Planner limit reached; try again shortly',429);
+   if(this.usedAt.length>=12)throw failure(429,'Planner limit reached; try again shortly','PLANNER_RATE_LIMITED',false,'budget');
    this.usedAt.push(now);
   }
   this.inFlight++;
-  try{return {decision:await requestCloudStep(data,{apiKey,model})}}finally{this.inFlight--}
+  try{
+   const decision=await requestCloudStep(data,{apiKey,model},fetch,correlationId);
+   return 'mode' in data&&data.mode==='agent'&&data.diagnostics===1?{decision,correlationId}:{decision};
+  }finally{this.inFlight--}
  }
  onModuleDestroy(){this.budget?.close()}
 }
