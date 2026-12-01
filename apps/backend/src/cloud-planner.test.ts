@@ -89,7 +89,7 @@ test('logs only bounded diagnostics for upstream failures, leaving public errors
   'openai_request_failed kind=connection code=ECONNRESET',
   'openai_request_failed kind=connection code=unknown',
   'openai_request_failed kind=connection code=timeout',
-  'openai_request_failed kind=invalid_response status=200 request_id='+providerId,
+  'openai_request_failed kind=invalid_response status=200 request_id='+providerId+' stage=incomplete',
  ]);
 });
 
@@ -240,4 +240,18 @@ test('adaptive requests carry bounded action outcomes, preserve legacy replies, 
   return new Response(JSON.stringify({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify({decision:plan})}]}]}));
  };
  assert.deepEqual(await requestCloudStep(parseOrderedInput(body),{apiKey:'fake',model:'fake'},send),plan);
+});
+
+test('invalid ordered output logs the validation stage without recording mail details',async t=>{
+ const warning=t.mock.method(Logger.prototype,'warn',(_message:unknown)=>{});
+ const {parseOrderedInput}=await import('./ordered-plan');
+ const request=parseOrderedInput({mode:'ordered',goal:'Open Gmail and find private company application mail',source:'typed',sites:[],
+  state:{view:'web',pendingMail:false,remaining:[],completed:[]}});
+ const reply={decision:{steps:[{action:'mail_find_application',value:'private company',tab:'new'}],resume:false,question:null}};
+ await assert.rejects(()=>requestCloudStep(request,{apiKey:'fixture',model:'fixture'},async()=>
+  Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(reply)}]}]})),
+  {status:502,message:'Cloud model did not return a safe step'});
+ assert.deepEqual(warning.mock.calls.map(call=>call.arguments[0]),[
+  'openai_request_failed kind=invalid_response status=200 stage=ordered_validation',
+ ]);
 });

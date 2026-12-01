@@ -146,11 +146,11 @@ function networkReason(error:unknown):string{
  const cause=error.cause as {code?:unknown}|undefined;
  return typeof cause?.code==='string'&&networkCodes.has(cause.code)?cause.code:'unknown';
 }
-function logProviderResponse(kind:'http'|'invalid_response',response:Response){
+function logProviderResponse(kind:'http'|'invalid_response',response:Response,stage?:'decode'|'incomplete'|'refusal'|'output_text'|'ordered_wrapper'|'ordered_validation'|'step_validation'){
  const requestId=response.headers.get('x-request-id');
  // Only accept the provider request ID shape; never log arbitrary header values.
  const identity=requestId&&/^req_[a-f0-9]{16,64}$/.test(requestId)?' request_id='+requestId:'';
- providerLog.warn('openai_request_failed kind='+kind+' status='+response.status+identity);
+ providerLog.warn('openai_request_failed kind='+kind+' status='+response.status+identity+(stage?' stage='+stage:''));
 }
 
 export async function requestCloudStep(payload:PlanInput|IntentInput|OrderedInput,config:{apiKey:string;model:string},send:typeof fetch=fetch){
@@ -175,12 +175,23 @@ export async function requestCloudStep(payload:PlanInput|IntentInput|OrderedInpu
   logProviderResponse('http',response);
   throw new HttpException('Cloud model is unavailable',502);
  }
+ let stage:NonNullable<Parameters<typeof logProviderResponse>[2]>='decode';
  try{
   const data=await response.json() as {status?:string;output?:{type?:string;content?:{type?:string;text?:string}[]}[]};
+  stage='incomplete';
   if(data.status!=='completed')throw new Error();
-  const text=data.output?.filter(x=>x.type==='message').flatMap(x=>x.content??[]).find(x=>x.type==='output_text')?.text;
+  const content=data.output?.filter(x=>x.type==='message').flatMap(x=>x.content??[])??[];
+  stage=content.some(x=>x.type==='refusal')?'refusal':'output_text';
+  const text=content.find(x=>x.type==='output_text')?.text;
   if(!bounded(text,3000))throw new Error();
-  if(ordered){const wrapper:unknown=JSON.parse(text);if(!exact(wrapper,['decision']))throw new Error('Invalid ordered response');return parseOrderedReply(wrapper.decision,adaptive)}
+  if(ordered){
+   stage='ordered_wrapper';
+   const wrapper:unknown=JSON.parse(text);
+   if(!exact(wrapper,['decision']))throw new Error('Invalid ordered response');
+   stage='ordered_validation';
+   return parseOrderedReply(wrapper.decision,adaptive);
+  }
+  stage='step_validation';
   const reply=readStructuredReply(text);
   if(classifying)return parseCloudIntent(reply,payload.sites.length,payload.workingChat);
   const step=parseCloudStep(reply);
@@ -188,7 +199,7 @@ export async function requestCloudStep(payload:PlanInput|IntentInput|OrderedInpu
   if(step.type==='play_link'&&!/^Visible video \d+:/.test(payload.links?.[step.link]??''))throw new Error('Playback target is not a visible video');
   return step;
  }catch{
-  logProviderResponse('invalid_response',response);
+  logProviderResponse('invalid_response',response,stage);
   throw new HttpException('Cloud model did not return a safe step',502);
  }
 }

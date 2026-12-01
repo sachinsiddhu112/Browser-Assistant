@@ -6,6 +6,8 @@ Initial planning receives a coarse browser-view type. Verified steps run without
 
 An inferred mail lookup reuses the current Gmail view or opens Gmail if necessary. It checks the current list of rendered message previews locally and reports matches from sender, subject and snippet only. No threads are opened. If no match is found, it asks before using the on-page Older control; a subsequent reply must refer to the same verified document and unchanged inbox page. A corrected query starts a new plan. No mail rows or summaries go to cloud planning or temporary chat. The backend change is additive, but deploy it before using v0.11.0 with cloud fallback. No additional Chrome permissions or environment variables.
 
+Explicit Gmail navigation honors the requested tab even if Gmail is already active. Only inferred navigation reuses Gmail. Provider failure logs identify the response stage without recording commands, responses, or inbox data. The Chrome regression uses a synthetic inbox and a fixture provider reply. Both the extension and the backend need updating for the respective local and cloud prompt changes.
+
 ## 0.10.0 — LLM-first ordered command planning
 
 Run task sends every typed or dictated command to Chrome’s on-device model, falling back to the new ordered backend mode when available and permitted. The model returns up to eight typed ordered steps or a clarification. The executor validates the plan and prepares bounded browser skills, verifies each tab handoff, and stops on failed verification or a review-dependent workflow. Corrected service names from dictation require a destination review. Inbox previews remain local and do not enter the planner. This version requires a backend deploy for cloud planning; the previous endpoint modes remain available to older builds.
@@ -176,6 +178,7 @@ scrolling to instant and remove nonessential side-panel and overlay motion.
   filling. Unsupported fields, uploads and final submission stay manual.
 - Use **Fill from my profile** on an application form already open. Saving or
   deleting a profile does not fill any site.
+
 
 ### v0.7.1: understand browser commands before reading the page
 
