@@ -92,7 +92,12 @@ test('extension local navigation and scrolling',async()=>{
   await panel.reload();
   await expect(panel.getByRole('status')).toContainText('cancelled');
   await panel.evaluate(()=>{globalThis.fetch=async()=>{throw new Error('The local command must not call a planner')}});
-  await stubOrderedPlan(panel,{'open youtub in new tab using youtube.com':[step('open','#0','new')]});
+  await stubAgentPlan(panel,{
+   'open youtub in new tab using youtube.com':[{kind:'navigate',candidate:'site-1'},{kind:'finish',status:'done',message:'Opened YouTube in a new tab'}],
+   'Move me farther down this page':[{kind:'scroll',direction:'down'},{kind:'finish',status:'done',message:'Page scrolled'}],
+   'Does this page contain a link to YouTube?':[{kind:'ask',message:'Which link should I check?'}],
+   'Could you pop YouTube into its own tab?':[{kind:'resolve',name:'YouTube',placement:'new'},{kind:'navigate',candidate:'site-1'},{kind:'finish',status:'done',message:'Opened YouTube in a new tab'}],
+  });
   await panel.getByRole('textbox',{name:'Command'}).fill('open youtub in new tab using youtube.com');
   await site.bringToFront();
   const newTab=context.waitForEvent('page');
@@ -103,19 +108,6 @@ test('extension local navigation and scrolling',async()=>{
   await expect(site).toHaveURL('https://www.youtube.com/results?search_query=Example');
   await expect(panel.getByRole('status')).toContainText('in a new tab');
   await opened.close();
-  await panel.evaluate(()=>{
-   Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{
-    availability:async()=> 'available',
-    create:async()=>({destroy:()=>{},prompt:async(input:string)=>{
-     const body=JSON.parse(input);
-     if(body.goal.startsWith('Move me farther down')&&!body.view)return JSON.stringify({steps:[{action:'scroll_down',value:null,tab:'default'}],question:null,resume:false});
-     if(body.goal.startsWith('Could you pop')&&!body.view)return JSON.stringify({steps:[{action:'open',value:'YouTube',tab:'new'}],question:null,resume:false});
-     if(body.goal.startsWith('Does this page')&&!body.view)return JSON.stringify({steps:[{action:'page_task',value:body.goal,tab:'default'}],question:null,resume:false});
-     if(body.goal.startsWith('Does this page')&&body.view)return '{"type":"ask","question":"No matching link in the viewed page."}';
-     throw new Error('Unexpected planner input');
-    }}),
-   }});
-  });
   const run=async(command:string)=>{
    await panel.getByRole('textbox',{name:'Command'}).fill(command);
    await site.bringToFront();
@@ -131,6 +123,7 @@ test('extension local navigation and scrolling',async()=>{
   expect(context.pages()).toHaveLength(originalTabCount);
   const semantic=context.waitForEvent('page');
   await run('Could you pop YouTube into its own tab?');
+  await panel.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
   await expect(await semantic).toHaveURL('https://www.youtube.com/');
   await expect(site).toHaveURL('https://example.com/');
   await expect(panel.getByRole('status')).toContainText('in a new tab');
