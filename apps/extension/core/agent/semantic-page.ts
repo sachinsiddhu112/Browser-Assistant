@@ -51,7 +51,7 @@ export function semanticPage(expectedUrl:string,request:PageRequest){
    node.isContentEditable&&node.hasAttribute('contenteditable')&&!(node.parentElement?.isContentEditable);
   if(!editable||!label||sensitive.test([label,node.id,node.getAttribute('name'),node.getAttribute('autocomplete'),node.getAttribute('aria-description')].join(' '))||
     /(?:password|passcode|otp|credential|secret|token|creditcard|cardnumber|cvv|cvc)/i.test(node.id+' '+node.getAttribute('name'))||
-    document.querySelector('input[type="password"],input[autocomplete="one-time-code" i],input[autocomplete^="cc-" i]'))return;
+    Array.from(document.querySelectorAll<HTMLElement>('input[type="password"],input[autocomplete="one-time-code" i],input[autocomplete^="cc-" i]')).some(visible))return;
   const markers=[label,node.getAttribute('role'),node.id,node.querySelector('[data-placeholder]')?.getAttribute('data-placeholder')].join(' ');
   const purpose=/\bsearch\b/i.test(markers)||node instanceof HTMLInputElement&&node.type==='search'?'search':
    /\b(?:message|prompt|composer|ask)\b/i.test(markers)?'composer':'text';

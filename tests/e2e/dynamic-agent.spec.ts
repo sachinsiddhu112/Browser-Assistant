@@ -38,11 +38,17 @@ for(const [provider,name,markup,button,decline] of [
      });
     </script>`;
    await context.route('https://example.org/**',r=>r.fulfill({contentType:'text/html',body:'<main><p>Starting page</p></main>'}));
-   await context.route('https://chatgpt.com/**',r=>r.fulfill({contentType:'text/html',body}));
    await site.goto('https://example.org/');
    const panel=await context.newPage();
    await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
    await panel.evaluate(({provider,message})=>{
+    const create=chrome.tabs.create.bind(chrome.tabs);
+    chrome.tabs.create=async options=>{
+     if(options.url!=='https://chatgpt.com/')return create(options);
+     // Attach the page-level route before the first destination request.
+     const tab=await create({...options,url:'about:blank'});
+     return new Promise(resolve=>{(window as any).fixtureNavigate=()=>resolve(tab)});
+    };
     let echoed=false;
     let calls=0;
     const decision=(context:Record<string,any>)=>{
@@ -83,6 +89,11 @@ for(const [provider,name,markup,button,decline] of [
    const navigated=context.waitForEvent('page');
    await panel.getByRole('button',{name:'Open and continue'}).evaluate((el:HTMLButtonElement)=>el.click());
    const destination=await navigated;
+   await expect.poll(()=>panel.evaluate(()=>typeof (window as any).fixtureNavigate)).toBe('function');
+   await destination.route('https://chatgpt.com/**',r=>r.fulfill({contentType:'text/html',body}));
+   await destination.goto('https://chatgpt.com/');
+   await expect(destination.getByRole('textbox')).toBeVisible();
+   await panel.evaluate(()=>(window as any).fixtureNavigate());
    await expect(destination).toHaveURL('https://chatgpt.com/');
    await expect(site).toHaveURL('https://example.org/');
    const draft=panel.getByRole('region',{name:'Review browser draft'});
