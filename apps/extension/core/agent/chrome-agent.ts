@@ -292,7 +292,7 @@ export async function runChromeAgent(options:Options){
        if((await browser.tabs.get(tab.id)).mutedInfo?.muted!==muted)return status('The audio setting could not be verified.','uncertain');
       }else{
        if(!tab.url?.startsWith('https:'))return status('Select a regular HTTPS page before zooming.','blocked');
-       const old=await browser.tabs.getZoom(tab.id),zoom=nextZoom(old,d.operation==='zoom_in'?'in':'out');
+       const old=await browser.tabs.getZoom(tab.id),zoom=nextZoom(old,d.operation==='zoom_reset'?'reset':d.operation==='zoom_in'?'in':'out');
        await same();
        await browser.tabs.setZoomSettings(tab.id,{mode:'automatic',scope:'per-tab'});
        await browser.tabs.setZoom(tab.id,zoom);

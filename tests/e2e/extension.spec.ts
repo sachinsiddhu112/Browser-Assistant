@@ -1,3 +1,4 @@
+import {stubAgentPlan} from './agent-fixtures';
 import {step,stubOrderedPlan} from './ordered-fixtures';
 import {test,expect,chromium} from '@playwright/test';
 import {resolve} from 'node:path';
@@ -344,23 +345,31 @@ test('compound site command opens a separate tab, then reads the verified destin
  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
  try{
   const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
-  await context.route('https://example.com/**',r=>r.fulfill({contentType:'text/html',body:'<main><h1>Documentation fixture</h1></main>'}));
+  await context.route('https://example.com/**',r=>r.fulfill({contentType:'text/html',body:'<main><h1>Starting fixture</h1></main>'}));
   const source=await context.newPage();await source.goto('https://example.com/source');
   const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
   await panel.evaluate(()=>{
    const globals=globalThis as any;
-   const fixtureReady=new Promise<void>(resolve=>{globals.releaseFixture=resolve});
-   globals.chrome.permissions.request=async({origins}:{origins:string[]})=>origins.length===1&&origins[0]==='https://example.com/*';
+   const create=chrome.tabs.create.bind(chrome.tabs);
+   chrome.tabs.create=async options=>{
+    if(options.url!=='https://example.com/docs')return create(options);
+    const tab=await create({...options,url:'about:blank'});
+    return new Promise(resolve=>{globals.releaseFixture=()=>resolve(tab)});
+   };
    Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{
-    availability:async()=>{await fixtureReady;return 'available'},
-    create:async()=>({destroy:()=>{},prompt:async(raw:string)=>{
-     const {goal,view}=JSON.parse(raw);
-     if(goal!=='describe the page'||!view.text.includes('Documentation fixture'))throw new Error('Wrong goal or evidence');
-     return '{"type":"finish","answer":"Verified the opened documentation page."}';
+    availability:async()=> 'available',
+    create:async()=>({destroy(){},prompt:async(raw:string)=>{
+     const {goal,observation,candidates,history}=JSON.parse(raw);
+     if(!goal.endsWith('describe the page'))throw Error('Compound goal was lost');
+     if(!history.length){
+      if(candidates.length!==1||observation.text.includes('Documentation fixture'))throw Error('Expected source and one literal destination');
+      return JSON.stringify({decision:{kind:'navigate',candidate:candidates[0].id}});
+     }
+     if(history.at(-1)?.kind!=='navigate'||!observation.text.includes('Documentation fixture'))throw Error('Wrong destination evidence');
+     return JSON.stringify({decision:{kind:'finish',status:'done',message:'Verified the opened documentation page.'}});
     }}),
    }});
   });
-  await stubOrderedPlan(panel,{'Open example.com/docs in a new tab, then describe the page':[step('open','#0','new'),step('page_task','describe the page')]});
   await panel.getByRole('textbox',{name:'Command'}).fill('Open example.com/docs in a new tab, then describe the page');
   await source.bringToFront();
   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
@@ -368,11 +377,9 @@ test('compound site command opens a separate tab, then reads the verified destin
   const opened=context.waitForEvent('page');
   await panel.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
   const destination=await opened;
-  await expect(destination).toHaveURL('https://example.com/docs');
-  // Chrome API-created tabs can start the initial request before Playwright
-  // attaches its route. Load the controlled fixture before releasing inference.
+  await expect.poll(()=>panel.evaluate(()=>typeof (globalThis as any).releaseFixture)).toBe('function');
   await destination.route('https://example.com/docs',r=>r.fulfill({contentType:'text/html',body:'<main><h1>Documentation fixture</h1></main>'}));
-  await destination.reload();
+  await destination.goto('https://example.com/docs');
   await expect(destination.getByRole('heading',{name:'Documentation fixture'})).toBeVisible();
   await panel.evaluate(()=>(globalThis as any).releaseFixture());
   await expect(source).toHaveURL('https://example.com/source');
@@ -625,19 +632,21 @@ test('temporary chat restores follow-up context, permits a different task and re
   const mock=()=>panel.evaluate(()=>{
    Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{availability:async()=> 'available',
     create:async()=>({destroy:()=>{},prompt:async(raw:string)=>{
-     const {goal,view,workingChat}=JSON.parse(raw);
-     if(!view){
-      if(goal==='The registration deadline'){
-       if(workingChat.pending.request!=='Find the date shown here'||!workingChat.recent.some((t:any)=>t.request==='Scroll down'&&t.output==='Page scrolled'))throw new Error('Missing conversation context');
-       return '{"steps":[{"action":"page_task","value":"Find the date shown here","tab":"default"}],"question":null,"resume":true}';
-      }
-      if(goal==='What heading is visible here?'&&workingChat)throw new Error('New chat leaked old context');
-      return JSON.stringify({steps:[goal==='Scroll down'?{action:'scroll_down',value:null,tab:'default'}:{action:'page_task',value:goal,tab:'default'}],question:null,resume:false});
+     const {goal,observation,previous,history}=JSON.parse(raw);
+     if(goal==='The registration deadline'){
+      const working=JSON.parse(previous);
+      if(working.pending.request!=='Find the date shown here'||!working.recent.some((t:any)=>t.request==='Scroll down'&&t.output==='Page scrolled'))
+       throw Error('Missing working chat');
+      if(!observation.text.includes('Registration closes Friday.'))throw Error('Expected grounded evidence');
+      return JSON.stringify({decision:{kind:'finish',status:'done',message:'Registration closes Friday.'}});
      }
-     if(goal==='What heading is visible here?')return '{"type":"finish","answer":"Event details."}';
-     if(goal==='Find the date shown here'&&workingChat?.pending?.answer==='The registration deadline')
-      return '{"type":"finish","answer":"Registration closes Friday."}';
-     return '{"type":"ask","question":"Which date should I find?"}';
+     if(goal==='What heading is visible here?'){
+      if(previous||!observation.text.includes('Event details'))throw Error('New chat leaked context or page evidence was missing');
+      return JSON.stringify({decision:{kind:'finish',status:'done',message:'Event details.'}});
+     }
+     if(goal==='Scroll down')return JSON.stringify({decision:history.length?
+      {kind:'finish',status:'done',message:'Page scrolled'}:{kind:'scroll',direction:'down'}});
+     return JSON.stringify({decision:{kind:'ask',message:'Which date should I find?'}});
     }}),
    }});
    globalThis.fetch=async()=>{throw new Error('The local fixture must not call the cloud')};
@@ -655,8 +664,9 @@ test('temporary chat restores follow-up context, permits a different task and re
   await expect(status).toContainText('Which date should I find?');
   await run('Scroll down');
   await expect(status).toContainText('Page scrolled');
+  expect(await source.evaluate(()=>scrollY)).toBeGreaterThan(0);
+  await source.evaluate(()=>scrollTo({top:0,behavior:'instant'}));
   const before=await source.evaluate(()=>scrollY);
-  expect(before).toBeGreaterThan(0);
   await run('The registration deadline');
   await expect(status).toContainText('Registration closes Friday.');
   expect(await source.evaluate(()=>scrollY)).toBe(before);
@@ -742,10 +752,13 @@ test('spoken drafts run verified local tab audio, zoom and new-tab operations',a
    Object.defineProperty(globalThis,'SpeechRecognition',{configurable:true,value:Recognizer});
    globalThis.fetch=async()=>{throw new Error('These commands must not need the cloud')};
   });
-  await stubOrderedPlan(panel,{
-   'Could you mute this tab?':[step('mute')],'Unmute the current tab.':[step('unmute')],
-   'Zoom in on this page.':[step('zoom_in')],'Zoom back to 100 percent.':[step('reset_zoom')],
-   'Open a blank tab.':[step('new_tab')],
+  const tab=(operation:'mute'|'unmute'|'zoom_in'|'zoom_reset'|'new',message:string)=>[
+   {kind:'tab' as const,operation},{kind:'finish' as const,status:'done' as const,message},
+  ];
+  await stubAgentPlan(panel,{
+   'Could you mute this tab?':tab('mute','Tab muted'),'Unmute the current tab.':tab('unmute','Tab unmuted'),
+   'Zoom in on this page.':tab('zoom_in','Page zoom is 110%'),'Zoom back to 100 percent.':tab('zoom_reset','Page zoom is 100%'),
+   'Open a blank tab.':tab('new','Opened a blank new tab'),
   });
   const run=async(command:string,expected:string)=>{
    await panel.evaluate(command=>{(globalThis as any).spokenCommand=command},command);
@@ -756,9 +769,15 @@ test('spoken drafts run verified local tab audio, zoom and new-tab operations',a
    await expect(panel.locator('.result-message')).toHaveText(expected);
   };
   await run('Could you mute this tab?','Tab muted');
+  const sourceTab=await worker.evaluate(async()=>{const [tab]=await chrome.tabs.query({url:'https://example.com/*'});return tab?.id});
+  expect(sourceTab).toBeDefined();
+  await expect.poll(()=>worker.evaluate(async id=>(await chrome.tabs.get(id!)).mutedInfo?.muted,sourceTab)).toBe(true);
   await run('Unmute the current tab.','Tab unmuted');
+  await expect.poll(()=>worker.evaluate(async id=>(await chrome.tabs.get(id!)).mutedInfo?.muted,sourceTab)).toBe(false);
   await run('Zoom in on this page.','Page zoom is 110%');
+  await expect.poll(()=>worker.evaluate(id=>chrome.tabs.getZoom(id!),sourceTab)).toBeCloseTo(1.1);
   await run('Zoom back to 100 percent.','Page zoom is 100%');
+  await expect.poll(()=>worker.evaluate(id=>chrome.tabs.getZoom(id!),sourceTab)).toBeCloseTo(1);
   const existing=await worker.evaluate(async()=>(await chrome.tabs.query({currentWindow:true})).map(tab=>tab.id));
   await run('Open a blank tab.','Opened a blank new tab');
   const active=await worker.evaluate(async()=>{const [tab]=await chrome.tabs.query({active:true,currentWindow:true});return tab?.id});

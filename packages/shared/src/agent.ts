@@ -20,7 +20,7 @@ const decisionVariants=[
  obj({kind:en('send_prompt'),...target}),
  obj({kind:en('select_option'),...target,option:str}),
  obj({kind:en('search'),text:str,placement:en('new','current')}),
- obj({kind:en('tab'),operation:en('new','next','previous','back','zoom_in','zoom_out','mute','unmute')}),
+ obj({kind:en('tab'),operation:en('new','next','previous','back','zoom_in','zoom_out','zoom_reset','mute','unmute')}),
  obj({kind:en('wait')}),
  obj({kind:en('mail_preview'),count:en('1','2','3','4','5','6','7','8','9','10')}),
  obj({kind:en('mail_find'),query:str,scope:en('any','applications')}),
@@ -38,7 +38,7 @@ export type AgentDecision=
  |{kind:'send_prompt';observation:string;element:string}
  |{kind:'select_option';observation:string;element:string;option:string}
  |{kind:'search';text:string;placement:'new'|'current'}
- |{kind:'tab';operation:'new'|'next'|'previous'|'back'|'zoom_in'|'zoom_out'|'mute'|'unmute'}
+ |{kind:'tab';operation:'new'|'next'|'previous'|'back'|'zoom_in'|'zoom_out'|'zoom_reset'|'mute'|'unmute'}
  |{kind:'wait'}
  |{kind:'mail_preview';count:'1'|'2'|'3'|'4'|'5'|'6'|'7'|'8'|'9'|'10'}
  |{kind:'mail_find';query:string;scope:'any'|'applications'}
