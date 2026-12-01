@@ -97,7 +97,7 @@ for(const [provider,name,markup,button,decline] of [
    await expect(destination).toHaveURL('https://chatgpt.com/');
    await expect(site).toHaveURL('https://example.org/');
    const draft=panel.getByRole('region',{name:'Review browser draft'});
-   await expect(draft).toContainText(message);
+   await expect(draft.getByRole('textbox',{name:'Draft text'})).toHaveValue(message);
    const editor=destination.getByRole('textbox');
    const content=()=>editor.evaluate(el=>el instanceof HTMLTextAreaElement?el.value:el.textContent);
    expect(await content()).toBe('');

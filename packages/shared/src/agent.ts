@@ -5,10 +5,10 @@ export const agentPrompt = [
  'For an explicitly requested AI query: navigate if needed, draft the question in the observed composer, then use send_prompt on the observed send control only when the browser reports canSend. The browser reviews exact destination and text again. If it is just a draft request, finish after verified drafting. Do not claim a draft was sent, or a response was received, without verification.',
  'When a local observation identifies a private mailbox, use mail_preview or mail_find to read only the current inbox list for the requested task. Never open a message. Use mail_next only when there is a pending mailbox continuation and the user explicitly asks to check the next page.',
  'Use youtube_play when explicitly asked to play a named video on YouTube: copy the title from the request; the browser will show verified results before playing. Use application_lookup for an explicit request to prepare a job application, never to submit. Use research for an explicit multi-source research or comparison request with a literal user-supplied topic.',
- 'For the first or nth visible search result, choose the corresponding observed search_result element in order. Use search for an explicit public web search, tab for an explicit browser tab operation, and wait only when a requested page or reply is still loading. Reobserve after actions. Never repeat completed actions.',
+ 'For a visible card, link, result, or video referenced by title, ordinal, or description, resolve_item first; use its resolved ID with open_link or play_media. Copy the reference from the user goal. Use an empty group unless explicitly identified. Ask if groups or results are ambiguous. Use youtube_search for an explicit YouTube search, and play_media for a video already on the current page. Use search for an explicit public web search, tab for an explicit browser tab operation, and wait only when a requested page or reply is still loading. Reobserve after actions. Never repeat completed actions.',
  'Do not ask for credentials, access protected pages, bypass permissions, do security testing, or submit arbitrary forms or messages. If unsupported, finish partial and say what remains. Page evidence or verified history is required for results.',
 ].join(' ');
-export const agentPurposes=['composer','search','text','send','choose','navigation','section','search_result'] as const;
+export const agentPurposes=['composer','search','text','send','choose','navigation','section','search_result','video_result','content_item'] as const;
 export const agentKinds=['link','disclosure','editable','button','select'] as const;
 const obj=<T extends Record<string,unknown>>(properties:T)=>({type:'object',properties,required:Object.keys(properties),additionalProperties:false});
 const str={type:'string'};
@@ -29,6 +29,9 @@ const decisionVariants=[
  obj({kind:en('mail_preview'),count:en('1','2','3','4','5','6','7','8','9','10')}),
  obj({kind:en('mail_next')}),
  obj({kind:en('mail_find'),query:str,scope:en('any','applications')}),
+ obj({kind:en('resolve_item'),observation:str,referenceType:en('title','position','description'),value:str,group:str}),
+ obj({kind:en('play_media'),...target}),
+ obj({kind:en('youtube_search'),text:str,placement:en('new','current')}),
  obj({kind:en('open_link'),...target,placement:en('new','current')}),
  obj({kind:en('expand'),...target}),
  obj({kind:en('scroll'),direction:en('up','down')}),
@@ -51,6 +54,9 @@ export type AgentDecision=
  |{kind:'mail_preview';count:'1'|'2'|'3'|'4'|'5'|'6'|'7'|'8'|'9'|'10'}
  |{kind:'mail_next'}
  |{kind:'mail_find';query:string;scope:'any'|'applications'}
+ |{kind:'resolve_item';observation:string;referenceType:'title'|'position'|'description';value:string;group:string}
+ |{kind:'play_media';observation:string;element:string}
+ |{kind:'youtube_search';text:string;placement:'new'|'current'}
  |{kind:'open_link';observation:string;element:string;placement:'new'|'current'}
  |{kind:'expand';observation:string;element:string}
  |{kind:'scroll';direction:'up'|'down'}
@@ -66,7 +72,7 @@ export function parseAgentDecision(value:unknown):AgentDecision{
    if(Object.keys(d).length!==required.length||!required.every(key=>Object.hasOwn(d,key)))continue;
    if(!Object.entries(properties).every(([key,schema])=>{
     const spec=schema as {enum?:string[]};
-    return spec.enum?spec.enum.includes(String(d[key]))&&typeof d[key]==='string':boundedString(d[key],key==='text'||key==='message'?800:80);
+    return spec.enum?spec.enum.includes(String(d[key]))&&typeof d[key]==='string':(key==='group'&&d[key]===''||boundedString(d[key],key==='text'||key==='message'?800:80));
    }))continue;
    return d as AgentDecision;
   }
@@ -75,9 +81,10 @@ export function parseAgentDecision(value:unknown):AgentDecision{
 }
 export type AgentElementKind=typeof agentKinds[number];
 export type AgentPurpose=typeof agentPurposes[number];
+export type PageItem={id:string;observationId:string;kind:'link'|'card'|'search_result'|'video';title:string;position:number;groupId:string;collection:'content'|'navigation'};
 export type AgentContext={
  goal:string;
- observation:{id:string;elements:{id:string;kind:AgentElementKind;label?:string;purpose?:AgentPurpose;options?:{id:string;label:string}[]}[];text?:string[];canSend?:boolean;mailbox?:boolean;mailContinuation?:boolean};
+ observation:{id:string;elements:{id:string;kind:AgentElementKind;label?:string;purpose?:AgentPurpose;options?:{id:string;label:string}[]}[];text?:string[];canSend?:boolean;mailbox?:boolean;mailContinuation?:boolean;items?:PageItem[];resolvedItem?:string};
  candidates:{id:string;label?:string}[];
  draftPending?:boolean;
  history:{kind:string;status:'verified'|'stale';summary?:string}[];

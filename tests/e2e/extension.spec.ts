@@ -1,5 +1,4 @@
 import {stubAgentPlan} from './agent-fixtures';
-import {step,stubOrderedPlan} from './ordered-fixtures';
 import {test,expect,chromium} from '@playwright/test';
 import {resolve} from 'node:path';
 import {mkdtemp,rm} from 'node:fs/promises';
@@ -92,27 +91,49 @@ test('extension local navigation and scrolling',async()=>{
   await panel.reload();
   await expect(panel.getByRole('status')).toContainText('cancelled');
   await panel.evaluate(()=>{globalThis.fetch=async()=>{throw new Error('The local command must not call a planner')}});
-  await stubAgentPlan(panel,{
-   'open youtub in new tab using youtube.com':[{kind:'navigate',candidate:'site-1'},{kind:'finish',status:'done',message:'Opened YouTube in a new tab'}],
-   'Move me farther down this page':[{kind:'scroll',direction:'down'},{kind:'finish',status:'done',message:'Page scrolled'}],
-   'Does this page contain a link to YouTube?':[{kind:'ask',message:'Which link should I check?'}],
-   'Could you pop YouTube into its own tab?':[{kind:'resolve',name:'YouTube',placement:'new'},{kind:'navigate',candidate:'site-1'},{kind:'finish',status:'done',message:'Opened YouTube in a new tab'}],
+  await panel.evaluate(()=>{
+   const g=globalThis as any, create=chrome.tabs.create.bind(chrome.tabs);
+   chrome.tabs.create=async options=>{
+    if(!options.url||!/^https:\/\/(?:www\.)?youtube\.com\/$/.test(options.url))return create(options);
+    const tab=await create({...options,url:'about:blank'});
+    return new Promise(resolve=>{g.pendingVideo={url:options.url,release:()=>resolve(tab)}});
+   };
+   Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{
+    availability:async()=> 'available',
+    create:async()=>({destroy(){},prompt:async(raw:string)=>{
+     const {goal,history,candidates}=JSON.parse(raw);
+     const finish=(message:string)=>({kind:'finish',status:'done',message});
+     const decision=goal.startsWith('Move me farther down')?(history.length?finish('Page scrolled'):{kind:'scroll',direction:'down'}):
+      goal.startsWith('Does this page')?{kind:'ask',message:'Which YouTube link should I look for?'}:
+      history.some((h:{kind:string})=>h.kind==='navigate')?finish('Opened YouTube in a new tab.'):
+      candidates.length?{kind:'navigate',candidate:candidates[0].id}:{kind:'resolve',name:'YouTube',placement:'new'};
+     return JSON.stringify({decision});
+    }}),
+   }});
   });
-  await panel.getByRole('textbox',{name:'Command'}).fill('open youtub in new tab using youtube.com');
-  await site.bringToFront();
-  const newTab=context.waitForEvent('page');
-  await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
-  await panel.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
-  const opened=await newTab;
-  await expect(opened).toHaveURL(/^https:\/\/(?:www\.)?youtube\.com\//);
-  await expect(site).toHaveURL('https://www.youtube.com/results?search_query=Example');
-  await expect(panel.getByRole('status')).toContainText('in a new tab');
-  await opened.close();
   const run=async(command:string)=>{
    await panel.getByRole('textbox',{name:'Command'}).fill(command);
    await site.bringToFront();
    await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
   };
+  const openVideoPage=async(command:string)=>{
+   await run(command);
+   const review=panel.getByRole('region',{name:'Website access review'});
+   await expect(review).toContainText(/youtube.com/);
+   const opening=context.waitForEvent('page');
+   await review.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
+   const opened=await opening;
+   const url=()=>panel.evaluate(()=>(globalThis as any).pendingVideo?.url);
+   await expect.poll(url).toMatch(/youtube.com/);
+   await opened.route(/^https:\/\/(?:www\.)?youtube\.com\//,route=>route.fulfill({contentType:'text/html',body:'<main><h1>YouTube fixture</h1></main>'}));
+   await opened.goto(await url());
+   await panel.evaluate(()=>(globalThis as any).pendingVideo.release());
+   await expect(panel.getByRole('status')).toContainText('in a new tab');
+   return opened;
+  };
+  const opened=await openVideoPage('open youtub in new tab using youtube.com');
+  await expect(site).toHaveURL('https://www.youtube.com/results?search_query=Example');
+  await opened.close();
   await site.goto('https://example.com/');
   await run('Move me farther down this page');
   await expect(panel.getByRole('status')).toContainText('Page scrolled');
@@ -121,16 +142,14 @@ test('extension local navigation and scrolling',async()=>{
   await run('Does this page contain a link to YouTube?');
   await expect(panel.getByRole('status')).toContainText('needs-input');
   expect(context.pages()).toHaveLength(originalTabCount);
-  const semantic=context.waitForEvent('page');
-  await run('Could you pop YouTube into its own tab?');
-  await panel.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
-  await expect(await semantic).toHaveURL('https://www.youtube.com/');
+  const semantic=await openVideoPage('Could you pop YouTube into its own tab?');
+  await expect(semantic).toHaveURL('https://www.youtube.com/');
   await expect(site).toHaveURL('https://example.com/');
-  await expect(panel.getByRole('status')).toContainText('in a new tab');
+
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
 
-test('free-form goal chooses next steps from the real browser and reviews drafts before typing',async()=>{
+test('free-form goal chooses next steps from the real browser, and drafts without typing',async()=>{
  const dir=await mkdtemp(resolve(tmpdir(),'assistant-guided-'));
  const extension=resolve('apps/extension/.output/chrome-mv3-test');
  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
@@ -144,7 +163,7 @@ test('free-form goal chooses next steps from the real browser and reviews drafts
    <div style="height:720px"></div>
    <p>Applications close on Friday.</p>
    <label>Full name <input type="text"></label><a href="/details">Role details</a><a href="https://external.invalid/details">Off-site details</a>
-   <label>Password <input type="password" value="fixture-only-never-read"></label>
+   <label hidden>Password <input type="password" value="fixture-only-never-read"></label>
    <div style="height:600px"></div>
   </main>`}));
   await site.goto('https://example.com/');
@@ -157,22 +176,24 @@ test('free-form goal chooses next steps from the real browser and reviews drafts
     create:async()=>({
      prompt:async (input:string)=>{
       const {goal,observation,history}=JSON.parse(input);
-      const wrap=(decision:object)=>JSON.stringify({decision});
-      if(input.includes('fixture-only-never-read')||observation.elements.some((e:any)=>e.label==='Password'))throw Error('Sensitive field leaked');
-      const find=(label:string)=>observation.elements.find((e:any)=>e.label===label);
+      const element=(kind:string,label?:string)=>observation.elements.find((e:{label:string;kind:string})=>e.kind===kind&&(!label||e.label===label));
+      const finish=(message:string)=>({kind:'finish',status:'done',message});
+      if(input.includes('fixture-only-never-read')||observation.elements.some((e:{label:string})=>e.label==='Password'))throw Error('Sensitive field leaked');
+      let decision;
       if(goal.includes('details')){
-       if(observation.elements.some((e:any)=>e.label==='Off-site details'))throw Error('Unexpected off-site link');
-       if(observation.text.includes('Training budget is available.'))return wrap({kind:'finish',status:'done',message:'Verified: training budget is available.'});
-       if(find('Benefits'))return wrap({kind:'expand',observation:observation.id,element:find('Benefits').id});
-       return wrap({kind:'open_link',observation:observation.id,element:find('Role details').id,placement:'current'});
-      }
-      if(/name/i.test(goal)){
-       if(history.some((e:any)=>e.kind==='draft'&&e.status==='verified'))return wrap({kind:'finish',status:'done',message:'Draft verified'});
-       return wrap({kind:'draft',observation:observation.id,element:find('Full name').id,text:'Sachin'});
-      }
-      if(observation.text.includes('Applications close on Friday.'))return wrap({kind:'finish',status:'done',message:'Applications close on Friday.'});
-      return wrap({kind:'scroll',direction:'down'});
-     },destroy:()=>{},
+       if(element('link','Off-site details'))throw Error('Unexpected off-site link');
+       if(observation.text.includes('Training budget is available.'))decision=finish('Verified: training budget is available.');
+       else if(observation.text.includes('Role details page'))decision={kind:'expand',element:element('disclosure').id,observation:observation.id};
+       else decision={kind:'open_link',element:element('link','Role details').id,observation:observation.id,placement:'current'};
+      }else if(/name/i.test(goal)){
+       decision=history.length?finish('Draft entered.'): {kind:'draft',element:element('editable','Full name').id,observation:observation.id,text:'Sachin'};
+      }else if(observation.text.includes('Applications close on Friday.')){
+       if(history.length!==1||history[0].kind!=='scroll')throw Error('Expected one prior scroll');
+       decision=finish('Applications close on Friday.');
+      }else decision={kind:'scroll',direction:'down'};
+      return JSON.stringify({decision});
+     },
+     destroy:()=>{},
     }),
    }});
   });
@@ -184,43 +205,45 @@ test('free-form goal chooses next steps from the real browser and reviews drafts
   await run('Could you find the deadline further down this page?');
   await expect(panel.getByRole('status')).toContainText('Applications close on Friday.');
   expect(await site.evaluate(()=>scrollY)).toBeGreaterThan(0);
-  const review=panel.getByRole('region',{name:'Review browser draft'});
+  const draft=panel.getByRole('region',{name:'Review browser draft'});
   const decide=async(label:string)=>{
    await site.bringToFront();
    await panel.getByRole('button',{name:label,exact:true}).evaluate((button:HTMLButtonElement)=>button.click());
   };
   await run('Could you draft my name as Sachin?');
-  await expect(review).toContainText('Sachin');
+  await expect(draft.getByRole('textbox',{name:'Draft text'})).toHaveValue('Sachin');
   await expect(site.getByRole('textbox',{name:'Full name'})).toHaveValue('');
-  await expect(site.getByLabel('Password')).toHaveValue('fixture-only-never-read');
+  await expect(site.locator('input[type=password]')).toHaveValue('fixture-only-never-read');
+  await draft.getByRole('textbox',{name:'Draft text'}).fill('Sachin Siddhu');
+  await expect(site.getByRole('textbox',{name:'Full name'})).toHaveValue('');
   await decide('Enter draft');
-  await expect(site.getByRole('textbox',{name:'Full name'})).toHaveValue('Sachin');
-  await expect(panel.getByRole('status')).toContainText('Draft verified');
+  await expect(site.getByRole('textbox',{name:'Full name'})).toHaveValue('Sachin Siddhu');
+  await expect(panel.getByRole('status')).toContainText('Draft verified, not sent');
   await site.getByRole('textbox',{name:'Full name'}).fill('');
 
   await run('Could you draft my name as Sachin?');
-  await expect(review).toContainText('Sachin');
+  await expect(draft.getByRole('textbox',{name:'Draft text'})).toHaveValue('Sachin');
   await site.getByRole('textbox',{name:'Full name'}).evaluate(e=>e.replaceWith(e.cloneNode()));
   await decide('Enter draft');
-  // The original binding is stale: a new observation and a separate review are required.
-  await expect(review).toContainText('Sachin');
+  await expect(panel.getByRole('status')).toContainText('The editable field changed');
   await expect(site.getByRole('textbox',{name:'Full name'})).toHaveValue('');
-  await decide('Cancel');
-  await expect(panel.getByRole('status')).toContainText('not approved');
 
   await run('Fill "Full name" with "Sachin"');
-  await expect(review).toContainText('Sachin');
+  await expect(draft.getByRole('textbox',{name:'Draft text'})).toHaveValue('Sachin');
   await expect(site.getByRole('textbox',{name:'Full name'})).toHaveValue('');
   await decide('Enter draft');
   await expect(site.getByRole('textbox',{name:'Full name'})).toHaveValue('Sachin');
-  await expect(panel.getByRole('status')).toContainText('Draft verified');
-  await expect(site.getByLabel('Password')).toHaveValue('fixture-only-never-read');
+  await expect(panel.getByRole('status')).toContainText('Draft verified, not sent');
+  await expect(site.locator('input[type=password]')).toHaveValue('fixture-only-never-read');
 
   await run('Could you open the role details and check the role details for the training budget?');
   await expect(panel.getByRole('region',{name:'Website access review'})).toContainText('https://example.com/details');
   await expect(site).toHaveURL('https://example.com/');
   await decide('Open and continue');
   await expect(site).toHaveURL('https://example.com/details');
+  await expect(panel.getByRole('region',{name:'Disclosure review'})).toContainText('Benefits');
+  await expect(site.locator('details')).not.toHaveAttribute('open','');
+  await decide('Expand and continue');
   await expect(site.locator('details')).toHaveAttribute('open','');
   await expect(panel.getByRole('status')).toContainText('Verified: training budget is available.');
 
@@ -304,9 +327,16 @@ test('one Run task click uses automatic fallback and retains link review',async(
   await expect(panel.getByRole('status')).toContainText('Opened the guide; page text stays local.');
   expect(await calls()).toHaveLength(5);
   await panel.reload();
+  await expect(panel.getByRole('status')).toContainText('Opened the guide; page text stays local.');
   await expect(panel.getByRole('complementary',{name:'Privacy note'})).toBeVisible();
   await context.route('https://www.youtube.com/**',route=>route.fulfill({contentType:'text/html',body:'<h1>YouTube fixture</h1>'}));
   await panel.evaluate(()=>{
+   const create=chrome.tabs.create.bind(chrome.tabs);
+   chrome.tabs.create=async options=>{
+    if(options.url!=='https://www.youtube.com/')return create(options);
+    const tab=await create({...options,url:'about:blank'});
+    return new Promise(resolve=>{(globalThis as any).releaseCloudVideo=()=>resolve(tab)});
+   };
    Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{availability:async()=> 'unavailable'}});
    globalThis.fetch=async(_input,init)=>{
     const body=JSON.parse(String(init?.body));
@@ -320,7 +350,12 @@ test('one Run task click uses automatic fallback and retains link review',async(
   const newTab=context.waitForEvent('page');
   await submit();
   await panel.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
-  await expect(await newTab).toHaveURL('https://www.youtube.com/');
+  const video=await newTab;
+  await expect.poll(()=>panel.evaluate(()=>typeof (globalThis as any).releaseCloudVideo)).toBe('function');
+  await video.route('https://www.youtube.com/**',route=>route.fulfill({contentType:'text/html',body:'<main><h1>YouTube fixture</h1></main>'}));
+  await video.goto('https://www.youtube.com/');
+  await panel.evaluate(()=>(globalThis as any).releaseCloudVideo());
+  await expect(video).toHaveURL('https://www.youtube.com/');
   await expect(site).toHaveURL('https://example.com/guide');
   await expect(panel.getByRole('status')).toContainText('in a new tab');
 

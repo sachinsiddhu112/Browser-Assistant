@@ -1,7 +1,7 @@
 import type {AgentElementKind,AgentPurpose} from '@browser-assistant/shared';
 type PageRequest={kind:'observe';id:string;draftText?:string;allowSend?:boolean}|
  {kind:'target'|'expand'|'draft'|'send'|'select'|'verify_send';id:string;element:string;text?:string;option?:string};
-type Entry={node:HTMLElement;kind:AgentElementKind;purpose:AgentPurpose;label:string;target?:string;container:Element|null;options?:{id:string;label:string}[]};
+type Entry={node:HTMLElement;kind:AgentElementKind;purpose:AgentPurpose;label:string;target?:string;container:Element|null;group?:Element;collection?:'content'|'navigation';options?:{id:string;label:string}[]};
 /** Runs in Chrome's isolated world. References never leave the document. */
 export function semanticPage(expectedUrl:string,request:PageRequest){
  if(location.href!==expectedUrl)return null;
@@ -31,9 +31,14 @@ export function semanticPage(expectedUrl:string,request:PageRequest){
   if(node instanceof HTMLAnchorElement&&node.hasAttribute('href')&&label&&!node.hasAttribute('download')){
    try{
     const u=new URL(node.href);
-    if(u.origin!==location.origin||u.protocol!=='https:'||u.username||u.password||u.search||u.hash||
-       /(?:^|[/_.-])(?:logout|signout|delete|remove|purchase|unsubscribe|checkout|cancel|submit|download)(?:[/_.-]|$)/i.test(decodeURIComponent(u.pathname)))return;
-    return {node,kind:'link',purpose:'navigation',label,target:u.href,container};
+    if(u.protocol!=='https:'||u.username||u.password||u.search||u.hash||u.port||
+       !/^(?:[a-z0-9-]+\.)+[a-z]{2,63}$/i.test(u.hostname)||/(?:^|\.)(?:local|localhost|invalid|internal|test|onion)$/i.test(u.hostname)||
+       /(?:^|[/_.-])(?:login|signin|logout|signout|delete|remove|purchase|unsubscribe|checkout|cancel|submit|download|payments?|billing)(?:[/_.-]|$)/i.test(decodeURIComponent(u.pathname)))return;
+    if(node.closest('[data-ad],[data-ad-slot],[data-text-ad],[rel~="sponsored"],#tads,#tadsb,#bottomads'))return;
+    const nav=node.closest('nav,header,footer,[role="navigation"],[role="banner"],[role="contentinfo"]');
+    const main=node.closest('main,[role="main"]');
+    const group=nav??node.closest('ul,ol,[role="list"],[role="grid"],section[aria-label],section[aria-labelledby]')??main??document.body;
+    return {node,kind:'link',purpose:nav?'navigation':'content_item',label,target:u.href,container,group,collection:nav?'navigation':'content'};
    }catch{return}
   }
   if(node instanceof HTMLDetailsElement&&label&&node.firstElementChild?.tagName==='SUMMARY')return {node,kind:'disclosure',purpose:'section',label,container};
@@ -96,12 +101,18 @@ export function semanticPage(expectedUrl:string,request:PageRequest){
   // No form values, hidden content, entire DOM, or URLs in the model observation.
   const text=Array.from(document.querySelectorAll<HTMLElement>('main h1,main h2,main p,article h1,article p')).slice(0,100)
    .filter(x=>visible(x)&&!x.closest('form,[contenteditable]')).slice(0,8).map(x=>clean(x.innerText)).filter(Boolean);
-  return {kind:'observation' as const,id:request.id,elements:Array.from(map,([id,e])=>({id,kind:e.kind,label:e.label,purpose:e.purpose,...(e.options?{options:e.options}:{})})),text,canSend:[...map.values()].some(e=>e.purpose==='send')};
+  const groups=new Map<Element,string>();
+  const items=Array.from(map).flatMap(([id,entry])=>{
+   if(entry.kind!=='link'||!entry.target||!entry.group)return [];
+   if(!groups.has(entry.group))groups.set(entry.group,'g'+(groups.size+1));
+   return [{id,title:entry.label,url:entry.target,groupId:groups.get(entry.group)!,collection:entry.collection??'content',card:!!entry.node.querySelector('h2,h3,h4,[role="heading"]')}];
+  });
+  return {kind:'observation' as const,id:request.id,items,elements:Array.from(map,([id,e])=>({id,kind:e.kind,label:e.label,purpose:e.purpose,...(e.options?{options:e.options}:{})})),text,canSend:[...map.values()].some(e=>e.purpose==='send')};
  }
  const registry=host.baAgentObservation;
  const original=registry?.id===request.id?registry.map.get(request.element):undefined;
  const current=original?.node.isConnected?classify(original.node):undefined;
- if(!current||!original||current.kind!==original.kind||current.target!==original.target||current.label!==original.label||current.container!==original.container||current.purpose!==original.purpose)return null;
+ if(!current||!original||current.kind!==original.kind||current.target!==original.target||current.label!==original.label||current.container!==original.container||current.purpose!==original.purpose||current.group!==original.group)return null;
  if(request.kind==='target'&&current.kind==='link')return {kind:'link' as const,url:current.target!};
  if(request.kind==='expand'&&current.kind==='disclosure'&&current.node instanceof HTMLDetailsElement){
   current.node.open=true;

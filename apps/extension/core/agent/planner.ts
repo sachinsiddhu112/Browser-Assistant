@@ -9,7 +9,9 @@ export async function decideWithCloud(context:AgentContext,signal:AbortSignal){
  signal.throwIfAborted();
  // No DOM text, label, URL, draft, previous chat, or private page data leaves this adapter.
  const payload={mode:'agent',goal:maskCloudText(context.goal),
-  observation:{id:context.observation.id,canSend:context.observation.canSend===true,elements:context.observation.elements.map(({id,kind,purpose})=>({id,kind,purpose:purpose??null}))},
+  observation:{id:context.observation.id,canSend:context.observation.canSend===true,elements:context.observation.elements.map(({id,kind,purpose})=>({id,kind,purpose:purpose??null})),
+   ...(context.observation.items?.length?{items:context.observation.items.map(({id,kind,position,groupId,collection})=>({id,kind,position,groupId,collection}))}:{}),
+   ...(context.observation.resolvedItem?{resolvedItem:context.observation.resolvedItem}:{})},
   draftPending:context.draftPending===true,candidates:context.candidates.map(({id})=>({id})),history:context.history.map(({kind,status})=>({kind,status}))};
  const response=await fetch(PLANNER_ORIGIN+'/planner/next',{method:'POST',headers:{'Content-Type':'application/json'},
   cache:'no-store',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',signal,body:JSON.stringify(payload)});

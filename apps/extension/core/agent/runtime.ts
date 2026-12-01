@@ -4,7 +4,7 @@ import type {ChatNote} from '../working-chat';
 
 export class InvalidAgentDecision extends Error {}
 type Action=Exclude<AgentDecision,{kind:'ask'|'finish'}>;
-type Outcome={status:'verified'|'stale'|'uncertain'|'blocked';summary:string;privateResult?:string;finalResult?:string;handoff?:true;mailQuestion?:{page:NonNullable<ChatNote['page']>;mail:NonNullable<ChatNote['mail']>}};
+type Outcome={status:'verified'|'stale'|'uncertain'|'blocked';summary:string;privateResult?:string;finalResult?:string;handoff?:true;question?:string;mailQuestion?:{page:NonNullable<ChatNote['page']>;mail:NonNullable<ChatNote['mail']>}};
 type Input={
  signal:AbortSignal;goal:string;previous?:string;
  observe():Promise<AgentContext['observation']>;
@@ -49,8 +49,13 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    draftPending?'Draft verified, not sent. '+(decision.status==='partial'?decision.message:''):decision.status==='partial'?'Partially completed: '+decision.message:decision.message};
   if(decision.kind==='navigate'&&!input.candidates().some(x=>x.id===decision.candidate))
    return {kind:'result' as const,message:'The proposed website did not match a verified candidate.'};
+  if(decision.kind==='resolve_item'&&decision.observation!==observation.id){
+   history.push({kind:'plan',status:'stale',summary:'Resolve against the current catalog.'});
+   if(++stale>=3)break;
+   continue;
+  }
   if('element' in decision&&(decision.observation!==observation.id||
-    !observation.elements.some(x=>x.id===decision.element&&x.kind===({draft:'editable',send_prompt:'button',select_option:'select',open_link:'link',expand:'disclosure'} as const)[decision.kind]))){
+    !observation.elements.some(x=>x.id===decision.element&&x.kind===({draft:'editable',send_prompt:'button',play_media:'link',select_option:'select',open_link:'link',expand:'disclosure'} as const)[decision.kind]))){
    history.push({kind:decision.kind,status:'stale',summary:'Choose a supported control from the fresh observation.'});
    if(++stale>=3)break;
    continue;
@@ -70,6 +75,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   history.push({kind:decision.kind,status:result.status,summary:result.summary});
   await input.checkpoint({history,inFlight:false});
   input.signal.throwIfAborted();
+  if(result.status==='verified'&&result.question)return {kind:'question' as const,message:result.question};
   if(result.status==='verified'&&result.mailQuestion)return {kind:'question' as const,message:result.summary,...result.mailQuestion};
   if(result.status==='verified'&&result.handoff)return {kind:'handoff' as const};
   if(result.status==='verified'&&result.finalResult!==undefined)return {kind:'result' as const,message:result.finalResult};

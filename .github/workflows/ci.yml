@@ -21,9 +21,11 @@ jobs:
       - name: Unified-agent browser regression
         run: xvfb-run -a pnpm exec playwright test tests/e2e/dynamic-agent.spec.ts tests/e2e/website-access.spec.ts tests/e2e/search-followup.spec.ts
       - name: Unified-agent continuity and browser tools
-        run: xvfb-run -a pnpm exec playwright test tests/e2e/extension.spec.ts -g 'compound site command|temporary chat restores|spoken drafts run|application finder|YouTube uses|research selects'
+        run: xvfb-run -a pnpm exec playwright test tests/e2e/extension.spec.ts -g 'compound site command|temporary chat restores|spoken drafts run|application finder|YouTube uses|research selects|local navigation and scrolling|free-form goal|one Run task'
       - name: Unified-agent inbox and multi-step sequences
         run: xvfb-run -a pnpm exec playwright test tests/e2e/ordered-plan.spec.ts
+      - name: Reviewed navigation and contextual playback
+        run: xvfb-run -a pnpm exec playwright test tests/e2e/named-navigation.spec.ts tests/e2e/visible-items.spec.ts
       - name: Full browser suite
         run: xvfb-run -a pnpm exec playwright test
       - run: pnpm audit --audit-level high

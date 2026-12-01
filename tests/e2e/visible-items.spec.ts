@@ -13,19 +13,26 @@ test('resolves regular page cards by title or position and verifies a reviewed Y
   await context.route('https://example.com/catalog',r=>r.fulfill({contentType:'text/html',body:`
    <nav><a href="/home">Home</a></nav><main>
    <a href="/alpha"><h2>Alpha guide</h2></a>
-   <a href="https://example.org/beta"><h2>Beta guide</h2></a>
+   <a href="https://example.org/beta"><h2>Beta guide</h2></a><a href="/gamma"><h2>Gamma guide</h2></a>
    <a hidden href="/private">Hidden item</a>
    <a href="https://paypal.com/checkout">Pay now</a></main>`}));
+  await context.route('https://example.com/ambiguous',r=>r.fulfill({contentType:'text/html',body:`<main>
+   <section aria-label="Topic one"><a href="/alpha">Guide</a></section>
+   <section aria-label="Topic two"><a href="/beta">Other guide</a></section></main>`}));
+  const loads:string[]=[];
   await context.route('https://example.org/beta',r=>r.fulfill({contentType:'text/html',body:'<main><h1>Beta destination</h1></main>'}));
   await context.route('https://www.youtube.com/**',r=>{
-   const path=new URL(r.request().url()).pathname;
+   const url=new URL(r.request().url()),path=url.pathname;
+   if(path==='/watch')loads.push(url.searchParams.get('v')??'');
    if(path==='/fixture.webm')return r.fulfill({contentType:'video/webm',body:Buffer.from(TEST_VIDEO,'base64')});
    const body=path==='/results'?`<main>
     <ytd-video-renderer><a id="video-title" href="/watch?v=abcdefghijk">First song</a></ytd-video-renderer>
     <ytd-video-renderer><a id="video-title" href="/watch?v=lmnopqrstuv">Second song</a></ytd-video-renderer>
     <ytd-video-renderer><a id="video-title" href="/watch?v=zyxwvutsrqp">Third song</a></ytd-video-renderer>
     <ytd-video-renderer hidden><a id="video-title" href="/watch?v=abcdefghij0">Invisible song</a></ytd-video-renderer></main>`:
-    '<main><div id="movie_player"><video autoplay muted playsinline src="/fixture.webm"></video></div></main>';
+    url.searchParams.get('v')==='lmnopqrstuv'?
+     '<main><div id="movie_player"><video preload="auto" muted src="/fixture.webm"></video></div></main><script>document.querySelector("video").play=()=>Promise.reject(new DOMException("Blocked fixture","NotAllowedError"))</script>':
+     '<main><div id="movie_player"><video autoplay muted playsinline src="/fixture.webm"></video></div></main>';
    return r.fulfill({contentType:'text/html',body});
   });
   const site=await context.newPage();
@@ -35,20 +42,32 @@ test('resolves regular page cards by title or position and verifies a reviewed Y
   await panel.evaluate(()=>{
    Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{availability:async()=> 'unavailable'}});
    chrome.permissions.request=async scope=>scope.origins?.join()==='https://example.org/*';
-   globalThis.fetch=async(_input,init)=>{
-    const body=JSON.parse(String(init?.body));
-    if(body.mode==='ordered'){
-     if(body.text||body.links)throw Error('The initial plan must not include page content');
-     const step=body.goal.startsWith('Search YouTube')?{action:'search_youtube',value:'example music',tab:'default'}:{action:'page_task',value:body.goal,tab:'default'};
-     return new Response(JSON.stringify({decision:{steps:[step],question:null,resume:false}}));
-    }
-    if(body.text.includes('Beta destination'))return new Response('{"decision":{"type":"finish","answer":"Opened Beta."}}');
-    if(body.links.some((title:string)=>/Invisible|Hidden|Pay now/.test(title)))throw Error('Unexpected ineligible item');
-    const play=body.goal.startsWith('Play');
-    const index=body.links.indexOf(play?'Visible video 3: Third song':'Beta guide');
-    if(index!==(play?2:1))throw Error('Wrong position or title');
-    return new Response(JSON.stringify({decision:play?{type:'play_link',link:index}:{type:'open_link',link:index,reference:body.goal.includes('second')?'second':'Beta guide',tab:body.goal.includes('second')?'new':'current'}}));
+   const g=globalThis as any;g.itemRequests=[];
+   const create=chrome.tabs.create.bind(chrome.tabs);
+   chrome.tabs.create=async options=>{
+    if(options.url!=='https://example.com/gamma')return create(options);
+    const tab=await create({...options,url:'about:blank'});
+    return new Promise(resolve=>{g.releaseGamma=()=>resolve(tab)});
    };
+   globalThis.fetch=async(_input,init)=>{
+    const body=JSON.parse(String(init?.body));g.itemRequests.push(body);
+    if(body.mode!=='agent'||body.observation.text||body.observation.items?.some((item:Record<string,unknown>)=>item.title||item.url))
+     throw Error('Page content reached the cloud');
+    const {id,resolvedItem,items=[]}=body.observation;
+    const goal=body.goal;
+    if(goal.startsWith('Search YouTube')){
+     return Response.json({decision:body.history.length?{kind:'finish',status:'done',message:'YouTube search results opened'}:
+      {kind:'youtube_search',text:'example music',placement:'current'}});
+    }
+    const play=goal.startsWith('Play');
+    if(play&&items.filter((i:{kind:string})=>i.kind==='video').length!==3)throw Error('Unexpected video catalog');
+    if(resolvedItem)return Response.json({decision:play?{kind:'play_media',observation:id,element:resolvedItem}:
+     {kind:'open_link',observation:id,element:resolvedItem,placement:'current'}});
+    const position=['first','second','third'].find(value=>goal.includes(value));
+    return Response.json({decision:{kind:'resolve_item',observation:id,referenceType:position?'position':'title',
+     value:position??(goal.includes('hidden')?'hidden item':'Beta guide'),group:''}});
+   };
+
   });
   const command=panel.getByRole('textbox',{name:'Command'});
   const run=async(value:string)=>{
@@ -56,23 +75,59 @@ test('resolves regular page cards by title or position and verifies a reviewed Y
    await site.bringToFront();
    await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
   };
-  const review=panel.getByRole('region',{name:'Link review'});
-  const approve=(name:string)=>review.getByRole('button',{name}).evaluate((button:HTMLButtonElement)=>button.click());
+  const review=panel.getByRole('region',{name:'Media review'});
+  const approve=()=>review.getByRole('button',{name:'Play this video'}).evaluate((button:HTMLButtonElement)=>button.click());
   for(const phrase of ['Open Beta guide','Open the second item in this tab']){
    await run(phrase);
    await expect(site).toHaveURL('https://example.org/beta');
    await expect(panel.getByRole('status')).toContainText('Opened Beta guide');
-   await expect(review).toHaveCount(0);
+   await expect(panel.getByRole('region',{name:'Website access review'})).toHaveCount(0);
    await site.goto('https://example.com/catalog');
   }
+  const newTab=context.waitForEvent('page');
+  await run('Open the third item in a new tab');
+  const gamma=await newTab;
+  await expect.poll(()=>panel.evaluate(()=>typeof (globalThis as any).releaseGamma)).toBe('function');
+  await gamma.route('https://example.com/gamma',r=>r.fulfill({contentType:'text/html',body:'<main><h1>Gamma destination</h1></main>'}));
+  await gamma.goto('https://example.com/gamma');
+  await panel.evaluate(()=>(globalThis as any).releaseGamma());
+  await expect(panel.getByRole('status')).toContainText('Opened Gamma guide in a new tab');
+  await expect(site).toHaveURL('https://example.com/catalog');
+  await gamma.close();
+  await run('Open the hidden item');
+  await expect(panel.getByRole('status')).toContainText('No eligible visible item matched');
+  await expect(site).toHaveURL('https://example.com/catalog');
+  await site.goto('https://example.com/ambiguous');
+  await run('Open the first item');
+  await expect(panel.getByRole('status')).toContainText('Which title or section');
+  await expect(site).toHaveURL('https://example.com/ambiguous');
   await run('Search YouTube for example music');
   await expect(panel.getByRole('status')).toContainText('YouTube search results opened');
-  await run('Play the third one on YouTube');
+  await run('Play the third one');
   await expect(review).toContainText('Third song');
   await expect(site).toHaveURL('https://www.youtube.com/results?search_query=example%20music');
-  await approve('Play this video');
+  await site.getByText('Third song',{exact:true}).evaluate(el=>el.setAttribute('href','/watch?v=hhhhhhhhhhh'));
+  await approve();
+  await expect(panel.getByRole('status')).toContainText('approved video changed');
+  expect(loads).toEqual([]);
+  await site.reload();
+  await run('Play the third one');
+  await expect(review).toContainText('Third song');
+  await approve();
   await expect(site).toHaveURL('https://www.youtube.com/watch?v=zyxwvutsrqp');
   await expect(panel.getByRole('status')).toContainText('The video is playing muted',{timeout:12000});
+  expect(loads).toEqual(['zyxwvutsrqp']);
+  await site.goto('https://www.youtube.com/results?search_query=example%20music');
+  await run('Play the second one');
+  await expect(review).toContainText('Second song');
+  await approve();
+  await expect(panel.getByRole('status')).toContainText('Chrome blocked autoplay',{timeout:12000});
+  expect(loads).toEqual(['zyxwvutsrqp','lmnopqrstuv']);
+  const sent=JSON.stringify(await panel.evaluate(()=>(globalThis as any).itemRequests));
+  expect(sent).not.toContain('https://example.org/beta');
+  expect(sent).not.toContain('Third song');
+  expect(sent).not.toContain('Pay now');
+
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
 

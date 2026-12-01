@@ -1,11 +1,14 @@
 import {agentDecisionSchema,agentPrompt,objectRecord,parseAgentDecision,type AgentContext} from '@browser-assistant/shared';
 import {createLocalTaskModel,checkGuidedModel} from '../guided-model';
 import {assertSiteAccess,pageTarget} from '../page-access';
-import {clearNavigationReference,requestedTab} from '../navigation-intent';
+import {requestedTab} from '../navigation-intent';
 import {googleResultsPage,visibleSearchLinks} from '../page-links';
 import {parseResearch,publicResearchUrl,type ResearchSource} from '../research';
 import {applicationIntent} from '../application-intent';
 import type {pendingQuestion} from '../working-chat';
+import {explicitItemOpen,goalContains,resolveItem,type BoundItem} from './item-catalog';
+import {sameYouTubeDestination} from '../youtube';
+import {mediaDestination,observeMediaItems,verifyMediaPlayback} from './media-adapter';
 import {nextZoom} from '../tab-operations';
 import {assertTabOriginAllowed} from '../blocked-origins';
 import {approvesNextMailPage,captureMailPreviews,mailboxPage,privateMailbox} from '../private-mail';
@@ -18,7 +21,7 @@ type Options={
  windowId:number;goal:string;signal:AbortSignal;previous?:string;incognito?:boolean;
  selectSite(name:string,placement:TabPlacement):Promise<SiteIntent>;
  reviewSite(site:SiteIntent,needsPermission:boolean):Promise<void>;
- reviewDraft(draft:{origin:string;label:string;text:string;operation:'draft'|'send'|'select'}):Promise<boolean>;
+ reviewDraft(draft:{origin:string;label:string;text:string;operation:'draft'|'send'|'select'|'expand'|'play'}):Promise<boolean|string>;
  pendingMail?:ReturnType<typeof pendingQuestion>;
  previousSources?:ResearchSource[];
  startResearch(plan:NonNullable<ReturnType<typeof parseResearch>>):Promise<void>;
@@ -62,7 +65,9 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult>{
   if(objectRecord(checkpoint[key])&&checkpoint[key].inFlight)options.progress('The earlier action may have run. Check the page before continuing; no earlier step will be replayed.');
   let expected:{id:number;url?:string}|undefined, bound:Awaited<ReturnType<typeof pageTarget>>|undefined;
   let observed:AgentContext['observation'];
-  let searchLinks:Awaited<ReturnType<typeof visibleSearchLinks>>=[];
+  let items:BoundItem[]=[];
+  let selected:{id:string;key:string}|undefined,selectionInvalid=false;
+  const itemKey=(all:readonly BoundItem[],doc:string,url:string)=>JSON.stringify([doc,url,all.map(({id,url,title,groupId,position,kind})=>[id,url,title,groupId,position,kind])]);
   const active=async()=>{
    signal.throwIfAborted();
    const [tab]=await browser.tabs.query({active:true,windowId});
@@ -115,7 +120,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult>{
    signal.throwIfAborted();
    const next=site.tab==='current'?await browser.tabs.update(tab.id,{url:site.url}):
     await browser.tabs.create({url:site.url,active:true,windowId});
-   if(next?.id===undefined||!await waitForTab(next.id,url=>new URL(url).origin===site.origin))
+   if(next?.id===undefined||!await waitForTab(next.id,url=>new URL(url).origin===site.origin||site.origin==='https://youtube.com'&&new URL(url).origin==='https://www.youtube.com'))
     return status('Could not verify the destination. No later step ran.','uncertain');
    return status('Verified destination opened.');
   }
@@ -126,6 +131,53 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult>{
    await same();
    const [result]=await browser.scripting.executeScript({target:verified,func:semanticPage,args:[tab.url,{kind,id:d.observation,element:d.element,text,option}]});
    return result?.result??null;
+  }
+  async function captureCatalog(doc:Awaited<ReturnType<typeof pageTarget>>,url:string,id:string,raw?:Extract<NonNullable<ReturnType<typeof semanticPage>>,{kind:'observation'}>){
+   const media=await observeMediaItems(doc,url,id);
+   if(media)return media;
+   if(googleResultsPage(url)){
+    return (await visibleSearchLinks(doc,url)).map(({label,url},index)=>({id:'e'+(33+index),observationId:id,kind:'search_result' as const,
+     title:label.replace(/^Visible search result \d+: /,''),position:index+1,groupId:'g1',collection:'content' as const,url}));
+   }
+   if(!raw){
+    const [capture]=await browser.scripting.executeScript({target:doc,func:semanticPage,args:[url,{kind:'observe',id}]});
+    if(capture?.documentId!==doc.documentIds[0]||capture.result?.kind!=='observation')throw new Error('The page catalog changed.');
+    raw=capture.result;
+   }
+   const counts=new Map<string,number>();
+   return raw.items.flatMap(item=>{
+    if(publicResearchUrl(item.url)!==item.url)return [];
+    const position=(counts.get(item.groupId)??0)+1;
+    counts.set(item.groupId,position);
+    return [{...item,observationId:id,kind:item.card?'card' as const:'link' as const,nodeRef:item.id,position}];
+   });
+  }
+  async function recheckItem(item:BoundItem,tab:{id:number;url?:string},observation:string){
+   if(!tab.url||!bound)return false;
+   const doc=await pageTarget(bound);
+   if(doc.documentIds[0]!==bound.documentIds[0])return false;
+   if(item.nodeRef){
+    const current=await target({observation,element:item.nodeRef},'target');
+    if(current?.kind!=='link'||current.url!==item.url)return false;
+   }
+   const fresh=await captureCatalog(doc,tab.url,observation);
+   await same();
+   return itemKey(fresh,doc.documentIds[0],tab.url)===itemKey(items,doc.documentIds[0],tab.url);
+  }
+  async function searchDestination(text:string,placement:'new'|'current',engine:'google'|'youtube'){
+   const cue=engine==='youtube'?/\b(?:search|find|look up)\b.*\b(?:youtube|you tube)\b/i:/\b(?:search|look up|google|find)\b/i;
+   if(localOnly||!cue.test(goal)||!goalContains(goal,text)||text.length>200||/@|https?:|[\n\r]/.test(text))
+    return status('I could not ground that public search in your request. No search was sent.','blocked');
+   const tab=await same();
+   const url=engine==='youtube'?'https://www.youtube.com/results?search_query='+encodeURIComponent(text):'https://www.google.com/search?q='+encodeURIComponent(text);
+   await assertSiteAccess(url);
+   signal.throwIfAborted();
+   const next=requestedTab(goal,placement)==='new'?await browser.tabs.create({windowId,active:true,url}):await browser.tabs.update(tab.id,{url});
+   if(next?.id===undefined||!await waitForTab(next.id,raw=>{
+    if(engine==='youtube')return sameYouTubeDestination(raw,url);
+    const u=new URL(raw);return u.origin==='https://www.google.com'&&u.pathname==='/search'&&u.searchParams.get('q')===text;
+   }))return status('The search result page could not be verified.','uncertain');
+   return status(engine==='youtube'?'YouTube search results opened.':'Opened verified public search results.');
   }
   try{
    expected=await active();
@@ -149,7 +201,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult>{
     },
     observe:async()=>{
      const tab=await same(),id=crypto.randomUUID();
-     bound=undefined;searchLinks=[];
+     bound=undefined;items=[];
      observed={id,elements:[],text:[]};
      if(!tab.url?.startsWith('https:'))return observed;
      if(privateMailbox(tab.url))return {...observed,mailbox:true,
@@ -158,11 +210,21 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult>{
       bound=await pageTarget({tabId:tab.id});
       await same();
       const [observation]=await browser.scripting.executeScript({target:bound,func:semanticPage,args:[tab.url,{kind:'observe',id,draftText:draft?.documentId===bound.documentIds[0]?draft?.text:undefined,allowSend:allowPromptSend()}]});
-      if(observation?.result?.kind==='observation')observed=observation.result;
-      if(googleResultsPage(tab.url)){
-       searchLinks=await visibleSearchLinks(bound,tab.url);
-       observed={...observed,elements:[...searchLinks.map(({label},i)=>({id:'e'+(i+33),kind:'link' as const,purpose:'search_result' as const,label})),
-        ...observed.elements.filter(e=>e.kind!=='link')].slice(0,32)};
+      if(observation?.result?.kind==='observation'){
+       const {id,elements,text,canSend}=observation.result;
+       items=await captureCatalog(bound,tab.url,id,observation.result);
+       const retained=items.slice(0,24);
+       const eligible=retained.filter(x=>!x.nodeRef);
+       const links=retained.filter(x=>x.nodeRef);
+       const currentKey=itemKey(items,bound.documentIds[0],tab.url);
+       if(selected&&selected.key!==currentKey){selected=undefined;selectionInvalid=true}
+       observed={id,text,canSend,elements:[
+        ...eligible.map(item=>({id:item.id,kind:'link' as const,purpose:item.kind==='video'?'video_result' as const:'search_result' as const,label:item.title})),
+        ...elements.filter(e=>e.kind!=='link'||links.some(x=>x.id===e.id))
+       ].slice(0,32),
+        items:retained.filter(x=>x.nodeRef?elements.some(e=>e.id===x.id):true).map(({id,observationId,kind,title,position,groupId,collection})=>({id,observationId,kind,title,position,groupId,collection})),
+        ...(selected?{resolvedItem:selected.id}:{}),
+       };
       }
      }catch(error){
       bound=undefined;
@@ -197,42 +259,63 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult>{
       const candidate=candidates.get(d.candidate);
       return candidate?navigate(candidate.site,candidate.reviewed):status('Website candidate is unavailable.','blocked');
      },
-     open_link:async d=>{
+     resolve_item:async d=>{
       const tab=await same();
-      const index=Number(d.element.slice(1))-33;
-      if(index>=0&&tab.url&&bound&&searchLinks[index]){
-       const snapshot=searchLinks[index];
-       const read=async()=>visibleSearchLinks(await pageTarget(bound!),tab.url!);
-       const current=await read();
-       if(JSON.stringify(current)!==JSON.stringify(searchLinks))return status('The search result list changed.','stale');
-       const placement=requestedTab(goal,d.placement);
-       const site=parseSiteIntent('Open '+snapshot.url+' in '+(placement==='current'?'the same':'a new')+' tab');
-       if(!site)return status('The search result is not a supported destination.','blocked');
-       const words=['first','second','third','fourth','fifth','sixth','seventh','eighth','ninth','tenth'];
-       const title=snapshot.label.replace(/^Visible search result \d+: /,'');
-       const refs=[words[index],title,'result '+(index+1),String(index+1)+(['st','nd','rd'][index]??'th')];
-       const items=current.map(item=>({...item,kind:'search_result'}));
-       const grounded=refs.some(ref=>clearNavigationReference(goal,ref,index,items));
-       // Recheck the same catalog again after any review and just before navigation.
-       await assertSiteAccess(site.url);
-       const permission=await browser.permissions.contains({origins:[site.origin+'/*']});
-       if(!permission||!grounded)await options.reviewSite(site,!permission);
-       if(JSON.stringify(await read())!==JSON.stringify(current))return status('The reviewed search result changed. Run the command again.','blocked');
-       const outcome=await navigate(site,true);
-       if(outcome.status!=='verified')return outcome;
-       const message='Opened '+snapshot.label+' '+(placement==='new'?'in a new tab.':'in this tab.');
-       // A request to open one search result is complete; do not let the
-       // planner continue on the destination and start opening other links.
-       if(!/\b(?:then|after that|and)\b/i.test(goal))return {...status(message),finalResult:message};
-       return status(message);
-      }
-      const result=await target(d,'target');
-      if(result?.kind!=='link')return status('The visible link changed.','stale');
-      const site=parseSiteIntent('Open '+result.url+' in '+(d.placement==='current'?'the same':'a new')+' tab');
-      if(!site)return status('The link is not a supported destination.','blocked');
-      return navigate({...site,tab:requestedTab(goal,d.placement)},false);
+      if(!tab.url||!bound||!goalContains(goal,d.value))return status('That item reference was not specified in your request.','blocked');
+      // A model cannot disambiguate an unnamed group by silently picking an opaque ID.
+      const matches=resolveItem(items.filter(i=>observed.elements.some(e=>e.id===i.id)),d.referenceType,d.value);
+      if(matches.length!==1)return {...status('Catalog lookup completed.'),
+       ...(matches.length>1?{question:'More than one visible item matches. Which title or section did you mean?'}:{finalResult:'No eligible visible item matched. Nothing was opened.'})};
+      const item=matches[0];
+      if(d.group&&d.group!==item.groupId)return status('The proposed group does not match the visible item.','blocked');
+      selected={id:item.id,key:itemKey(items,bound.documentIds[0],tab.url)};selectionInvalid=false;
+      return status('Resolved the current visible item '+item.id+'.');
      },
-     expand:async d=>(await target(d,'expand'))?.kind==='verified'?status('Native section is expanded.'):status('The section changed.','stale'),
+     open_link:async d=>{
+      const tab=await same(),item=items.find(x=>x.id===d.element);
+      if(!tab.url||!bound||!item||item.kind==='video')return status('The public link is no longer available.','blocked');
+      if(selectionInvalid||selected&&selected.id!==item.id)return status('The proposed link differs from the resolved item. Nothing was opened.','blocked');
+      if(!await recheckItem(item,tab,d.observation))return status('The visible items changed. Re-run the request.','blocked');
+      const place=requestedTab(goal,d.placement);
+      const site=parseSiteIntent('Open '+item.url+' in '+(place==='current'?'the same':'a new')+' tab');
+      if(!site||publicResearchUrl(item.url)!==item.url)return status('The link is not a supported public destination.','blocked');
+      await assertSiteAccess(site.url);
+      const permission=await browser.permissions.contains({origins:[site.origin+'/*']});
+      if(!permission||!explicitItemOpen(goal,item,items))await options.reviewSite(site,!permission);
+      if(!await recheckItem(item,tab,d.observation))return status('The approved result changed. No link opened.','blocked');
+      const outcome=await navigate(site,true);
+      if(outcome.status!=='verified')return outcome;
+      const message='Opened '+(item.kind==='search_result'?'Visible search result '+item.position+': ':'')+item.title+' '+(place==='new'?'in a new tab.':'in this tab.');
+      return /\b(?:then|after that|and)\b/i.test(goal)?status(message):{...status(message),finalResult:message};
+     },
+     play_media:async d=>{
+      const tab=await same(),item=items.find(x=>x.id===d.element);
+      if(!tab.url||!bound||!item||item.kind!=='video'||!(/\b(?:play|watch|listen)\b/i.test(goal))||selectionInvalid||selected&&selected.id!==item.id)
+       return status('No eligible video matched the request. Nothing played.','blocked');
+      const media=mediaDestination(item);
+      if(!media||!await recheckItem(item,tab,d.observation))return status('The visible video changed. Nothing played.','blocked');
+      await assertSiteAccess(item.url);
+      if(!await options.reviewDraft({origin:new URL(item.url).origin,label:item.title,text:'',operation:'play'}))
+       return status('Playback was cancelled. Nothing played.','blocked');
+      if(!await recheckItem(item,tab,d.observation))return status('The approved video changed. Nothing played.','blocked');
+      await assertSiteAccess(item.url);
+      await same();signal.throwIfAborted();
+      await browser.tabs.update(tab.id,{url:item.url});
+      if(!await waitForTab(tab.id,media.accept))return status('Could not verify that the approved video opened.','uncertain');
+      const playback=await verifyMediaPlayback(item,tab.id,same,signal);
+      if(playback==='uncertain')return status('Video opened, but playback was not verified. Press Play on the video.','uncertain');
+      const message=playback==='muted'?'The video is playing muted. Unmute it on YouTube to listen.':
+       playback==='autoplay-blocked'?'Chrome blocked autoplay. Press Play on the video.':'Selected video is playing.';
+      return {...status(message),finalResult:message};
+     },
+
+     expand:async d=>{
+      const tab=await same(),element=observed.elements.find(e=>e.id===d.element);
+      if(!tab.url||!element)return status('The section is no longer visible.','stale');
+      if(!await options.reviewDraft({origin:new URL(tab.url).origin,label:element.label??'Details',text:'',operation:'expand'}))
+       return status('The section was not expanded.','blocked');
+      return (await target(d,'expand'))?.kind==='verified'?status('Native section is expanded.'):status('The section changed. No further action ran.','blocked');
+     },
      scroll:async d=>{
       const tab=await same();
       // Do not invoke even local generic skills on a private inbox.
@@ -341,18 +424,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult>{
       await new Promise(resolve=>setTimeout(resolve,650));signal.throwIfAborted();
       return status('Waited briefly. Recheck the page.');
      },
-     search:async d=>{
-      const norm=(t:string)=>(' '+t.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim()+' ');
-      if(localOnly||!/\b(?:search|look up|google|find)\b/i.test(goal)||!norm(goal).includes(norm(d.text))||d.text.length>200||/@|https?:|[\n\r]/.test(d.text))
-       return status('I could not ground that public search in your request. No search was sent.','blocked');
-      const tab=await same();const url='https://www.google.com/search?q='+encodeURIComponent(d.text);
-      await assertSiteAccess(url);
-      signal.throwIfAborted();
-      const next=d.placement==='new'?await browser.tabs.create({windowId,active:true,url}):await browser.tabs.update(tab.id,{url});
-      if(next?.id===undefined||!await waitForTab(next.id,raw=>{const u=new URL(raw);return u.origin==='https://www.google.com'&&u.pathname==='/search'&&u.searchParams.get('q')===d.text}))
-       return status('The search result page could not be verified.','uncertain');
-      return status('Opened verified public search results.');
-     },
+     search:d=>searchDestination(d.text,d.placement,'google'),
+     youtube_search:d=>searchDestination(d.text,d.placement,'youtube'),
      tab:async d=>{
       const tab=await same();
       signal.throwIfAborted();
@@ -433,16 +506,20 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult>{
       if(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(d.text)||
        /\b(?:password|passcode|otp|access token|api key|credit card|cvv|private key)\b/i.test(goal+' '+d.text))
        return status('This draft may contain credentials or payment data. Enter it yourself.','blocked');
-      if(!await options.reviewDraft({origin:new URL(tab.url).origin,label:element.label??'Editable field',text:d.text,operation:'draft'}))
-       return status('Draft was not approved. Nothing was entered.','blocked');
+      const review=await options.reviewDraft({origin:new URL(tab.url).origin,label:element.label??'Editable field',text:d.text,operation:'draft'});
+      if(review===false)return status('Draft was not approved. Nothing was entered.','blocked');
+      const text=typeof review==='string'?review:d.text;
+      if(!text.trim()||text.length>800||/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(text)||
+       /\b(?:password|passcode|otp|access token|api key|credit card|cvv|private key)\b/i.test(text))
+       return status('The edited draft cannot be inserted safely. Nothing was entered.','blocked');
       try{
-       const result=await target(d,'draft',d.text);
+       const result=await target(d,'draft',text);
        if(result?.kind==='occupied')return status('That field already contains a draft. It was left unchanged.','blocked');
-       if(result?.kind!=='changed')return status('The editable field changed.','stale');
+       if(result?.kind!=='changed')return status('The editable field changed. Nothing was entered.','blocked');
        await same();
-       const [verification]=await browser.scripting.executeScript({target:bound,func:verifyDraft,args:[tab.url,d.observation,d.element,d.text]});
+       const [verification]=await browser.scripting.executeScript({target:bound,func:verifyDraft,args:[tab.url,d.observation,d.element,text]});
        if(!verification?.result)return status('Draft could not be verified. Check the page before trying again.','uncertain');
-       draft={tabId:tab.id,url:tab.url,documentId:bound.documentIds[0],text:d.text};
+       draft={tabId:tab.id,url:tab.url,documentId:bound.documentIds[0],text};
        return status('Draft text verified without sending.');
       }catch{return status('Draft could not be verified. Check the page before trying again.','uncertain')}
      },

@@ -146,17 +146,18 @@ function App(){
   });
  }
  const [agentProgress,setAgentProgress]=useState('');
- const [composerReview,setComposerReview]=useState<{origin:string;label:string;text:string;operation:'draft'|'send'|'select'}|null>(null);
- const composerGate=useRef<((allow:boolean)=>void)|null>(null);
- function approveComposer(draft:{origin:string;label:string;text:string;operation:'draft'|'send'|'select'},signal:AbortSignal){
+ const [composerReview,setComposerReview]=useState<{origin:string;label:string;text:string;operation:'draft'|'send'|'select'|'expand'|'play'}|null>(null);
+ const [composerText,setComposerText]=useState('');
+ const composerGate=useRef<((allow:boolean|string)=>void)|null>(null);
+ function approveComposer(draft:{origin:string;label:string;text:string;operation:'draft'|'send'|'select'|'expand'|'play'},signal:AbortSignal){
   signal.throwIfAborted();
-  return new Promise<boolean>(resolve=>{
+  return new Promise<boolean|string>(resolve=>{
    const abort=()=>complete(false);
-   const complete=(allow:boolean)=>{
+   const complete=(allow:boolean|string)=>{
     signal.removeEventListener('abort',abort);
     composerGate.current=null;setComposerReview(null);resolve(allow);
    };
-   composerGate.current=complete;setComposerReview(draft);
+   composerGate.current=complete;setComposerText(draft.text);setComposerReview(draft);
    signal.addEventListener('abort',abort,{once:true});
   });
  }
@@ -400,7 +401,8 @@ function App(){
  const savedQuestion=chat?.turns.at(-1)?.note;
  const question=intentQuestion||(!session&&savedQuestion?.kind==='question'?savedQuestion.result:'');
  const phase=(siteReview||siteChoices||composerReview)?'waiting-confirmation':guiding&&!running?'thinking':question?'needs-input':mailAnswer?'answered':session?.phase??'idle';
- const result=(siteReview||siteChoices)?'Review the destination below.':guiding&&!running?(agentProgress||'Planning or verifying browser steps…'):question||(mailAnswer?.text??session?.message??'Your result will appear here.');
+ const savedResult=(!session&&savedQuestion?.kind==='result'&&savedQuestion.result!=='A private inbox result was shown locally.')?savedQuestion.result:undefined;
+ const result=(siteReview||siteChoices)?'Review the destination below.':guiding&&!running?(agentProgress||'Planning or verifying browser steps…'):question||(mailAnswer?.text??session?.message??savedResult??'Your result will appear here.');
  return <main className="panel">
   <header className="hero">
    <div className="brand-row"><span className="mark"><Icon name="brand"/></span><span className="eyebrow">CHROME EXTENSION</span></div>
@@ -432,10 +434,11 @@ function App(){
    {draftNotice&&<p className="muted helper">{draftNotice}</p>}
   </form>
 
-  {composerReview&&<section className="card review" aria-label="Review browser draft">
-   <h2>{composerReview.operation==='send'?'Send this prompt to the AI site?':composerReview.operation==='select'?'Select this option?':'Enter this draft without sending?'}</h2>
-   <p>{composerReview.label} on {composerReview.origin}</p><p>{composerReview.text}</p>
-   <button type="button" className="primary" onClick={()=>composerGate.current?.(true)}>{composerReview.operation==='send'?'Send prompt':composerReview.operation==='select'?'Select option':'Enter draft'}</button>
+  {composerReview&&<section className="card review" aria-label={composerReview.operation==='expand'?'Disclosure review':composerReview.operation==='play'?'Media review':'Review browser draft'}>
+   <h2>{composerReview.operation==='send'?'Send this prompt to the AI site?':composerReview.operation==='select'?'Select this option?':composerReview.operation==='expand'?'Expand this section?':composerReview.operation==='play'?'Play the selected video?':'Enter this draft without sending?'}</h2>
+   <p>{composerReview.label} on {composerReview.origin}</p>
+   {composerReview.operation==='draft'?<label>Draft text<textarea aria-label="Draft text" value={composerText} maxLength={800} onChange={e=>setComposerText(e.currentTarget.value)}/></label>:<p>{composerReview.text}</p>}
+   <button type="button" className="primary" disabled={composerReview.operation==='draft'&&!composerText.trim()} onClick={()=>composerGate.current?.(composerReview.operation==='draft'?composerText:true)}>{composerReview.operation==='send'?'Send prompt':composerReview.operation==='select'?'Select option':composerReview.operation==='expand'?'Expand and continue':composerReview.operation==='play'?'Play this video':'Enter draft'}</button>
    <button type="button" className="quiet" onClick={()=>composerGate.current?.(false)}>Cancel</button>
   </section>}
   {siteReview&&<section className="card review" aria-label="Website access review">
