@@ -10,15 +10,11 @@ export function captureResponseEvidence(expectedUrl:string,expectedPrompt:string
  const lastUser=user.at(-1);
  const promptMatches=!!lastUser&&normalize(lastUser.textContent??'')===normalize(expectedPrompt);
  const followingUser=turns.at(-2)===lastUser;
- // A content signature is compared only in memory by the extension and is
- // never logged, persisted or sent to either planner.
- const complete=tail?.getAttribute('data-message-status')==='complete'||!!tail?.closest('article')?.querySelector('[data-testid="copy-turn-action-button"]');
- const evidence=tail?.getAttribute('data-message-author-role')==='assistant'?(tail.textContent??'').trim().slice(0,8192):'';
- let signature=2166136261;
- for(let i=0;i<evidence.length;i++)signature=Math.imul(signature^evidence.charCodeAt(i),16777619);
- return {users:user.length,assistants:assistant.length,tailId:tail?.getAttribute('data-message-id')??null,
-  signature,promptMatches,followingUser,hasContent:!!evidence,complete,
-  busy:!!document.querySelector('[data-testid="stop-button"], [aria-label="Stop generating"]'),
-  // Match an explicit response error renderer only, not text in the conversation.
-  failed:!!document.querySelector('[data-testid="response-error"], [data-testid="message-error"]')};
+ const output=tail?.getAttribute('data-message-author-role')==='assistant'?tail:undefined;
+ const explicit=output?.getAttribute('data-message-status')??output?.closest('article')?.getAttribute('data-message-status');
+ const terminal=explicit==='complete'||explicit==='interrupted'||explicit==='cancelled'||explicit==='error'?explicit:
+  output?.querySelector('[data-testid="response-error"], [data-testid="message-error"]')?'error':null;
+ return {users:user.length,assistants:assistant.length,promptMatches,followingUser,
+  hasContent:!!output?.textContent?.trim(),terminal,
+  busy:!!document.querySelector('[data-testid="stop-button"], [aria-label="Stop generating"]')};
 }

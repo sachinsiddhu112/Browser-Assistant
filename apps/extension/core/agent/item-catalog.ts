@@ -48,7 +48,7 @@ export function explicitItemOpen(goal:string,item:BoundItem,items:readonly Bound
 // These are authorization checks for a generic reference, not a website or task route.
 export function contextualOrdinal(goal:string){
  const g=norm(goal).replace(/^(?:(?:please|can you|could you|would you) )+/,'').replace(/ please$/,'');
- const match=/^(open|visit|view|play|watch) (?:(?:the|very) )*(?:(?:number|item|result|video) )?(last|[a-z]+|[1-9]\d?(?:st|nd|rd|th)?)(?: (?:one|item|result|link|video))?(?: in (?:a|the|this) (?:new|another|same|current) tab)?$/.exec(g);
+ const match=/^(open|visit|view|play|watch) (?:(?:the|very) )*(?:(?:number|item|result|video) )?(last|[a-z]+|[1-9]\d?(?:st|nd|rd|th)?)(?: (?:one|item|(?:search )?result|link|video))?(?: in (?:a|the|this) (?:new|another|same|current) tab)?$/.exec(g);
  if(!match||['open','not','never','close'].includes(match[2]))return;
  const cardinal=/\b(?:number|item|result|video) \w+/.test(g)?['one','two','three','four','five','six','seven','eight','nine','ten','eleven','twelve'].indexOf(match[2])+1:0;
  const position:number|'last'|null=match[2]==='last'?'last':cardinal||ordinal(match[2]);

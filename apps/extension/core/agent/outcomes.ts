@@ -2,7 +2,7 @@ import {RecoveryBudget} from './recovery';
 import type {OutcomeCode} from './diagnostics';
 
 export type OutcomeCheck={
- status:'verified'|'failed'|'uncertain'|'review'|'pending';
+ status:'verified'|'failed'|'uncertain'|'review'|'pending'|'cancelled';
  /** UI-only, locally produced description. Never used in reports sent to a model or exported diagnostics. */
  message?:string;
  code?:OutcomeCode;
@@ -10,9 +10,9 @@ export type OutcomeCheck={
  retryable?:boolean;
 };
 type CheckStatus=OutcomeCheck['status'];
-export type ObjectiveOutcomeStatus=CheckStatus|'blocked'|'cancelled'|'invalidated';
-export type ObjectiveRequirement='destination_matches'|'text_matches'|'submission_confirmed'|'response_generation_completed'|'requested_criteria_satisfied'|'result_count_matches'|'item_identity_matches';
-export type OutcomeEvidence={kind:'action';actionId:number;observationId:string}|{kind:'read';revision:number;attempt:number};
+export type ObjectiveOutcomeStatus=CheckStatus|'partial'|'blocked'|'invalidated';
+export type ObjectiveRequirement='destination_matches'|'text_matches'|'submission_confirmed'|'response_generation_completed'|'requested_criteria_satisfied'|'result_count_matches'|'item_identity_matches'|'search_results_opened'|'media_playback_confirmed';
+export type OutcomeEvidence={kind:'action';actionId:number;observationId:string}|{kind:'read';revision:number;attempt:number;observationId?:string};
 export type OutcomeDefinition={id:string;label:string;requirement:ObjectiveRequirement;dependsOn:readonly string[];mandatory:boolean;
  action?:{status:'verified'|'blocked'|'uncertain'|'cancelled';evidence?:OutcomeEvidence};
  read?:()=>Promise<OutcomeCheck>;
@@ -20,6 +20,7 @@ export type OutcomeDefinition={id:string;label:string;requirement:ObjectiveRequi
 export type ObjectiveOutcome={
  id:string;label:string;requirement:ObjectiveRequirement;dependsOn:readonly string[];mandatory:boolean;
  status:ObjectiveOutcomeStatus;revision:number;checks:number;message?:string;code?:OutcomeCode;evidence?:OutcomeEvidence;
+ expectedCount?:number;actualCount?:number;retryEligible?:true;
 };
 export type TaskOutcomeReport={
  status:'completed'|'partially_completed'|'failed'|'uncertain'|'awaiting_user_review'|'accepted_by_user'|'cancelled';
@@ -58,7 +59,7 @@ export function outcomeReport(objectives:readonly ObjectiveOutcome[],accepted=fa
  const status=accepted&&verified<required.length?'accepted_by_user':verified===required.length?'completed':
   required.some(row=>row.status==='cancelled')?'cancelled':
   required.some(row=>row.status==='uncertain')?'uncertain':
-  required.some(row=>row.status==='review')?'awaiting_user_review':verified?'partially_completed':'failed';
+  required.some(row=>row.status==='review')?'awaiting_user_review':verified||required.some(row=>row.status==='partial')?'partially_completed':'failed';
  return {status,verified,required:required.length,objectives};
 }
 

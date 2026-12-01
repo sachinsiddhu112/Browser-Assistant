@@ -3,10 +3,14 @@ import {resolve} from 'node:path';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 
-for(const {provider,streaming} of [
- {provider:'local',streaming:false},{provider:'cloud',streaming:false},{provider:'local',streaming:true},
+for(const {provider,terminal} of [
+ {provider:'local',terminal:'no-response'},{provider:'cloud',terminal:'no-response'},
+ ...(['complete','interrupted','cancelled','error','unverifiable','late-submission'] as const)
+  .map(terminal=>({provider:'local',terminal})),
 ] as const){
-test('the '+provider+' planner waits for a delayed editor and recovers on the verified destination'+(streaming?' before observing a new streamed response':''),async()=>{
+const streaming=terminal!=='no-response';
+const lateSubmission=terminal==='late-submission';
+test('the '+provider+' planner waits for a delayed editor and recovers on the verified destination'+(streaming?' with response evidence: '+terminal:''),async()=>{
  const goal='Open ChatGPT in new tab and ask to write a morning greeting post for X.';
  const prompt='Write a short morning greeting post for X.';
  const pageOnly='fixture page headline must not appear in execution diagnostics';
@@ -18,7 +22,7 @@ test('the '+provider+' planner waits for a delayed editor and recovers on the ve
  try{
   const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
   const source=await context.newPage();
-  await source.route('https://example.org/**',route=>route.fulfill({contentType:'text/html',body:'<main><h1>Starting page</h1></main>'}));
+  await source.route('https://example.org/**',route=>route.fulfill({contentType:'text/html; charset=utf-8',body:'<main><h1>Starting page</h1></main>'}));
   await source.goto('https://example.org/');
   const panel=await context.newPage();
   await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
@@ -114,33 +118,38 @@ test('the '+provider+' planner waits for a delayed editor and recovers on the ve
        receipt.setAttribute('data-message-author-role','user');
        receipt.setAttribute('data-message-id','new-user');
       }
-      document.querySelector('#transcript').append(receipt);
       box.value='';
       document.body.dataset.sends=String(1+Number(document.body.dataset.sends??0));
       history.pushState(null,'','/c/continuity-fixture');
-      if(${streaming}){
-       const stop=document.createElement('button');
-       stop.setAttribute('data-testid','stop-button');
-       stop.textContent='Stop generating';
-       host.append(stop);
-       setTimeout(()=>{
-        const response=document.createElement('p');
-        response.setAttribute('data-message-author-role','assistant');
-        response.setAttribute('data-message-id','new-answer');
-        response.textContent='Streaming…';
-        document.querySelector('#transcript').append(response);
-        window.finishFixtureResponse=()=>{
-         response.textContent=${JSON.stringify(responseOnly)};
-         response.setAttribute('data-message-status','complete');
-         stop.remove();
-        };
-       },420);
-      }
+      const submitReceipt=()=>{
+       document.querySelector('#transcript').append(receipt);
+       if(${streaming}){
+        const stop=document.createElement('button');
+        stop.setAttribute('data-testid','stop-button');
+        stop.textContent='Stop generating';
+        host.append(stop);
+        setTimeout(()=>{
+         const response=document.createElement('p');
+         response.setAttribute('data-message-author-role','assistant');
+         response.setAttribute('data-message-id','new-answer');
+         response.textContent='Streaming…';
+         document.querySelector('#transcript').append(response);
+         window.finishFixtureResponse=()=>{
+          response.textContent=${JSON.stringify(responseOnly)};
+          const state=${JSON.stringify(lateSubmission?'complete':terminal)};
+          if(state!=='unverifiable')response.setAttribute('data-message-status',state);
+          stop.remove();
+         };
+        },420);
+       }
+      };
+      if(${lateSubmission})window.releaseFixtureReceipt=submitReceipt;
+      else submitReceipt();
      });
      host.append(box,send);
     },950);
    </script>`;
-  await destination.route('https://chatgpt.com/**',route=>route.fulfill({contentType:'text/html',body}));
+  await destination.route('https://chatgpt.com/**',route=>route.fulfill({contentType:'text/html; charset=utf-8',body}));
   await destination.goto('https://chatgpt.com/');
   await expect(destination.locator('#prompt-editor')).toHaveCount(0);
   await expect.poll(()=>panel.evaluate(()=>typeof (window as any).releaseContinuityNavigation)).toBe('function');
@@ -166,19 +175,63 @@ test('the '+provider+' planner waits for a delayed editor and recovers on the ve
   await expect(review.getByRole('button',{name:'Send prompt'})).toBeVisible();
   await review.getByRole('button',{name:'Send prompt'}).evaluate((button:HTMLButtonElement)=>button.click());
   const submitted=streaming?'#transcript [data-message-id="new-user"]':'#transcript p';
-  await expect(destination.locator(submitted)).toHaveText(prompt);
   await expect(destination.locator('body')).toHaveAttribute('data-sends','1');
-  if(streaming){
+  if(lateSubmission){
+   const check=panel.getByRole('button',{name:'Check submission',exact:true});
+   await expect(check).toBeVisible({timeout:15000});
+   await expect(panel.locator('.task-outcome summary')).toContainText('uncertain (2/5 verified)');
+   await expect(destination.locator(submitted)).toHaveCount(0);
+   await check.evaluate((button:HTMLButtonElement)=>button.click());
+   await expect(panel.locator('.result-message')).toContainText('The original submission is still unverified.');
+   await expect(check).toBeEnabled();
+   await expect(destination.locator('body')).toHaveAttribute('data-sends','1');
+   await destination.evaluate(()=>(window as any).releaseFixtureReceipt());
+   await expect(destination.locator('[data-message-id="new-answer"]')).toBeVisible();
+   await destination.evaluate(()=>(window as any).finishFixtureResponse());
+   await check.evaluate((button:HTMLButtonElement)=>button.click());
+  }
+  await expect(destination.locator(submitted)).toHaveText(prompt);
+  if(streaming&&!lateSubmission){
    await expect(destination.locator('[data-message-id="new-answer"]')).toHaveText('Streaming…');
    await expect(destination.getByRole('button',{name:'Stop generating'})).toBeVisible();
    await expect(panel.locator('.task-outcome')).toHaveCount(0);
    await destination.evaluate(()=>(window as any).finishFixtureResponse());
-   await expect(panel.locator('.task-outcome')).toContainText('awaiting user review (4/5 verified)');
-   await expect(panel.locator('.result-message')).toContainText('A new response finished');
-  }else{
-   await expect(panel.locator('.task-outcome')).toContainText('uncertain (3/5 verified)',{timeout:15000});
   }
-  await expect(panel.locator('.result-message')).toContainText('Prompt submission verified');
+  const outcome=panel.locator('.task-outcome');
+  if(terminal==='complete'||lateSubmission){
+   await expect(outcome).toContainText('awaiting user review (4/5 verified)',{timeout:15000});
+   await expect(panel.locator('.result-message')).toContainText('A new response finished');
+   if(lateSubmission)await expect(panel.getByRole('button',{name:'Check submission',exact:true})).toHaveCount(0);
+  }else{
+   await expect(outcome).toBeVisible({timeout:15000});
+   await expect(outcome.locator('summary')).toContainText('(3/5 verified)');
+   await expect(outcome).not.toContainText('awaiting user review');
+   const reported={
+    interrupted:'The site reports that response generation was interrupted.',
+    cancelled:'The site reports that response generation was cancelled.',
+    error:'The site reported a response error.',
+    unverifiable:/Generation stopped without evidence of completion|A completed response could not be verified/,
+    'no-response':'',
+   }[terminal];
+   if(reported)await expect(outcome).toContainText(reported);
+  }
+  if(!lateSubmission)await expect(panel.locator('.result-message')).toContainText('Prompt submission verified');
+  if(terminal==='unverifiable'){
+   const recheck=panel.getByRole('button',{name:'Recheck response',exact:true});
+   await expect(recheck).toBeVisible();
+   await destination.locator('[data-message-id="new-answer"]').evaluate(node=>node.setAttribute('data-message-status','complete'));
+   await recheck.evaluate((button:HTMLButtonElement)=>button.click());
+   await expect(outcome.locator('summary')).toContainText('awaiting user review (4/5 verified)');
+   await expect(recheck).toHaveCount(0);
+  }
+  if(terminal==='complete'||lateSubmission||terminal==='unverifiable'){
+   const accept=panel.getByRole('button',{name:'Accept current result',exact:true});
+   await expect(accept).toBeVisible();
+   await accept.evaluate((button:HTMLButtonElement)=>button.click());
+   await expect(accept).toHaveCount(0);
+   const acceptedVerified=4;
+   await expect(outcome.locator('summary')).toContainText('accepted by user ('+acceptedVerified+'/5 verified)');
+  }
   await expect(destination.locator('body')).toHaveAttribute('data-sends','1');
   expect(await panel.evaluate(()=>(window as any).continuityFixture.creates)).toBe(1);
   await panel.getByText('Execution log',{exact:true}).evaluate((summary:HTMLElement)=>summary.click());

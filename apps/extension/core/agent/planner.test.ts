@@ -1,6 +1,6 @@
 import {afterEach,describe,expect,it,vi} from 'vitest';
 import type {AgentContext} from '@browser-assistant/shared';
-import {decideWithCloud,parsePlannerFailure} from './planner';
+import {decideWithCloud,parsePlannerFailure,projectCloudAgent} from './planner';
 
 const correlationId='f3b009d8-8b70-41c9-999c-45d2e6870b07';
 const context:AgentContext={goal:'Open ChatGPT and ask it to write a post for X.',observation:{id:correlationId,
@@ -36,7 +36,7 @@ describe('cloud planner transport',()=>{
  it('validates a successful response and keeps its correlation ID separate from the decision',async()=>{
   vi.stubGlobal('browser',{storage:{local:{get:async()=>({})}}});
   const decision={kind:'draft',observation:correlationId,element:'e1',text:'Write a short post for X.'};
-  vi.stubGlobal('fetch',async ()=>Response.json({decision,correlationId}));
+  vi.stubGlobal('fetch',async (_url:string, init:RequestInit)=>Response.json({decision:{...decision,observation:JSON.parse(String(init.body)).observation.id},correlationId}));
   expect(await decideWithCloud(context,new AbortController().signal)).toEqual({decision,correlationId});
  });
 });
@@ -45,4 +45,41 @@ it('propagates a server-side validation reason without accepting arbitrary error
  const error=parsePlannerFailure(502,{code:'INVALID_DECISION',retryable:true,recoveryCode:'WRONG_TARGET_PURPOSE',rule:'target_validation',correlationId});
  expect(error).toMatchObject({retryable:true,code:'INVALID_DECISION',recoveryCode:'WRONG_TARGET_PURPOSE',validationRule:'target_validation'});
  expect(parsePlannerFailure(502,{code:'INVALID_DECISION',retryable:true,recoveryCode:'arbitrary provider string'}).recoveryCode).toBeUndefined();
+});
+
+
+const continuityContext:AgentContext={
+ ...context,
+ taskState:{objective:'page_task',phase:'start',readiness:'ready',availableActions:['open_link','finish']},
+ previous:'Never transmit previous turn',
+ candidates:[{id:'real-site-id',label:'Never transmit destination label'}],
+ observation:{...context.observation,elements:[{id:'live-element',kind:'link',purpose:'search_result'}],
+  items:[{id:'live-element',observationId:correlationId,groupId:'live-group',kind:'search_result',title:'Never transmit item title',position:1,collection:'content'}],
+  resolvedItem:'live-element'},
+ continuity:{presented:{count:1,status:'current',reference:{kind:'position',position:1,item:'live-element'}},
+  recent:[{kind:'result',collection:'c1',objectives:['page_task']}],outcomes:[{kind:'count',status:'verified'}]},
+};
+it('projects bounded continuity and binds only aliases from this cloud request',()=>{
+ const {payload,bind}=projectCloudAgent(continuityContext);
+ expect(payload.continuity).toEqual({presented:{count:1,status:'current',reference:{kind:'position',position:1,item:'e1'}},
+  recent:[{kind:'result',collection:'c1',objectives:['page_task']}],outcomes:[{kind:'count',status:'verified'}]});
+ for(const privateValue of ['Never transmit','live-element','live-group','real-site-id',correlationId])expect(JSON.stringify(payload)).not.toContain(privateValue);
+ const decision={kind:'open_link',element:'e1',placement:'current'};
+ expect(bind({decision})).toEqual({...decision,element:'live-element',observation:correlationId});
+ expect(()=>bind({decision:{...decision,element:'e9'}})).toThrow(expect.objectContaining({recoveryCode:'INVALID_ELEMENT_REFERENCE'}));
+ expect(()=>bind({decision:{...decision,observation:correlationId}})).toThrow(expect.objectContaining({recoveryCode:'OBSERVATION_MISMATCH'}));
+});
+
+it('retries a pre-continuity backend rejection once without the optional facts',async()=>{
+ vi.stubGlobal('browser',{storage:{local:{get:async()=>({})}}});
+ const send=vi.fn(async (_url:string,init:RequestInit)=>{
+  const input=JSON.parse(String(init.body));
+  if(input.continuity)return Response.json({statusCode:400},{status:400});
+  return Response.json({decision:{kind:'open_link',element:'e1',placement:'current'}});
+ });
+ vi.stubGlobal('fetch',send);
+ expect(await decideWithCloud(continuityContext,AbortSignal.timeout(5000))).toMatchObject({
+  decision:{kind:'open_link',element:'live-element',observation:correlationId},
+ });
+ expect(send).toHaveBeenCalledTimes(2);
 });

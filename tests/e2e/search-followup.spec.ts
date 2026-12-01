@@ -3,8 +3,9 @@ import {resolve} from 'node:path';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 
-for(const contextual of [false,true]){
-test((contextual?'a presented search list survives DOM reordering and resolves very first item':'a search follow-up uses observed results and opens the requested tab once without redundant review'),async()=>{
+for(const mode of ['legacy-cloud','context-cloud','context-local'] as const){
+ const contextual=mode!=='legacy-cloud';
+test((contextual?'a presented search list survives DOM reordering and resolves very first item ('+mode+')':'a search follow-up uses observed results and opens the requested tab once without redundant review'),async()=>{
  const dir=await mkdtemp(resolve(tmpdir(),'assistant-search-followup-'));
  const extension=resolve('apps/extension/.output/chrome-mv3-test');
  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
@@ -21,10 +22,19 @@ test((contextual?'a presented search list survives DOM reordering and resolves v
   await search.goto('https://example.com/');
   const panel=await context.newPage();
   await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
-  await panel.evaluate(()=>{
-   Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{availability:async()=> 'unavailable'}});
+  await panel.evaluate(mode=>{
+   const decision=(b:any)=>b.history.length?{kind:'finish',status:'done',message:'Google search results opened'}:
+    {kind:'search',text:'agents-kart',placement:b.goal.startsWith('Open a new tab')?'new':'current'};
+   Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{
+    availability:async()=>mode==='context-local'?'available':'unavailable',
+    create:async()=>({destroy(){},prompt:async(raw:string)=>{const b=JSON.parse(raw);(globalThis as any).fixtureCalls.push(b);return JSON.stringify({decision:decision(b)})}}),
+   }});
    const create=chrome.tabs.create.bind(chrome.tabs);
    chrome.tabs.create=async options=>{
+    if(mode!=='legacy-cloud'&&options.url==='https://www.google.com/search?q=agents-kart'){
+     const tab=await create({...options,url:'about:blank'});
+     return new Promise(resolve=>{(globalThis as any).releaseGoogleFixture=()=>resolve(tab)});
+    }
     if(options.url!=='https://example.com/agents')return create(options);
     const tab=await create({...options,url:'about:blank'});
     return new Promise(resolve=>{(globalThis as any).releaseSearchFixture=()=>resolve(tab)});
@@ -45,12 +55,18 @@ test((contextual?'a presented search list survives DOM reordering and resolves v
      {kind:'open_link',observation:b.observation.id,element:b.observation.resolvedItem,placement:'current'}:
      {kind:'resolve_item',observation:b.observation.id,referenceType:'position',value:'first',group:''}});
    };
-  });
+  },mode);
   const command=panel.getByRole('textbox',{name:'Command'});
   await search.bringToFront();
   const submit=()=>panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
   await command.fill(contextual?'Open a new tab and search for agents-kart and tell me what are the first 3 items.':'Search Google for agents-kart');
-  const results= contextual?await (async()=>{const next=context.waitForEvent('page');await submit();return next})():(await submit(),search);
+  const results= contextual?await (async()=>{
+   const next=context.waitForEvent('page');await submit();const page=await next;
+   await expect.poll(()=>panel.evaluate(()=>typeof (globalThis as any).releaseGoogleFixture)).toBe('function');
+   await page.goto('https://www.google.com/search?q=agents-kart');
+   await panel.evaluate(()=>(globalThis as any).releaseGoogleFixture());
+   return page;
+  })():(await submit(),search);
   await expect(results).toHaveURL('https://www.google.com/search?q=agents-kart');
   await expect(panel.getByRole('status')).toContainText(contextual?'First 3 verified items':'Google search results opened');
   if(contextual){
@@ -58,17 +74,26 @@ test((contextual?'a presented search list survives DOM reordering and resolves v
    await results.evaluate(()=>{const group=document.querySelector('#search')!;group.prepend(group.lastElementChild!)});
    await expect.poll(()=>panel.evaluate(async()=>{const [w]=await chrome.windows.getAll();const key='assistant.chat.'+w.id;const state=(await chrome.storage.session.get(key))[key];return state?.turns.at(-1)?.note?.collection?.items.length})).toBe(3);
   }
-  await command.fill(contextual?'Open very first item in a new tab':'Open first one result came in agents-kart search result in a new tab');
-  const opened=context.waitForEvent('page');
-  await submit();
-  const result=await opened;
-  await expect.poll(()=>panel.evaluate(()=>typeof (globalThis as any).releaseSearchFixture)).toBe('function');
-  await result.route('https://example.com/agents',route=>route.fulfill({contentType:'text/html',body:'<main><h1>Agents Kart destination</h1></main>'}));
-  await result.goto('https://example.com/agents');
-  await panel.evaluate(()=>(globalThis as any).releaseSearchFixture());
-  await expect(result).toHaveURL('https://example.com/agents');
-  await expect(results).toHaveURL('https://www.google.com/search?q=agents-kart');
-  await expect(panel.getByRole('status')).toContainText(contextual?'Agents Kart in a new tab':'Opened Visible search result 1: Agents Kart in a new tab');
+  await command.fill(contextual?'Open very first item.':'Open first one result came in agents-kart search result in a new tab');
+  if(contextual){
+   const tabCount=context.pages().length;
+   await submit();
+   await expect(results).toHaveURL('https://example.com/agents');
+   expect(context.pages()).toHaveLength(tabCount);
+   await expect(panel.getByRole('status')).toContainText('Agents Kart in this tab');
+   await expect(panel.locator('.task-outcome summary')).toContainText('completed (1/1 verified)');
+  }else{
+   const opened=context.waitForEvent('page');
+   await submit();
+   const result=await opened;
+   await expect.poll(()=>panel.evaluate(()=>typeof (globalThis as any).releaseSearchFixture)).toBe('function');
+   await result.route('https://example.com/agents',route=>route.fulfill({contentType:'text/html',body:'<main><h1>Agents Kart destination</h1></main>'}));
+   await result.goto('https://example.com/agents');
+   await panel.evaluate(()=>(globalThis as any).releaseSearchFixture());
+   await expect(result).toHaveURL('https://example.com/agents');
+   await expect(results).toHaveURL('https://www.google.com/search?q=agents-kart');
+   await expect(panel.getByRole('status')).toContainText('Opened Visible search result 1: Agents Kart in a new tab');
+  }
   await expect(panel.getByRole('region',{name:'Link review'})).toHaveCount(0);
   const calls=await panel.evaluate(()=>(globalThis as any).fixtureCalls);
   expect(calls).toHaveLength(contextual?1:4);
