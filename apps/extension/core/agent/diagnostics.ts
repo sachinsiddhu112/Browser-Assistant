@@ -6,10 +6,16 @@ type Stage=PlannerErrorStage|'transport'|'validation';
 export type Diagnostic={
  provider:PlannerProvider;
  action:AgentDecision['kind']|'plan'|'observe';
- stage:'planning'|'validation'|'execution'|'verification'|'observation';
- code?:PlannerCode|'STALE_TARGET'|'POLICY_BLOCKED'|'UNVERIFIED'|'EXECUTION_STOPPED'|'INVALID_TARGET';
+ stage:'planning'|'validation'|'execution'|'verification'|'observation'|'authorization'|'completion';
+ code?:PlannerCode|'STALE_TARGET'|'POLICY_BLOCKED'|'UNVERIFIED'|'EXECUTION_STOPPED'|'INVALID_TARGET'|'INVALID_ELEMENT_REFERENCE'|'OBSERVATION_MISMATCH'|'WRONG_ELEMENT_KIND'|'OBJECTIVE_ALREADY_COMPLETE'|'ACTION_UNAVAILABLE'|'PREMATURE_FINISH'|'PAGE_NOT_READY'|'TASK_CANCELLED'|'BUDGET_EXHAUSTED';
  verification:'verified'|'not_attempted'|'uncertain'|'stopped';
  recovery:number;
+ taskId?:string;
+ actionId?:number;
+ objective?:string;
+ eligibleControls?:number;
+ durationMs?:number;
+ sideEffect?:'none'|'possible'|'confirmed';
  correlationId?:string;
  validationStage?:Stage;
  validationRule?:PlannerValidationRule;

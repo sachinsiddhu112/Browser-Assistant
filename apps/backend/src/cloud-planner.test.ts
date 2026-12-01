@@ -407,3 +407,65 @@ test('cloud fails closed on refusals, different contract variants, and malformed
  await assert.rejects(()=>requestCloudStep(payload,cfg,async()=>Response.json({status:'completed',output:[{type:'message',content:[{type:'refusal',refusal:'PRIVATE'},{type:'output_text',text:'{"decision":{"kind":"wait"}}'}]}]}),id),
   (e:unknown)=>{const x=e as {getResponse():Record<string,unknown>};return x.getResponse().code==='PROVIDER_REFUSAL'&&x.getResponse().retryable===false});
 });
+
+test('task-state clients get a narrow observation-free decision contract and legacy clients keep theirs',async()=>{
+ const {parseAgentPreview}=await import('./agent-preview');
+ const {bindAgentDecision,parseDynamicAgentDecision}=await import('./agent-contract.generated');
+ const state={
+  objective:'ai_prompt',phase:'navigated',readiness:'ready',
+  availableActions:['draft','send_prompt','navigate','ask','finish'],
+  completedActions:['resolve_site','navigate'],
+ };
+ const payload=parseAgentPreview({...agentHttpBody,taskState:state});
+ const projected=payload.taskState!;
+ assert.deepEqual(projected.availableActions,['draft','ask','finish']);
+ assert.deepEqual(projected.completedActions,state.completedActions);
+ const cfg={apiKey:'fixture-key',model:'fixture-model'};
+ const draft={kind:'draft',element:'e1',text:'Synthetic draft only'};
+ const decision=await requestCloudStep(payload,cfg,async(_url,request)=>{
+  const body=JSON.parse(String(request?.body));
+  const providerInput=JSON.parse(body.input[1].content.split('\n')[1]);
+  assert.equal(providerInput.observation.id,undefined);
+  assert.ok(!JSON.stringify(providerInput).includes(editorObservation.id));
+  assert.equal(providerInput.diagnostics,undefined);
+  assert.deepEqual(providerInput.taskState,projected);
+  assert.equal(providerInput.observation.elements[0].id,'e1');
+  const variants=body.text.format.schema.properties.decision.anyOf as Array<{properties:{kind:{enum:string[]};observation?:unknown};required:string[]}>;
+  assert.deepEqual(new Set(variants.map(value=>value.properties.kind.enum[0])),new Set(['draft','ask','finish']));
+  assert.ok(variants.every(value=>!value.required.includes('observation')&&!value.properties.observation));
+  return responseWith(draft);
+ });
+ assert.deepEqual(decision,draft);
+ const bound=parseDynamicAgentDecision({decision},projected);
+ assert.deepEqual(bindAgentDecision(bound,editorObservation.id),{...draft,observation:editorObservation.id});
+ await assert.rejects(()=>requestCloudStep(payload,cfg,async()=>responseWith({...draft,observation:'another-prompt-observation'})),
+  (e:unknown)=>(e as {getResponse():{rule:string}}).getResponse().rule==='decision_extra_key');
+ await assert.rejects(()=>requestCloudStep(payload,cfg,async()=>responseWith({kind:'send_prompt',element:'e1'})),
+  (e:unknown)=>(e as {getResponse():{rule:string}}).getResponse().rule==='field.kind.enum');
+ const legacy={...draft,observation:editorObservation.id};
+ assert.deepEqual(await requestCloudStep(parseAgentPreview(agentHttpBody),cfg,async(_url,request)=>{
+  assert.ok(String(request?.body).includes(editorObservation.id));
+  return responseWith(legacy);
+ }),legacy);
+});
+
+test('task-state projection rejects raw state, private tools, unknown phases, duplicate or empty capabilities',async()=>{
+ const {parseAgentPreview,previewContext}=await import('./agent-preview');
+ const valid={objective:'draft',phase:'navigated',readiness:'ready',availableActions:['draft','finish']};
+ const {diagnostics:_,...old}=agentHttpBody;
+ assert.throws(()=>parseAgentPreview({...old,taskState:valid}),{status:400});
+ for(const taskState of [
+  {...valid,url:'https://example.test/private'},
+  {...valid,objective:'personal mailbox'},
+  {...valid,phase:'success'},
+  {...valid,readiness:'not yet'},
+  {...valid,availableActions:['mail_find','finish']},
+  {...valid,availableActions:['finish','finish']},
+  {...valid,availableActions:[]},
+  {...valid,completedActions:['draft','PRIVATE_TEXT']},
+ ])assert.throws(()=>parseAgentPreview({...agentHttpBody,taskState}),{status:400});
+ const ready={...valid,phase:'drafted',availableActions:['send_prompt','finish']};
+ const observation={...editorObservation,canSend:true,elements:[...editorObservation.elements,{id:'e2',kind:'button',purpose:'send'}]};
+ assert.deepEqual(previewContext(parseAgentPreview({...agentHttpBody,draftPending:true,observation,taskState:ready})).taskState?.availableActions,['send_prompt','finish']);
+ assert.deepEqual(previewContext(parseAgentPreview({...agentHttpBody,draftPending:false,observation,taskState:ready})).taskState?.availableActions,['finish']);
+});

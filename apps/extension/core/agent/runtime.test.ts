@@ -1,7 +1,7 @@
 import {describe,expect,it,vi} from 'vitest';
 import {parseAgentDecision,type AgentDecision} from '@browser-assistant/shared';
 import {runBrowserAgent} from './runtime';
-const observation={id:'o',elements:[{id:'e1',kind:'editable' as const},{id:'e2',kind:'button' as const}]};
+const observation={id:'o',canSend:true,elements:[{id:'e1',kind:'editable' as const},{id:'e2',kind:'button' as const}]};
 function fixture(steps:AgentDecision[]){
  const controller=new AbortController();
  const ok=async()=>({status:'verified' as const,summary:'Verified'});
@@ -39,14 +39,16 @@ describe('dynamic browser preview',()=>{
  });
  it('returns a private result directly without exposing inbox data to the model or checkpoint',async()=>{
   const {input}=fixture([{kind:'mail_find',query:'Itron',scope:'applications'}]);
-  const result=await runBrowserAgent({...input,tools:{...input.tools,mail_find:async()=>({status:'verified',summary:'Local lookup',privateResult:'Example private inbox row'})}});
+  const result=await runBrowserAgent({...input,observe:async()=>({...observation,mailbox:true}),tools:{...input.tools,mail_find:async()=>({status:'verified',summary:'Local lookup',privateResult:'Example private inbox row'})}});
   expect(result).toEqual({kind:'result',message:'Example private inbox row',private:true});
   expect(input.decide).toHaveBeenCalledTimes(1);
   expect(JSON.stringify(input.checkpoint.mock.calls)).not.toContain('Example private inbox row');
  });
  it('does not navigate to an invented candidate',async()=>{
-  const {input}=fixture([{kind:'navigate',candidate:'site-9'}]);
-  expect((await runBrowserAgent(input)).message).toContain('did not match');
+  const {input}=fixture([{kind:'navigate',candidate:'site-9'},{kind:'navigate',candidate:'site-9'},{kind:'navigate',candidate:'site-9'}]);
+  const diagnostics=vi.fn();
+  expect((await runBrowserAgent({...input,diagnostic:diagnostics})).message).toContain('did not match');
+  expect(diagnostics.mock.calls.filter(([r])=>r.code==='INVALID_TARGET')).toHaveLength(3);
   expect(input.tools.navigate).not.toHaveBeenCalled();
  });
  it('never retries an uncertain outcome',async()=>{
@@ -133,4 +135,15 @@ describe('planner and execution recovery',()=>{
   expect((await runBrowserAgent({...input,observe:async()=>observations.shift()!,decide,tools:{...input.tools,draft}})).message).toBe('Draft verified');
   expect(draft.mock.calls.map(([d])=>[d.observation,d.element])).toEqual([['before','e1'],['after','e2']]);
  });
+});
+
+it('requires a navigation, draft and send receipt for a compound prompt request',async()=>{
+ const {input}=fixture([{kind:'navigate',candidate:'site-1'},
+  {kind:'finish',status:'done',message:'Everything was submitted.'},{kind:'finish',status:'partial',message:'The prompt was sent.'}]);
+ const events=vi.fn();
+ const result=await runBrowserAgent({...input,goal:'Open ChatGPT in new tab and ask to write a morning greeting post for X.',diagnostic:events});
+ expect(result.message).toBe('The site opened, but the requested draft was not verified.');
+ expect(events).toHaveBeenCalledWith(expect.objectContaining({code:'PREMATURE_FINISH',sideEffect:'none'}));
+ expect(input.tools.navigate).toHaveBeenCalledTimes(1);
+ expect(input.tools.send_prompt).not.toHaveBeenCalled();
 });

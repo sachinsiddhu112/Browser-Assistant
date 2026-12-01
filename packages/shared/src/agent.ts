@@ -51,21 +51,37 @@ const decisionVariants=[
  obj({kind:en('finish'),status:en('done','partial'),message:prose}),
 ];
 const privateDecisions=['mail_preview','mail_find','mail_next','application_lookup'] as const;
-const contract=(dynamic:boolean,cloud=false)=>obj({decision:{anyOf:decisionVariants
- .filter(v=>v.properties.kind.enum[0]!== (dynamic?'resolve':'resolve_site')&&(!cloud||!privateDecisions.some(kind=>kind===v.properties.kind.enum[0])))
+const contract=(dynamic:boolean,cloud=false,taskState?:AgentTaskState)=>obj({decision:{anyOf:decisionVariants
+ .filter(v=>v.properties.kind.enum[0]!== (dynamic?'resolve':'resolve_site')&&(!cloud||!privateDecisions.some(kind=>kind===v.properties.kind.enum[0]))&&(!taskState||taskState.availableActions.some(kind=>kind===v.properties.kind.enum[0])))
  .map(v=>{
-  if(cloud)return v;
+  if(cloud&&!taskState)return v;
   // Chrome's local schema constraint accepts the shape; the same spec supplies
   // bounds to the prompt and shared parser, even if the local API ignores them.
-  return {...v,properties:Object.fromEntries(Object.entries(v.properties).map(([k,val])=>{
+  return obj(Object.fromEntries(Object.entries(v.properties).filter(([key])=>!taskState||key!=='observation').map(([k,val])=>{
    const {minLength,maxLength,...shape}=val as FieldSchema;
-   return [k,shape];
-  }))};
+   return [k,cloud?val:shape];
+  })));
  })}});
 export const agentDecisionSchema=contract(true);
 export const legacyAgentDecisionSchema=contract(false);
 export const cloudAgentDecisionSchema=(dynamic:boolean)=>contract(dynamic,true);
 export function isPrivateAgentDecision(kind:string){return privateDecisions.some(v=>v===kind)}
+export const agentTaskObjectives=['ai_prompt','draft','navigation','page_task'] as const;
+export const agentTaskPhases=['start','resolved','navigated','drafted','sent'] as const;
+export const agentTaskReadiness=['ready','waiting','unavailable'] as const;
+export type AgentActionKind=AgentDecision['kind'];
+export const agentActionKinds=decisionVariants.map(v=>v.properties.kind.enum[0] as AgentActionKind);
+export type AgentTaskState={
+ objective:typeof agentTaskObjectives[number];
+ phase:typeof agentTaskPhases[number];
+ readiness:typeof agentTaskReadiness[number];
+ availableActions:readonly AgentActionKind[];
+ completedActions?:readonly AgentActionKind[];
+};
+type DynamicOptions={cloud?:boolean;siteResolution?:boolean};
+export const dynamicAgentDecisionSchema=(state:AgentTaskState,options?:DynamicOptions)=>contract(options?.siteResolution!==false,options?.cloud===true,state);
+export const dynamicAgentTaskPrompt='Use only actions in taskState.availableActions and the current opaque element or candidate IDs. Never include an observation ID in a decision because the browser binds it locally. Continue from the verified phase and completed actions; do not repeat verified actions or treat draft text as a send receipt.';
+
 export type AgentDecision=
  |{kind:'resolve';name:string;placement:'new'|'current'}
  |{kind:'resolve_site';name:string;userReference:string;suggestedUrl:string|null;placement:'new'|'current'}
@@ -112,7 +128,9 @@ export class AgentDecisionError extends Error{
  constructor(readonly rule:PlannerValidationRule){super('Invalid agent decision')}
 }
 const fieldError=(field:DecisionField,issue:FieldIssue):never=>{throw new AgentDecisionError(`field.${field}.${issue}`)};
-export function parseAgentDecision(value:unknown):AgentDecision{
+type StripObservation<T>=T extends {observation:string}?Omit<T,'observation'>:T;
+export type DynamicAgentDecision=StripObservation<AgentDecision>;
+function parseDecision(value:unknown,taskState?:AgentTaskState,options?:DynamicOptions):AgentDecision|DynamicAgentDecision{
  if(!objectRecord(value)||Object.keys(value).length!==1||!Object.hasOwn(value,'decision'))throw new AgentDecisionError('decision_wrapper');
  const d=value.decision;
  if(!objectRecord(d))throw new AgentDecisionError('decision_object');
@@ -120,7 +138,10 @@ export function parseAgentDecision(value:unknown):AgentDecision{
  if(typeof d.kind!=='string')fieldError('kind','type');
  const variant=decisionVariants.find(entry=>entry.properties.kind.enum[0]===d.kind);
  if(!variant)throw new AgentDecisionError('field.kind.enum');
- for(const field of variant.required){
+ if(taskState&&((options?.siteResolution===false?d.kind==='resolve_site':d.kind==='resolve')||
+   options?.cloud&&isPrivateAgentDecision(d.kind as string)||!taskState.availableActions.some(kind=>kind===d.kind)))fieldError('kind','enum');
+ const required=taskState?variant.required.filter(key=>key!=='observation'):variant.required;
+ for(const field of required){
   const key=field as DecisionField;
   if(!Object.hasOwn(d,key))fieldError(key,'missing');
   const raw=d[key],schema=(variant.properties as Record<string,FieldSchema>)[key];
@@ -130,8 +151,17 @@ export function parseAgentDecision(value:unknown):AgentDecision{
   if(schema.maxLength!==undefined&&raw.length>schema.maxLength)fieldError(key,'length');
   if(!schema.enum&&!raw.trim()&&!(schema.minLength===0&&raw===''))fieldError(key,'blank');
  }
- if(Object.keys(d).length!==variant.required.length)throw new AgentDecisionError('decision_extra_key');
+ if(Object.keys(d).length!==required.length)throw new AgentDecisionError('decision_extra_key');
  return d as AgentDecision;
+}
+export function parseAgentDecision(value:unknown):AgentDecision{return parseDecision(value) as AgentDecision}
+export function parseDynamicAgentDecision(value:unknown,state:AgentTaskState,options?:DynamicOptions):DynamicAgentDecision{
+ return parseDecision(value,state,options) as DynamicAgentDecision;
+}
+export function bindAgentDecision(decision:DynamicAgentDecision,observationId:string):AgentDecision{
+ if(!boundedString(observationId,80))fieldError('observation','type');
+ const variant=decisionVariants.find(entry=>entry.properties.kind.enum[0]===decision.kind);
+ return parseAgentDecision({decision:variant?.required.includes('observation')?{...decision,observation:observationId}:decision});
 }
 export type AgentElementKind=typeof agentKinds[number];
 export type AgentPurpose=typeof agentPurposes[number];
@@ -144,4 +174,5 @@ export type AgentContext={
  history:{kind:string;status:'verified'|'stale';summary?:string}[];
  previous?:string;
  recovery?:PlannerRecovery;
+ taskState?:AgentTaskState;
 };

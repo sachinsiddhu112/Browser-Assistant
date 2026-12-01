@@ -1,4 +1,4 @@
-import {AgentDecisionError,objectRecord,parseAgentDecision,plannerErrorStages,plannerValidationRules,type AgentContext,type PlannerErrorStage,type PlannerValidationRule} from '@browser-assistant/shared';
+import {AgentDecisionError,agentActionKinds,bindAgentDecision,objectRecord,parseAgentDecision,parseDynamicAgentDecision,plannerErrorStages,plannerValidationRules,type AgentContext,type PlannerErrorStage,type PlannerValidationRule} from '@browser-assistant/shared';
 import {assertOriginAllowed} from '../blocked-origins';
 import {maskCloudText} from '../cloud-client';
 import {PLANNER_ORIGIN} from '../cloud-config';
@@ -26,15 +26,27 @@ export function parsePlannerFailure(status:number,body:unknown){
  const rule=plannerValidationRules.find(value=>value===parsed.rule) as PlannerValidationRule|undefined;
  return new PlannerFailure(code,safeRetry,failureMessages[code],safeCorrelation(parsed.correlationId),stage,rule);
 }
+export function bindPlannerReply(value:unknown,context:AgentContext){
+ // Accept exact legacy replies for older fixtures/clients, but never overwrite
+ // an explicitly supplied observation. Runtime rejects stale legacy IDs.
+ if(context.taskState&&objectRecord(value)&&objectRecord(value.decision)&&!Object.hasOwn(value.decision,'observation')&&value.decision.kind!=='resolve'){
+  const target=bindAgentDecision(parseDynamicAgentDecision(value,{...context.taskState,availableActions:[...agentActionKinds]}),context.observation.id);
+  return target;
+ }
+ return parseAgentDecision(value);
+}
 export async function decideWithCloud(context:AgentContext,signal:AbortSignal){
  await assertOriginAllowed(PLANNER_ORIGIN);
  signal.throwIfAborted();
  // No DOM text, label, URL, draft, previous chat, or private page data leaves this adapter.
- const payload={mode:'agent',siteResolution:1,diagnostics:1,goal:maskCloudText(context.goal),
+ const payload={mode:'agent',siteResolution:1,diagnostics:1,...(context.taskState?{taskState:{...context.taskState,
+   availableActions:context.taskState.availableActions.filter(kind=>kind!=='resolve'),
+   completedActions:[...new Set((context.taskState.completedActions??[]).map(kind=>kind==='resolve'?'resolve_site':kind))],
+  }}:{}),goal:maskCloudText(context.goal),
   observation:{id:context.observation.id,canSend:context.observation.canSend===true,elements:context.observation.elements.map(({id,kind,purpose})=>({id,kind,purpose:purpose??null})),
    ...(context.observation.items?.length?{items:context.observation.items.map(({id,kind,position,groupId,collection})=>({id,kind,position,groupId,collection}))}:{}),
    ...(context.observation.resolvedItem?{resolvedItem:context.observation.resolvedItem}:{})},
-  draftPending:context.draftPending===true,...(context.recovery?{recovery:context.recovery}:{}),candidates:context.candidates.map(({id})=>({id})),history:context.history.map(({kind,status})=>({kind,status}))};
+  draftPending:context.draftPending===true,...(context.recovery?{recovery:context.recovery}:{}),candidates:context.candidates.map(({id})=>({id})),history:context.history.map(({kind,status})=>({kind:['finish','ask'].includes(kind)?'plan':kind,status}))};
  const timeout=AbortSignal.timeout(16_000);
  let response:Response;
  try{
@@ -58,6 +70,6 @@ export async function decideWithCloud(context:AgentContext,signal:AbortSignal){
  const correlationId=safeCorrelation(record.correlationId)??safeCorrelation(response.headers.get('X-Planner-Correlation-Id'));
  try{
   if(Object.keys(record).some(k=>k!=='decision'&&k!=='correlationId'))throw new Error();
-  return {decision:parseAgentDecision({decision:record.decision}),correlationId};
+  return {decision:bindPlannerReply({decision:record.decision},context),correlationId};
  }catch(error){throw new PlannerFailure('INVALID_DECISION',true,failureMessages.INVALID_DECISION,correlationId,'validation',error instanceof AgentDecisionError?error.rule:undefined)}
 }

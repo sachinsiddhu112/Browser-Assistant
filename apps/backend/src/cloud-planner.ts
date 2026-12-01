@@ -1,4 +1,4 @@
-import {parseAgentPreview,parsePreviewDecision,previewFormat,previewPrompt} from './agent-preview';
+import {parseAgentPreview,parsePreviewDecision,previewFormat,previewPrompt,previewContext} from './agent-preview';
 import {adaptiveInstructions,adaptiveResponse,orderedInstructions,orderedResponse,parseOrderedInput,parseOrderedReply,type OrderedInput} from './ordered-plan';
 import {randomUUID,timingSafeEqual} from 'node:crypto';
 import {Body,Controller,Headers,HttpException,Post,Header,HttpCode,Logger,Req,Res} from '@nestjs/common';
@@ -167,6 +167,7 @@ export async function requestCloudStep(payload:PlanInput|IntentInput|OrderedInpu
  const adaptive=ordered&&!!payload.state;
  const preview=classifying&&(payload.mode==='agent-preview'||payload.mode==='agent');
  const dynamicSites=preview&&payload.siteResolution===1;
+ const taskState=preview?payload.taskState:undefined;
  const workingChat='workingChat' in payload?payload.workingChat:undefined;
  let response:Response;
  try{
@@ -174,9 +175,9 @@ export async function requestCloudStep(payload:PlanInput|IntentInput|OrderedInpu
    method:'POST',redirect:'error',signal:AbortSignal.timeout(10_000),
    headers:{Authorization:'Bearer '+config.apiKey,'Content-Type':'application/json'},
    body:JSON.stringify({model:config.model,store:false,input:[
-    {role:'system',content:(preview?previewPrompt(dynamicSites):ordered?(adaptive?adaptiveInstructions:orderedInstructions):classifying?intentInstructions:instructions)+'\nPut the reply inside the decision field.'+(preview?' Copy opaque IDs exactly. Do not add optional or extra fields.':' Use null for fields the response schema requires but the request does not use.')},
-    {role:'user',content:'Task context (JSON):\n'+JSON.stringify(workingChat?{...payload,workingChat:JSON.parse(workingChat)}:payload)},
-   ],max_output_tokens:ordered||preview?1200:800,text:{format:preview?previewFormat(dynamicSites):ordered?(adaptive?adaptiveResponse:orderedResponse):replyFormat(classifying)}}),
+    {role:'system',content:(preview?previewPrompt(dynamicSites,taskState):ordered?(adaptive?adaptiveInstructions:orderedInstructions):classifying?intentInstructions:instructions)+'\nPut the reply inside the decision field.'+(preview?' Copy allowed opaque IDs exactly. Do not add optional or extra fields.':' Use null for fields the response schema requires but the request does not use.')},
+    {role:'user',content:'Task context (JSON):\n'+JSON.stringify(preview?previewContext(payload):workingChat?{...payload,workingChat:JSON.parse(workingChat)}:payload)},
+   ],max_output_tokens:ordered||preview?1200:800,text:{format:preview?previewFormat(dynamicSites,taskState):ordered?(adaptive?adaptiveResponse:orderedResponse):replyFormat(classifying)}}),
   });
  }catch(error){
   providerLog.warn('openai_request_failed kind=connection code='+networkReason(error)+' correlation_id='+correlationId);
@@ -220,7 +221,7 @@ export async function requestCloudStep(payload:PlanInput|IntentInput|OrderedInpu
   // JSON escapes can expand correctly bounded text (e.g. a multiline draft).
   // The decision parser remains the semantic length boundary.
   if(!bounded(text,preview?8192:3000))throw new AgentDecisionError('output_length');
-  if(preview){stage='ordered_validation';return parsePreviewDecision(parseDecisionText(text),dynamicSites);}
+  if(preview){stage='ordered_validation';return parsePreviewDecision(parseDecisionText(text),dynamicSites,taskState);}
   if(ordered){
    stage='ordered_wrapper';
    const wrapper=parseDecisionText(text);

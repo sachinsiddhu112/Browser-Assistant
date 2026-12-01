@@ -1,4 +1,4 @@
-import {AgentDecisionError,agentDecisionSchema,agentPrompt,objectRecord,parseAgentDecision,type AgentContext} from '@browser-assistant/shared';
+import {AgentDecisionError,agentDecisionSchema,agentPrompt,dynamicAgentDecisionSchema,dynamicAgentTaskPrompt,objectRecord,type AgentContext} from '@browser-assistant/shared';
 import {createLocalTaskModel,checkGuidedModel} from '../guided-model';
 import {assertSiteAccess,pageTarget} from '../page-access';
 import {requestedTab,verifiedNavigationDestination} from '../navigation-intent';
@@ -14,8 +14,9 @@ import {assertTabOriginAllowed} from '../blocked-origins';
 import {approvesNextMailPage,captureMailPreviews,mailboxPage,privateMailbox} from '../private-mail';
 import {parseNamedSite,parseSiteIntent,type SiteIntent,type TabPlacement} from '../site-intent';
 import {semanticPage,verifyDraft} from './semantic-page';
+import {TaskState} from './task-state';
 import {runBrowserAgent,type AgentRunResult} from './runtime';
-import {decideWithCloud} from './planner';
+import {bindPlannerReply,decideWithCloud} from './planner';
 import {PlannerFailure,type Diagnostic} from './diagnostics';
 import {checkedSite,groundedDestination,rememberSite,SAVED_DESTINATIONS,verifiedNamedLanding,verifiedSiteRecords} from './site-resolver';
 type NavigationOutcome={status:'verified'|'stale'|'uncertain'|'blocked';summary:string;question?:string};
@@ -41,7 +42,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult>{
   signal.throwIfAborted();
   let local:Awaited<ReturnType<typeof createLocalTaskModel>>|undefined;
   if(await checkGuidedModel()==='available'){
-   try{local=await createLocalTaskModel(agentPrompt,signal)}catch{signal.throwIfAborted()}
+   try{local=await createLocalTaskModel(agentPrompt+' '+dynamicAgentTaskPrompt,signal)}catch{signal.throwIfAborted()}
   }
   let cloudCalls=0,cloudRecoveries=0;
   let correlationId:string|undefined;
@@ -55,8 +56,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult>{
   const localOnly=options.incognito||(resumeMail&&!!options.pendingMail?.mail)||/\b(?:password|passcode|otp|secret|api\s*key|token|profile|email|gmail|private key|credit card|cvv|personal details)\b/i.test(goal);
   async function decide(context:AgentContext,signal:AbortSignal){
    if(local){
-    const raw=await local.prompt(JSON.stringify(context),{signal,responseConstraint:agentDecisionSchema});
-    try{return parseAgentDecision(JSON.parse(raw))}
+    const raw=await local.prompt(JSON.stringify(context),{signal,responseConstraint:context.taskState?dynamicAgentDecisionSchema(context.taskState):agentDecisionSchema});
+    try{return bindPlannerReply(JSON.parse(raw),context)}
     catch(error){throw new PlannerFailure('INVALID_DECISION',true,'Chrome’s on-device planner returned an invalid next action.',undefined,'validation',error instanceof AgentDecisionError?error.rule:'json_parse')}
    }
    if(localOnly||expected?.url&&privateMailbox(expected.url))throw new Error('This task requires on-device AI. Nothing was sent to the cloud.');
@@ -245,6 +246,44 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult>{
    }))return status('The search result page could not be verified.','uncertain');
    return status(engine==='youtube'?'YouTube search results opened.':'Opened verified public search results.');
   }
+  const preferEditor=new TaskState(goal).required.includes('draft');
+  const observe=async()=>{
+     const tab=await same(),id=crypto.randomUUID();
+     bound=undefined;items=[];
+     observed={id,elements:[],text:[]};
+     if(!tab.url?.startsWith('https:'))return observed;
+     if(privateMailbox(tab.url))return {...observed,mailbox:true,
+      mailContinuation:resumeMail&&options.pendingMail?.page?.tabId===tab.id&&options.pendingMail?.page?.url===tab.url};
+     try{
+      bound=await pageTarget({tabId:tab.id});
+      await same();
+      const [observation]=await browser.scripting.executeScript({target:bound,func:semanticPage,args:[tab.url,{kind:'observe',id,preferEditor,draftText:draft?.documentId===bound.documentIds[0]?draft?.text:undefined,allowSend:allowPromptSend()}]});
+      if(observation?.result?.kind==='observation'){
+       const {id,elements,text,canSend}=observation.result;
+       items=await captureCatalog(bound,tab.url,id,observation.result);
+       const retained=items.slice(0,24);
+       const eligible=retained.filter(x=>!x.nodeRef);
+       const links=retained.filter(x=>x.nodeRef);
+       const currentKey=itemKey(items,bound.documentIds[0],tab.url);
+       if(selected&&selected.key!==currentKey){selected=undefined;selectionInvalid=true}
+       observed={id,text,canSend,elements:[
+        ...elements.filter(e=>e.kind==='editable'||e.purpose==='send'),
+        ...eligible.map(item=>({id:item.id,kind:'link' as const,purpose:item.kind==='video'?'video_result' as const:'search_result' as const,label:item.title})),
+        ...elements.filter(e=>e.kind!=='editable'&&e.purpose!=='send'&&(e.kind!=='link'||links.some(x=>x.id===e.id)))
+       ].slice(0,32),
+        items:retained.filter(x=>x.nodeRef?elements.some(e=>e.id===x.id):true).map(({id,observationId,kind,title,position,groupId,collection})=>({id,observationId,kind,title,position,groupId,collection})),
+        ...(selected?{resolvedItem:selected.id}:{}),
+       };
+      }
+     }catch(error){
+      bound=undefined;
+      // Only a missing host grant can produce an empty observation. All policy,
+      // active-tab and document verification failures stop the run before inference.
+      if(!(error instanceof Error)||!/(?:cannot access (?:contents of )?(?:the )?(?:page|url|frame)|missing host permission|extensions gallery cannot be scripted)/i.test(error.message))throw error;
+      await same();
+     }
+     return observed;
+    };
   try{
    expected=await active();
    const explicit=groundedDestination(goal,{name:'destination',userReference:'destination',suggestedUrl:null,placement:'new'});
@@ -262,49 +301,30 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult>{
      if(site)add({...site,goal:after?.replace(/[.!?]$/,'')},source.title,false);
     }
    }
+   const receipts:{actionId:number;kind:string}[]=[];
    const result=await runBrowserAgent({
-    signal,goal,previous:options.previous,progress:options.progress,provider:local?'on-device':'cloud',
+    signal,goal,taskId,previous:options.previous,progress:options.progress,provider:local?'on-device':'cloud',
     diagnostic:options.diagnostic,correlation:()=>correlationId,
     checkpoint:async record=>{
      // Store progress types only, not goals, draft text, page text or model summaries.
-     await browser.storage.session.set({[key]:{taskId,inFlight:record.inFlight,
+     if(record.receipt)receipts.push(record.receipt);
+     await browser.storage.session.set({[key]:{taskId,inFlight:record.inFlight,receipts:receipts.slice(-10),
       history:record.history.slice(-8).map(({kind,status})=>({kind,status})),updatedAt:Date.now()}});
     },
-    observe:async()=>{
-     const tab=await same(),id=crypto.randomUUID();
-     bound=undefined;items=[];
-     observed={id,elements:[],text:[]};
-     if(!tab.url?.startsWith('https:'))return observed;
-     if(privateMailbox(tab.url))return {...observed,mailbox:true,
-      mailContinuation:resumeMail&&options.pendingMail?.page?.tabId===tab.id&&options.pendingMail?.page?.url===tab.url};
-     try{
-      bound=await pageTarget({tabId:tab.id});
-      await same();
-      const [observation]=await browser.scripting.executeScript({target:bound,func:semanticPage,args:[tab.url,{kind:'observe',id,draftText:draft?.documentId===bound.documentIds[0]?draft?.text:undefined,allowSend:allowPromptSend()}]});
-      if(observation?.result?.kind==='observation'){
-       const {id,elements,text,canSend}=observation.result;
-       items=await captureCatalog(bound,tab.url,id,observation.result);
-       const retained=items.slice(0,24);
-       const eligible=retained.filter(x=>!x.nodeRef);
-       const links=retained.filter(x=>x.nodeRef);
-       const currentKey=itemKey(items,bound.documentIds[0],tab.url);
-       if(selected&&selected.key!==currentKey){selected=undefined;selectionInvalid=true}
-       observed={id,text,canSend,elements:[
-        ...eligible.map(item=>({id:item.id,kind:'link' as const,purpose:item.kind==='video'?'video_result' as const:'search_result' as const,label:item.title})),
-        ...elements.filter(e=>e.kind!=='link'||links.some(x=>x.id===e.id))
-       ].slice(0,32),
-        items:retained.filter(x=>x.nodeRef?elements.some(e=>e.id===x.id):true).map(({id,observationId,kind,title,position,groupId,collection})=>({id,observationId,kind,title,position,groupId,collection})),
-        ...(selected?{resolvedItem:selected.id}:{}),
-       };
-      }
-     }catch(error){
-      bound=undefined;
-      // Only a missing host grant can produce an empty observation. All policy,
-      // active-tab and document verification failures stop the run before inference.
-      if(!(error instanceof Error)||!/(?:cannot access (?:contents of )?(?:the )?(?:page|url|frame)|missing host permission|extensions gallery cannot be scripted)/i.test(error.message))throw error;
-      await same();
+    observe,
+    ready:async(requirement,initial)=>{
+     let snapshot=initial;
+     const until=performance.now()+5_000;
+     while(bound&&performance.now()<until){
+      signal.throwIfAborted();
+      await new Promise<void>(resolve=>setTimeout(resolve,150));
+      signal.throwIfAborted();
+      const document=bound.documentIds[0];
+      snapshot=await observe();
+      if(!bound||bound.documentIds[0]!==document)break;
+      if(requirement==='send_prompt'?snapshot.canSend:snapshot.elements.some(e=>e.kind==='editable'&&e.purpose!=='search'))break;
      }
-     return observed;
+     return snapshot;
     },
     candidates:()=>[...candidates].map(([id,{label}])=>({id,label})),
     decide,

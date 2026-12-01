@@ -1,5 +1,5 @@
 import type {AgentElementKind,AgentPurpose} from '@browser-assistant/shared';
-type PageRequest={kind:'observe';id:string;draftText?:string;allowSend?:boolean}|
+type PageRequest={kind:'observe';id:string;draftText?:string;allowSend?:boolean;preferEditor?:boolean}|
  {kind:'target'|'expand'|'draft'|'send'|'select'|'verify_send';id:string;element:string;text?:string;option?:string};
 type Entry={node:HTMLElement;kind:AgentElementKind;purpose:AgentPurpose;label:string;target?:string;container:Element|null;group?:Element;collection?:'content'|'navigation';options?:{id:string;label:string}[]};
 /** Runs in Chrome's isolated world. References never leave the document. */
@@ -92,7 +92,11 @@ export function semanticPage(expectedUrl:string,request:PageRequest){
  }
  if(request.kind==='observe'){
   const map=new Map<string,Entry>();
-  const controls=Array.from(document.querySelectorAll<HTMLElement>(editorSelector+',button,[role="button"],select,details')).slice(0,600);
+  const general=Array.from(document.querySelectorAll<HTMLElement>(editorSelector+',button,[role="button"],select,details')).slice(0,600);
+  const controls=request.preferEditor?[...new Set([
+   ...Array.from(document.querySelectorAll<HTMLElement>(editorSelector)).slice(0,250),
+   ...general,
+  ])].slice(0,600):general;
   const links=Array.from(document.querySelectorAll<HTMLElement>('a[href]')).slice(0,400);
   for(const node of [...controls,...links]){
    const entry=classify(node);
