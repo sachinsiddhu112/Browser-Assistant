@@ -18,7 +18,7 @@ export function semanticPage(expectedUrl:string,request:PageRequest){
   el.getAttribute('placeholder')||el.getAttribute('data-placeholder')||
   (el.isContentEditable||el instanceof HTMLInputElement||el instanceof HTMLTextAreaElement?'Editable text':el.innerText)||el.title||'');
  const classify=(node:HTMLElement):Entry|undefined=>{
-  if(!visible(node)||node.matches(':disabled,[readonly],[aria-readonly="true"]'))return;
+  if(!visible(node)||node.parentElement?.closest('details:not([open])')||node.matches(':disabled,[readonly],[aria-readonly="true"]'))return;
   const label=name(node);
   const container=node.closest('form,[role="form"]');
   if(node instanceof HTMLAnchorElement&&node.hasAttribute('href')&&label&&!node.hasAttribute('download')){

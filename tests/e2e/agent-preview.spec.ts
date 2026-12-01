@@ -7,7 +7,7 @@ for(const [name,markup] of [
  ['native textarea','<textarea aria-label="Message"></textarea>'],
  ['contenteditable','<div style="min-height:30px" contenteditable="true" role="textbox" aria-label="Message"></div>'],
 ] as const){
- test('dynamic preview drafts in a '+name+' without using the send button',async()=>{
+ test('dynamic preview observes the expanded section and drafts in a '+name+' without sending',async()=>{
   const directory=await mkdtemp(resolve(tmpdir(),'assistant-agent-preview-'));
   const extension=resolve('apps/extension/.output/chrome-mv3-test');
   const context=await chromium.launchPersistentContext(directory,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
@@ -15,7 +15,7 @@ for(const [name,markup] of [
   try{
    const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
    const site=await context.newPage();
-   const body='<main><p>Fixture page</p>'+markup+
+   const body='<main><p>Fixture page</p><details><summary>Open composer</summary>'+markup+'</details>'+
     '<button onclick="document.body.dataset.sent=\'yes\'">Send</button></main>';
    await site.route('https://example.org/**',r=>r.fulfill({contentType:'text/html',body}));
    await site.goto('https://example.org/');
@@ -27,7 +27,11 @@ for(const [name,markup] of [
      create:async()=>({destroy:()=>{},prompt:async(raw:string)=>{
       const {observation}=JSON.parse(raw);
       const element=observation.elements.find((e:{kind:string;label:string})=>e.kind==='editable'&&e.label==='Message');
-      if(!element)throw new Error('No observed editor');
+      if(!element){
+       const section=observation.elements.find((e:{kind:string})=>e.kind==='disclosure');
+       if(!section)throw new Error('No observed editor or section');
+       return JSON.stringify({decision:{kind:'expand',observation:observation.id,element:section.id}});
+      }
       return JSON.stringify({decision:{kind:'draft',observation:observation.id,element:element.id,text:'What time is it in EST?'}});
      }}),
     }});
@@ -39,6 +43,7 @@ for(const [name,markup] of [
    await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
    const review=panel.getByRole('region',{name:'Review browser draft'});
    await expect(review).toContainText('What time is it in EST?');
+   await expect(site.locator('details')).toHaveAttribute('open','');
    const editor=site.getByRole('textbox',{name:'Message'});
    const content=()=>editor.evaluate(el=>el instanceof HTMLTextAreaElement?el.value:el.textContent);
    expect(await content()).toBe('');
