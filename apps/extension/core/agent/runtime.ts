@@ -76,6 +76,11 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    if(++stale>=3)break;
    continue;
   }
+  if(decision.kind==='finish'&&history.findLast(step=>step.kind==='draft')?.status==='stale'){
+   // A model's finish text is not evidence that a stale editor was written.
+   emit({action:'finish',stage:'validation',code:'STALE_TARGET',verification:'stopped',correlationId:input.correlation?.()});
+   return {kind:'result' as const,message:'The editable field changed. No text was entered into the replacement.'};
+  }
   if(decision.kind==='finish')return {kind:'result' as const,message:
    !history.some(x=>x.status==='verified')&&!observation.text?.length?'No browser action or page evidence was verified. '+decision.message:
    draftPending?'Draft verified, not sent. '+(decision.status==='partial'?decision.message:''):decision.status==='partial'?'Partially completed: '+decision.message:decision.message};

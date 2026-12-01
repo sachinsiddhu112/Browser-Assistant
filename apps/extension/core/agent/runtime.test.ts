@@ -114,6 +114,16 @@ describe('planner and execution recovery',()=>{
    expect(d).toHaveBeenCalledTimes(1);
   }
  });
+ it('does not claim a draft was entered when replanning after a stale editor returns finish',async()=>{
+  const {input}=fixture([{kind:'draft',observation:'o',element:'e1',text:'Reviewed draft'},
+   {kind:'finish',status:'done',message:'Draft entered.'}]);
+  const draft=vi.fn(async()=>({status:'stale' as const,summary:'Replaced before entry'}));
+  const result=await runBrowserAgent({...input,tools:{...input.tools,draft}});
+  expect(result.message).toBe('The editable field changed. No text was entered into the replacement.');
+  expect(result.message).not.toContain('Draft entered.');
+  expect(draft).toHaveBeenCalledTimes(1);
+  expect(input.tools.send_prompt).not.toHaveBeenCalled();
+ });
  it('reobserves a replaced pre-entry target, requiring a different approval and a fresh opaque reference',async()=>{
   const {input}=fixture([]);
   const observations=[{id:'before',elements:[{id:'e1',kind:'editable' as const}]},{id:'after',elements:[{id:'e2',kind:'editable' as const}]}];
