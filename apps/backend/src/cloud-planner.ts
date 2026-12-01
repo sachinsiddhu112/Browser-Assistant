@@ -159,6 +159,7 @@ export async function requestCloudStep(payload:PlanInput|IntentInput|OrderedInpu
  const ordered=classifying&&payload.mode==='ordered';
  const adaptive=ordered&&!!payload.state;
  const preview=classifying&&(payload.mode==='agent-preview'||payload.mode==='agent');
+ const dynamicSites=preview&&payload.siteResolution===1;
  const workingChat='workingChat' in payload?payload.workingChat:undefined;
  let response:Response;
  try{
@@ -166,9 +167,9 @@ export async function requestCloudStep(payload:PlanInput|IntentInput|OrderedInpu
    method:'POST',redirect:'error',signal:AbortSignal.timeout(10_000),
    headers:{Authorization:'Bearer '+config.apiKey,'Content-Type':'application/json'},
    body:JSON.stringify({model:config.model,store:false,input:[
-    {role:'system',content:(preview?previewPrompt:ordered?(adaptive?adaptiveInstructions:orderedInstructions):classifying?intentInstructions:instructions)+'\nPut the reply inside the decision field. Use null for fields the response schema requires but the request does not use.'},
+    {role:'system',content:(preview?previewPrompt(dynamicSites):ordered?(adaptive?adaptiveInstructions:orderedInstructions):classifying?intentInstructions:instructions)+'\nPut the reply inside the decision field. Use null for fields the response schema requires but the request does not use.'},
     {role:'user',content:'Task context (JSON):\n'+JSON.stringify(workingChat?{...payload,workingChat:JSON.parse(workingChat)}:payload)},
-   ],max_output_tokens:ordered||preview?1200:800,text:{format:preview?previewFormat:ordered?(adaptive?adaptiveResponse:orderedResponse):replyFormat(classifying)}}),
+   ],max_output_tokens:ordered||preview?1200:800,text:{format:preview?previewFormat(dynamicSites):ordered?(adaptive?adaptiveResponse:orderedResponse):replyFormat(classifying)}}),
   });
  }catch(error){
   providerLog.warn('openai_request_failed kind=connection code='+networkReason(error));
@@ -187,7 +188,7 @@ export async function requestCloudStep(payload:PlanInput|IntentInput|OrderedInpu
   stage=content.some(x=>x.type==='refusal')?'refusal':'output_text';
   const text=content.find(x=>x.type==='output_text')?.text;
   if(!bounded(text,3000))throw new Error();
-  if(preview){stage='ordered_validation';return parsePreviewDecision(JSON.parse(text));}
+  if(preview){stage='ordered_validation';return parsePreviewDecision(JSON.parse(text),dynamicSites);}
   if(ordered){
    stage='ordered_wrapper';
    const wrapper:unknown=JSON.parse(text);

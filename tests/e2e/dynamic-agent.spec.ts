@@ -3,8 +3,8 @@ import {resolve} from 'node:path';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 
-const goal='Open ChatGPT and ask for writing a post for X about connecting pepople who are in tect.';
-const message='Please write a post for X about connecting people who are in tech.';
+const goal='Open ChatGPT in new tab and ask it to write a post for X as founder to connect other solo founders';
+const message='Write a post for X as a founder looking to connect with other solo founders.';
 for(const [provider,name,markup,button,decline] of [
  ['local','textarea','<textarea placeholder="Your message" aria-label="Message"></textarea>','<button type="button" aria-label="Send message" disabled>Send</button>',false],
  ['cloud','contenteditable','<div style="min-height:30px" contenteditable="true" role="textbox" aria-label="Ask the assistant"></div>','<span style="display:block;cursor:pointer" role="button" aria-label="Send prompt" aria-disabled="true">Go</span>',false],
@@ -56,7 +56,7 @@ for(const [provider,name,markup,button,decline] of [
      const {observation,history,candidates}=context;
      if(!history.some((step:{kind:string})=>step.kind==='navigate')){
       if(candidates.length)return {kind:'navigate',candidate:candidates[0].id};
-      return {kind:'resolve',name:'ChatGPT',placement:'new'};
+      return {kind:'resolve_site',name:'ChatGPT',userReference:'ChatGPT',suggestedUrl:'https://chatgpt.com/',placement:'new'};
      }
      if(!echoed){echoed=true;return {kind:'ask',message}}
      if(history.some((step:{kind:string})=>step.kind==='send_prompt'))return {kind:'finish',status:'done',message:'Prompt submitted.'};
@@ -76,7 +76,7 @@ for(const [provider,name,markup,button,decline] of [
     globalThis.fetch=async(_url,init)=>{
      if(provider==='local')throw new Error('An on-device task must not use cloud');
      const payload=JSON.parse(String(init?.body));
-     if(payload.mode!=='agent'||payload.previous||payload.observation.text||
+     if(payload.mode!=='agent'||payload.siteResolution!==1||payload.previous||payload.observation.text||
         payload.observation.elements.some((e:Record<string,unknown>)=>Object.keys(e).some(k=>!['id','kind','purpose'].includes(k)))||
         JSON.stringify(payload).includes('chatgpt.com'))throw Error('Unexpected cloud payload');
      return Response.json({decision:decision(payload)});

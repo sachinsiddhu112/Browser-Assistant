@@ -8,7 +8,7 @@ export async function decideWithCloud(context:AgentContext,signal:AbortSignal){
  await assertOriginAllowed(PLANNER_ORIGIN);
  signal.throwIfAborted();
  // No DOM text, label, URL, draft, previous chat, or private page data leaves this adapter.
- const payload={mode:'agent',goal:maskCloudText(context.goal),
+ const payload={mode:'agent',siteResolution:1,goal:maskCloudText(context.goal),
   observation:{id:context.observation.id,canSend:context.observation.canSend===true,elements:context.observation.elements.map(({id,kind,purpose})=>({id,kind,purpose:purpose??null})),
    ...(context.observation.items?.length?{items:context.observation.items.map(({id,kind,position,groupId,collection})=>({id,kind,position,groupId,collection}))}:{}),
    ...(context.observation.resolvedItem?{resolvedItem:context.observation.resolvedItem}:{})},

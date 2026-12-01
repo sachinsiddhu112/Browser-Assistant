@@ -31,7 +31,7 @@ test('named navigation opens the right tab, reviews unknown sites and obeys bloc
   const searchUrl=()=>panel.evaluate(()=>(globalThis as any).orderedSearchFixture?.url??'');
   await stubAgentPlan(panel,{
    'Could you pull up Gmail in a new tab?':[{kind:'resolve',name:'Gmail',placement:'new'},{kind:'navigate',candidate:'site-1'},{kind:'finish',status:'done',message:'Opened Gmail in a new tab'}],
-   'Open the Forgeworks website in the same tab':[{kind:'resolve',name:'Forgeworks',placement:'current'},{kind:'navigate',candidate:'site-1'},{kind:'finish',status:'done',message:'Opened Forgeworks in this tab'}],
+   'Open the Forgeworks website in the same tab':[{kind:'resolve_site',name:'Forgeworks',userReference:'Forgeworks',suggestedUrl:'https://example.com/wrong-site',placement:'current'},{kind:'navigate',candidate:'site-1'},{kind:'finish',status:'done',message:'Opened Forgeworks in this tab'}],
    'Open Gmail in a new tab':[{kind:'resolve',name:'Gmail',placement:'new'},{kind:'navigate',candidate:'site-1'}],
   });
   const run=async(command:string,active=source)=>{
@@ -54,6 +54,10 @@ test('named navigation opens the right tab, reviews unknown sites and obeys bloc
   const total=context.pages().length;
   const searchPage=context.waitForEvent('page');
   await run('Open the Forgeworks website in the same tab');
+  const proposal=panel.getByRole('region',{name:'Website access review'});
+  await expect(proposal).toContainText('https://example.com/wrong-site');
+  await expect(source).toHaveURL('https://example.com/');
+  await proposal.getByRole('button',{name:'Search for a different address'}).evaluate((button:HTMLButtonElement)=>button.click());
   const temporary=await searchPage;
   await expect.poll(searchUrl).toMatch(/Forgeworks/);
   await temporary.route('https://www.google.com/search?**',r=>r.fulfill({contentType:'text/html',body:'<main><a href="https://example.org/"><h3>Forgeworks official site</h3></a><a href="https://example.com/other"><h3>Another possible site</h3></a></main>'}));

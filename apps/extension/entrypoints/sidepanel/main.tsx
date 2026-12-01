@@ -69,17 +69,19 @@ function App(){
  const [micSetupNeeded,setMicSetupNeeded]=useState(false);
  const [siteReview,setSiteReview]=useState<SiteIntent|null>(null);
  const choiceGate=useRef<((site:SiteIntent|null)=>void)|null>(null);
- const reviewGate=useRef<{resolve:(allowed:boolean)=>void;needsPermission:boolean}|null>(null);
- function reviewPlanSite(site:SiteIntent,needsPermission:boolean,signal:AbortSignal){
+ const [rememberDestination,setRememberDestination]=useState(false);
+ const reviewGate=useRef<{resolve:(allowed:boolean|'search',remember?:boolean)=>void;needsPermission:boolean;rememberEligible:boolean;canDiscover:boolean}|null>(null);
+ function reviewPlanSite(site:SiteIntent,needsPermission:boolean,signal:AbortSignal,rememberEligible=false,canDiscover=false){
   signal.throwIfAborted();
-  return new Promise<void>((resolve,reject)=>{
+  return new Promise<boolean|'search'>((resolve,reject)=>{
    const abort=()=>finish(false);
-   function finish(allowed:boolean){
+   function finish(allowed:boolean|'search',remember=false){
     signal.removeEventListener('abort',abort);
     reviewGate.current=null;setSiteReview(null);
-    if(allowed)resolve();else reject(new Error('The destination was not approved. No later steps ran.'));
+    if(allowed)resolve(allowed==='search'?'search':rememberEligible&&remember);else reject(new Error('The destination was not approved. No later steps ran.'));
    }
-   reviewGate.current={resolve:finish,needsPermission};
+   reviewGate.current={resolve:finish,needsPermission,rememberEligible,canDiscover};
+   setRememberDestination(false);
    setSiteReview(site);
    signal.addEventListener('abort',abort,{once:true});
   });
@@ -87,10 +89,10 @@ function App(){
  function confirmPlanSite(){
   const gate=reviewGate.current,site=siteReview;
   if(!gate||!site||pending)return;
-  if(!gate.needsPermission){gate.resolve(true);return}
+  if(!gate.needsPermission){gate.resolve(true,rememberDestination);return}
   setPending(true);
   void browser.permissions.request({origins:[site.origin+'/*']})
-   .then(granted=>{if(reviewGate.current===gate)gate.resolve(granted)},
+   .then(granted=>{if(reviewGate.current===gate)gate.resolve(granted,rememberDestination)},
     ()=>{if(reviewGate.current===gate)gate.resolve(false)})
    .finally(()=>setPending(false));
  }
@@ -313,10 +315,10 @@ function App(){
     setChat(WorkingChat.parse(started.chat));
    }else chatTurn.current=undefined;
    const result=await runChromeAgent({windowId:window.id,goal,signal,incognito:window.incognito,
-    previous:past?.turns.length?modelContext(past):undefined,progress:setAgentProgress,
+    chatId:past?.id,previous:past?.turns.length?modelContext(past):undefined,progress:setAgentProgress,
     selectSite:(name,placement)=>chooseSiteForPlan(name,placement,signal),
     selectItem:items=>pickItem(items,signal),
-    reviewSite:(site,permission)=>reviewPlanSite(site,permission,signal),
+    reviewSite:(site,permission,remember,discover)=>reviewPlanSite(site,permission,signal,remember,discover),
     reviewDraft:draft=>approveComposer(draft,signal),
     pendingMail:past?pendingQuestion(past):undefined,
     previousSources:past?chatSources(past):[],
@@ -457,9 +459,12 @@ function App(){
   </section>}
   {siteReview&&<section className="card review" aria-label="Website access review">
    <h2>{siteReview.tab==='current'?'Open this site in the current tab?':'Open this site in a new tab?'}</h2><p className="target">{siteReview.url}</p>
+   {reviewGate.current?.rememberEligible&&<p className="muted">Check this address. A suggested site is not necessarily official.</p>}
+   {reviewGate.current?.rememberEligible&&<label><input type="checkbox" checked={rememberDestination} onChange={e=>setRememberDestination(e.target.checked)}/> Remember this site on this device for 30 days</label>}
    {siteReview.goal&&<p>After it loads: {siteReview.goal}</p>}
    {reviewGate.current?.needsPermission&&<p className="muted">{privateMailbox(siteReview.url)?'Only visible inbox previews are read. They stay on this device.':'Chrome needs access to this site for the next planned step.'}</p>}
    <button className="primary full" type="button" disabled={pending} onClick={confirmPlanSite}>Open and continue <Icon name="arrow"/></button>
+   {reviewGate.current?.canDiscover&&<button className="secondary full" type="button" disabled={pending} onClick={()=>reviewGate.current?.resolve('search')}>Search for a different address</button>}
    <button className="quiet full" type="button" onClick={()=>reviewGate.current?.resolve(false)}>Cancel</button>
   </section>}
   {itemChoices&&<section className="card review" aria-label="Choose a visible item">

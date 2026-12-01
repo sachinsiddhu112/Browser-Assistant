@@ -8,7 +8,7 @@ function fixture(steps:AgentDecision[]){
  return {controller,input:{signal:controller.signal,goal:'Draft a question',observe:async()=>observation,
   decide:vi.fn(async()=>steps.shift()!),candidates:()=>[{id:'site-1'}],
   checkpoint:vi.fn(async()=>{}),progress:vi.fn(),
-  tools:{resolve_item:vi.fn(ok),play_media:vi.fn(ok),youtube_search:vi.fn(ok),mail_next:vi.fn(ok),research:vi.fn(ok),application_lookup:vi.fn(ok),youtube_play:vi.fn(ok),mail_preview:vi.fn(ok),mail_find:vi.fn(ok),send_prompt:vi.fn(ok),select_option:vi.fn(ok),search:vi.fn(ok),tab:vi.fn(ok),wait:vi.fn(ok),draft:vi.fn(ok),resolve:vi.fn(ok),navigate:vi.fn(ok),open_link:vi.fn(ok),expand:vi.fn(ok),scroll:vi.fn(ok)},
+  tools:{resolve_item:vi.fn(ok),play_media:vi.fn(ok),youtube_search:vi.fn(ok),mail_next:vi.fn(ok),research:vi.fn(ok),application_lookup:vi.fn(ok),youtube_play:vi.fn(ok),mail_preview:vi.fn(ok),mail_find:vi.fn(ok),send_prompt:vi.fn(ok),select_option:vi.fn(ok),search:vi.fn(ok),tab:vi.fn(ok),wait:vi.fn(ok),draft:vi.fn(ok),resolve:vi.fn(ok),resolve_site:vi.fn(ok),navigate:vi.fn(ok),open_link:vi.fn(ok),expand:vi.fn(ok),scroll:vi.fn(ok)},
  }};
 }
 describe('dynamic browser preview',()=>{
