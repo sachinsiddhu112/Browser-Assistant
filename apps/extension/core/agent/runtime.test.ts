@@ -200,3 +200,53 @@ it('reobserves a read-only race but preserves a non-retryable terminal reason',a
  expect(result.message).toContain('Request declined.');
  expect(events.mock.calls.at(-1)?.[0]).toMatchObject({stage:'completion',code:'PROVIDER_REFUSAL'});
 });
+
+it('verifies response generation separately from submission, but leaves content for review',async()=>{
+ const {input}=fixture([{kind:'navigate',candidate:'site-1'},
+  {kind:'draft',observation:'o',element:'e1',text:'Draft text'},{kind:'send_prompt',observation:'o',element:'e2'}]);
+ const events=vi.fn();
+ const response=vi.fn<NonNullable<Parameters<typeof runBrowserAgent>[0]['verifyPromptResponse']>>()
+  .mockResolvedValueOnce({status:'pending'}).mockResolvedValueOnce({status:'verified'});
+ const result=await runBrowserAgent({...input,goal:'Open ChatGPT and ask for a summary',diagnostic:events,verifyPromptResponse:response,
+  observe:async()=>({...observation,elements:[{id:'e1',kind:'editable',purpose:'composer'},observation.elements[1]]})});
+ expect(result).toMatchObject({kind:'result',outcome:{status:'awaiting_user_review',verified:4,required:5}});
+ expect(response).toHaveBeenCalledTimes(2);
+ expect(input.tools.send_prompt).toHaveBeenCalledTimes(1);
+ expect(input.decide).toHaveBeenCalledTimes(3);
+ expect(events).toHaveBeenCalledWith(expect.objectContaining({requirementId:'response_generation_completed',verification:'verified'}));
+ expect(events).toHaveBeenCalledWith(expect.objectContaining({code:'USER_REVIEW_REQUIRED',stage:'completion'}));
+});
+
+it.each(['uncertain','failed','pending'] as const)('preserves a confirmed send when the response is %s without sending again',async(status)=>{
+ const {input}=fixture([{kind:'navigate',candidate:'site-1'},
+  {kind:'draft',observation:'o',element:'e1',text:'Draft text'},{kind:'send_prompt',observation:'o',element:'e2'}]);
+ const verifyPromptResponse=vi.fn(async()=>({status}));
+ const result=await runBrowserAgent({...input,goal:'Open ChatGPT and ask for a summary',verifyPromptResponse,
+  observe:async()=>({...observation,elements:[{id:'e1',kind:'editable',purpose:'composer'},observation.elements[1]]})});
+ expect(result.message).toContain('Prompt submission verified');
+ expect(result).toMatchObject({kind:'result',outcome:{verified:3,required:5,status:status==='failed'?'partially_completed':'uncertain'}});
+ expect(verifyPromptResponse).toHaveBeenCalledTimes(status==='pending'?2:1);
+ expect(input.tools.send_prompt).toHaveBeenCalledTimes(1);
+ expect(input.tools.draft).toHaveBeenCalledTimes(1);
+ expect(input.checkpoint).toHaveBeenLastCalledWith(expect.objectContaining({inFlight:false,receipt:expect.objectContaining({objectiveId:'o3'})}));
+});
+
+it('rechecks only the unverified response with a new signal and preserves earlier receipts',async()=>{
+ const {input}=fixture([{kind:'navigate',candidate:'site-1'},
+  {kind:'draft',observation:'o',element:'e1',text:'Draft text'},{kind:'send_prompt',observation:'o',element:'e2'}]);
+ const verifyPromptResponse=vi.fn<NonNullable<Parameters<typeof runBrowserAgent>[0]['verifyPromptResponse']>>()
+  .mockResolvedValueOnce({status:'uncertain'}).mockResolvedValueOnce({status:'verified'});
+ const result=await runBrowserAgent({...input,goal:'Open ChatGPT and ask for a summary',verifyPromptResponse,
+  observe:async()=>({...observation,elements:[{id:'e1',kind:'editable',purpose:'composer'},observation.elements[1]]})});
+ if(result.kind!=='result'||!result.outcome||!result.recheckOutcome)throw new Error('Missing read-only recheck');
+ const nextSignal=new AbortController().signal;
+ const rechecked=await result.recheckOutcome(nextSignal);
+ expect(verifyPromptResponse.mock.calls).toEqual([[input.signal],[nextSignal]]);
+ expect(rechecked.outcome).toMatchObject({status:'awaiting_user_review',verified:4,required:5});
+ expect(rechecked.outcome.objectives.slice(0,3)).toEqual(result.outcome.objectives.slice(0,3));
+ expect(input.tools.navigate).toHaveBeenCalledTimes(1);
+ expect(input.tools.draft).toHaveBeenCalledTimes(1);
+ expect(input.tools.send_prompt).toHaveBeenCalledTimes(1);
+ expect(input.decide).toHaveBeenCalledTimes(3);
+ expect(input.checkpoint).toHaveBeenCalledTimes(6);
+});

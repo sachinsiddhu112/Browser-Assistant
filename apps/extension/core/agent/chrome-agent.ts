@@ -1,18 +1,19 @@
-import {AgentDecisionError,agentDecisionSchema,agentPrompt,dynamicAgentDecisionSchema,dynamicAgentTaskPrompt,objectRecord,type AgentContext} from '@browser-assistant/shared';
+import {AgentDecisionError,agentDecisionSchema,agentPrompt,dynamicAgentDecisionSchema,dynamicAgentTaskPrompt,objectRecord,type AgentContext,type AgentDecision} from '@browser-assistant/shared';
 import {createLocalTaskModel,checkGuidedModel} from '../guided-model';
 import {assertSiteAccess,pageTarget} from '../page-access';
 import {requestedTab,verifiedNavigationDestination} from '../navigation-intent';
 import {googleResultsPage,visibleSearchLinks} from '../page-links';
 import {parseResearch,publicResearchUrl,type ResearchSource} from '../research';
 import {applicationIntent} from '../application-intent';
-import type {pendingQuestion} from '../working-chat';
-import {explicitItemOpen,goalContains,resolveItem,type BoundItem} from './item-catalog';
+import type {pendingQuestion,PresentedCollection} from '../working-chat';
+import {contextualOrdinal,explicitItemOpen,goalContains,itemIdentity,ordinal,presentedCount,reconcilePresented,referenceKey,resolveItem,type BoundItem} from './item-catalog';
 import {sameYouTubeDestination} from '../youtube';
 import {mediaDestination,observeMediaItems,verifyMediaPlayback} from './media-adapter';
 import {nextZoom} from '../tab-operations';
 import {assertTabOriginAllowed} from '../blocked-origins';
 import {approvesNextMailPage,captureMailPreviews,mailboxPage,privateMailbox} from '../private-mail';
 import {parseNamedSite,parseSiteIntent,type SiteIntent,type TabPlacement} from '../site-intent';
+import {captureResponseEvidence} from './response-evidence';
 import {semanticPage,verifyDraft} from './semantic-page';
 import {explicitDestinationSequence,TaskState} from './task-state';
 import {runBrowserAgent,type AgentRunResult} from './runtime';
@@ -29,6 +30,7 @@ type Options={
  reviewDraft(draft:{origin:string;label:string;text:string;operation:'draft'|'send'|'select'|'expand'|'play'}):Promise<boolean|string>;
  pendingMail?:ReturnType<typeof pendingQuestion>;
  previousSources?:ResearchSource[];
+ presented?:PresentedCollection;
  startResearch(plan:NonNullable<ReturnType<typeof parseResearch>>):Promise<void>;
  startApplication(intent:NonNullable<ReturnType<typeof applicationIntent>>):Promise<void>;
  startYouTube(text:string,tab:{id:number;url?:string}):Promise<void>;
@@ -49,6 +51,15 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult>{
   let correlationId:string|undefined;
   let draft:{tabId:number;url:string;documentId:string;text:string}|undefined;
   let sentPrompt=false,verifiedPrompt=false,waited=0;
+  let responseBaseline:ReturnType<typeof captureResponseEvidence>;
+  let responseSawBusy=false;
+  let responseBinding:{documentId:string;prompt:string}|undefined;
+  let collection:PresentedCollection|undefined;
+  let listMessage:string|undefined;
+  let contextualItem:string|undefined;
+  const reference=contextualOrdinal(goal);
+  const requestedCount=presentedCount(goal);
+  const needsSearch=/\b(?:search|google|find|look up)\b/i.test(goal);
   // This is an outbound authorization policy, not a planner workflow or site selector.
   // Other sites can receive reviewed drafts, but submission remains manual.
   const aiOrigins=new Set(['https://chatgpt.com','https://claude.ai','https://gemini.google.com']);
@@ -336,7 +347,83 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult>{
      return snapshot;
     },
     candidates:()=>[...candidates].map(([id,{label}])=>({id,label})),
-    decide,
+    decide:async(context,planningSignal)=>{
+     const saved=options.incognito?undefined:options.presented;
+     if(reference&&saved){
+      const fail=(message:string):AgentDecision=>({kind:'finish',status:'partial',message});
+      const tab=await same();
+      if(!tab.url||!bound)return fail('The earlier list is not available on this tab. Return to the results or list them again.');
+      const fresh=items.filter(i=>context.observation.elements.some(e=>e.id===i.id));
+      const matched=await reconcilePresented(saved,reference.position,{tabId:tab.id,url:tab.url,documentId:bound.documentIds[0]},fresh);
+      if(!('item' in matched)||!matched.item)return fail(matched.error==='REFERENCE_ITEM_MISSING'?
+       'That position was not in the list I showed. Ask me to list more results.':
+       'The item from the earlier list could not be verified on this page. Nothing was opened; list the results again.');
+      const item=matched.item;
+      if(reference.action==='play'&&item.kind!=='video'||reference.action==='open'&&item.kind==='video')
+       return fail('The item does not support that operation. Nothing was opened or played.');
+      if(selected?.id===item.id&&!selectionInvalid)return reference.action==='play'?
+       {kind:'play_media',observation:context.observation.id,element:item.id}:
+       {kind:'open_link',observation:context.observation.id,element:item.id,placement:requestedTab(goal,'current')};
+      contextualItem=item.id;
+      return {kind:'resolve_item',observation:context.observation.id,referenceType:'position',value:String(item.position),group:item.groupId};
+     }
+     const canReport=requestedCount&&!localOnly&&(!needsSearch||context.history.some(h=>['search','youtube_search'].includes(h.kind)&&h.status==='verified'));
+     if(canReport){
+      const tab=await same();
+      const snapshot=items.filter(i=>i.collection==='content'&&i.url.length<=450&&i.title.trim()&&i.title.length<=300&&
+       context.observation.elements.some(e=>e.id===i.id));
+      const groups=new Set(snapshot.map(i=>i.groupId));
+      if(!tab.url||!bound||groups.size!==1)return {kind:'finish',status:'partial',message:'I couldn’t verify one unambiguous list of items.'};
+      const subset=snapshot.slice(0,requestedCount);
+      if(subset.length){
+       const kind=subset.every(i=>i.kind==='video')?'video_results':subset.every(i=>i.kind==='search_result')?'search_results':'visible_items';
+       if(options.chatId&&tab.url.length<=1500)collection={id:crypto.randomUUID(),kind,tabId:tab.id,
+        sourceKey:await referenceKey(tab.url),documentId:bound.documentIds[0],createdAt:Date.now(),
+        items:await Promise.all(subset.map(async i=>({id:crypto.randomUUID(),identity:await itemIdentity(i)})))};
+       listMessage=(subset.length===requestedCount?'First '+requestedCount+' verified items:':'Only '+subset.length+' of '+requestedCount+' requested items could be verified:')+'\n\n'+
+        subset.map((i,n)=>(n+1)+'. '+i.title).join('\n');
+       return {kind:'finish',status:subset.length===requestedCount?'done':'partial',message:'The visible list was checked locally.'};
+      }
+     }
+     const planned=await decide(context,planningSignal);
+     if(requestedCount&&planned.kind==='finish')
+      return {kind:'finish',status:'partial',message:'I couldn’t verify the requested list of '+requestedCount+' items.'};
+     return planned;
+    },
+    verifyPromptResponse:async(checkSignal)=>{
+     checkSignal.throwIfAborted();
+     if(!responseBaseline||!responseBinding||!expected?.url)return {status:'uncertain',message:'This page does not expose response evidence I can verify. Check the AI tab.'};
+     const baseline=responseBaseline,{documentId,prompt}=responseBinding,tab=await same(),doc=await pageTarget({tabId:tab.id,documentIds:[documentId]});
+     if(!tab.url)return {status:'uncertain',message:'The conversation is no longer available.'};
+     const started=performance.now();
+     let previous:ReturnType<typeof captureResponseEvidence>=null,stableSince=0;
+     while(performance.now()-started<6_000){
+      checkSignal.throwIfAborted();
+      signal.throwIfAborted();
+      const [read]=await browser.scripting.executeScript({target:doc,func:captureResponseEvidence,args:[tab.url,prompt]});
+      await same();
+      if(read?.documentId!==documentId||!read.result)return {status:'uncertain',message:'The conversation changed before its response could be verified.'};
+      const current=read.result;
+      if(!baseline.users&&!current.users&&!current.assistants&&!current.busy)
+       return {status:'uncertain',message:'This page does not expose a recognizable response lifecycle. Check the AI tab.'};
+      if(current.users!==baseline.users+1||!current.promptMatches){
+       if(current.users>baseline.users+1)return {status:'uncertain',message:'More than one new message appeared. Check your conversation.'};
+      }else if(current.failed&&!baseline.failed){
+       return {status:'failed',code:'RESPONSE_GENERATION_FAILED',message:'The submitted prompt was recorded, but the site reported a response error.'};
+      }else if(current.busy){
+       responseSawBusy=true;stableSince=0;
+      }else if((responseSawBusy||current.complete)&&current.assistants===baseline.assistants+1&&current.followingUser&&current.hasContent){
+       if(!previous||previous.busy||previous.assistants!==current.assistants||previous.signature!==current.signature||previous.tailId!==current.tailId)stableSince=performance.now();
+       else if(stableSince&&performance.now()-stableSince>=960)
+        return {status:'verified',message:'A new response finished in the AI tab.'};
+      }else stableSince=0;
+      previous=current;
+      await new Promise(resolve=>setTimeout(resolve,320));
+     }
+     if(previous&&previous.users===baseline.users&&previous.assistants===baseline.assistants&&!previous.busy)
+      return {status:'uncertain',message:'I couldn’t verify a new AI response. Check the AI tab.'};
+     return {status:'pending',code:'RESPONSE_GENERATION_TIMEOUT',message:'The response has not been verified yet.'};
+    },
     tools:{
      resolve_site:async d=>{
       const request=groundedDestination(goal,d);
@@ -394,9 +481,13 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult>{
      },
      resolve_item:async d=>{
       const tab=await same();
-      if(!tab.url||!bound||!goalContains(goal,d.value))return status('That item reference was not specified in your request.','blocked');
+      if(!tab.url||!bound)return status('That item reference could not be verified on this page.','blocked');
+      const groundedPosition=d.referenceType==='position'&&reference?.position!==undefined&&reference.position!=='last'&&
+       ordinal(d.value)===reference.position;
+      if(!contextualItem&&!groundedPosition&&!goalContains(goal,d.value))return status('That item reference was not specified in your request.','blocked');
       // A model cannot disambiguate an unnamed group by silently picking an opaque ID.
-      const matches=resolveItem(items.filter(i=>observed.elements.some(e=>e.id===i.id)),d.referenceType,d.value);
+      const eligible=items.filter(i=>observed.elements.some(e=>e.id===i.id));
+      const matches=contextualItem?eligible.filter(i=>i.id===contextualItem):resolveItem(eligible,d.referenceType,d.value);
       if(!matches.length)return {...status('Catalog lookup completed.'),finalResult:'No eligible visible item matched. Nothing was opened.'};
       let item=matches[0],reviewed=false;
       if(matches.length>1){
@@ -421,7 +512,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult>{
       if(!site||publicResearchUrl(item.url)!==item.url)return status('The link is not a supported public destination.','blocked');
       await assertSiteAccess(site.url);
       const permission=await browser.permissions.contains({origins:[site.origin+'/*']});
-      if(!permission||!selected.reviewed&&!explicitItemOpen(goal,item,items))await options.reviewSite(site,!permission);
+      if(!permission||!selected.reviewed&&contextualItem!==item.id&&!explicitItemOpen(goal,item,items))await options.reviewSite(site,!permission);
       if(!await recheckItem(item,tab,d.observation))return status('The approved result changed. No link opened.','blocked');
       const outcome=await navigate(site,true);
       if(outcome.status!=='verified')return outcome;
@@ -620,6 +711,12 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult>{
       if(!await options.reviewDraft({origin:new URL(tab.url).origin,label:'AI prompt',text:approved.text,operation:'send'}))
        return status('Draft verified but not sent. You declined the send.','blocked');
       try{
+       const [baseline]=await browser.scripting.executeScript({target:bound,func:captureResponseEvidence,args:[tab.url,approved.text]});
+       if(baseline?.documentId===approved.documentId){
+        responseBaseline=baseline.result??null;responseBinding={documentId:approved.documentId,prompt:approved.text};
+       }
+      }catch{/* Missing read-only evidence never authorizes resending. */}
+      try{
        const fired=await target(d,'send',approved.text);
        if(fired?.kind!=='changed')return status('The composer or send control changed. Nothing was sent.','blocked');
        sentPrompt=true;
@@ -673,7 +770,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult>{
      },
     },
    });
-   return verifiedPrompt?{kind:'result' as const,message:'Prompt submission verified. Check the AI tab for its response.'}:result;
+   return result.kind==='result'&&listMessage?{...result,message:listMessage,...(collection?{collection}:{})}:result;
   }catch(error){
    if(verifiedPrompt)return {kind:'result' as const,message:'Prompt submission verified. Check the AI tab for its response.'};
    throw error;

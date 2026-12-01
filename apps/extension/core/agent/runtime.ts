@@ -4,6 +4,8 @@ import {TaskState} from './task-state';
 import {BrowserPreflightFailure,classifyBrowserPreflight,RecoveryBudget} from './recovery';
 import {PlannerFailure,type Diagnostic,type PlannerProvider} from './diagnostics';
 import type {ChatNote} from '../working-chat';
+import {evaluateOutcomes,outcomeReport,type OutcomeCheck,type OutcomeDefinition,type ObjectiveRequirement,
+ type TaskOutcomeReport,type ObjectiveOutcome} from './outcomes';
 
 export class InvalidAgentDecision extends Error {}
 type Action=Exclude<AgentDecision,{kind:'ask'|'finish'}>;
@@ -13,6 +15,8 @@ type Input={
  observe():Promise<AgentContext['observation']>;
  ready?(requirement:'draft'|'send_prompt',initial:AgentContext['observation']):Promise<AgentContext['observation']>;
  taskId?:string;
+ /** Read-only, document-bound post-send observation. Never dispatches or retries a browser write. */
+ verifyPromptResponse?(signal:AbortSignal):Promise<OutcomeCheck>;
  navigationTargets?:readonly string[];
  candidates():AgentContext['candidates'];
  decide(context:AgentContext,signal:AbortSignal):Promise<AgentDecision>;
@@ -24,9 +28,10 @@ type Input={
  pause?(ms:number):Promise<void>;
  checkpoint(record:{history:AgentContext['history'];inFlight:boolean;receipt?:{actionId:number;kind:AgentDecision['kind'];objectiveId?:string}}):Promise<void>;
 };
+export type RecheckOutcome=(signal:AbortSignal)=>Promise<{message:string;outcome:TaskOutcomeReport}>;
 export type AgentRunResult=
  |{kind:'handoff';message?:never}
- |{kind:'result';message:string;private?:true}
+ |{kind:'result';message:string;private?:true;outcome?:TaskOutcomeReport;collection?:ChatNote['collection'];recheckOutcome?:RecheckOutcome}
  |{kind:'question';message:string;mail?:NonNullable<ChatNote['mail']>;page?:NonNullable<ChatNote['page']>};
 export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
  const history:AgentContext['history']=[];
@@ -37,11 +42,74 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
  let correlationId:string|undefined;
  const emit=(event:Omit<Diagnostic,'provider'|'recovery'>)=>input.diagnostic?.({provider:input.provider??'on-device',
   recovery:budget.total,taskId:input.taskId,actionId:sequence,objective:state.active??state.objective,objectiveId:state.current?.id,...event});
- const result=(message:string,code?:Diagnostic['code'])=>{
-  state.complete(code==='POLICY_BLOCKED'||code==='BROWSER_CONTEXT_CHANGED'?'blocked':code?'partial':'verified');
-  emit({action:'finish',stage:'completion',verification:code?'stopped':'verified',code});
-  return {kind:'result' as const,message};
+ const actionObjectives=(code?:Diagnostic['code']):Array<OutcomeDefinition & {action:NonNullable<OutcomeDefinition['action']>}>=>{
+  const specs={
+   navigate:{label:'Reach the requested website',requirement:'destination_matches'},
+   draft:{label:'Enter the approved draft',requirement:'text_matches'},
+   send_prompt:{label:'Submit the approved prompt',requirement:'submission_confirmed'},
+  } as const;
+  return state.objectives.map(o=>{
+   const receipt=state.receipts.findLast(r=>r.objectiveId===o.id&&r.kind===o.requirement);
+   const evidence=receipt&&o.status==='verified'?{kind:'action' as const,actionId:receipt.actionId,observationId:receipt.observationId}:undefined;
+   return {id:o.id,...specs[o.requirement],dependsOn:o.dependsOn,mandatory:true,
+    action:{status:evidence?'verified':code==='UNVERIFIED'&&state.current?.id===o.id?'uncertain':
+     input.signal.aborted?'cancelled':'blocked',evidence}};
+  });
  };
+ const result=(message:string,code?:Diagnostic['code'],report?:TaskOutcomeReport)=>{
+  if(!report&&state.objectives.length)report=outcomeReport(actionObjectives(code).map(({action,...objective})=>({
+   ...objective,status:action.status,evidence:action.evidence,revision:1,checks:0,
+  })));
+  const verified=report?report.status==='completed':!code;
+  const uncertain=code==='UNVERIFIED'||report?.status==='uncertain';
+  state.complete(input.signal.aborted?'cancelled':code==='POLICY_BLOCKED'||code==='BROWSER_CONTEXT_CHANGED'?'blocked':verified?'verified':'partial');
+  emit({action:'finish',stage:'completion',verification:verified?'verified':uncertain?'uncertain':'stopped',code});
+  return {kind:'result' as const,message,...(report?{outcome:report}:{})};
+ };
+ async function verifyAfterSend(receipt:{actionId:number;observationId:string}){
+  const actions=actionObjectives();
+  // A legacy/general task can submit without having a Phase 1 send objective.
+  // The actual verified send receipt still gates outcome observation.
+  if(!actions.some(o=>o.requirement==='submission_confirmed'))
+   actions.push({id:'o'+(actions.length+1),label:'Submit the approved prompt',requirement:'submission_confirmed',
+    dependsOn:actions.filter(o=>o.action.status==='verified').map(o=>o.id),mandatory:true,
+    action:{status:'verified',evidence:{kind:'action',actionId:receipt.actionId,observationId:receipt.observationId}}});
+  const sentId=actions.find(o=>o.requirement==='submission_confirmed')!.id;
+  const generated='o'+(actions.length+1),review='o'+(actions.length+2);
+  const responseRequirement:ObjectiveRequirement='response_generation_completed';
+  const definitions=(signal:AbortSignal):OutcomeDefinition[]=>[...actions,
+   {id:generated,label:'Verify that a new response finished',requirement:responseRequirement,dependsOn:[sentId],mandatory:true,
+    read:async()=>{
+     if(!input.verifyPromptResponse)return {status:'uncertain'};
+     return input.verifyPromptResponse(signal);
+    }},
+   {id:review,label:'Check the response against your request',requirement:'requested_criteria_satisfied',
+    dependsOn:[generated],mandatory:true,read:async()=>({status:'review',message:'Review the response in the destination tab.'})},
+  ];
+  const readResult=async(signal:AbortSignal,readBudget:RecoveryBudget)=>{
+   input.progress('Prompt submitted. Checking for a response…');
+   const report=await evaluateOutcomes(definitions(signal),{signal,budget:readBudget,maxChecksPerObjective:2,checked:(objective:ObjectiveOutcome,retry)=>{
+    emit({action:'send_prompt',stage:'verification',objective:objective.requirement,objectiveId:objective.id,
+     verification:objective.status==='verified'?'verified':retry?'not_attempted':objective.status==='uncertain'?'uncertain':'stopped',
+     sideEffect:'none',requirementId:objective.requirement,outcomeAttempt:objective.checks,code:objective.code,correlationId});
+   }});
+   const observation=report.objectives.find(o=>o.id===generated)!;
+   const message='Prompt submission verified. '+(observation.status==='verified'?'A new response finished. Review whether it meets your request.':
+    observation.status==='cancelled'?'Response checking was cancelled. Nothing was sent again.':
+    observation.message??'A completed response could not be verified. Check the destination tab. Nothing was sent again.');
+   return {message,outcome:report,observation};
+  };
+  const initial=await readResult(input.signal,budget);
+  const {observation,outcome}=initial;
+  const recheckOutcome:RecheckOutcome|undefined=observation.status==='uncertain'||observation.status==='failed'?
+   async signal=>{
+    const rechecked=await readResult(signal,new RecoveryBudget());
+    return {message:rechecked.message,outcome:rechecked.outcome};
+   }:undefined;
+  return {...result(initial.message,
+   input.signal.aborted?'TASK_CANCELLED':observation.code??(outcome.status==='awaiting_user_review'?'USER_REVIEW_REQUIRED':undefined),outcome),
+   ...(recheckOutcome?{recheckOutcome}:{})};
+ }
  let nextRecovery:AgentContext['recovery'], lastFailure:string|undefined, terminalCode:Diagnostic['code'];
  const recover=(action:Diagnostic['action'],stage:Diagnostic['stage'],code:NonNullable<Diagnostic['code']>,
    summary:string,retryable=true,error?:PlannerFailure)=>{
@@ -131,9 +199,10 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
     continue;
    }
    if(sent&&state.required.includes('send_prompt'))return result('Prompt submission verified. Check the AI tab for its response.');
-   return result(!state.receipts.length&&!observation.text?.length?'No browser action or page evidence was verified. '+decision.message:
+   const hasEvidence=state.receipts.some(r=>r.kind!=='wait'&&r.kind!=='resolve'&&r.kind!=='resolve_site'&&r.kind!=='resolve_item')||!!observation.text?.length;
+   return result(!hasEvidence?'No browser action or page evidence was verified. '+decision.message:
     draftPending?'Draft verified, not sent. '+(decision.status==='partial'?decision.message:''):decision.status==='partial'?'Partially completed: '+decision.message:decision.message,
-    decision.status==='partial'?'PREMATURE_FINISH':undefined);
+    !hasEvidence?'OUTCOME_UNVERIFIED':decision.status==='partial'?'PREMATURE_FINISH':undefined);
   }
   const kind=decision.kind;
   const repeatableKey=kind==='navigate'?'navigate:'+decision.candidate:kind==='resolve'||kind==='resolve_site'?'resolve:'+decision.name.normalize('NFKC').trim().toLowerCase():undefined;
@@ -212,6 +281,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   const receipt=state.verify(kind,observation.id,sequence,decision.kind==='navigate'?decision.candidate:undefined);
   history.push({kind,status:'verified',summary:outcome.summary});
   await input.checkpoint({history,inFlight:false,receipt:{actionId:sequence,kind,objectiveId:receipt.objectiveId}});
+  if(kind==='send_prompt'&&input.verifyPromptResponse)return await verifyAfterSend(receipt);
   input.signal.throwIfAborted();
   nextRecovery=undefined;
   lastFailure=undefined;terminalCode=undefined;

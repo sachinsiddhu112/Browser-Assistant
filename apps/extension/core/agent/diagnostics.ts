@@ -2,18 +2,21 @@ import type {AgentDecision,PlannerErrorCode,PlannerErrorStage,PlannerValidationR
 
 export type PlannerProvider='on-device'|'cloud';
 export type PlannerCode=PlannerErrorCode;
+export type OutcomeCode='OUTCOME_MISMATCH'|'OUTCOME_UNVERIFIED'|'RESPONSE_GENERATION_FAILED'|'RESPONSE_GENERATION_TIMEOUT'|'USER_REVIEW_REQUIRED'|'DEPENDENCY_INVALIDATED';
 type Stage=PlannerErrorStage|'transport'|'validation';
 export type Diagnostic={
  provider:PlannerProvider;
  action:AgentDecision['kind']|'plan'|'observe';
  stage:'planning'|'validation'|'execution'|'verification'|'observation'|'authorization'|'completion';
- code?:PlannerCode|'STALE_TARGET'|'POLICY_BLOCKED'|'UNVERIFIED'|'EXECUTION_STOPPED'|'INVALID_TARGET'|'INVALID_ELEMENT_REFERENCE'|'OBSERVATION_MISMATCH'|'WRONG_ELEMENT_KIND'|'OBJECTIVE_ALREADY_COMPLETE'|'ACTION_UNAVAILABLE'|'PREMATURE_FINISH'|'PAGE_NOT_READY'|'TASK_CANCELLED'|'BUDGET_EXHAUSTED'|'WRONG_TARGET_PURPOSE'|'OBSERVATION_TRANSIENT'|'BROWSER_CONTEXT_CHANGED';
+ code?:PlannerCode|OutcomeCode|'STALE_TARGET'|'POLICY_BLOCKED'|'UNVERIFIED'|'EXECUTION_STOPPED'|'INVALID_TARGET'|'INVALID_ELEMENT_REFERENCE'|'OBSERVATION_MISMATCH'|'WRONG_ELEMENT_KIND'|'OBJECTIVE_ALREADY_COMPLETE'|'ACTION_UNAVAILABLE'|'PREMATURE_FINISH'|'PAGE_NOT_READY'|'TASK_CANCELLED'|'BUDGET_EXHAUSTED'|'WRONG_TARGET_PURPOSE'|'OBSERVATION_TRANSIENT'|'BROWSER_CONTEXT_CHANGED';
  verification:'verified'|'not_attempted'|'uncertain'|'stopped';
  recovery:number;
  taskId?:string;
  actionId?:number;
  objective?:string;
  objectiveId?:string;
+ requirementId?:string;
+ outcomeAttempt?:number;
  eligibleControls?:number;
  durationMs?:number;
  sideEffect?:'none'|'possible'|'confirmed';

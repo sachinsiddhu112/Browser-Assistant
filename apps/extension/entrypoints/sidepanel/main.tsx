@@ -1,7 +1,8 @@
+import {outcomeReport,type TaskOutcomeReport} from '../../core/agent/outcomes';
 import type {Diagnostic} from '../../core/agent/diagnostics';
 import {runChromeAgent} from '../../core/agent/chrome-agent';
 import {approvesNextMailPage,privateMailbox} from '../../core/private-mail';
-import {chatKey,chatSources,modelContext,pendingQuestion,taskKey,WorkingChat,type ChatNote} from '../../core/working-chat';
+import {chatKey,chatSources,lastPresentedCollection,modelContext,pendingQuestion,taskKey,WorkingChat,type ChatNote} from '../../core/working-chat';
 import React,{useEffect,useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {Session,terminal} from '../../core/session';
@@ -162,6 +163,8 @@ function App(){
   });
  }
  const [agentProgress,setAgentProgress]=useState('');
+ const [taskOutcome,setTaskOutcome]=useState<TaskOutcomeReport|null>(null);
+ const responseRecheck=useRef<((signal:AbortSignal)=>Promise<{message:string;outcome:TaskOutcomeReport}>)|undefined>(undefined);
  const [executionLog,setExecutionLog]=useState<Diagnostic[]>([]);
  const [diagnosticCopy,setDiagnosticCopy]=useState('');
  const [composerReview,setComposerReview]=useState<{origin:string;label:string;text:string;operation:'draft'|'send'|'select'|'expand'|'play'}|null>(null);
@@ -303,7 +306,7 @@ function App(){
   if(startingChat.current||resetting||!goal||guidedAbort.current||research.busy||research.review||application.busy||application.review||pending||preparing||listening||session&&!terminal(session))return;
   const controller=new AbortController(),signal=controller.signal;
   guidedAbort.current=controller;
-  setGuiding(true);setAgentProgress('');setExecutionLog([]);setDiagnosticCopy('');setError('');setIntentQuestion('');setSession(null);setMailAnswer(null);setDraftNotice('');
+  setGuiding(true);setAgentProgress('');setExecutionLog([]);setTaskOutcome(null);responseRecheck.current=undefined;setDiagnosticCopy('');setError('');setIntentQuestion('');setSession(null);setMailAnswer(null);setDraftNotice('');
   if(speakingEnabled)offlineVoice.arm();
   speaker.cancel();speechArmed.current=true;lastSpoken.current=answer?.id??'';ignoredSession.current=session?.id??'';setSpeechNotice('');
   let activeRemaining=180_000,activeSince=performance.now();
@@ -338,6 +341,7 @@ function App(){
     reviewDraft:draft=>withApproval(()=>approveComposer(draft,signal)),
     pendingMail:past?pendingQuestion(past):undefined,
     previousSources:past?chatSources(past):[],
+    presented:past?lastPresentedCollection(past):undefined,
     startResearch:async plan=>{
      const cancel=()=>research.stop();
      signal.addEventListener('abort',cancel,{once:true});
@@ -356,13 +360,15 @@ function App(){
    });
    if(result.kind==='handoff')return;
    if(result.kind==='question')setIntentQuestion(result.message);
-   else setMailAnswer({id:crypto.randomUUID(),text:result.message});
+   else {setMailAnswer({id:crypto.randomUUID(),text:result.message});setTaskOutcome(result.outcome??null);responseRecheck.current=result.recheckOutcome}
    const pending=past?pendingQuestion(past):undefined;
    const mailQuestion=result.kind==='question'&&result.mail&&result.page?{mail:result.mail,page:result.page}:undefined;
    const privateResult=result.kind==='result'&&result.private;
    const resumes=pending?.mail&&approvesNextMailPage(goal)&&(privateResult||mailQuestion)?pending.id:undefined;
-   await noteChat({kind:result.kind,result:privateResult?'A private inbox result was shown locally.':result.message.slice(0,600),
-    ...mailQuestion},resumes);
+   const collection=result.kind==='result'?result.collection:undefined;
+   await noteChat({kind:result.kind,result:privateResult?'A private inbox result was shown locally.':
+    collection?'A verified list of '+collection.items.length+' items was shown locally.':result.message.slice(0,600),
+    ...(collection?{collection}:{}),...mailQuestion},resumes);
 
   }catch(e){
    if(signal.reason==='timeout'){await rawMessage('STOP').catch(()=>{});setError('The browser task timed out. No later steps ran.');}
@@ -371,6 +377,20 @@ function App(){
    clearTimeout(deadline);
    if(guidedAbort.current===controller){guidedAbort.current=null;setGuiding(false)}
   }
+ }
+ async function recheckResponse(){
+  const recheck=responseRecheck.current;
+  if(!recheck||guidedAbort.current||pending)return;
+  const controller=new AbortController();guidedAbort.current=controller;
+  setGuiding(true);setAgentProgress('Checking for the response without resending…');setError('');
+  const timer=setTimeout(()=>controller.abort('timeout'),15_000);
+  try{
+   const result=await recheck(controller.signal);
+   if(guidedAbort.current!==controller||controller.signal.aborted)return;
+   setTaskOutcome(result.outcome);setMailAnswer({id:crypto.randomUUID(),text:result.message});
+   if(!['uncertain','partially_completed'].includes(result.outcome.status))responseRecheck.current=undefined;
+  }catch{if(!controller.signal.aborted)setError('Could not recheck the response. Nothing was sent.')}
+  finally{clearTimeout(timer);if(guidedAbort.current===controller){guidedAbort.current=null;setGuiding(false)}}
  }
  async function approveLink(){
   if(!session?.guided||session.review?.type!=='link')return;
@@ -402,7 +422,7 @@ function App(){
   try{
    const r=await rawMessage('CHAT_RESET',{},false);
    setChat(WorkingChat.parse(r.chat));setSession(null);research.clear();application.clear();
-   setCommand('');setMailAnswer(null);setIntentQuestion('');setSiteReview(null);setSiteChoices(null);setError('');setDraftNotice('');setExecutionLog([]);setDiagnosticCopy('');
+   setCommand('');setMailAnswer(null);setIntentQuestion('');setSiteReview(null);setSiteChoices(null);setError('');setDraftNotice('');setExecutionLog([]);setTaskOutcome(null);responseRecheck.current=undefined;setDiagnosticCopy('');
   }catch(e){setError(e instanceof Error?e.message:'Could not clear the current chat.')}
   finally{setResetting(false)}
  }
@@ -514,6 +534,16 @@ function App(){
     <button type="button" className="quiet" disabled={listening} onClick={previewVoice}>Preview</button>
    </div>
    <div className="result-status" role="status"><span className="phase" data-phase={phase}>{phase}</span><p className="result-message" key={phase}>{result}</p></div>
+   {taskOutcome&&<details className="task-outcome" open={taskOutcome.status!=='completed'}>
+    <summary>Outcome: {taskOutcome.status.replaceAll('_',' ')} ({taskOutcome.verified}/{taskOutcome.required} verified)</summary>
+    <ol>{taskOutcome.objectives.map(row=><li key={row.id}>
+     <div>{row.label}</div><small>{row.status.replaceAll('_',' ')}{row.message&&<> · {row.message}</>}</small>
+    </li>)}</ol>
+    {responseRecheck.current&&['partially_completed','uncertain'].includes(taskOutcome.status)&&
+     <button type="button" className="quiet" disabled={guiding} onClick={()=>void recheckResponse()}>Recheck response</button>}
+    {['partially_completed','awaiting_user_review','uncertain'].includes(taskOutcome.status)&&
+     <button type="button" className="quiet" disabled={guiding} onClick={()=>{responseRecheck.current=undefined;setTaskOutcome(outcomeReport(taskOutcome.objectives,true))}}>Accept current result</button>}
+   </details>}
    {!!session?.verifiedSteps&&<p className="muted helper">{session.verifiedSteps} verified browser {session.verifiedSteps===1?'step':'steps'}{phase==='error'?'. The next step did not finish.':'.'}</p>}
    {error&&<p className="error" role="alert">{error}</p>}
    {speechNotice&&<p className="muted helper" role="status">{speechNotice}</p>}

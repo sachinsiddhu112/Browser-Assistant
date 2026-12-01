@@ -3,7 +3,8 @@ import {resolve} from 'node:path';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 
-test('a search follow-up uses observed results and opens the requested tab once without redundant review',async()=>{
+for(const contextual of [false,true]){
+test((contextual?'a presented search list survives DOM reordering and resolves very first item':'a search follow-up uses observed results and opens the requested tab once without redundant review'),async()=>{
  const dir=await mkdtemp(resolve(tmpdir(),'assistant-search-followup-'));
  const extension=resolve('apps/extension/.output/chrome-mv3-test');
  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
@@ -13,7 +14,7 @@ test('a search follow-up uses observed results and opens the requested tab once 
   await context.route('https://www.google.com/search?**',route=>route.fulfill({contentType:'text/html',body:
    '<main><div id="tads"><a href="https://example.org/ad"><h3>Sponsored</h3></a></div>'+
    '<div id="search"><a href="/url?q=https%3A%2F%2Fexample.com%2Fagents"><h3>Agents Kart</h3></a>'+
-   '<a href="https://example.org/other"><h3>Other result</h3></a></div></main>'}));
+   '<a href="https://example.org/other"><h3>Other result</h3></a>'+(contextual?'<a href="https://example.org/third"><h3>Third result</h3></a>':'')+'</div></main>'}));
   await context.route('https://example.com/agents',route=>route.fulfill({contentType:'text/html',body:'<main><h1>Agents Kart destination</h1></main>'}));
   const search=await context.newPage();
   await context.route('https://example.com/',route=>route.fulfill({contentType:'text/html',body:'<main><h1>Start here</h1></main>'}));
@@ -34,9 +35,9 @@ test('a search follow-up uses observed results and opens the requested tab once 
     const b=JSON.parse(String(init?.body));
     g.fixtureCalls.push(b);
     if(b.mode!=='agent')throw Error('Expected the unified planner');
-    if(b.goal.startsWith('Search Google')){
+    if(b.goal.startsWith('Search Google')||b.goal.startsWith('Open a new tab and search')){
      return Response.json({decision:b.history.length?{kind:'finish',status:'done',message:'Google search results opened'}:
-      {kind:'search',text:'agents-kart',placement:'current'}});
+      {kind:'search',text:'agents-kart',placement:b.goal.startsWith('Open a new tab')?'new':'current'}});
     }
     const results=b.observation.elements.filter((e:{purpose:string})=>e.purpose==='search_result');
     if(results.length!==2||b.history.length>1)throw Error('The current page must expose exactly two eligible organic results');
@@ -48,11 +49,16 @@ test('a search follow-up uses observed results and opens the requested tab once 
   const command=panel.getByRole('textbox',{name:'Command'});
   await search.bringToFront();
   const submit=()=>panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
-  await command.fill('Search Google for agents-kart');
-  await submit();
-  await expect(search).toHaveURL('https://www.google.com/search?q=agents-kart');
-  await expect(panel.getByRole('status')).toContainText('Google search results opened');
-  await command.fill('Open first one result came in agents-kart search result in a new tab');
+  await command.fill(contextual?'Open a new tab and search for agents-kart and tell me what are the first 3 items.':'Search Google for agents-kart');
+  const results= contextual?await (async()=>{const next=context.waitForEvent('page');await submit();return next})():(await submit(),search);
+  await expect(results).toHaveURL('https://www.google.com/search?q=agents-kart');
+  await expect(panel.getByRole('status')).toContainText(contextual?'First 3 verified items':'Google search results opened');
+  if(contextual){
+   await expect(panel.getByRole('status')).toContainText('1. Agents Kart');
+   await results.evaluate(()=>{const group=document.querySelector('#search')!;group.prepend(group.lastElementChild!)});
+   await expect.poll(()=>panel.evaluate(async()=>{const [w]=await chrome.windows.getAll();const key='assistant.chat.'+w.id;const state=(await chrome.storage.session.get(key))[key];return state?.turns.at(-1)?.note?.collection?.items.length})).toBe(3);
+  }
+  await command.fill(contextual?'Open very first item in a new tab':'Open first one result came in agents-kart search result in a new tab');
   const opened=context.waitForEvent('page');
   await submit();
   const result=await opened;
@@ -61,14 +67,15 @@ test('a search follow-up uses observed results and opens the requested tab once 
   await result.goto('https://example.com/agents');
   await panel.evaluate(()=>(globalThis as any).releaseSearchFixture());
   await expect(result).toHaveURL('https://example.com/agents');
-  await expect(search).toHaveURL('https://www.google.com/search?q=agents-kart');
-  await expect(panel.getByRole('status')).toContainText('Opened Visible search result 1: Agents Kart in a new tab');
+  await expect(results).toHaveURL('https://www.google.com/search?q=agents-kart');
+  await expect(panel.getByRole('status')).toContainText(contextual?'Agents Kart in a new tab':'Opened Visible search result 1: Agents Kart in a new tab');
   await expect(panel.getByRole('region',{name:'Link review'})).toHaveCount(0);
   const calls=await panel.evaluate(()=>(globalThis as any).fixtureCalls);
-  expect(calls).toHaveLength(4);
+  expect(calls).toHaveLength(contextual?1:4);
   expect(JSON.stringify(calls)).not.toContain('https://example.com/agents');
   expect(JSON.stringify(calls)).not.toContain('Sponsored');
   expect(JSON.stringify(calls)).not.toContain('Agents Kart');
-  expect(calls[2].observation.elements.filter((e:{purpose:string})=>e.purpose==='search_result')).toHaveLength(2);
+  if(!contextual)expect(calls[2].observation.elements.filter((e:{purpose:string})=>e.purpose==='search_result')).toHaveLength(2);
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
+}

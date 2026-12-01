@@ -139,3 +139,9 @@ footer > svg { flex:none; }
 .execution-log { margin-top: .65rem; overflow-wrap: anywhere; }
 .execution-log summary { cursor: pointer; }
 .execution-log li { margin-block: .4rem; }
+
+.task-outcome { margin-top:.8rem; border-top:1px solid var(--border,#d5d8e0); padding-top:.7rem; }
+.task-outcome summary { cursor:pointer; font-weight:600; }
+.task-outcome ol { padding-inline-start:1.4rem; line-height:1.5; }
+.task-outcome li+li { margin-top:.4rem; }
+.task-outcome small { display:block; }

@@ -3,11 +3,14 @@ import {resolve} from 'node:path';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 
-for(const provider of ['local','cloud'] as const){
-test('the '+provider+' planner waits for a delayed editor and recovers on the verified destination',async()=>{
+for(const {provider,streaming} of [
+ {provider:'local',streaming:false},{provider:'cloud',streaming:false},{provider:'local',streaming:true},
+] as const){
+test('the '+provider+' planner waits for a delayed editor and recovers on the verified destination'+(streaming?' before observing a new streamed response':''),async()=>{
  const goal='Open ChatGPT in new tab and ask to write a morning greeting post for X.';
  const prompt='Write a short morning greeting post for X.';
  const pageOnly='fixture page headline must not appear in execution diagnostics';
+ const responseOnly='fixture response must not appear in execution diagnostics';
  const dir=await mkdtemp(resolve(tmpdir(),'assistant-destination-'));
  const extension=resolve('apps/extension/.output/chrome-mv3-test');
  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
@@ -88,7 +91,9 @@ test('the '+provider+' planner waits for a delayed editor and recovers on the ve
   const opened=context.waitForEvent('page');
   await panel.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
   const destination=await opened;
-  const body='<main><h1>'+pageOnly+'</h1><section id="composer"><div id="transcript" role="log"></div></section></main>'+ `
+  const baseline=streaming?'<p data-message-author-role="user" data-message-id="old-user">Previous request</p>'+
+  '<p data-message-author-role="assistant" data-message-id="old-answer">Previous response</p>':'';
+ const body='<main><h1>'+pageOnly+'</h1><section id="composer"><div id="transcript" role="log">'+baseline+'</div></section></main>'+ `
    <script>
     window.armFixtureEditor=()=>setTimeout(()=>{
      const host=document.querySelector('#composer');
@@ -105,10 +110,32 @@ test('the '+provider+' planner waits for a delayed editor and recovers on the ve
       if(!box.value)return;
       const receipt=document.createElement('p');
       receipt.textContent=box.value;
+      if(${streaming}){
+       receipt.setAttribute('data-message-author-role','user');
+       receipt.setAttribute('data-message-id','new-user');
+      }
       document.querySelector('#transcript').append(receipt);
       box.value='';
       document.body.dataset.sends=String(1+Number(document.body.dataset.sends??0));
       history.pushState(null,'','/c/continuity-fixture');
+      if(${streaming}){
+       const stop=document.createElement('button');
+       stop.setAttribute('data-testid','stop-button');
+       stop.textContent='Stop generating';
+       host.append(stop);
+       setTimeout(()=>{
+        const response=document.createElement('p');
+        response.setAttribute('data-message-author-role','assistant');
+        response.setAttribute('data-message-id','new-answer');
+        response.textContent='Streaming…';
+        document.querySelector('#transcript').append(response);
+        window.finishFixtureResponse=()=>{
+         response.textContent=${JSON.stringify(responseOnly)};
+         response.setAttribute('data-message-status','complete');
+         stop.remove();
+        };
+       },420);
+      }
      });
      host.append(box,send);
     },950);
@@ -134,12 +161,25 @@ test('the '+provider+' planner waits for a delayed editor and recovers on the ve
   await review.getByRole('button',{name:'Enter draft'}).evaluate((button:HTMLButtonElement)=>button.click());
   await expect(destination.locator('#prompt-editor')).toHaveValue(prompt);
   await expect(destination.locator('body')).toHaveAttribute('data-writes','1');
-  await expect(destination.locator('#transcript')).toBeEmpty();
+  if(streaming)await expect(destination.locator('#transcript p')).toHaveCount(2);
+  else await expect(destination.locator('#transcript')).toBeEmpty();
   await expect(review.getByRole('button',{name:'Send prompt'})).toBeVisible();
   await review.getByRole('button',{name:'Send prompt'}).evaluate((button:HTMLButtonElement)=>button.click());
-  await expect(destination.locator('#transcript p')).toHaveText(prompt);
+  const submitted=streaming?'#transcript [data-message-id="new-user"]':'#transcript p';
+  await expect(destination.locator(submitted)).toHaveText(prompt);
   await expect(destination.locator('body')).toHaveAttribute('data-sends','1');
+  if(streaming){
+   await expect(destination.locator('[data-message-id="new-answer"]')).toHaveText('Streaming…');
+   await expect(destination.getByRole('button',{name:'Stop generating'})).toBeVisible();
+   await expect(panel.locator('.task-outcome')).toHaveCount(0);
+   await destination.evaluate(()=>(window as any).finishFixtureResponse());
+   await expect(panel.locator('.task-outcome')).toContainText('awaiting user review (4/5 verified)');
+   await expect(panel.locator('.result-message')).toContainText('A new response finished');
+  }else{
+   await expect(panel.locator('.task-outcome')).toContainText('uncertain (3/5 verified)',{timeout:15000});
+  }
   await expect(panel.locator('.result-message')).toContainText('Prompt submission verified');
+  await expect(destination.locator('body')).toHaveAttribute('data-sends','1');
   expect(await panel.evaluate(()=>(window as any).continuityFixture.creates)).toBe(1);
   await panel.getByText('Execution log',{exact:true}).evaluate((summary:HTMLElement)=>summary.click());
   const logs=panel.locator('.execution-log');
@@ -149,6 +189,7 @@ test('the '+provider+' planner waits for a delayed editor and recovers on the ve
   await expect(logs).not.toContainText(prompt);
   await expect(logs).not.toContainText(pageOnly);
   await expect(logs).not.toContainText(goal);
+  await expect(logs).not.toContainText(responseOnly);
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
 }
