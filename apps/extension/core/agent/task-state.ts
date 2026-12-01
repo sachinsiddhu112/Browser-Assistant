@@ -2,10 +2,12 @@ import type {AgentContext,AgentDecision,AgentTaskState} from '@browser-assistant
 import {parseNamedSite,parseSiteIntent,type SiteIntent} from '../site-intent';
 
 type Action=AgentDecision['kind'];
-type Requirement='navigate'|'draft'|'send_prompt';
+type Requirement='navigate'|'draft'|'send_prompt'|'catalog_search'|'list_items'|'open_link'|'play_media';
+type EvidenceAction=Action|'list_items';
+export type TaskScope={list?:{expectedCount:number;requiresSearch:boolean};contextualAction?:'open_link'|'play_media'};
 type Objective={id:string;dependsOn:readonly string[];requirement:Requirement;target?:string;
  status:'pending'|'in_progress'|'verified'|'partial'|'blocked'};
-type Receipt={actionId:number;kind:Action;observationId:string;objectiveId?:string};
+type Receipt={actionId:number;kind:EvidenceAction;observationId:string;objectiveId?:string;read?:true};
 type Status='running'|'waiting_approval'|'recovering'|'verified'|'partial'|'blocked'|'cancelled';
 const navigation=/^(?:(?:please|could you|can you|would you)\s+)*(?:open(?: up)?|go to|launch|visit|navigate to|(?:pull|bring) up|take me to)\s+/i;
 const follow=/\b(?:and(?: then)?|then|after that)\s+(?:please\s+)?(ask|prompt|send|submit|draft|type|enter)\b/i;
@@ -28,10 +30,11 @@ export class TaskState {
  readonly objectives:Objective[];
  status:Status='running';
  private verifiedCandidates=new Set<string>();
- constructor(goal:string,targets:readonly string[]=[]){
+ constructor(goal:string,targets:readonly string[]=[],scope:TaskScope={}){
   const next=navigation.test(goal)?follow.exec(goal):null;
   const site=parseSiteIntent(goal);
-  const required:Requirement[]=targets.length?targets.map(()=> 'navigate' as const):
+  const required:Requirement[]=scope.list?(scope.list.requiresSearch?['catalog_search','list_items']:['list_items']):
+   scope.contextualAction?[scope.contextualAction]:targets.length?targets.map(()=> 'navigate' as const):
    next?['navigate','draft',...(/^(?:ask|prompt|send|submit)$/i.test(next[1])?['send_prompt' as const]:[])]:
    directDraft.test(goal)?['draft']:site&&!site.goal||parseNamedSite(goal)?['navigate']:[];
   this.objectives=required.map((requirement,i)=>({id:'o'+(i+1),dependsOn:i?['o'+i]:[],requirement,
@@ -42,7 +45,7 @@ export class TaskState {
   return this.has('send_prompt')?'sent':this.has('draft')?'drafted':this.has('navigate')?'navigated':
    this.has('resolve_site')||this.has('resolve')?'resolved':'start';
  }
- has(kind:Action){return this.receipts.some(receipt=>receipt.kind===kind)}
+ has(kind:EvidenceAction){return this.receipts.some(receipt=>receipt.kind===kind)}
  get current(){return this.objectives.find(o=>o.status!=='verified'&&o.dependsOn.every(id=>this.objectives.some(dep=>dep.id===id&&dep.status==='verified')))}
  get active(){return this.current?.requirement}
  get objective():AgentTaskState['objective']{
@@ -54,11 +57,13 @@ export class TaskState {
   const target=this.current?.target;
   return candidates.filter(candidate=>!this.alreadyNavigated(candidate.id)&&(!target||candidate.id===target));
  }
- verify(kind:Action,observationId:string,actionId:number,candidate?:string){
+ verify(kind:EvidenceAction,observationId:string,actionId:number,candidate?:string,contextualTargetVerified=false,read=false){
   const active=this.current;
-  const fills=active&&kind===active.requirement&&(!active.target||candidate===active.target)&&
-   !(kind==='navigate'&&candidate&&this.alreadyNavigated(candidate));
-  this.receipts.push({actionId,kind,observationId,...(active?{objectiveId:active.id}:{})});
+  const matches=active?.requirement===kind||active?.requirement==='catalog_search'&&(kind==='search'||kind==='youtube_search');
+  const fills=active&&matches&&(!active.target||candidate===active.target)&&
+   !(kind==='navigate'&&candidate&&this.alreadyNavigated(candidate))&&
+   (!(kind==='open_link'||kind==='play_media')||contextualTargetVerified);
+  this.receipts.push({actionId,kind,observationId,...(active?{objectiveId:active.id}:{}),...(read?{read:true}:{})});
   if(kind==='navigate'&&candidate)this.verifiedCandidates.add(candidate);
   if(fills){active.status='verified';if(this.current)this.current.status='in_progress'}
   return this.receipts.at(-1)!;
@@ -85,6 +90,15 @@ export class TaskState {
    if(observation.mailbox)actions.push('mail_preview','mail_find');
    if(observation.mailContinuation)actions.push('mail_next');
   }
+  if(this.required.includes('list_items')){
+   const allowed:Action[]=this.active==='catalog_search'?['search','youtube_search','ask','finish','wait']:['ask','finish','wait'];
+   return actions.filter(kind=>allowed.includes(kind));
+  }
+  if(this.required.includes('open_link')||this.required.includes('play_media')){
+   const allowed:Action[]=['resolve_item','ask','finish','wait'];
+   if(this.active==='open_link'||this.active==='play_media')allowed.push(this.active);
+   return actions.filter(kind=>allowed.includes(kind));
+  }
   if(this.required.includes('navigate')){
    const scoped:Action[]=this.active==='navigate'?['resolve','resolve_site','navigate','wait','ask','finish']:
     this.active==='draft'?['draft','wait','ask','finish']:
@@ -97,12 +111,16 @@ export class TaskState {
   const availableActions=this.available(observation,candidates,cloud);
   const readiness=this.active==='draft'&&!availableActions.includes('draft')||this.active==='send_prompt'&&!availableActions.includes('send_prompt')?'waiting' as const:'ready' as const;
   return {objective:this.objective,phase:this.phase,readiness,availableActions,
-   completedActions:[...new Set(this.receipts.map(r=>r.kind))].slice(-10)};
+   completedActions:[...new Set(this.receipts.flatMap(r=>r.kind==='list_items'?[]:[r.kind]))].slice(-10)};
  }
  partial(){
   if(this.active==='navigate')return this.has('navigate')?'A requested site opened, but a later destination was not verified.':'The requested website was not verified. No later action ran.';
   if(this.active==='draft')return (this.has('navigate')?'The site opened, but ':'')+'the requested draft was not verified.';
   if(this.active==='send_prompt')return 'Draft verified, not sent.';
+  if(this.active==='catalog_search')return 'I couldn’t verify that the requested search results opened.';
+  if(this.active==='list_items')return 'I couldn’t verify the requested items in the visible list.';
+  if(this.active==='open_link')return 'I couldn’t verify that the previously listed item opened.';
+  if(this.active==='play_media')return 'I couldn’t verify playback of the previously listed item.';
   return undefined;
  }
 }

@@ -515,3 +515,30 @@ test('taskState exposes only eligible opaque targets and reports semantic recove
  assert.throws(()=>validateAgentDecisionTarget({kind:'draft',element:'e1',text:'Synthetic',observation:'old-id'},payload),
   {recoveryCode:'OBSERVATION_MISMATCH'});
 });
+
+test('opt-in planner continuity is bounded structural context only and remains optional',async()=>{
+ const {parseAgentPreview}=await import('./agent-preview');
+ const observation={...editorObservation,elements:[{id:'e1',kind:'link',purpose:'search_result'}],
+  items:[{id:'e1',kind:'search_result',position:1,groupId:'g1',collection:'content'}]};
+ const seed={...agentHttpBody,observation,
+  taskState:{objective:'page_task',phase:'start',readiness:'ready',availableActions:['open_link','ask','finish']}};
+ const continuity={presented:{count:1,status:'current',reference:{kind:'position',position:1,item:'e1'}},
+  outcomes:[{kind:'count',status:'verified'}],recent:[{kind:'result',collection:'c1',objectives:['page_task']}]};
+ await requestCloudStep(parseAgentPreview({...seed,continuity}),{apiKey:'test',model:'fixture'},async(_url,req)=>{
+  const body=JSON.parse(String(req?.body));
+  const raw=JSON.parse(body.input[1].content.split('\n')[1]);
+  assert.deepEqual(raw.continuity,continuity);
+  assert.equal(raw.observation.id,undefined);
+  return responseWith({kind:'ask',message:'Which item?'});
+ });
+ assert.equal(parseAgentPreview(seed).continuity,undefined);
+ assert.throws(()=>parseAgentPreview({...agentHttpBody,continuity}),{status:400});
+ for(const invalid of [
+  {...continuity,transcript:'private'}, {...continuity,recent:[{kind:'request',url:'https://private.example'}]},
+  {...continuity,recent:new Array(7).fill({kind:'status'})},{...continuity,recent:[{kind:'request',collection:'db-id'}]},
+  {...continuity,presented:{...continuity.presented,status:'stale'}},
+  {...continuity,presented:{...continuity.presented,count:25}},
+  {...continuity,presented:{...continuity.presented,reference:{kind:'last',item:'e2'}}},
+  {...continuity,outcomes:[{kind:'response_quality',status:'verified',text:'private'}]},
+ ])assert.throws(()=>parseAgentPreview({...seed,continuity:invalid}),{status:400});
+});

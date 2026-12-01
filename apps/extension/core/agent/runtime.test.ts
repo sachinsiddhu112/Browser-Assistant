@@ -200,3 +200,199 @@ it('reobserves a read-only race but preserves a non-retryable terminal reason',a
  expect(result.message).toContain('Request declined.');
  expect(events.mock.calls.at(-1)?.[0]).toMatchObject({stage:'completion',code:'PROVIDER_REFUSAL'});
 });
+
+it('verifies response generation separately from submission, but leaves content for review',async()=>{
+ const {input}=fixture([{kind:'navigate',candidate:'site-1'},
+  {kind:'draft',observation:'o',element:'e1',text:'Draft text'},{kind:'send_prompt',observation:'o',element:'e2'}]);
+ const events=vi.fn();
+ const response=vi.fn<NonNullable<Parameters<typeof runBrowserAgent>[0]['verifyPromptResponse']>>()
+  .mockResolvedValueOnce({status:'pending'}).mockResolvedValueOnce({status:'verified'});
+ const result=await runBrowserAgent({...input,goal:'Open ChatGPT and ask for a summary',diagnostic:events,verifyPromptResponse:response,
+  observe:async()=>({...observation,elements:[{id:'e1',kind:'editable',purpose:'composer'},observation.elements[1]]})});
+ expect(result).toMatchObject({kind:'result',outcome:{status:'awaiting_user_review',verified:4,required:5}});
+ expect(response).toHaveBeenCalledTimes(2);
+ expect(input.tools.send_prompt).toHaveBeenCalledTimes(1);
+ expect(input.decide).toHaveBeenCalledTimes(3);
+ expect(events).toHaveBeenCalledWith(expect.objectContaining({requirementId:'response_generation_completed',verification:'verified'}));
+ expect(events).toHaveBeenCalledWith(expect.objectContaining({code:'USER_REVIEW_REQUIRED',stage:'completion'}));
+});
+
+it.each(['uncertain','failed','pending'] as const)('preserves a confirmed send when the response is %s without sending again',async(status)=>{
+ const {input}=fixture([{kind:'navigate',candidate:'site-1'},
+  {kind:'draft',observation:'o',element:'e1',text:'Draft text'},{kind:'send_prompt',observation:'o',element:'e2'}]);
+ const verifyPromptResponse=vi.fn(async()=>({status}));
+ const result=await runBrowserAgent({...input,goal:'Open ChatGPT and ask for a summary',verifyPromptResponse,
+  observe:async()=>({...observation,elements:[{id:'e1',kind:'editable',purpose:'composer'},observation.elements[1]]})});
+ expect(result.message).toContain('Prompt submission verified');
+ expect(result).toMatchObject({kind:'result',outcome:{verified:3,required:5,status:status==='failed'?'partially_completed':'uncertain'}});
+ expect(verifyPromptResponse).toHaveBeenCalledTimes(status==='pending'?2:1);
+ expect(input.tools.send_prompt).toHaveBeenCalledTimes(1);
+ expect(input.tools.draft).toHaveBeenCalledTimes(1);
+ expect(input.checkpoint).toHaveBeenLastCalledWith(expect.objectContaining({inFlight:false,receipt:expect.objectContaining({objectiveId:'o3'})}));
+});
+
+it('rechecks only the unverified response with a new signal and preserves earlier receipts',async()=>{
+ const {input}=fixture([{kind:'navigate',candidate:'site-1'},
+  {kind:'draft',observation:'o',element:'e1',text:'Draft text'},{kind:'send_prompt',observation:'o',element:'e2'}]);
+ const verifyPromptResponse=vi.fn<NonNullable<Parameters<typeof runBrowserAgent>[0]['verifyPromptResponse']>>()
+  .mockResolvedValueOnce({status:'uncertain'}).mockResolvedValueOnce({status:'verified'});
+ const result=await runBrowserAgent({...input,goal:'Open ChatGPT and ask for a summary',verifyPromptResponse,
+  observe:async()=>({...observation,elements:[{id:'e1',kind:'editable',purpose:'composer'},observation.elements[1]]})});
+ if(result.kind!=='result'||!result.outcome||!result.recheckOutcome)throw new Error('Missing read-only recheck');
+ const nextSignal=new AbortController().signal;
+ const rechecked=await result.recheckOutcome(nextSignal);
+ expect(verifyPromptResponse.mock.calls).toEqual([[input.signal],[nextSignal]]);
+ expect(rechecked.outcome).toMatchObject({status:'awaiting_user_review',verified:4,required:5});
+ expect(rechecked.outcome.objectives.slice(0,3)).toEqual(result.outcome.objectives.slice(0,3));
+ expect(input.tools.navigate).toHaveBeenCalledTimes(1);
+ expect(input.tools.draft).toHaveBeenCalledTimes(1);
+ expect(input.tools.send_prompt).toHaveBeenCalledTimes(1);
+ expect(input.decide).toHaveBeenCalledTimes(3);
+ expect(input.checkpoint).toHaveBeenCalledTimes(6);
+});
+
+it('requires search and a bound read receipt while suppressing planner-authored list results',async()=>{
+ const {input}=fixture([{kind:'search',text:'Agents-Kart',placement:'new'}]);
+ let reads=0;
+ const result=await runBrowserAgent({...input,goal:'Search for Agents-Kart and show the first three items',
+  observe:async()=>({...observation,id:'o'+(++reads)}),listOutcome:{expectedCount:3,requiresSearch:true,verify:async obs=>({
+   titles:['Result A','Result B','Result C'],observationId:obs.id,
+  })}});
+ expect(result).toMatchObject({kind:'result',outcome:{status:'completed',verified:2,required:2,
+  objectives:[{id:'o1',requirement:'search_results_opened',evidence:{kind:'action'}},
+   {id:'o2',requirement:'result_count_matches',status:'verified',expectedCount:3,actualCount:3,evidence:{kind:'read',observationId:'o2'}}]}});
+ expect(result.message).toContain('3. Result C');
+ expect(input.decide).toHaveBeenCalledTimes(1);
+ expect(input.checkpoint).toHaveBeenLastCalledWith(expect.objectContaining({receipt:{kind:'list_items',objectiveId:'o2',actionId:2,read:true}}));
+});
+it.each([
+ {observationId:'o',status:'partially_completed',message:'Only 1 of 3'},
+ {observationId:'stale',status:'failed',message:'did not match the browser observation'},
+])('does not count a short or stale visible collection as complete',async({observationId,status,message})=>{
+ const {input}=fixture([]);
+ let observations=0;
+ const result=await runBrowserAgent({...input,goal:'Show the first three items',pause:async()=>{},
+  observe:async()=>({...observation,id:'fresh-'+(++observations)}),listOutcome:{expectedCount:3,requiresSearch:false,
+   verify:async obs=>({observationId:observationId==='o'?obs.id:observationId,titles:['Only result']})}});
+ expect(result).toMatchObject({kind:'result',outcome:{status,verified:0,required:1}});
+ expect(result.message).toContain(message);
+ expect(input.decide).not.toHaveBeenCalled();
+ expect(observations).toBe(observationId==='o'?3:1);
+});
+it('reobserves a growing short list without replaying the verified search',async()=>{
+ const {input}=fixture([{kind:'search',text:'Agents-Kart',placement:'new'}]);
+ let observations=0;
+ const verify=vi.fn<NonNullable<Parameters<typeof runBrowserAgent>[0]['listOutcome']>['verify']>()
+  .mockImplementationOnce(async obs=>({observationId:obs.id,titles:['Rendered first']}))
+  .mockImplementationOnce(async obs=>({observationId:obs.id,titles:['Rendered first','Second','Third']}));
+ const result=await runBrowserAgent({...input,goal:'Search for Agents-Kart and show the first three items',pause:async()=>{},
+  observe:async()=>({...observation,id:'fresh-'+(++observations)}),listOutcome:{expectedCount:3,requiresSearch:true,verify}});
+ expect(result).toMatchObject({kind:'result',outcome:{status:'completed',verified:2,objectives:[
+  {id:'o1',status:'verified'},
+  {id:'o2',status:'verified',checks:2,evidence:{kind:'read',attempt:2,observationId:'fresh-3'}},
+ ]}});
+ expect(verify.mock.calls.map(([obs])=>obs.id)).toEqual(['fresh-2','fresh-3']);
+ expect(input.tools.search).toHaveBeenCalledTimes(1);
+ expect(input.decide).toHaveBeenCalledTimes(1);
+});
+it('does not take a planner finish as proof that a search or a contextual pick happened',async()=>{
+ const done={kind:'finish' as const,status:'done' as const,message:'Succeeded.'};
+ const search=fixture([done,done,done]);
+ const verify=vi.fn(async()=>({observationId:'o',titles:['Invented']}));
+ const result=await runBrowserAgent({...search.input,goal:'Search example and show the first item',
+  listOutcome:{expectedCount:1,requiresSearch:true,verify}});
+ expect(result).toMatchObject({kind:'result',outcome:{status:'failed',verified:0,required:2}});
+ expect(result.message).not.toContain('Succeeded');
+ expect(verify).not.toHaveBeenCalled();
+ const open=fixture([done,done,done]);
+ const followup=await runBrowserAgent({...open.input,goal:'Open the first item',contextualAction:'open_link'});
+ expect(followup).toMatchObject({kind:'result',outcome:{status:'failed',verified:0,required:1}});
+ expect(followup.message).not.toContain('Succeeded');
+});
+it.each([false,true])('requires actual contextual target evidence before completing a follow-up (evidence=%s)',async(match)=>{
+ const {input}=fixture([{kind:'open_link',observation:'o',element:'e5',placement:'current'}]);
+ const open_link=vi.fn(async()=>({status:'verified' as const,summary:'Opened',finalResult:'Opened item',
+  ...(match?{contextualTargetVerified:true as const}:{})}));
+ const result=await runBrowserAgent({...input,goal:'Open first item',contextualAction:'open_link',tools:{...input.tools,open_link},
+  observe:async()=>({...observation,elements:[{id:'e5',kind:'link',purpose:'search_result'}]})});
+ expect(result).toMatchObject({kind:'result',outcome:{status:match?'completed':'uncertain',verified:match?1:0,required:1}});
+ expect(open_link).toHaveBeenCalledTimes(1);
+});
+it('reconciles a possibly sent prompt by read evidence without repeat submission',async()=>{
+ const {input}=fixture([{kind:'navigate',candidate:'site-1'},
+  {kind:'draft',observation:'o',element:'e1',text:'Draft text'},{kind:'send_prompt',observation:'o',element:'e2'}]);
+ const send_prompt=vi.fn(async()=>({status:'uncertain' as const,summary:'Possibly sent'}));
+ const reconcileSubmission=vi.fn<NonNullable<Parameters<typeof runBrowserAgent>[0]['reconcileSubmission']>>()
+  .mockResolvedValueOnce({status:'verified',observationId:'o'}).mockResolvedValueOnce({status:'verified',observationId:'read-o'});
+ const verifyPromptResponse=vi.fn(async()=>({status:'verified' as const}));
+ const initial=await runBrowserAgent({...input,goal:'Open ChatGPT and ask for a summary',tools:{...input.tools,send_prompt},reconcileSubmission,verifyPromptResponse,
+  observe:async()=>({...observation,elements:[{id:'e1',kind:'editable',purpose:'composer'},observation.elements[1]]})});
+ if(initial.kind!=='result'||!initial.reconcileOutcome)throw new Error('No safe reconciliation offered');
+ expect(initial.outcome).toMatchObject({status:'uncertain',verified:2,required:5});
+ expect(input.checkpoint).toHaveBeenLastCalledWith(expect.objectContaining({inFlight:true}));
+ const stale=await initial.reconcileOutcome(new AbortController().signal);
+ expect(stale.outcome).toMatchObject({status:'uncertain',verified:2});
+ expect(verifyPromptResponse).not.toHaveBeenCalled();
+ const fresh=await initial.reconcileOutcome(new AbortController().signal);
+ expect(fresh.outcome).toMatchObject({status:'awaiting_user_review',verified:4,required:5});
+ expect(fresh.outcome.objectives[2].evidence).toMatchObject({kind:'read',observationId:'read-o'});
+ expect(input.checkpoint).toHaveBeenLastCalledWith(expect.objectContaining({inFlight:false,receipt:expect.objectContaining({kind:'send_prompt',read:true,objectiveId:'o3'})}));
+ expect(send_prompt).toHaveBeenCalledTimes(1);
+ expect(input.decide).toHaveBeenCalledTimes(3);
+});
+it('corrects only the selected pre-dispatch navigation failure while retaining prior action receipts',async()=>{
+ const {input}=fixture([{kind:'navigate',candidate:'site-1'},{kind:'navigate',candidate:'site-2'}]);
+ const correctNavigation=vi.fn(async()=>({status:'verified' as const,message:'The second destination opened.',observationId:'fresh'}));
+ const navigate=vi.fn<Parameters<typeof runBrowserAgent>[0]['tools']['navigate']>()
+  .mockResolvedValueOnce({status:'verified',summary:'Opened first'})
+  .mockResolvedValueOnce({status:'blocked',summary:'Second not dispatched',code:'NAVIGATION_NOT_DISPATCHED',correctNavigation});
+ const initial=await runBrowserAgent({...input,goal:'Open example.com and then open example.org',navigationTargets:['site-1','site-2'],
+  candidates:()=>[{id:'site-1'},{id:'site-2'}],tools:{...input.tools,navigate}});
+ if(initial.kind!=='result'||!initial.correctOutcome)throw new Error('No correction offered');
+ expect(initial.outcome).toMatchObject({status:'partially_completed',verified:1,required:2,
+  objectives:[{id:'o1',status:'verified'},{id:'o2',status:'blocked',retryEligible:true}]});
+ await initial.correctOutcome(['o1'],new AbortController().signal);
+ expect(correctNavigation).not.toHaveBeenCalled();
+ const corrected=await initial.correctOutcome(['o2'],new AbortController().signal);
+ expect(corrected.outcome).toMatchObject({status:'completed',verified:2,required:2});
+ expect(corrected.outcome.objectives[0]).toEqual(initial.outcome?.objectives[0]);
+ expect(corrected.outcome.objectives[1]).toMatchObject({id:'o2',status:'verified',revision:2,evidence:{kind:'action',observationId:'fresh'}});
+ await initial.correctOutcome(['o2'],new AbortController().signal);
+ expect(correctNavigation).toHaveBeenCalledTimes(1);
+ expect(navigate).toHaveBeenCalledTimes(2);
+ expect(input.decide).toHaveBeenCalledTimes(2);
+});
+
+it('shows an explicitly cancelled site response without blaming task cancellation',async()=>{
+ const {input}=fixture([{kind:'navigate',candidate:'site-1'},
+  {kind:'draft',observation:'o',element:'e1',text:'Draft text'},{kind:'send_prompt',observation:'o',element:'e2'}]);
+ const result=await runBrowserAgent({...input,goal:'Open ChatGPT and ask for a summary',
+  verifyPromptResponse:async()=>({status:'cancelled',message:'The AI site cancelled generation.'}),
+  observe:async()=>({...observation,elements:[{id:'e1',kind:'editable',purpose:'composer'},observation.elements[1]]})});
+ expect(result.message).toContain('The AI site cancelled generation');
+ expect(result).toMatchObject({kind:'result',outcome:{status:'cancelled',verified:3,required:5}});
+ expect(input.tools.send_prompt).toHaveBeenCalledTimes(1);
+});
+
+it.each(['pre-checkpoint','cancelled','callback-throws','final-checkpoint'] as const)(
+ 'clears a consumed navigation capability on %s (without replaying)',async failure=>{
+ const {input}=fixture([{kind:'navigate',candidate:'site-1'}]);
+ const controller=new AbortController();
+ const correctNavigation=vi.fn(async()=>{
+  if(failure==='callback-throws')throw new Error('Unknown browser state');
+  return {status:'verified' as const,message:'Approved site reached.',observationId:'fresh'};
+ });
+ const navigate=vi.fn(async()=>({status:'blocked' as const,summary:'Not dispatched',code:'NAVIGATION_NOT_DISPATCHED' as const,correctNavigation}));
+ const initial=await runBrowserAgent({...input,goal:'Open example.com',navigationTargets:['site-1'],tools:{...input.tools,navigate}});
+ if(initial.kind!=='result'||!initial.correctOutcome)throw new Error('No correction offered');
+ if(failure==='pre-checkpoint')input.checkpoint.mockRejectedValueOnce(new Error('Storage stopped'));
+ if(failure==='cancelled')input.checkpoint.mockImplementationOnce(async()=>{controller.abort()});
+ if(failure==='final-checkpoint')input.checkpoint.mockImplementationOnce(async()=>{}).mockRejectedValueOnce(new Error('Storage stopped'));
+ const corrected=await initial.correctOutcome(['o1'],controller.signal);
+ expect(corrected.outcome.objectives[0].retryEligible).toBeUndefined();
+ expect(corrected.outcome.objectives[0].status).toBe(
+  failure==='callback-throws'?'uncertain':failure==='final-checkpoint'?'verified':'blocked');
+ const second=await initial.correctOutcome(['o1'],new AbortController().signal);
+ expect(second.outcome.objectives[0].retryEligible).toBeUndefined();
+ expect(correctNavigation).toHaveBeenCalledTimes(failure==='callback-throws'||failure==='final-checkpoint'?1:0);
+});

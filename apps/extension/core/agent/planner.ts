@@ -1,4 +1,4 @@
-import {AgentDecisionError,agentActionKinds,bindAgentDecision,objectRecord,parseAgentDecision,parseDynamicAgentDecision,plannerErrorStages,plannerRecoveryCodes,plannerValidationRules,type AgentContext,type PlannerErrorStage,type PlannerValidationRule} from '@browser-assistant/shared';
+import {AgentDecisionError,agentActionKinds,agentTaskObjectives,agentContinuityStatuses,agentContinuityReferences,agentContinuityOutcomeKinds,agentContinuityOutcomeStatuses,agentContinuityTurnKinds,agentContinuityCollections,type AgentContinuity,bindAgentDecision,objectRecord,parseAgentDecision,parseDynamicAgentDecision,plannerErrorStages,plannerRecoveryCodes,plannerValidationRules,type AgentContext,type PlannerErrorStage,type PlannerValidationRule} from '@browser-assistant/shared';
 import {assertOriginAllowed} from '../blocked-origins';
 import {maskCloudText} from '../cloud-client';
 import {PLANNER_ORIGIN} from '../cloud-config';
@@ -36,23 +36,93 @@ export function bindPlannerReply(value:unknown,context:AgentContext){
  }
  return parseAgentDecision(value);
 }
+const includes=<T,>(values:readonly T[],value:unknown):value is T=>values.some(x=>x===value);
+export function projectContinuity(context:AgentContext,itemAliases:ReadonlyMap<string,string>):AgentContinuity|undefined{
+ const value=context.taskState?context.continuity:undefined;
+ if(!value)return;
+ const projected:AgentContinuity={};
+ if(value.presented){
+  const {count,status,reference}=value.presented;
+  if(Number.isInteger(count)&&count>=1&&count<=24&&includes(agentContinuityStatuses,status)){
+   projected.presented={count,status};
+   if(reference&&includes(agentContinuityReferences,reference.kind)&&
+      (reference.kind!=='position'||typeof reference.position==='number'&&Number.isInteger(reference.position)&&reference.position>=1&&reference.position<=count)){
+    const {kind,position}=reference;
+    const item=status==='current'&&reference.item?itemAliases.get(reference.item):undefined;
+    projected.presented.reference={kind,...(kind==='position'?{position}:{}),...(item?{item}:{})};
+   }
+  }
+ }
+ const outcomes=value.outcomes?.filter(r=>includes(agentContinuityOutcomeKinds,r.kind)&&includes(agentContinuityOutcomeStatuses,r.status))
+  .slice(-8).map(({kind,status})=>({kind,status}));
+ if(outcomes?.length)projected.outcomes=outcomes;
+ const recent=value.recent?.filter(r=>includes(agentContinuityTurnKinds,r.kind)).slice(-6).map(({kind,collection,objectives})=>{
+  const choices=[...new Set(objectives?.filter(o=>includes(agentTaskObjectives,o)))];
+  return {kind,...(includes(agentContinuityCollections,collection)?{collection}:{}),...(choices.length?{objectives:choices}:{})};
+ });
+ if(recent?.length)projected.recent=recent;
+ return Object.keys(projected).length?projected:undefined;
+}
+
+export function projectCloudAgent(context:AgentContext){
+ const sourceElements=context.observation.elements.slice(0,32);
+ const sourceItems=context.observation.items?.slice(0,24)??[];
+ const sourceCandidates=context.candidates.slice(0,16);
+ const aliases=(ids:string[],prefix:string)=>new Map([...new Set(ids)].map((id,i)=>[id,prefix+(i+1)]));
+ const allIds=aliases([...sourceElements.map(e=>e.id),...sourceItems.map(e=>e.id)],'e');
+ const items=sourceItems.filter(item=>allIds.has(item.id));
+ const groups=aliases(items.map(item=>item.groupId),'g');
+ const candidates=aliases(sourceCandidates.map(c=>c.id),'site-');
+ const itemAliases=new Map(items.filter(item=>sourceElements.some(e=>e.id===item.id)).map(item=>[item.id,allIds.get(item.id)!]));
+ const continuity=projectContinuity(context,itemAliases);
+ const cloudId=crypto.randomUUID();
+ const resolved=context.observation.resolvedItem;
+ const payload={mode:'agent',siteResolution:1,diagnostics:1,...(context.taskState?{taskState:{
+   objective:context.taskState.objective,phase:context.taskState.phase,readiness:context.taskState.readiness,
+   availableActions:context.taskState.availableActions.filter(kind=>kind!=='resolve'),
+   completedActions:[...new Set((context.taskState.completedActions??[]).map(kind=>kind==='resolve'?'resolve_site':kind))],
+  }}:{}),goal:maskCloudText(context.goal),...(continuity?{continuity}:{}),
+  observation:{id:cloudId,canSend:context.observation.canSend===true,elements:sourceElements.map(({id,kind,purpose})=>({id:allIds.get(id)!,kind,purpose:purpose??null})),
+   ...(items.length?{items:items.map(({id,kind,position,groupId,collection})=>({id:allIds.get(id)!,kind,position,groupId:groups.get(groupId)!,collection}))}:{}),
+   ...(resolved&&items.some(item=>item.id===resolved)?{resolvedItem:allIds.get(resolved)!}:{})},
+  draftPending:context.draftPending===true,...(context.recovery?{recovery:{code:context.recovery.code,attempt:context.recovery.attempt}}:{}),
+  candidates:[...candidates.values()].map(id=>({id})),history:context.history.slice(-6).map(({kind,status})=>({kind:['finish','ask'].includes(kind)?'plan':kind,status}))};
+ const inverse=(map:Map<string,string>,alias:string)=>[...map].find(([,value])=>value===alias)?.[0];
+ const bind=(value:unknown)=>{
+  const raw=bindPlannerReply(value,{...context,observation:{...context.observation,id:cloudId}});
+  if('observation'in raw){
+   if(raw.observation!==cloudId)throw new AgentDecisionError('target_validation','OBSERVATION_MISMATCH');
+   raw.observation=context.observation.id;
+  }
+  if('element'in raw)raw.element=inverse(allIds,raw.element)??missing('INVALID_ELEMENT_REFERENCE');
+  if('candidate'in raw)raw.candidate=inverse(candidates,raw.candidate)??missing(
+   context.taskState?.completedActions?.includes('navigate')&&!context.taskState.availableActions.includes('navigate')?
+    'OBJECTIVE_ALREADY_COMPLETE':'INVALID_TARGET');
+  if(raw.kind==='resolve_item'&&raw.group)raw.group=inverse(groups,raw.group)??missing('INVALID_TARGET');
+  return raw;
+ };
+ return {payload,bind};
+}
+function missing(code:'INVALID_ELEMENT_REFERENCE'|'INVALID_TARGET'|'OBJECTIVE_ALREADY_COMPLETE'):never{throw new AgentDecisionError('target_validation',code)}
+
 export async function decideWithCloud(context:AgentContext,signal:AbortSignal){
  await assertOriginAllowed(PLANNER_ORIGIN);
  signal.throwIfAborted();
- // No DOM text, label, URL, draft, previous chat, or private page data leaves this adapter.
- const payload={mode:'agent',siteResolution:1,diagnostics:1,...(context.taskState?{taskState:{...context.taskState,
-   availableActions:context.taskState.availableActions.filter(kind=>kind!=='resolve'),
-   completedActions:[...new Set((context.taskState.completedActions??[]).map(kind=>kind==='resolve'?'resolve_site':kind))],
-  }}:{}),goal:maskCloudText(context.goal),
-  observation:{id:context.observation.id,canSend:context.observation.canSend===true,elements:context.observation.elements.map(({id,kind,purpose})=>({id,kind,purpose:purpose??null})),
-   ...(context.observation.items?.length?{items:context.observation.items.map(({id,kind,position,groupId,collection})=>({id,kind,position,groupId,collection}))}:{}),
-   ...(context.observation.resolvedItem?{resolvedItem:context.observation.resolvedItem}:{})},
-  draftPending:context.draftPending===true,...(context.recovery?{recovery:context.recovery}:{}),candidates:context.candidates.map(({id})=>({id})),history:context.history.map(({kind,status})=>({kind:['finish','ask'].includes(kind)?'plan':kind,status}))};
+ // The wire owns invocation-scoped aliases, never browser/persisted identities.
+ const {payload,bind}=projectCloudAgent(context);
  const timeout=AbortSignal.timeout(16_000);
+ const request=(input:unknown)=>fetch(PLANNER_ORIGIN+'/planner/next',{method:'POST',headers:{'Content-Type':'application/json'},
+  cache:'no-store',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',signal:AbortSignal.any([signal,timeout]),body:JSON.stringify(input)});
  let response:Response;
  try{
-  response=await fetch(PLANNER_ORIGIN+'/planner/next',{method:'POST',headers:{'Content-Type':'application/json'},
-   cache:'no-store',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',signal:AbortSignal.any([signal,timeout]),body:JSON.stringify(payload)});
+  response=await request(payload);
+  if(response.status===400&&payload.continuity){
+   // A pre-continuity backend rejects the optional field before inference.
+   // Retry once within the same timeout, never on quota or provider errors.
+   const {continuity:_optional,...legacy}=payload;
+   signal.throwIfAborted();
+   response=await request(legacy);
+  }
  }catch(error){
   signal.throwIfAborted();
   if(timeout.aborted||error instanceof TypeError)throw new PlannerFailure('TRANSIENT_INFERENCE',true,failureMessages.TRANSIENT_INFERENCE,undefined,'transport');
@@ -71,6 +141,6 @@ export async function decideWithCloud(context:AgentContext,signal:AbortSignal){
  const correlationId=safeCorrelation(record.correlationId)??safeCorrelation(response.headers.get('X-Planner-Correlation-Id'));
  try{
   if(Object.keys(record).some(k=>k!=='decision'&&k!=='correlationId'))throw new Error();
-  return {decision:bindPlannerReply({decision:record.decision},context),correlationId};
+  return {decision:bind({decision:record.decision}),correlationId};
  }catch(error){throw new PlannerFailure('INVALID_DECISION',true,failureMessages.INVALID_DECISION,correlationId,'validation',error instanceof AgentDecisionError?error.rule:undefined,error instanceof AgentDecisionError?error.recoveryCode:undefined)}
 }

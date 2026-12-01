@@ -1,7 +1,9 @@
+import {outcomeReport,type TaskOutcomeReport} from '../../core/agent/outcomes';
 import type {Diagnostic} from '../../core/agent/diagnostics';
+import type {AgentRunResult} from '../../core/agent/runtime';
 import {runChromeAgent} from '../../core/agent/chrome-agent';
 import {approvesNextMailPage,privateMailbox} from '../../core/private-mail';
-import {chatKey,chatSources,modelContext,pendingQuestion,taskKey,WorkingChat,type ChatNote} from '../../core/working-chat';
+import {chatKey,chatSources,cloudConversation,relevantCollections,modelContext,pendingQuestion,taskKey,WorkingChat,type ChatNote} from '../../core/working-chat';
 import React,{useEffect,useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {Session,terminal} from '../../core/session';
@@ -162,6 +164,12 @@ function App(){
   });
  }
  const [agentProgress,setAgentProgress]=useState('');
+ const [taskOutcome,setTaskOutcome]=useState<TaskOutcomeReport|null>(null);
+ type Result=Extract<AgentRunResult,{kind:'result'}>;
+ const responseRecheck=useRef<Result['recheckOutcome']>(undefined);
+ const submissionRecheck=useRef<Result['reconcileOutcome']>(undefined);
+ const objectiveCorrection=useRef<Result['correctOutcome']>(undefined);
+ const clearOutcomeActions=()=>{responseRecheck.current=undefined;submissionRecheck.current=undefined;objectiveCorrection.current=undefined};
  const [executionLog,setExecutionLog]=useState<Diagnostic[]>([]);
  const [diagnosticCopy,setDiagnosticCopy]=useState('');
  const [composerReview,setComposerReview]=useState<{origin:string;label:string;text:string;operation:'draft'|'send'|'select'|'expand'|'play'}|null>(null);
@@ -303,7 +311,7 @@ function App(){
   if(startingChat.current||resetting||!goal||guidedAbort.current||research.busy||research.review||application.busy||application.review||pending||preparing||listening||session&&!terminal(session))return;
   const controller=new AbortController(),signal=controller.signal;
   guidedAbort.current=controller;
-  setGuiding(true);setAgentProgress('');setExecutionLog([]);setDiagnosticCopy('');setError('');setIntentQuestion('');setSession(null);setMailAnswer(null);setDraftNotice('');
+  setGuiding(true);setAgentProgress('');setExecutionLog([]);setTaskOutcome(null);clearOutcomeActions();setDiagnosticCopy('');setError('');setIntentQuestion('');setSession(null);setMailAnswer(null);setDraftNotice('');
   if(speakingEnabled)offlineVoice.arm();
   speaker.cancel();speechArmed.current=true;lastSpoken.current=answer?.id??'';ignoredSession.current=session?.id??'';setSpeechNotice('');
   let activeRemaining=180_000,activeSince=performance.now();
@@ -329,6 +337,7 @@ function App(){
     chatTurn.current=started.turn?.id;past=WorkingChat.parse(started.past);
     setChat(WorkingChat.parse(started.chat));
    }else chatTurn.current=undefined;
+   const collections=past?relevantCollections(past):[];
    const result=await runChromeAgent({windowId:window.id,goal,signal,incognito:window.incognito,
     chatId:past?.id,previous:past?.turns.length?modelContext(past):undefined,progress:setAgentProgress,
     diagnostic:event=>setExecutionLog(items=>[...items.slice(-39),event]),
@@ -338,6 +347,7 @@ function App(){
     reviewDraft:draft=>withApproval(()=>approveComposer(draft,signal)),
     pendingMail:past?pendingQuestion(past):undefined,
     previousSources:past?chatSources(past):[],
+    presented:collections,continuity:past?cloudConversation(past,collections):undefined,
     startResearch:async plan=>{
      const cancel=()=>research.stop();
      signal.addEventListener('abort',cancel,{once:true});
@@ -356,13 +366,27 @@ function App(){
    });
    if(result.kind==='handoff')return;
    if(result.kind==='question')setIntentQuestion(result.message);
-   else setMailAnswer({id:crypto.randomUUID(),text:result.message});
+   else {setMailAnswer({id:crypto.randomUUID(),text:result.message});setTaskOutcome(result.outcome??null);responseRecheck.current=result.recheckOutcome;submissionRecheck.current=result.reconcileOutcome;
+    objectiveCorrection.current=result.correctOutcome}
    const pending=past?pendingQuestion(past):undefined;
    const mailQuestion=result.kind==='question'&&result.mail&&result.page?{mail:result.mail,page:result.page}:undefined;
    const privateResult=result.kind==='result'&&result.private;
    const resumes=pending?.mail&&approvesNextMailPage(goal)&&(privateResult||mailQuestion)?pending.id:undefined;
-   await noteChat({kind:result.kind,result:privateResult?'A private inbox result was shown locally.':result.message.slice(0,600),
-    ...mailQuestion},resumes);
+   const presented=result.kind==='result'?result.collection:undefined;
+   const collection=presented??result.continuedCollection;
+   const rows=result.kind==='result'?result.outcome?.objectives:undefined;
+   const objectiveKinds=[...new Set(rows?.map(row=>row.requirement==='destination_matches'?'navigation' as const:
+    row.requirement==='text_matches'?'draft' as const:['submission_confirmed','response_generation_completed','requested_criteria_satisfied'].includes(row.requirement)?'ai_prompt' as const:'page_task' as const))];
+   const outcomeKinds=rows?.slice(-8).map(row=>({
+    kind:row.requirement==='result_count_matches'?'count' as const:row.requirement==='response_generation_completed'?'response_generation' as const:
+     row.requirement==='requested_criteria_satisfied'?'response_quality' as const:'action' as const,
+    status:row.status==='verified'?'verified' as const:row.status==='uncertain'?'uncertain' as const:
+     row.status==='pending'?'pending' as const:'partial' as const,
+   }));
+   await noteChat({kind:result.kind,result:privateResult?'A private inbox result was shown locally.':
+    presented?'A verified list of '+presented.items.length+' items was shown locally.':
+    collection?'A reference to the earlier list was resolved locally.':result.message.slice(0,600),
+    ...(collection?{collection}:{}),...(objectiveKinds.length?{objectiveKinds}:{}),...(outcomeKinds?.length?{outcomeKinds}:{}),...mailQuestion},resumes);
 
   }catch(e){
    if(signal.reason==='timeout'){await rawMessage('STOP').catch(()=>{});setError('The browser task timed out. No later steps ran.');}
@@ -371,6 +395,34 @@ function App(){
    clearTimeout(deadline);
    if(guidedAbort.current===controller){guidedAbort.current=null;setGuiding(false)}
   }
+ }
+ async function checkOutcome(operation:'response'|'submission'|'correction',objectiveId?:string){
+  const recheck=responseRecheck.current,reconcile=submissionRecheck.current,correct=objectiveCorrection.current;
+  if(guidedAbort.current||pending||operation==='response'&&!recheck||operation==='submission'&&!reconcile||
+    operation==='correction'&&(!correct||!objectiveId))return;
+  const controller=new AbortController();guidedAbort.current=controller;
+  if(operation==='correction'){
+   // The runtime's callable is one-shot. Clear the control before awaiting it
+   // so cancellation/timeout cannot leave UI pointing at a spent attempt.
+   objectiveCorrection.current=undefined;
+   setTaskOutcome(previous=>previous?{...previous,objectives:previous.objectives.map(row=>
+    row.id===objectiveId?{...row,retryEligible:undefined}:row)}:null);
+  }
+  setGuiding(true);setAgentProgress(operation==='correction'?'Retrying only the selected objective…':
+   operation==='submission'?'Checking the original submission without resending…':'Checking for the response without resending…');setError('');
+  const timer=setTimeout(()=>controller.abort('timeout'),15_000);
+  try{
+   const result=operation==='response'?await recheck!(controller.signal):operation==='submission'?
+    await reconcile!(controller.signal):await correct!([objectiveId!],controller.signal);
+   if(guidedAbort.current!==controller||controller.signal.aborted&&operation!=='correction')return;
+   setTaskOutcome(result.outcome);setMailAnswer({id:crypto.randomUUID(),text:result.message});
+   if(operation==='submission'&&'recheckOutcome' in result)responseRecheck.current=result.recheckOutcome;
+   if(operation==='submission'&&result.outcome.objectives.some(row=>row.requirement==='submission_confirmed'&&row.status==='verified'))
+    submissionRecheck.current=undefined;
+   if(operation==='response'&&!['uncertain','partially_completed'].includes(result.outcome.status))responseRecheck.current=undefined;
+   if(operation==='correction'&&!result.outcome.objectives.some(row=>row.retryEligible))objectiveCorrection.current=undefined;
+  }catch{if(!controller.signal.aborted)setError('The selected check did not finish. Check the current tab before continuing.')}
+  finally{clearTimeout(timer);if(guidedAbort.current===controller){guidedAbort.current=null;setGuiding(false)}}
  }
  async function approveLink(){
   if(!session?.guided||session.review?.type!=='link')return;
@@ -402,7 +454,7 @@ function App(){
   try{
    const r=await rawMessage('CHAT_RESET',{},false);
    setChat(WorkingChat.parse(r.chat));setSession(null);research.clear();application.clear();
-   setCommand('');setMailAnswer(null);setIntentQuestion('');setSiteReview(null);setSiteChoices(null);setError('');setDraftNotice('');setExecutionLog([]);setDiagnosticCopy('');
+   setCommand('');setMailAnswer(null);setIntentQuestion('');setSiteReview(null);setSiteChoices(null);setError('');setDraftNotice('');setExecutionLog([]);setTaskOutcome(null);clearOutcomeActions();setDiagnosticCopy('');
   }catch(e){setError(e instanceof Error?e.message:'Could not clear the current chat.')}
   finally{setResetting(false)}
  }
@@ -514,6 +566,19 @@ function App(){
     <button type="button" className="quiet" disabled={listening} onClick={previewVoice}>Preview</button>
    </div>
    <div className="result-status" role="status"><span className="phase" data-phase={phase}>{phase}</span><p className="result-message" key={phase}>{result}</p></div>
+   {taskOutcome&&<details className="task-outcome" open={taskOutcome.status!=='completed'}>
+    <summary>Outcome: {taskOutcome.status.replaceAll('_',' ')} ({taskOutcome.verified}/{taskOutcome.required} verified)</summary>
+    <ol>{taskOutcome.objectives.map(row=><li key={row.id}>
+     <div>{row.label}</div><small>{row.status.replaceAll('_',' ')}{row.message&&<> · {row.message}</>}</small>
+     {row.retryEligible&&objectiveCorrection.current&&<button type="button" className="quiet" disabled={guiding}
+      aria-label={'Retry objective '+row.id} onClick={()=>void checkOutcome('correction',row.id)}>Retry this objective</button>}
+    </li>)}</ol>
+    {responseRecheck.current&&['partially_completed','uncertain'].includes(taskOutcome.status)&&
+     <button type="button" className="quiet" disabled={guiding} onClick={()=>void checkOutcome('response')}>Recheck response</button>}
+    {submissionRecheck.current&&<button type="button" className="quiet" disabled={guiding} onClick={()=>void checkOutcome('submission')}>Check submission</button>}
+    {['partially_completed','awaiting_user_review','uncertain'].includes(taskOutcome.status)&&
+     <button type="button" className="quiet" disabled={guiding} onClick={()=>{clearOutcomeActions();setTaskOutcome(outcomeReport(taskOutcome.objectives,true))}}>Accept current result</button>}
+   </details>}
    {!!session?.verifiedSteps&&<p className="muted helper">{session.verifiedSteps} verified browser {session.verifiedSteps===1?'step':'steps'}{phase==='error'?'. The next step did not finish.':'.'}</p>}
    {error&&<p className="error" role="alert">{error}</p>}
    {speechNotice&&<p className="muted helper" role="status">{speechNotice}</p>}

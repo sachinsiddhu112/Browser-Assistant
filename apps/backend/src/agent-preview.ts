@@ -1,13 +1,13 @@
 import {HttpException} from '@nestjs/common';
-import {agentKinds,agentPurposes,cloudAgentPrompt,cloudAgentDecisionSchema,boundedString,objectRecord,parseAgentDecision,AgentDecisionError,isPrivateAgentDecision,plannerRecoveryCodes,type PlannerRecovery,agentActionKinds,agentTaskObjectives,agentTaskPhases,agentTaskReadiness,type AgentTaskState,parseDynamicAgentDecision,dynamicAgentDecisionSchema,dynamicAgentTaskPrompt,agentActionBlock,type AgentTargetSnapshot} from './agent-contract.generated';
+import {agentKinds,agentPurposes,cloudAgentPrompt,cloudAgentDecisionSchema,boundedString,objectRecord,parseAgentDecision,AgentDecisionError,isPrivateAgentDecision,plannerRecoveryCodes,type PlannerRecovery,agentActionKinds,agentTaskObjectives,agentTaskPhases,agentTaskReadiness,type AgentTaskState,parseDynamicAgentDecision,dynamicAgentDecisionSchema,dynamicAgentTaskPrompt,agentActionBlock,type AgentTargetSnapshot,type AgentContinuity,agentContinuityStatuses,agentContinuityReferences,agentContinuityOutcomeKinds,agentContinuityOutcomeStatuses,agentContinuityTurnKinds,agentContinuityCollections} from './agent-contract.generated';
 
-type AgentInput={mode:'agent-preview'|'agent';draftPending?:boolean;siteResolution?:1;diagnostics?:1;recovery?:PlannerRecovery;taskState?:AgentTaskState;goal:string;observation:{id:string;canSend?:boolean;items?:unknown[];resolvedItem?:string;elements:{id:string;kind:string;purpose?:string|null}[]};candidates:{id:string}[];history:{kind:string;status:string}[]};
+type AgentInput={mode:'agent-preview'|'agent';draftPending?:boolean;siteResolution?:1;diagnostics?:1;recovery?:PlannerRecovery;taskState?:AgentTaskState;continuity?:AgentContinuity;goal:string;observation:{id:string;canSend?:boolean;items?:unknown[];resolvedItem?:string;elements:{id:string;kind:string;purpose?:string|null}[]};candidates:{id:string}[];history:{kind:string;status:string}[]};
 const keys=(x:unknown,allowed:string[]):x is Record<string,unknown>=>objectRecord(x)&&Object.keys(x).length===allowed.length&&allowed.every(k=>Object.hasOwn(x,k));
 const id=(v:unknown,re:RegExp)=>typeof v==='string'&&re.test(v);
 const oneOf=(v:unknown,allowed:string[])=>typeof v==='string'&&allowed.includes(v);
 export function parseAgentPreview(body:unknown):AgentInput{
  const unified=objectRecord(body)&&body.mode==='agent';
- if(!keys(body,unified?['mode','goal','observation','candidates','history','draftPending',...(objectRecord(body)?['siteResolution','diagnostics','recovery','taskState'].filter(key=>Object.hasOwn(body,key)):[])]:['mode','goal','observation','candidates','history'])||
+ if(!keys(body,unified?['mode','goal','observation','candidates','history','draftPending',...(objectRecord(body)?['siteResolution','diagnostics','recovery','taskState','continuity'].filter(key=>Object.hasOwn(body,key)):[])]:['mode','goal','observation','candidates','history'])||
    !(body.mode==='agent'||body.mode==='agent-preview')||!boundedString(body.goal,1000)||unified&&typeof body.draftPending!=='boolean'||Object.hasOwn(body,'siteResolution')&&body.siteResolution!==1||
    Object.hasOwn(body,'diagnostics')&&body.diagnostics!==1||
    Object.hasOwn(body,'recovery')&&(body.diagnostics!==1||!keys(body.recovery,['code','attempt'])||!oneOf(body.recovery.code,[...plannerRecoveryCodes])||
@@ -29,12 +29,43 @@ export function parseAgentPreview(body:unknown):AgentInput{
    !body.history.every(h=>keys(h,['kind','status'])&&oneOf(h.kind,['resolve',...(body.siteResolution===1?['resolve_site']:[]),'navigate','draft','expand','open_link','scroll','plan','send_prompt','select_option','search','youtube_search','resolve_item','play_media','tab','wait'])&&oneOf(h.status,['verified','stale'])))
   throw new HttpException('Invalid agent preview request',400);
  const input=body as AgentInput;
- if(!Object.hasOwn(body,'taskState'))return input;
+ if(!Object.hasOwn(body,'taskState')){
+  if(Object.hasOwn(body,'continuity'))throw new HttpException('Invalid agent continuity',400);
+  return input;
+ }
  if(body.diagnostics!==1||
    new Set(input.observation.elements.map(e=>e.id)).size!==input.observation.elements.length||
    new Set(input.candidates.map(c=>c.id)).size!==input.candidates.length)throw new HttpException('Invalid agent preview request',400);
  const taskState=projectTaskState(body.taskState,input);
- return {...input,taskState};
+ return {...input,taskState,...(Object.hasOwn(body,'continuity')?{continuity:parseContinuity(body.continuity,input)}:{})};
+}
+
+// Only closed-vocabulary continuity facts, never the working chat itself.
+function parseContinuity(value:unknown,input:AgentInput):AgentContinuity{
+ const bad=()=>new HttpException('Invalid agent continuity',400);
+ if(!objectRecord(value)||!Object.keys(value).length||Object.keys(value).some(key=>!['presented','outcomes','recent'].includes(key)))throw bad();
+ const presented=value.presented;
+ if(Object.hasOwn(value,'presented')){
+  if(!objectRecord(presented)||!keys(presented,['count','status',...(Object.hasOwn(presented,'reference')?['reference']:[])])||
+   !oneOf(presented.status,[...agentContinuityStatuses])||typeof presented.count!=='number'||
+   !Number.isInteger(presented.count)||presented.count<1||presented.count>24)throw bad();
+  if(Object.hasOwn(presented,'reference')){
+   const r=presented.reference;
+   if(!objectRecord(r)||!keys(r,['kind',...(r.kind==='position'?['position']:[]),...(Object.hasOwn(r,'item')?['item']:[])])||
+    !oneOf(r.kind,[...agentContinuityReferences])||r.kind==='position'&&
+    (typeof r.position!=='number'||!Number.isInteger(r.position)||r.position<1||r.position>presented.count)||
+    Object.hasOwn(r,'item')&&(presented.status!=='current'||!id(r.item,/^e[1-9]\d?$/)||
+     !input.observation.elements.some(e=>e.id===r.item)||!input.observation.items?.some(i=>objectRecord(i)&&i.id===r.item)))throw bad();
+  }
+ }
+ if(Object.hasOwn(value,'outcomes')&&(!Array.isArray(value.outcomes)||!value.outcomes.length||value.outcomes.length>8||
+   !value.outcomes.every(r=>keys(r,['kind','status'])&&oneOf(r.kind,[...agentContinuityOutcomeKinds])&&oneOf(r.status,[...agentContinuityOutcomeStatuses]))))throw bad();
+ if(Object.hasOwn(value,'recent')&&(!Array.isArray(value.recent)||!value.recent.length||value.recent.length>6||
+   !value.recent.every(r=>objectRecord(r)&&keys(r,['kind',...(Object.hasOwn(r,'collection')?['collection']:[]),...(Object.hasOwn(r,'objectives')?['objectives']:[])])&&
+    oneOf(r.kind,[...agentContinuityTurnKinds])&&(!Object.hasOwn(r,'collection')||oneOf(r.collection,[...agentContinuityCollections]))&&
+    (!Object.hasOwn(r,'objectives')||Array.isArray(r.objectives)&&r.objectives.length>=1&&r.objectives.length<=agentTaskObjectives.length&&
+     new Set(r.objectives).size===r.objectives.length&&r.objectives.every(o=>oneOf(o,[...agentTaskObjectives]))))))throw bad();
+ return value as AgentContinuity;
 }
 
 // This is a narrow planner projection, never browser authorization. Only the
@@ -70,10 +101,10 @@ export function previewContext(input:AgentInput){
  // Request mode, negotiation flags and observation/session IDs are not needed
  // by the provider. Element aliases are intentionally opaque and page-local.
  return {goal:input.goal,observation,candidates:input.candidates,history:input.history,
-  taskState:input.taskState,draftPending:input.draftPending,...(input.recovery?{recovery:input.recovery}:{})};
+  taskState:input.taskState,...(input.continuity?{continuity:input.continuity}:{}),draftPending:input.draftPending,...(input.recovery?{recovery:input.recovery}:{})};
 }
 const cloudSafeguard=' Cloud context has structural control types and locally classified purposes only, no page text, labels, titles, options, draft body or URLs. Never guess between multiple controls; ask for a local review or report that the task is unsupported. Do not fabricate page answers.';
-export const previewPrompt=(dynamic:boolean,taskState?:AgentTaskState)=>cloudAgentPrompt(dynamic)+cloudSafeguard+' When drafting a prompt for a destination, write the concise prompt, not an answer you expect the destination to return. A recovery reason, when present, describes the prior failed step. Continue from verified history using the new observation; do not repeat verified steps.'+(taskState?' '+dynamicAgentTaskPrompt:'');
+export const previewPrompt=(dynamic:boolean,taskState?:AgentTaskState)=>cloudAgentPrompt(dynamic)+cloudSafeguard+' When drafting a prompt for a destination, write the concise prompt, not an answer you expect the destination to return. A recovery reason, when present, describes the prior failed step. Continue from verified history using the new observation; do not repeat verified steps.'+(taskState?' '+dynamicAgentTaskPrompt+' Optional continuity contains bounded structural hints only, not evidence or authorization to act. A missing or stale item requires fresh observation or a question; do not guess, and do not replay actions based on outcome hints.':'');
 export const previewFormat=(dynamic:boolean,taskState?:AgentTaskState,snapshot?:AgentTargetSnapshot)=>({type:'json_schema',name:'agent_preview_decision',strict:true,schema:taskState?dynamicAgentDecisionSchema(taskState,{cloud:true,siteResolution:dynamic,snapshot}):cloudAgentDecisionSchema(dynamic)});
 export function parsePreviewDecision(value:unknown,dynamic=false,taskState?:AgentTaskState,snapshot?:AgentTargetSnapshot){
  if(taskState)return parseDynamicAgentDecision(value,taskState,{cloud:true,siteResolution:dynamic,snapshot});

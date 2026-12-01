@@ -4,15 +4,30 @@ import {TaskState} from './task-state';
 import {BrowserPreflightFailure,classifyBrowserPreflight,RecoveryBudget} from './recovery';
 import {PlannerFailure,type Diagnostic,type PlannerProvider} from './diagnostics';
 import type {ChatNote} from '../working-chat';
+import {evaluateOutcomes,outcomeReport,type OutcomeCheck,type OutcomeDefinition,type ObjectiveRequirement,
+ type TaskOutcomeReport,type ObjectiveOutcome} from './outcomes';
 
 export class InvalidAgentDecision extends Error {}
 type Action=Exclude<AgentDecision,{kind:'ask'|'finish'}>;
-type Outcome={code?:Diagnostic['code'];status:'verified'|'stale'|'uncertain'|'blocked';summary:string;privateResult?:string;finalResult?:string;handoff?:true;question?:string;mailQuestion?:{page:NonNullable<ChatNote['page']>;mail:NonNullable<ChatNote['mail']>}};
+type NavigationCorrection={status:'verified'|'blocked'|'uncertain';message:string;observationId?:string};
+type Outcome={code?:Diagnostic['code'];status:'verified'|'stale'|'uncertain'|'blocked';summary:string;privateResult?:string;finalResult?:string;
+ contextualTargetVerified?:true;correctNavigation?(signal:AbortSignal):Promise<NavigationCorrection>;
+ handoff?:true;question?:string;mailQuestion?:{page:NonNullable<ChatNote['page']>;mail:NonNullable<ChatNote['mail']>}};
+type ListVerification={
+ expectedCount:number;requiresSearch:boolean;
+ verify(observation:AgentContext['observation'],signal:AbortSignal):Promise<{observationId:string;titles:readonly string[];collection?:ChatNote['collection']}|undefined>;
+};
 type Input={
  signal:AbortSignal;goal:string;previous?:string;
  observe():Promise<AgentContext['observation']>;
  ready?(requirement:'draft'|'send_prompt',initial:AgentContext['observation']):Promise<AgentContext['observation']>;
  taskId?:string;
+ /** Read-only, document-bound post-send observation. Never dispatches or retries a browser write. */
+ verifyPromptResponse?(signal:AbortSignal):Promise<OutcomeCheck>;
+ reconcileSubmission?(signal:AbortSignal):Promise<OutcomeCheck & {observationId?:string}>;
+ listOutcome?:ListVerification;
+ contextualAction?:'open_link'|'play_media';
+ contextualFailure?():{message:string;code:Diagnostic['code']}|undefined;
  navigationTargets?:readonly string[];
  candidates():AgentContext['candidates'];
  decide(context:AgentContext,signal:AbortSignal):Promise<AgentDecision>;
@@ -22,26 +37,186 @@ type Input={
  diagnostic?(event:Diagnostic):void;
  correlation?():string|undefined;
  pause?(ms:number):Promise<void>;
- checkpoint(record:{history:AgentContext['history'];inFlight:boolean;receipt?:{actionId:number;kind:AgentDecision['kind'];objectiveId?:string}}):Promise<void>;
+ checkpoint(record:{history:AgentContext['history'];inFlight:boolean;receipt?:{actionId:number;kind:AgentDecision['kind']|'list_items';objectiveId?:string;read?:true}}):Promise<void>;
 };
+type OutcomeContinuation={message:string;outcome:TaskOutcomeReport;recheckOutcome?:RecheckOutcome;reconcileOutcome?:RecheckOutcome};
+export type RecheckOutcome=(signal:AbortSignal)=>Promise<OutcomeContinuation>;
+export type CorrectOutcome=(objectiveIds:readonly string[],signal:AbortSignal)=>Promise<OutcomeContinuation>;
 export type AgentRunResult=
  |{kind:'handoff';message?:never}
- |{kind:'result';message:string;private?:true}
+ |{kind:'result';message:string;private?:true;outcome?:TaskOutcomeReport;collection?:ChatNote['collection'];recheckOutcome?:RecheckOutcome;reconcileOutcome?:RecheckOutcome;correctOutcome?:CorrectOutcome}
  |{kind:'question';message:string;mail?:NonNullable<ChatNote['mail']>;page?:NonNullable<ChatNote['page']>};
 export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
  const history:AgentContext['history']=[];
  const performed=new Set<string>();
- const state=new TaskState(input.goal,input.navigationTargets);
+ const state=new TaskState(input.goal,input.navigationTargets,{list:input.listOutcome,contextualAction:input.contextualAction});
  const budget=new RecoveryBudget();
  let draftPending=false,sent=false,lastDraftStale=false,actions=0,sequence=0;
- let correlationId:string|undefined;
+ let correlationId:string|undefined,listReadAttempts=0;
+ let lastListObservationId:string|undefined;
+ const outcomeOverrides=new Map<string,Partial<ObjectiveOutcome>>();
  const emit=(event:Omit<Diagnostic,'provider'|'recovery'>)=>input.diagnostic?.({provider:input.provider??'on-device',
   recovery:budget.total,taskId:input.taskId,actionId:sequence,objective:state.active??state.objective,objectiveId:state.current?.id,...event});
- const result=(message:string,code?:Diagnostic['code'])=>{
-  state.complete(code==='POLICY_BLOCKED'||code==='BROWSER_CONTEXT_CHANGED'?'blocked':code?'partial':'verified');
-  emit({action:'finish',stage:'completion',verification:code?'stopped':'verified',code});
-  return {kind:'result' as const,message};
+ const actionObjectives=(code?:Diagnostic['code']):Array<OutcomeDefinition & {action:NonNullable<OutcomeDefinition['action']>}>=>{
+  const specs={
+   navigate:{label:'Reach the requested website',requirement:'destination_matches'},
+   draft:{label:'Enter the approved draft',requirement:'text_matches'},
+   send_prompt:{label:'Submit the approved prompt',requirement:'submission_confirmed'},
+   catalog_search:{label:'Open the requested search results',requirement:'search_results_opened'},
+   list_items:{label:'Verify the requested number of visible items',requirement:'result_count_matches'},
+   open_link:{label:'Open the originally listed item',requirement:'item_identity_matches'},
+   play_media:{label:'Verify playback of the originally listed video',requirement:'media_playback_confirmed'},
+  } as const;
+  return state.objectives.map(o=>{
+   const receipt=state.receipts.findLast(r=>r.objectiveId===o.id&&(r.kind===o.requirement||
+    o.requirement==='catalog_search'&&(r.kind==='search'||r.kind==='youtube_search')));
+   const evidence=receipt&&o.status==='verified'?{kind:'action' as const,actionId:receipt.actionId,observationId:receipt.observationId}:undefined;
+   return {id:o.id,...specs[o.requirement],dependsOn:o.dependsOn,mandatory:true,
+    action:{status:evidence?'verified':(code==='UNVERIFIED'||code==='RECONCILIATION_REQUIRED')&&state.current?.id===o.id?'uncertain':
+     input.signal.aborted?'cancelled':'blocked',evidence}};
+  });
  };
+ const currentReport=(code?:Diagnostic['code'])=>outcomeReport(actionObjectives(code).map(({action,...objective})=>({
+  ...objective,status:action.status,evidence:action.evidence,revision:1,checks:0,...outcomeOverrides.get(objective.id),
+ })));
+ const result=(message:string,code?:Diagnostic['code'],report?:TaskOutcomeReport)=>{
+  if(!report&&state.objectives.length)report=currentReport(code);
+  const verified=report?report.status==='completed':!code;
+  const uncertain=code==='UNVERIFIED'||code==='RECONCILIATION_REQUIRED'||report?.status==='uncertain';
+  state.complete(input.signal.aborted?'cancelled':code==='POLICY_BLOCKED'||code==='BROWSER_CONTEXT_CHANGED'?'blocked':verified?'verified':'partial');
+  emit({action:'finish',stage:'completion',verification:verified?'verified':uncertain?'uncertain':'stopped',code});
+  return {kind:'result' as const,message,...(report?{outcome:report}:{})};
+ };
+ async function verifyAfterSend(receipt:{actionId:number;observationId:string;read?:true},checkSignal=input.signal){
+  const actions=actionObjectives();
+  // A legacy/general task can submit without having a Phase 1 send objective.
+  // The actual verified send receipt still gates outcome observation.
+  if(!actions.some(o=>o.requirement==='submission_confirmed'))
+   actions.push({id:'o'+(actions.length+1),label:'Submit the approved prompt',requirement:'submission_confirmed',
+    dependsOn:actions.filter(o=>o.action.status==='verified').map(o=>o.id),mandatory:true,
+    action:{status:'verified',evidence:{kind:'action',actionId:receipt.actionId,observationId:receipt.observationId}}});
+  const sentId=actions.find(o=>o.requirement==='submission_confirmed')!.id;
+  const generated='o'+(actions.length+1),review='o'+(actions.length+2);
+  const responseRequirement:ObjectiveRequirement='response_generation_completed';
+  const definitions=(signal:AbortSignal):OutcomeDefinition[]=>[...actions,
+   {id:generated,label:'Verify that a new response finished',requirement:responseRequirement,dependsOn:[sentId],mandatory:true,
+    read:async()=>{
+     if(!input.verifyPromptResponse)return {status:'uncertain'};
+     const observed=await input.verifyPromptResponse(signal);
+     return observed.status==='cancelled'&&!signal.aborted?{...observed,code:observed.code??'RESPONSE_GENERATION_CANCELLED'}:observed;
+    }},
+   {id:review,label:'Check the response against your request',requirement:'requested_criteria_satisfied',
+    dependsOn:[generated],mandatory:true,read:async()=>({status:'review',message:'Review the response in the destination tab.'})},
+  ];
+  const readResult=async(signal:AbortSignal,readBudget:RecoveryBudget)=>{
+   input.progress('Prompt submitted. Checking for a response…');
+   const evaluated=await evaluateOutcomes(definitions(signal),{signal,budget:readBudget,maxChecksPerObjective:2,checked:(objective:ObjectiveOutcome,retry)=>{
+    emit({action:'send_prompt',stage:'verification',objective:objective.requirement,objectiveId:objective.id,
+     verification:objective.status==='verified'?'verified':retry?'not_attempted':objective.status==='uncertain'?'uncertain':'stopped',
+     sideEffect:'none',requirementId:objective.requirement,outcomeAttempt:objective.checks,code:objective.code,correlationId});
+   }});
+   const report=receipt.read?outcomeReport(evaluated.objectives.map(row=>row.id===sentId?
+    {...row,evidence:{kind:'read',observationId:receipt.observationId,revision:row.revision,attempt:1}}:row)):evaluated;
+   const observation=report.objectives.find(o=>o.id===generated)!;
+   const message='Prompt submission verified. '+(observation.status==='verified'?'A new response finished. Review whether it meets your request.':
+    observation.status==='cancelled'?(signal.aborted?'Response checking was cancelled. Nothing was sent again.':
+     observation.message??'The site cancelled response generation. Nothing was sent again.'):
+    observation.message??'A completed response could not be verified. Check the destination tab. Nothing was sent again.');
+   return {message,outcome:report,observation};
+  };
+  const initial=await readResult(checkSignal,checkSignal===input.signal?budget:new RecoveryBudget());
+  const {observation,outcome}=initial;
+  const recheckOutcome:RecheckOutcome|undefined=observation.status==='uncertain'||observation.status==='failed'?
+   async signal=>{
+    const rechecked=await readResult(signal,new RecoveryBudget());
+    return {message:rechecked.message,outcome:rechecked.outcome};
+   }:undefined;
+  return {...result(initial.message,
+   checkSignal.aborted?'TASK_CANCELLED':observation.code??(outcome.status==='awaiting_user_review'?'USER_REVIEW_REQUIRED':undefined),outcome),
+   ...(recheckOutcome?{recheckOutcome}:{})};
+ }
+ function reconcileSend(message:string,originalObservationId:string){
+  const actionReport=currentReport('RECONCILIATION_REQUIRED');
+  const send=state.current?.requirement==='send_prompt'?state.current:undefined;
+  const generated='o'+(actionReport.objectives.length+1);
+  const unresolved=send&&input.verifyPromptResponse?outcomeReport([...actionReport.objectives,
+   {id:generated,label:'Verify that a new response finished',requirement:'response_generation_completed',dependsOn:[send.id],
+    mandatory:true,status:'pending',revision:1,checks:0},
+   {id:'o'+(actionReport.objectives.length+2),label:'Check the response against your request',requirement:'requested_criteria_satisfied',
+    dependsOn:[generated],mandatory:true,status:'pending',revision:1,checks:0},
+  ]):actionReport;
+  const pending=result(message,'RECONCILIATION_REQUIRED',unresolved.objectives.length?unresolved:undefined);
+  if(!input.reconcileSubmission||!send)return pending;
+  let checking=false;
+  const reconcileOutcome:RecheckOutcome=async signal=>{
+   if(checking||state.active!=='send_prompt')return {message:'That response check is no longer pending.',outcome:unresolved};
+   checking=true;
+   try{
+    input.progress('Checking whether the earlier prompt was recorded. No message will be sent.');
+    let proof:Awaited<ReturnType<NonNullable<Input['reconcileSubmission']>>>;
+    try{signal.throwIfAborted();proof=await input.reconcileSubmission!(signal)}
+    catch{proof={status:'uncertain'}}
+    if(signal.aborted||proof.status!=='verified'||!proof.observationId||proof.observationId===originalObservationId){
+     emit({action:'send_prompt',stage:'verification',requirementId:'submission_confirmed',verification:'uncertain',code:'RECONCILIATION_REQUIRED',sideEffect:'none'});
+     return {message:signal.aborted?'Checking stopped. The original submission is still uncertain.':
+      proof.message??'I couldn’t establish whether the earlier prompt was sent. Nothing was sent again.',outcome:unresolved,reconcileOutcome};
+    }
+    sequence++;
+    const receipt=state.verify('send_prompt',proof.observationId,sequence,undefined,false,true);
+    history.push({kind:'send_prompt',status:'verified',summary:'Confirmed the earlier prompt by a read-only transcript check.'});
+    await input.checkpoint({history,inFlight:false,receipt:{actionId:sequence,kind:'send_prompt',objectiveId:receipt.objectiveId,read:true}});
+    emit({action:'send_prompt',stage:'verification',objectiveId:receipt.objectiveId,requirementId:'submission_confirmed',verification:'verified',sideEffect:'none'});
+    const verified=await verifyAfterSend(receipt,signal);
+    return {message:verified.message,outcome:verified.outcome!,recheckOutcome:verified.recheckOutcome};
+   }finally{checking=false}
+  };
+  return {...pending,reconcileOutcome};
+ }
+ function offerNavigationCorrection(outcome:Outcome,candidate:string){
+  const selected=state.current,correct=outcome.correctNavigation;
+  if(!correct||!selected||selected.requirement!=='navigate'||selected.target&&selected.target!==candidate||state.alreadyNavigated(candidate))
+   return result(outcome.summary,outcome.code);
+  const id=selected.id;
+  outcomeOverrides.set(id,{retryEligible:true,code:'NAVIGATION_NOT_DISPATCHED'});
+  const initial=result(outcome.summary,'NAVIGATION_NOT_DISPATCHED');
+  let spent=false;
+  const correctOutcome:CorrectOutcome=async (requested,signal)=>{
+   if(spent||requested.length!==1||requested[0]!==id||state.current?.id!==id||state.alreadyNavigated(candidate))
+    return {message:'That objective is not eligible for this correction. No browser action ran.',outcome:currentReport()};
+   spent=true;
+   // Consume the displayed capability before any cancellation, checkpoint, or browser API can throw.
+   outcomeOverrides.set(id,{code:'NAVIGATION_NOT_DISPATCHED'});
+   if(signal.aborted)return {message:'Correction cancelled before dispatch. No browser action ran.',outcome:currentReport()};
+   try{await input.checkpoint({history,inFlight:true})}
+   catch{return {message:'The correction could not be recorded safely. No navigation was attempted.',outcome:currentReport()}}
+   if(signal.aborted){
+    await input.checkpoint({history,inFlight:false}).catch(()=>{});
+    return {message:'Correction cancelled before dispatch. No browser action ran.',outcome:currentReport()};
+   }
+   let correction:NavigationCorrection;
+   try{correction=await correct(signal)}
+   catch{correction={status:'uncertain',message:'I couldn’t verify the correction. Check the destination before trying again.'}}
+   sequence++;
+   if(correction.status==='verified'&&correction.observationId){
+    outcomeOverrides.set(id,{revision:2});
+    const receipt=state.verify('navigate',correction.observationId,sequence,candidate);
+    history.push({kind:'navigate',status:'verified',summary:'Verified the selected corrected navigation.'});
+    const saved=await input.checkpoint({history,inFlight:false,receipt:{actionId:sequence,kind:'navigate',objectiveId:receipt.objectiveId}})
+     .then(()=>true,()=>false);
+    emit({action:'navigate',stage:'verification',objectiveId:id,requirementId:'destination_matches',verification:'verified',sideEffect:'confirmed'});
+    const report=currentReport();
+    return {message:correction.message+(!saved?' The confirmed result could not be recorded for later use.':'')+
+     (report.status!=='completed'?' No other objective was retried.':''),outcome:report};
+   }
+   const uncertain=correction.status!=='blocked';
+   outcomeOverrides.set(id,{status:uncertain?'uncertain':'blocked',code:uncertain?'OUTCOME_UNVERIFIED':'NAVIGATION_NOT_DISPATCHED'});
+   await input.checkpoint({history,inFlight:uncertain}).catch(()=>{});
+   emit({action:'navigate',stage:'verification',objectiveId:id,requirementId:'destination_matches',verification:uncertain?'uncertain':'stopped',
+    sideEffect:uncertain?'possible':'none',code:uncertain?'OUTCOME_UNVERIFIED':'NAVIGATION_NOT_DISPATCHED'});
+   return {message:correction.message,outcome:currentReport()};
+  };
+  return {...initial,correctOutcome};
+ }
  let nextRecovery:AgentContext['recovery'], lastFailure:string|undefined, terminalCode:Diagnostic['code'];
  const recover=(action:Diagnostic['action'],stage:Diagnostic['stage'],code:NonNullable<Diagnostic['code']>,
    summary:string,retryable=true,error?:PlannerFailure)=>{
@@ -54,7 +229,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    correlationId:error?.correlationId??correlationId,validationStage:error?.validationStage,validationRule:error?.validationRule});
   lastFailure=summary;terminalCode=code;
   if(nextRecovery){
-   history.push({kind:action==='observe'?'plan':action,status:'stale',summary});
+   history.push({kind:action==='observe'||action==='list_items'?'plan':action,status:'stale',summary});
    input.progress('Rechecking the current step ('+nextRecovery.attempt+'/2)…');
   }
   return !!nextRecovery;
@@ -92,6 +267,50 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   const allCandidates=input.candidates(),candidates=state.candidatesFor(allCandidates);
   const taskState=state.projection(observation,candidates,input.provider==='cloud');
   emit({action:'observe',stage:'observation',verification:'verified',eligibleControls:observation.elements.length});
+  if(state.active==='list_items'&&input.listOutcome){
+   const objective=state.current!;
+   const {expectedCount}=input.listOutcome;
+   if(!Number.isInteger(expectedCount)||expectedCount<1||expectedCount>12)
+    return result('The requested item count is outside the supported range.','OUTCOME_UNVERIFIED');
+   if(observation.id===lastListObservationId)return result('The list read did not refresh the browser observation.','OBSERVATION_MISMATCH');
+   lastListObservationId=observation.id;
+   listReadAttempts++;
+   const retryListRead=async(message:string)=>{
+    if(!recover('list_items','observation','OBSERVATION_TRANSIENT',message))return false;
+    await (input.pause??(ms=>new Promise<void>(resolve=>setTimeout(resolve,ms))))(250);
+    return true;
+   };
+   let read:Awaited<ReturnType<ListVerification['verify']>>;
+   try{read=await input.listOutcome.verify(observation,input.signal)}
+   catch(error){
+    input.signal.throwIfAborted();
+    const classified=classifyBrowserPreflight(error);
+    if(classified?.code==='OBSERVATION_TRANSIENT'&&await retryListRead(classified.message))continue;
+    return result('The visible list could not be checked safely on this page.',classified?.code??'OUTCOME_UNVERIFIED');
+   }
+   input.signal.throwIfAborted();
+   if(!read){
+    if(await retryListRead('The requested list has not been verified yet.'))continue;
+    return result('I couldn’t verify one unambiguous list of visible items.','OUTCOME_UNVERIFIED');
+   }
+   if(read.observationId!==observation.id||read.titles.length>expectedCount||read.titles.some(t=>!t.trim()||t.length>300))
+    return result('The list evidence did not match the browser observation.','OBSERVATION_MISMATCH');
+   const actualCount=read.titles.length,match=actualCount===expectedCount;
+   if(!match&&await retryListRead('The visible list is shorter than requested. Checking the current page again.'))continue;
+   const code=match?undefined:'EXPECTED_COUNT_MISMATCH' as const;
+   const evidence={kind:'read' as const,revision:1,attempt:listReadAttempts,observationId:observation.id};
+   outcomeOverrides.set(objective.id,{status:match?'verified':actualCount?'partial':'failed',expectedCount,actualCount,code,
+    checks:listReadAttempts,...(match?{evidence}:{})});
+   emit({action:'list_items',stage:'verification',objectiveId:objective.id,requirementId:'result_count_matches',
+    verification:match?'verified':'stopped',code,outcomeAttempt:listReadAttempts,sideEffect:'none'});
+   if(match){
+    const receipt=state.verify('list_items',observation.id,sequence,undefined,false,true);
+    await input.checkpoint({history,inFlight:false,receipt:{actionId:sequence,kind:'list_items',objectiveId:receipt.objectiveId,read:true}});
+   }
+   const message=(match?'First '+expectedCount+' verified items:':'Only '+actualCount+' of '+expectedCount+' requested items could be verified:')+
+    (read.titles.length?'\n\n'+read.titles.map((title,i)=>(i+1)+'. '+title).join('\n'):'');
+   return {...result(message,code),...(read.collection?.items.length===actualCount?{collection:read.collection}:{})};
+  }
   let decision:AgentDecision;
   const plannerStarted=performance.now();
   try{decision=await input.decide({goal:input.goal,observation,candidates,history:history.slice(-6),previous:input.previous,draftPending,recovery:nextRecovery,taskState},input.signal)}
@@ -126,14 +345,17 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
     return result('The editable field changed. No text was entered into the replacement.','STALE_TARGET');
    const partial=state.partial();
    if(partial){
+    const referenceFailure=input.contextualAction?input.contextualFailure?.():undefined;
+    if(referenceFailure)return result(referenceFailure.message,referenceFailure.code);
     if(decision.status==='partial')return result(partial,'PREMATURE_FINISH');
     if(!recover('finish','validation','PREMATURE_FINISH',partial+' Continue the unfinished objective, or report a partial result.'))return result(partial,'PREMATURE_FINISH');
     continue;
    }
    if(sent&&state.required.includes('send_prompt'))return result('Prompt submission verified. Check the AI tab for its response.');
-   return result(!state.receipts.length&&!observation.text?.length?'No browser action or page evidence was verified. '+decision.message:
+   const hasEvidence=state.receipts.some(r=>r.kind!=='wait'&&r.kind!=='resolve'&&r.kind!=='resolve_site'&&r.kind!=='resolve_item')||!!observation.text?.length;
+   return result(!hasEvidence?'No browser action or page evidence was verified. '+decision.message:
     draftPending?'Draft verified, not sent. '+(decision.status==='partial'?decision.message:''):decision.status==='partial'?'Partially completed: '+decision.message:decision.message,
-    decision.status==='partial'?'PREMATURE_FINISH':undefined);
+    !hasEvidence?'OUTCOME_UNVERIFIED':decision.status==='partial'?'PREMATURE_FINISH':undefined);
   }
   const kind=decision.kind;
   const repeatableKey=kind==='navigate'?'navigate:'+decision.candidate:kind==='resolve'||kind==='resolve_site'?'resolve:'+decision.name.normalize('NFKC').trim().toLowerCase():undefined;
@@ -202,16 +424,26 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    continue;
   }
   const verified=outcome.status==='verified';
+  if(verified&&kind===input.contextualAction&&!outcome.contextualTargetVerified){
+   if(state.current)outcomeOverrides.set(state.current.id,{status:'uncertain',code:'OUTCOME_UNVERIFIED'});
+   emit({action:kind,stage:'verification',verification:'uncertain',code:'OUTCOME_UNVERIFIED',sideEffect:'possible',correlationId});
+   await input.checkpoint({history,inFlight:true});
+   return result('The browser action did not verify the originally listed item. It was not repeated.','OUTCOME_UNVERIFIED');
+  }
   emit({action:kind,stage:verified||outcome.status==='uncertain'?'verification':'authorization',
    code:outcome.code??(outcome.status==='uncertain'?'UNVERIFIED':outcome.status==='blocked'?'POLICY_BLOCKED':undefined),
    verification:verified?'verified':outcome.status==='uncertain'?'uncertain':'stopped',sideEffect:verified?'confirmed':outcome.status==='uncertain'?'possible':'none',correlationId});
   if(!verified){
    await input.checkpoint({history,inFlight:outcome.status==='uncertain'});
-   return result(outcome.summary,outcome.status==='uncertain'?'UNVERIFIED':'POLICY_BLOCKED');
+   if(kind==='send_prompt'&&outcome.status==='uncertain')return reconcileSend(outcome.summary,observation.id);
+   if(decision.kind==='navigate'&&outcome.status==='blocked'&&outcome.code==='NAVIGATION_NOT_DISPATCHED')
+    return offerNavigationCorrection(outcome,decision.candidate);
+   return result(outcome.summary,outcome.code??(outcome.status==='uncertain'?'UNVERIFIED':'POLICY_BLOCKED'));
   }
-  const receipt=state.verify(kind,observation.id,sequence,decision.kind==='navigate'?decision.candidate:undefined);
+  const receipt=state.verify(kind,observation.id,sequence,decision.kind==='navigate'?decision.candidate:undefined,outcome.contextualTargetVerified===true);
   history.push({kind,status:'verified',summary:outcome.summary});
   await input.checkpoint({history,inFlight:false,receipt:{actionId:sequence,kind,objectiveId:receipt.objectiveId}});
+  if(kind==='send_prompt'&&input.verifyPromptResponse)return await verifyAfterSend(receipt);
   input.signal.throwIfAborted();
   nextRecovery=undefined;
   lastFailure=undefined;terminalCode=undefined;

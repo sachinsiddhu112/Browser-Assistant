@@ -181,6 +181,7 @@ export type AgentContext={
  previous?:string;
  recovery?:PlannerRecovery;
  taskState?:AgentTaskState;
+ continuity?:AgentContinuity;
 };
 
 
@@ -244,3 +245,21 @@ export function validateAgentDecisionTarget(decision:DynamicAgentDecision|AgentD
   if(!purposeEligible(decision.kind,element.purpose,state))fail('WRONG_TARGET_PURPOSE');
  }
 }
+
+
+export const agentContinuityStatuses=['current','stale','ambiguous'] as const;
+export const agentContinuityReferences=['position','last','title','description'] as const;
+export const agentContinuityOutcomeKinds=['action','count','response_generation','response_quality'] as const;
+export const agentContinuityOutcomeStatuses=['verified','partial','uncertain','pending'] as const;
+export const agentContinuityTurnKinds=['request','question','result','status'] as const;
+export const agentContinuityCollections=['c1','c2'] as const;
+export type AgentContinuity={
+ recent?:readonly {kind:typeof agentContinuityTurnKinds[number];collection?:typeof agentContinuityCollections[number];
+  objectives?:readonly AgentTaskState['objective'][]}[];
+ presented?:{
+  count:number;
+  status:typeof agentContinuityStatuses[number];
+  reference?:{kind:typeof agentContinuityReferences[number];position?:number;item?:string};
+ };
+ outcomes?:readonly {kind:typeof agentContinuityOutcomeKinds[number];status:typeof agentContinuityOutcomeStatuses[number]}[];
+};
