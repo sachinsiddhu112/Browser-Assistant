@@ -324,6 +324,7 @@ function App(){
    setMailAnswer({id:crypto.randomUUID(),text:'Visible email previews ('+lines.length+' of '+count+' requested). No messages were opened.\n\n'+lines.join('\n')});
   }
   type MailTab={id:number;url?:string};
+  const mailPageChanged='The Gmail tab changed. No results were used.';
   async function inspectMail(search:MailSearch,tab:MailTab,advance=false,fingerprint?:string){
    const expected=requireWebTab(tab,true);
    if(!privateMailbox(expected.url))throw new Error('Open your Gmail inbox before searching it.');
@@ -332,7 +333,7 @@ function App(){
    signal.throwIfAborted();
    const latest=await active();
    if(latest.id!==expected.id||capture?.documentId!==bound.documentIds[0]||!latest.url||!privateMailbox(latest.url)||
-     (!advance&&latest.url!==expected.url))throw new Error('The Gmail tab changed. No results were used.');
+     (!advance&&latest.url!==expected.url))throw new Error(mailPageChanged);
    return {tab:latest,bound,snapshot:capture?.result};
   }
   let resumePage:ChatNote['page'];
@@ -538,15 +539,26 @@ function App(){
       throw new Error('The inbox page changed. Start a new search before continuing.');
      const moved=await inspectMail(search,focus,true,search.fingerprint);
      if(!moved.snapshot)throw new Error('Gmail no longer shows a verified next-page control.');
-     for(let i=0;i<25;i++){
-      signal.throwIfAborted();
-      const current=await active();
-      if(current.id!==focus.id||!current.url||!privateMailbox(current.url))throw new Error('The Gmail tab changed during pagination.');
-      const captured=await inspectMail(search,current);
-      if(captured.snapshot&&captured.snapshot.page!==search.fingerprint&&captured.snapshot.scanned>0){
-       focus=current;return foundMail(search,search.page+1,captured);
-      }
+     for(let i=0;i<40;i++){
       await new Promise(resolve=>setTimeout(resolve,160));
+      signal.throwIfAborted();
+      const current=await browser.tabs.get(focus.id);
+      if(!current.active||current.windowId!==window.id||!current.url||!privateMailbox(current.url))
+       throw new Error('The Gmail tab changed during pagination.');
+      await assertTabOriginAllowed(current);
+      if(current.status==='loading')continue;
+      try{
+       const captured=await inspectMail(search,{id:focus.id,url:current.url});
+       if(captured.snapshot&&captured.snapshot.page!==search.fingerprint&&captured.snapshot.scanned>0){
+        focus=captured.tab;return foundMail(search,search.page+1,captured);
+       }
+      }catch(error){
+       // The already-approved click can replace the document mid-probe.
+       // Retry only the read, never the click or any permission/security error.
+       if(!(error instanceof Error)||![
+        mailPageChanged,'The page changed during the safety check.','The frame was removed.',
+       ].includes(error.message))throw error;
+      }
      }
      throw new Error('The next inbox page could not be verified. No further page was opened.');
     }else if(step.kind==='page'){

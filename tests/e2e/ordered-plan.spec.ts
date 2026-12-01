@@ -113,8 +113,13 @@ test('mail lookup reuses Gmail, scans rows, asks before paging, and keeps conten
   const row=(sender:string,subject:string)=>'<tr class="zA" style="height:40px"><td><span class="yP">'+sender+'</span> <span class="bog">'+subject+'</span> <span class="y2">Fixture private preview</span></td></tr>';
   const first=Array.from({length:42},(_,i)=>row('Fixture sender','Random subject '+i)).concat(row('Itron fan','News about a product')).join('');
   const second=row('Itron Careers','Application received for Staff Software Engineer')+row('Rubrik Careers','Job application update');
+  let pageTwoLoads=0;
   await context.route('https://mail.google.com/**',async r=>{
    const page2=new URL(r.request().url()).pathname.endsWith('/page2');
+   if(page2){
+    pageTwoLoads++;
+    await new Promise(resolve=>setTimeout(resolve,350));
+   }
    await r.fulfill({contentType:'text/html',body:`<main role="main" aria-label="Inbox"><table>${page2?second:first}</table></main>`+
     (page2?'':'<button style="position:fixed;top:1px" aria-label="Older" onclick="location.href=\'/mail/u/0/page2\'">Older</button>')});
   });
@@ -152,6 +157,7 @@ test('mail lookup reuses Gmail, scans rows, asks before paging, and keeps conten
   await expect(site).toHaveURL('https://mail.google.com/mail/u/0/page2');
   await expect(panel.locator('.result-message')).toContainText('Application received for Staff Software Engineer');
   await expect(panel.locator('.result-message')).not.toContainText('Rubrik');
+  expect(pageTwoLoads).toBe(1);
   const plans=await panel.evaluate(()=>(window as any).mailPlans);
   expect(plans).toHaveLength(2);
   expect(plans[0].state).toEqual({view:'gmail',completed:[],remaining:[],pendingMail:false});
