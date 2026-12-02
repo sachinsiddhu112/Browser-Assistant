@@ -27,6 +27,8 @@ type Input={
  observe():Promise<AgentContext['observation']>;
  ready?(requirement:'draft'|'send_prompt',initial:AgentContext['observation']):Promise<AgentContext['observation']>;
  taskId?:string;
+ initialSequence?:number;
+ stageObjectives?(objectives:JournalEvent['objectives']):Promise<void>;
  journal?(event:JournalEvent):Promise<void>;
  journalCorrection?(event:JournalEvent,taskStatus?:'completed'|'partial'|'uncertain'|'blocked'):Promise<void>;
  /** Read-only, document-bound post-send observation. Never dispatches or retries a browser write. */
@@ -75,7 +77,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
  const performed=new Set<string>();
  const state=new TaskState(input.goal,input.navigationTargets,{tabPlan,modelObjectives:input.modelObjectives,authorizedSearch:input.authorizedSearch,standaloneNavigation:input.standaloneNavigation,requiredNavigation:input.requiredNavigation,mailApplications:!!input.mailApplications,list:input.listOutcome,contextualAction:input.contextualAction});
  const budget=new RecoveryBudget();
- let draftPending=false,sent=false,lastDraftStale=false,actions=0,sequence=0;
+ let draftPending=false,sent=false,lastDraftStale=false,actions=0,sequence=input.initialSequence??0;
  let displayList:{message:string;collection?:ChatNote['collection']}|undefined;
  let deterministic=false;
  let correlationId:string|undefined,listReadAttempts=0;
@@ -272,7 +274,9 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   }
   return !!nextRecovery;
  };
- try{for(let i=0;i<15&&actions<10;i++){
+ try{
+ await input.stageObjectives?.(state.objectives.map(({id,requirement,dependsOn})=>({id,requirement,dependsOn})));
+ for(let i=0;i<15&&actions<10;i++){
   input.signal.throwIfAborted();
   sequence++;correlationId=undefined;deterministic=!!input.tabObjective;
   let observation:AgentContext['observation'];

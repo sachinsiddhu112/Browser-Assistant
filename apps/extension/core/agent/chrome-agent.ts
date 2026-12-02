@@ -39,6 +39,7 @@ type NavigationOutcome={status:'verified'|'stale'|'uncertain'|'blocked';summary:
  correctNavigation?:(signal:AbortSignal)=>Promise<{status:'verified'|'blocked'|'uncertain';message:string;observationId?:string}>};
 type Options={
  windowId:number;goal:string;signal:AbortSignal;previous?:string;incognito?:boolean;chatId?:string;turnId?:string;previousTurnId?:string;targetResource?:string;
+ continueSummaryTask?:string;
  selectSite(name:string,placement:TabPlacement):Promise<SiteIntent>;
  selectItem(items:{id:string;title:string;url:string;position:number;groupId:string}[]):Promise<string|undefined>;
  reviewSite(site:SiteIntent,needsPermission:boolean,rememberEligible?:boolean,canDiscover?:boolean):Promise<boolean|'search'|void>;
@@ -141,17 +142,18 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    if(objectRecord(saved)&&saved.chatId===options.chatId)verifiedInChat=verifiedSiteRecords(saved.sites);
   }
   const key=agentCheckpointKey(windowId);
-  const taskId=crypto.randomUUID();
+  let taskId:string=crypto.randomUUID();
   let resourceId:string|undefined;
   const changes:TabChange[]=[];
   let untrackedChange=false;
-  const journalScope:TaskScope|undefined=!options.incognito&&options.chatId&&options.turnId&&
+  let journalScope:TaskScope|undefined=!options.incognito&&options.chatId&&options.turnId&&
    (await browser.storage.local.get(HISTORY_KEY))[HISTORY_KEY]===true?
    {taskId,conversationId:options.chatId,turnId:options.turnId}:undefined;
   const journal=journalScope?createIndexedJournal(indexedDB):undefined;
   const checkpoint=await browser.storage.session.get(key);
   if(objectRecord(checkpoint[key])&&checkpoint[key].inFlight)options.progress('The earlier action may have run. Check the page before continuing; no earlier step will be replayed.');
   let expected:{id:number;url?:string}|undefined, bound:Awaited<ReturnType<typeof pageTarget>>|undefined;
+  let continuationDocumentId:string|undefined;
   let observed:AgentContext['observation'];
   let items:BoundItem[]=[];
   let selected:{id:string;key:string;reviewed:boolean;action:'open'|'play'}|undefined,selectionInvalid=false;
@@ -571,6 +573,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      try{
       bound=await pageTarget({tabId:tab.id});
       await same();
+      if(continuationDocumentId&&bound.documentIds[0]!==continuationDocumentId)
+       throw new BrowserPreflightFailure('BROWSER_CONTEXT_CHANGED','The active page changed after you confirmed it. No summary was read.');
       resources.markActiveTab(windowId,tab.id);
       resourceId=resources.record(liveBinding(tab.id,tab.url,bound.documentIds[0]),taskId,protectsInference?'sensitive':'unknown')?.id;
       const [observation]=await browser.scripting.executeScript({target:bound,func:semanticPage,args:[tab.url,{kind:'observe',id,preferEditor,draftText:draft?.documentId===bound.documentIds[0]?draft?.text:undefined,allowSend:allowPromptSend()}]});
@@ -688,10 +692,21 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   let journalStarted=false;
   try{
    expected=await active();
-   if(undo)return await undoChanges();
-   if(draftFollowup)return await continueDraft();
-   if(returnResource)return await resumeResource();
-   if(journal&&journalScope){await journal.begin(journalScope);journalStarted=true}
+   const standaloneSummary=summaryAuthority(goal);
+   if(options.continueSummaryTask&&(!journal||!options.turnId||!standaloneSummary||protectsInference||!expected.url?.startsWith('https:')||privateMailbox(expected.url)))
+    throw Error('A saved summary can only continue on a permitted HTTPS page with a fresh read-only summary command.');
+   if(!options.continueSummaryTask){
+    if(undo)return await undoChanges();
+    if(draftFollowup)return await continueDraft();
+    if(returnResource)return await resumeResource();
+   }else{
+    const current=await pageTarget({tabId:expected.id});await same();
+    continuationDocumentId=current.documentIds[0];
+   }
+   const resumed=options.continueSummaryTask?await journal!.beginSummaryContinuation(options.continueSummaryTask,options.turnId!):undefined;
+   if(resumed){journalScope=resumed.scope;taskId=resumed.scope.taskId;journalStarted=true}
+   else if(journal&&journalScope){await journal.begin(journalScope);journalStarted=true}
+   const durableScope=journalScope;
    const authorizedSites=explicitDestinationSequence(goal);
    const navigationTargets=authorizedSites.map(site=>add(site,site.origin,false));
    if(!navigationTargets.length&&directDestination){
@@ -722,7 +737,6 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    let inferred:BoundObjective[]|undefined;
    let currentPresented:PresentedCollection|undefined;
    const knownScope=new TaskState(goal,navigationTargets,{requiredNavigation:!!directCandidate||!!directDestination?.explicitSite,authorizedSearch:searchScope});
-   const standaloneSummary=summaryAuthority(goal);
    if(standaloneSummary&&!protectsInference&&!privateMailbox(expected.url??'')){
     inferred=[{id:'o1',requirement:'summarize_page',dependsOn:[],source:goal,authority:standaloneSummary}];
    }else if(!tabCapability&&!requestedSource&&!mailToday&&!protectsInference&&!privateMailbox(expected.url??'')&&!reference&&!searchScope&&!navigationTargets.length&&
@@ -758,14 +772,20 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    const receipts:{actionId:number;kind:string;objectiveId?:string}[]=[];
    let correctionScope:TaskScope|undefined,correctionRevision:number|undefined;
    const result=await runBrowserAgent({
-    signal,goal,taskId,navigationTargets,tabObjective:tabCapability,modelObjectives:inferred,
+    signal,goal,taskId,navigationTargets,tabObjective:tabCapability,modelObjectives:inferred,initialSequence:resumed?.previousActionId,
     focus:o=>{focus=o},actualProvider:()=>planningProvider,
-    journal:journal&&journalScope?event=>journal.record(journalScope,event):undefined,
-    journalCorrection:journal&&journalScope?async(event,taskStatus)=>{
+    stageObjectives:journal&&durableScope&&!resumed?specs=>journal.stageObjectives(durableScope,specs):undefined,
+    journal:journal&&durableScope?event=>{
+     if(!resumed)return journal.record(durableScope,event);
+     if(event.operation!=='page_summary'||event.objectiveId!=='o1')
+      throw Error('No other action is authorized during a saved-summary continuation.');
+     return journal.record(durableScope,{...event,objectiveId:resumed.objectiveId,objectiveRevision:resumed.objectiveRevision,objectives:resumed.objectives});
+    }:undefined,
+    journalCorrection:journal&&durableScope&&!resumed?async(event,taskStatus)=>{
      if(event.phase==='dispatching'){
       if(!event.objectiveId||(await browser.storage.local.get(HISTORY_KEY))[HISTORY_KEY]!==true)
        throw Error('The active history setting no longer allows recording this retry.');
-      const scope={...journalScope,turnId:crypto.randomUUID()};
+      const scope={...durableScope,turnId:crypto.randomUUID()};
       await journal.linkTurn(scope,'corrected');
       const revised=await journal.reviseObjectives(scope,{objectives:event.objectives,expectedRevision:1,changedObjectiveIds:[event.objectiveId]});
       const objective=revised.objectives.find(row=>row.id===scope.taskId+':'+event.objectiveId);
@@ -1435,7 +1455,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     return {...result,continuedCollection:saved,resourceId:verifiedResource};
    return verifiedResource?{...result,resourceId:verifiedResource}:result;
   }catch(error){
-   if(journalStarted&&journal&&journalScope)await journal.finish(journalScope,signal.aborted?'cancelled':'blocked').catch(()=>{});
+   if(journalStarted&&journal&&journalScope)await journal.finish(journalScope,signal.aborted&&!options.continueSummaryTask?'cancelled':'blocked').catch(()=>{});
    if(verifiedPrompt)return {kind:'result' as const,message:'Prompt submission verified. Check the AI tab for its response.'};
    throw error;
   }finally{local?.destroy()}

@@ -252,3 +252,44 @@ test('provides a bounded cross-conversation review without moving or dispatching
  ]});
  expect(JSON.stringify(result.reviewed)).not.toMatch(/tabId|documentId|https|authorization|executedInTurnId/);
 });
+
+test('claims only a positively pending visible-page summary in one fresh turn without replay',async({page})=>{
+ const result=await page.evaluate(async moduleUrl=>{
+  const {createIndexedJournal}=await import(moduleUrl);
+  const journal:ContextJournal=createIndexedJournal(indexedDB,'summary-continuation-fixture');
+  const fresh=()=>({conversationId:crypto.randomUUID(),taskId:crypto.randomUUID(),turnId:crypto.randomUUID()});
+  const graph=[{id:'o1',requirement:'navigate',dependsOn:[]},{id:'o2',requirement:'summarize_page',dependsOn:['o1']}];
+  const rejected=(work:Promise<unknown>)=>work.then(()=>false,()=>true);
+  async function setup(){const scope=fresh();await journal.begin(scope);await journal.stageObjectives(scope,graph);return scope}
+  const running=await setup(),dependency=await setup(),uncertain=await setup(),blocked=await setup();
+  const dispatch=(scope:typeof blocked)=>({taskId:scope.taskId,actionId:1,objectiveId:'o1',phase:'dispatching' as const,operation:'navigate',objectives:graph});
+  await journal.finish(dependency,'blocked');
+  await journal.record(uncertain,dispatch(uncertain));
+  await journal.finish(uncertain,'partial');
+  await journal.record(blocked,dispatch(blocked));
+  await journal.record(blocked,{...dispatch(blocked),phase:'verified',objectiveVerified:true});
+  await journal.finish(blocked,'blocked');
+  const before=await journal.recentInterrupted();
+  const refused=await Promise.all([running,dependency,uncertain].map(s=>rejected(journal.beginSummaryContinuation(s.taskId,crypto.randomUUID()))));
+  const turns=[crypto.randomUUID(),crypto.randomUUID()];
+  const competing=await Promise.allSettled(turns.map(id=>journal.beginSummaryContinuation(blocked.taskId,id)));
+  const won=competing.find(r=>r.status==='fulfilled');
+  if(won?.status!=='fulfilled')throw Error('No continuation acquired');
+  const resumed=won.value;
+  const cannotNavigate=await rejected(journal.record(resumed.scope,{...dispatch(blocked),actionId:2,objectiveId:'o2',objectiveRevision:1}));
+  const cannotSteal=await rejected(journal.linkTurn({...resumed.scope,turnId:crypto.randomUUID()},'continued'));
+  const during=(await journal.recentInterrupted()).find(t=>t.taskId===blocked.taskId);
+  const summary={...dispatch(blocked),actionId:2,objectiveId:'o2',objectiveRevision:1,operation:'page_summary'};
+  await journal.record(resumed.scope,summary);
+  await journal.record(resumed.scope,{...summary,phase:'verified',objectiveVerified:true});
+  await journal.finish(resumed.scope,'completed');
+  const receipts=await journal.receipts(blocked.taskId);
+  return {before:before.filter(t=>t.summaryContinuation).map(t=>t.summaryContinuation),refused,
+   race:competing.map(r=>r.status).sort(),resumed,cannotNavigate,cannotSteal,during,
+   done:(await journal.recent(blocked.conversationId))[0]?.status,receipts:receipts.map(r=>r.operation)};
+ },journalModule);
+ expect(result).toMatchObject({before:[{objectiveId:'o2',objectiveRevision:1}],refused:[true,true,true],
+  race:['fulfilled','rejected'],resumed:{objectiveId:'o2',objectiveRevision:1,verifiedObjectiveIds:['o1'],previousActionId:1},
+  cannotNavigate:true,cannotSteal:true,during:{status:'running',pendingCount:0,receiptCount:1},
+  done:'completed',receipts:['navigate','page_summary']});
+});

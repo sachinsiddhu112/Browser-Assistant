@@ -4,6 +4,7 @@ import type {AgentRunResult} from '../../core/agent/runtime';
 import {scopedWorkingContext} from '../../core/context/context-manager';
 import {contextualOrdinal} from '../../core/agent/item-catalog';
 import {runChromeAgent} from '../../core/agent/chrome-agent';
+import {summaryAuthority} from '../../core/agent/objective-authority';
 import {approvesNextMailPage,privateMailbox} from '../../core/private-mail';
 import {chatKey,chatSources,cloudConversation,relevantCollections,modelContext,pendingQuestion,taskKey,WorkingChat,type ChatNote} from '../../core/working-chat';
 import React,{useEffect,useRef,useState} from 'react';
@@ -194,6 +195,7 @@ function App(){
  const [intentQuestion,setIntentQuestion]=useState('');
  const [mailAnswer,setMailAnswer]=useState<{id:string;text:string}|null>(null);
  const [chat,setChat]=useState<WorkingChat|null>(null);
+ const [continueSummary,setContinueSummary]=useState<string>();
  const [resetting,setResetting]=useState(false);
  const windowRef=useRef<number|undefined>(undefined),chatTurn=useRef<string|undefined>(undefined);
  const startingChat=useRef(false);
@@ -313,6 +315,12 @@ function App(){
  async function run(){
   const goal=command.trim();
   if(startingChat.current||resetting||!goal||guidedAbort.current||research.busy||research.review||application.busy||application.review||pending||preparing||listening||session&&!terminal(session))return;
+  const continueSummaryTask=continueSummary;
+  if(continueSummaryTask&&!summaryAuthority(goal)){
+   setError('Enter a fresh read-only summary command, or cancel the unfinished summary to start a different task.');
+   return;
+  }
+  if(continueSummaryTask)setContinueSummary(undefined);
   const controller=new AbortController(),signal=controller.signal;
   guidedAbort.current=controller;
   setGuiding(true);setAgentProgress('');setExecutionLog([]);setTaskOutcome(null);clearOutcomeActions();setDiagnosticCopy('');setError('');setIntentQuestion('');setSession(null);setMailAnswer(null);setDraftNotice('');
@@ -355,7 +363,7 @@ function App(){
     setIntentQuestion('I can’t verify which earlier list you mean. Name the search or open the result list again.');
     return;
    }
-   const result=await runChromeAgent({windowId:window.id,goal,signal,incognito:window.incognito,
+   const result=await runChromeAgent({windowId:window.id,goal,signal,incognito:window.incognito,continueSummaryTask,
     chatId:past?.id,turnId:chatTurn.current,targetResource,previousTurnId:past?.turns.at(-1)?.id,previous:scope?.local,progress:setAgentProgress,
     diagnostic:event=>setExecutionLog(items=>[...items.slice(-39),event]),
     selectSite:(name,placement)=>withApproval(()=>chooseSiteForPlan(name,placement,signal)),
@@ -471,7 +479,7 @@ function App(){
   try{
    const r=await rawMessage('CHAT_RESET',{},false);
    setChat(WorkingChat.parse(r.chat));setSession(null);research.clear();application.clear();
-   setCommand('');setMailAnswer(null);setIntentQuestion('');setSiteReview(null);setSiteChoices(null);setError('');setDraftNotice('');setExecutionLog([]);setTaskOutcome(null);clearOutcomeActions();setDiagnosticCopy('');
+   setCommand('');setContinueSummary(undefined);setMailAnswer(null);setIntentQuestion('');setSiteReview(null);setSiteChoices(null);setError('');setDraftNotice('');setExecutionLog([]);setTaskOutcome(null);clearOutcomeActions();setDiagnosticCopy('');
   }catch(e){setError(e instanceof Error?e.message:'Could not clear the current chat.')}
   finally{setResetting(false)}
  }
@@ -520,6 +528,10 @@ function App(){
 
   <form className="composer card" noValidate onSubmit={e=>{e.preventDefault();if(!siteReview&&!siteChoices)void run()}}>
    <label htmlFor="command">Command</label>
+   {continueSummary&&<div className="tool-stack" role="status">
+    <p>Open the intended page and describe the summary again. Run task confirms the active page. No previous site will reopen or receive data.</p>
+    <button className="quiet" type="button" onClick={()=>setContinueSummary(undefined)}>Cancel summary continuation</button>
+   </div>}
    <textarea id="command" maxLength={MAX_DICTATION_CHARS} placeholder="Try Scroll down or Research a topic" value={command} disabled={preparing||listening||guiding||running||research.busy||application.busy} onChange={e=>changeCommand(e.target.value)}/>
    <div className="examples" aria-label="Example commands">
     {QUICK_COMMANDS.map(label=><button className="chip" key={label} type="button" disabled={busy} onClick={()=>changeCommand(label==='YouTube in new tab'?'Open YouTube in a new tab':label)}>{label}</button>)}
@@ -655,7 +667,9 @@ function App(){
      <button className="secondary" type="button" disabled={pending} onClick={()=>void send('SHOW_OVERLAY')}>Show assistant on page</button>
      <button className="secondary" type="button" disabled={busy||!command.trim()} onClick={()=>void prepare()}>{preparing?'Preparing…':'Suggest a supported command'}</button>
     </div>
-    <ExecutionHistory active={activeTools==='tools'} disabled={busy} conversationId={chat?.id}/>
+    <ExecutionHistory active={activeTools==='tools'} disabled={busy} conversationId={chat?.id} onContinueSummary={id=>{
+     setContinueSummary(id);setActiveTools(null);changeCommand('');document.getElementById('command')?.focus();
+    }}/>
    </section>
   </div>
   <footer><Icon name="shield"/><span>You review links and form changes before they happen.</span></footer>

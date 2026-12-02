@@ -1,7 +1,7 @@
-import {attemptIdentity,canTransition,DAY,JOURNAL_VERSION,MAX_GRAPH_REVISIONS,MAX_INTERRUPTED_TASKS,MAX_TASKS,MAX_TASK_TURNS,RETENTION_DAYS,
+import {attemptIdentity,canTransition,DAY,JOURNAL_VERSION,MAX_ACTIONS,MAX_GRAPH_REVISIONS,MAX_INTERRUPTED_TASKS,MAX_TASKS,MAX_TASK_TURNS,RETENTION_DAYS,
  pendingAttempt,taskCanExpire,validId,validObjectiveId,validateJournalEvent,validateObjectiveSpecs,
  type Attempt,type Conversation,type ContextJournal,type InterruptedTaskSummary,type Link,type Objective,
- type ObjectiveRevision,type Receipt,type Task,type TaskScope,type Turn,type TurnTaskRelation} from './contracts';
+ type ObjectiveRevision,type ObjectiveSpec,type Receipt,type SummaryContinuationCandidate,type Task,type TaskScope,type Turn,type TurnTaskRelation} from './contracts';
 
 const stores=['conversations','conversationTurns','turnTaskLinks','tasks','objectives','actionAttempts','actionReceipts','objectiveRevisions'] as const;
 type Store=typeof stores[number];
@@ -23,6 +23,8 @@ const revisionSnapshot=(objective:Objective,taskRevision:number,createdAt:number
 const metadata=(value:string,max:number)=>typeof value==='string'&&value.length>=2&&value.length<=max&&/^[a-z_]+$/.test(value)?value:'unknown';
 const relations=new Set<TurnTaskRelation>(['continued','corrected','clarified','undo_requested','referenced','reported']);
 const activeRelations=new Set<TurnTaskRelation>(['continued','corrected','clarified']);
+const resumableStatuses=['blocked','partial','awaiting_clarification'] as const;
+const reviewedStatuses=['running','uncertain',...resumableStatuses] as const;
 const error=()=>new Error('Local execution history is unavailable. No later action ran.');
 const read=<T>(req:IDBRequest<T>):Promise<T>=>new Promise((resolve,reject)=>{
  req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error??error());
@@ -137,6 +139,28 @@ export function createIndexedJournal(factory:IDBFactory,name='browser-assistant-
   return rows.flat().filter(pendingAttempt).sort((a,b)=>a.createdAt-b.createdAt||a.id.localeCompare(b.id));
  }
  const objectiveId=(scope:TaskScope,local:string)=>scope.taskId+':'+local;
+ function summaryEligibility(task:Task,rows:Objective[],attempts:Attempt[]){
+  if(!resumableStatuses.some(status=>status===task.status)||attempts.some(pendingAttempt))return;
+  const active=rows.filter(o=>o.status!=='retired');
+  const pending=active.filter(o=>o.status!=='verified');
+  if(pending.length!==1||pending[0]?.status!=='pending'||pending[0].requirement!=='summarize_page')return;
+  const summary=pending[0],local=(id:string)=>id.startsWith(task.id+':')?id.slice(task.id.length+1):'';
+  const graph:ObjectiveSpec[]=[], ordered=new Set<string>();
+  const remaining=[...active];
+  while(remaining.length){
+   const selected=remaining.findIndex(o=>o.dependsOn.every(d=>ordered.has(d)));
+   if(selected<0)return;
+   const [row]=remaining.splice(selected,1);
+   if(!row)return;
+   graph.push({id:local(row.id),requirement:row.requirement,dependsOn:row.dependsOn.map(local)});
+   ordered.add(row.id);
+  }
+  try{validateObjectiveSpecs(graph)}catch{return}
+  const previousActionId=Math.max(0,...attempts.map(a=>Number(a.id.slice(task.id.length+1))));
+  if(!Number.isSafeInteger(previousActionId)||previousActionId>=MAX_ACTIONS)return;
+  const candidate:SummaryContinuationCandidate={objectiveId:local(summary.id),objectiveRevision:summary.revision};
+  return {candidate,objectives:graph,verifiedObjectiveIds:graph.filter(o=>o.id!==candidate.objectiveId).map(o=>o.id),previousActionId};
+ }
  return {
   begin:scope=>transact(true,async db=>{
    if(!validId(scope.conversationId)||!validId(scope.turnId)||!validId(scope.taskId))throw error();
@@ -166,6 +190,39 @@ export function createIndexedJournal(factory:IDBFactory,name='browser-assistant-
     revision:1,status:'running',createdAt:t,updatedAt:t});
    await db.add('turnTaskLinks',{id:scope.taskId+':'+scope.turnId,turnId:scope.turnId,taskId:scope.taskId,relation:'originated'});
   }),
+  stageObjectives:(scope,specs)=>transact(true,async db=>{
+   validateObjectiveSpecs(specs);
+   const task=await requireScope(db,scope);
+   if(task.activeTurnId!==scope.turnId||task.originTurnId!==scope.turnId||task.status!=='running'||task.revision!==1)throw error();
+   const previous=await db.all('objectives','taskId',task.id);
+   if(previous.length){
+    if(previous.length!==specs.length||specs.some(spec=>!previous.some(o=>o.id===objectiveId(scope,spec.id)
+      &&o.requirement===spec.requirement&&sameSet(o.dependsOn,spec.dependsOn.map(d=>objectiveId(scope,d))))))throw error();
+    return;
+   }
+   const t=now();
+   for(const spec of specs){
+    const row:Objective={id:objectiveId(scope,spec.id),taskId:task.id,requirement:spec.requirement,revision:1,
+     dependsOn:spec.dependsOn.map(d=>objectiveId(scope,d)),status:'pending',sourceTurnId:scope.turnId};
+    await db.add('objectives',row);
+    await db.add('objectiveRevisions',revisionSnapshot(row,1,t));
+   }
+  }),
+  beginSummaryContinuation:(taskId,newTurnId)=>transact(true,async db=>{
+   if(!validId(taskId)||!validId(newTurnId))throw error();
+   const task=await db.get('tasks',taskId);
+   if(!task||!validId(task.conversationId))throw error();
+   const eligible=summaryEligibility(task,await db.all('objectives','taskId',taskId),await db.all('actionAttempts','taskId',taskId));
+   if(!eligible||await db.get('conversationTurns',newTurnId)||
+      (await db.all('turnTaskLinks','taskId',taskId)).length>=MAX_TASK_TURNS)throw error();
+   const t=now();
+   const scope={taskId,conversationId:task.conversationId,turnId:newTurnId};
+   await db.add('conversationTurns',{id:newTurnId,conversationId:task.conversationId,createdAt:t});
+   await db.add('turnTaskLinks',{id:taskId+':'+newTurnId,turnId:newTurnId,taskId,relation:'continued'});
+   await db.put('tasks',{...task,activeTurnId:newTurnId,summaryClaim:eligible.candidate,status:'running',updatedAt:t});
+   const {candidate,...details}=eligible;
+   return {scope,...candidate,...details};
+  }),
   linkTurn:(scope,relation)=>transact(true,async db=>{
    if(!validId(scope.turnId)||!relations.has(relation))throw error();
    const task=await db.get('tasks',scope.taskId);
@@ -174,7 +231,7 @@ export function createIndexedJournal(factory:IDBFactory,name='browser-assistant-
    const existing=await db.get('turnTaskLinks',id);
    if(existing?.relation===relation)return; // Idempotent, never gives superseded turns control again.
    if(existing||(await db.all('turnTaskLinks','taskId',scope.taskId)).length>=MAX_TASK_TURNS)throw error();
-   if(activeRelations.has(relation)&&(await pendingFor(db,scope.taskId)).length)
+   if(activeRelations.has(relation)&&(task.summaryClaim||(await pendingFor(db,scope.taskId)).length))
     throw new Error('An earlier action remains uncertain. The task was not continued.');
    const turn=await db.get('conversationTurns',scope.turnId);
    if(turn&&turn.conversationId!==scope.conversationId)throw error();
@@ -252,26 +309,32 @@ export function createIndexedJournal(factory:IDBFactory,name='browser-assistant-
   }),
   recentInterrupted:(limit=6)=>transact(false,async db=>{
    const bounded=Number.isFinite(limit)?Math.max(0,Math.min(MAX_INTERRUPTED_TASKS,Math.trunc(limit))):6;
-   const groups=await Promise.all(['running','uncertain'].map(status=>db.all('tasks','status',status)));
+   const groups=await Promise.all(reviewedStatuses.map(status=>db.all('tasks','status',status)));
    const selected=groups.flat().filter(t=>validId(t.id)&&validId(t.conversationId)&&Number.isFinite(t.updatedAt))
-    .sort((a,b)=>b.updatedAt-a.updatedAt||a.id.localeCompare(b.id)).slice(0,bounded);
-   return Promise.all(selected.map(async(task):Promise<InterruptedTaskSummary>=>{
+    .sort((a,b)=>b.updatedAt-a.updatedAt||a.id.localeCompare(b.id)).filter((task):task is Task&{status:InterruptedTaskSummary['status']}=>reviewedStatuses.some(status=>task.status===status));
+   const summaries=await Promise.all(selected.map(async(task):Promise<InterruptedTaskSummary|undefined>=>{
     const [objectives,receipts,pending]=await Promise.all([
      db.all('objectives','taskId',task.id),db.all('actionReceipts','taskId',task.id),pendingFor(db,task.id)]);
+    const candidate=resumableStatuses.some(status=>status===task.status)&&!pending.length
+     ?summaryEligibility(task,objectives,await db.all('actionAttempts','taskId',task.id))?.candidate:undefined;
+    if(task.status!=='running'&&task.status!=='uncertain'&&!candidate)return;
     const summary=(row:Receipt|Attempt)=>({operation:metadata(row.operation,35),objectiveId:row.objectiveId,
      objectiveRevision:row.objectiveRevision,createdAt:row.createdAt});
-    return {taskId:task.id,conversationId:task.conversationId,updatedAt:task.updatedAt,status:task.status==='uncertain'?'uncertain':'running',
+    return {taskId:task.id,conversationId:task.conversationId,updatedAt:task.updatedAt,status:task.status,summaryContinuation:candidate,
      pendingCount:pending.length,receiptCount:receipts.length,
      objectiveSummaries:objectives.filter(o=>o.status!=='retired').slice(0,10)
       .map(o=>({id:o.id,requirement:metadata(o.requirement,48),status:o.status,revision:o.revision})),
      receiptSummaries:receipts.sort((a,b)=>b.createdAt-a.createdAt).slice(0,12).map(summary),
      pendingAttempts:pending.slice(0,12).map(a=>({...summary(a),status:a.status}))};
    }));
+   return summaries.filter((row):row is InterruptedTaskSummary=>Boolean(row)).slice(0,bounded);
   }),
   record:(scope,event)=>transact(true,async db=>{
    validateJournalEvent(scope,event);
    const task=await requireScope(db,scope);
    if(task.activeTurnId!==scope.turnId)throw error();
+   if(task.summaryClaim&&(task.status!=='running'||event.operation!=='page_summary'||
+      event.objectiveId!==task.summaryClaim.objectiveId||event.objectiveRevision!==task.summaryClaim.objectiveRevision))throw error();
    const t=now(),id=attemptIdentity(scope.taskId,event.actionId);
    const objective=objectiveId(scope,event.objectiveId??'unscoped-'+event.actionId);
    const previous=await db.get('actionAttempts',id);
@@ -287,7 +350,7 @@ export function createIndexedJournal(factory:IDBFactory,name='browser-assistant-
       const row:Objective={id:oid,taskId:scope.taskId,requirement:spec.requirement,dependsOn,revision:1,status:'pending',sourceTurnId:scope.turnId};
       await db.add('objectives',row);
       await db.add('objectiveRevisions',revisionSnapshot(row,task.revision,t));
-     }else if(task.revision>1&&(existing.status==='retired'||existing.requirement!==spec.requirement||!sameSet(existing.dependsOn,dependsOn)))throw error();
+     }else if((task.revision>1||existing.sourceTurnId!==scope.turnId)&&(existing.status==='retired'||existing.requirement!==spec.requirement||!sameSet(existing.dependsOn,dependsOn)))throw error();
     }
     let current=await db.get('objectives',objective);
     if(!current){
@@ -328,9 +391,9 @@ export function createIndexedJournal(factory:IDBFactory,name='browser-assistant-
    const task=await requireScope(db,scope);
    if(task.activeTurnId!==scope.turnId)throw error();
    const possible=(await pendingFor(db,scope.taskId)).length>0;
-   const revalidation=task.revision>1&&status==='completed'&&(await db.all('objectives','taskId',task.id))
+   const revalidation=(task.revision>1||Boolean(task.summaryClaim))&&status==='completed'&&(await db.all('objectives','taskId',task.id))
     .some(o=>o.status!=='retired'&&o.status!=='verified');
-   await db.put('tasks',{...task,status:possible?'uncertain':revalidation?'partial':status,updatedAt:now()});
+   await db.put('tasks',{...task,summaryClaim:undefined,status:possible?'uncertain':revalidation?'partial':status,updatedAt:now()});
   }),
   recent:conversationId=>transact(false,async db=>(await db.all('tasks','conversationId',conversationId)).sort((a,b)=>b.updatedAt-a.updatedAt).slice(0,24)),
   receipts:taskId=>transact(false,db=>db.all('actionReceipts','taskId',taskId)),
