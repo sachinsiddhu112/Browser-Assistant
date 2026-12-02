@@ -68,7 +68,7 @@ export function resolveWorkingContext(chat:WorkingChat,input:string,options:Work
   const earlier=historic||matches>0;
   if(intent==='clarification_answer'&&(!question||turn.id!==question.id&&turn.resumes!==question.id||turn.note?.kind!=='question'))return [];
   if(intent==='reference_previous_item'&&(!collection||!earlier&&!current&&turn.id!==latest?.id))return [];
-  if(intent==='reference_previous_page'&&!turn.note?.page&&!collection&&!turn.note?.verified?.length)return [];
+  if(intent==='reference_previous_page'&&!turn.note?.page&&!collection&&!turn.note?.verified?.length&&!turn.note?.resourceId)return [];
   if((intent==='continue_task'||intent==='correct_task')&&!turn.note)return [];
   if(current&&intent!=='reference_previous_item'&&!samePage)return [];
   if(intent==='continue_task'&&!historic&&!matches&&turn.id!==latest?.id&&!samePage)return [];
@@ -85,6 +85,7 @@ export function resolveWorkingContext(chat:WorkingChat,input:string,options:Work
  const first=eligible[0];
  // Tie-breaking by recency alone cannot resolve differently scoped historical targets.
  if(!proposed&&eligible.slice(1).some(other=>other.score===first.score&&
+   (!first.turn.note?.resourceId||first.turn.note.resourceId!==other.turn.note?.resourceId)&&
    (other.collection||first.collection?other.collection?.id!==first.collection?.id:
     (other.turn.resumes??other.turn.id)!==(first.turn.resumes??first.turn.id))))
   return {status:'ambiguous',intent,candidates};

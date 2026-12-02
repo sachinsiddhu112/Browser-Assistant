@@ -25,6 +25,7 @@ export const PresentedCollection=z.object({
  {message:'Presented positions must be complete, unique and increasing.',path:['items']});
 export type PresentedCollection=z.infer<typeof PresentedCollection>;
 export const ChatNote=z.object({
+ resourceId:z.string().uuid().optional(),
  result:short,kind:z.enum(['result','question','status']),page:z.object({tabId:z.number().int().nonnegative(),url:z.string().url().max(1500),documentId:z.string().min(1).max(100),completedSteps:z.number().int().min(0).max(5).optional()}).strict().optional(),mail:z.object({query:z.string().min(1).max(100),application:z.boolean(),page:z.number().int().min(1).max(8),fingerprint:z.string().regex(/^\d{1,10}$/)}).strict().optional(),sources:z.array(Source).max(3).optional(),verified:z.array(VerifiedOutcome).max(4).optional(),collection:PresentedCollection.optional(),
  objectiveKinds:z.array(z.enum(['navigation','draft','ai_prompt','page_task'])).max(4).optional(),
  outcomeKinds:z.array(z.object({kind:z.enum(['action','count','response_generation','response_quality']),
@@ -55,7 +56,7 @@ export function addChatNote(chat:WorkingChat,turnId:string,note:ChatNote,resumes
   return url?[{url,title:contextText(s.title).slice(0,110)}]:[];
  });
  return {...chat,turns:chat.turns.map(t=>t.id===turnId?{...t,...(resumes?{resumes}:{}),
-  note:{result:contextText(note.result),kind:note.kind,...(note.mail&&note.kind==='question'?{mail:note.mail}:{}),...(note.page&&note.kind==='question'?{page:note.page}:{}),...(sources?.length?{sources}:{}),...(collection?{collection}:{}),...(note.objectiveKinds?.length?{objectiveKinds:note.objectiveKinds}:{}),...(note.outcomeKinds?.length?{outcomeKinds:note.outcomeKinds}:{}),...(note.verified?.length?{verified:note.verified.map(v=>({...v,label:contextText(v.label).slice(0,160)}))}:{})}}:t)};
+  note:{result:contextText(note.result),kind:note.kind,...(note.resourceId&&note.kind==='result'?{resourceId:note.resourceId}:{}),...(note.mail&&note.kind==='question'?{mail:note.mail}:{}),...(note.page&&note.kind==='question'?{page:note.page}:{}),...(sources?.length?{sources}:{}),...(collection?{collection}:{}),...(note.objectiveKinds?.length?{objectiveKinds:note.objectiveKinds}:{}),...(note.outcomeKinds?.length?{outcomeKinds:note.outcomeKinds}:{}),...(note.verified?.length?{verified:note.verified.map(v=>({...v,label:contextText(v.label).slice(0,160)}))}:{})}}:t)};
 }
 export function lastPresentedCollection(chat:WorkingChat){
  const collection=chat.turns.findLast(t=>t.note?.collection)?.note?.collection;

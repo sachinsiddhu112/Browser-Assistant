@@ -343,6 +343,8 @@ function App(){
    }else chatTurn.current=undefined;
    const scope=past?scopedWorkingContext(past,goal):undefined;
    const ordinalScope=contextualOrdinal(goal)?.scope;
+   const targetResource=scope?.resolved.status==='selected'&&scope.resolved.intent==='reference_previous_page'?
+    scope.resolved.turn.note?.resourceId:undefined;
    if(scope?.resolved.status==='ambiguous'&&ordinalScope==='presented'){
     setIntentQuestion('Which earlier result list do you mean? Name the search or open the result list again.');
     return;
@@ -354,7 +356,7 @@ function App(){
     return;
    }
    const result=await runChromeAgent({windowId:window.id,goal,signal,incognito:window.incognito,
-    chatId:past?.id,turnId:chatTurn.current,previousTurnId:past?.turns.at(-1)?.id,previous:scope?.local,progress:setAgentProgress,
+    chatId:past?.id,turnId:chatTurn.current,targetResource,previousTurnId:past?.turns.at(-1)?.id,previous:scope?.local,progress:setAgentProgress,
     diagnostic:event=>setExecutionLog(items=>[...items.slice(-39),event]),
     selectSite:(name,placement)=>withApproval(()=>chooseSiteForPlan(name,placement,signal)),
     selectItem:items=>withApproval(()=>pickItem(items,signal)),
@@ -401,7 +403,7 @@ function App(){
    await noteChat({kind:result.kind,result:privateResult?'A private inbox result was shown locally.':
     presented?'A verified list of '+presented.items.length+' items was shown locally.':
     collection?'A reference to the earlier list was resolved locally.':result.message.slice(0,600),
-    ...(collection?{collection}:{}),...(objectiveKinds.length?{objectiveKinds}:{}),...(outcomeKinds?.length?{outcomeKinds}:{}),...mailQuestion},resumes);
+    ...(result.resourceId?{resourceId:result.resourceId}:{}),...(collection?{collection}:{}),...(objectiveKinds.length?{objectiveKinds}:{}),...(outcomeKinds?.length?{outcomeKinds}:{}),...mailQuestion},resumes);
 
   }catch(e){
    if(signal.reason==='timeout'){await rawMessage('STOP').catch(()=>{});setError('The browser task timed out. No later steps ran.');}

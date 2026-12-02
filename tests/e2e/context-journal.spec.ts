@@ -206,5 +206,22 @@ test('versioned objective proposals stay grounded and minimize cloud inputs duri
   expect(calls[1].goal).toBe('Search Google for JavaScript');
   expect(JSON.stringify(calls)).not.toMatch(/SECRET-FIXTURE-CONTENT|example\.org|example\.com/);
   expect(context.pages()).toHaveLength(before);
+  await expect.poll(()=>panel.evaluate(async()=>{
+   const {id}=await chrome.windows.getCurrent();const key='assistant.chat.'+id;
+   return (await chrome.storage.session.get(key))[key]?.turns.at(-1)?.note?.resourceId??'';
+  })).not.toBe('');
+  const unrelated=await context.newPage();await unrelated.goto('https://example.com/');
+  await panel.getByRole('textbox',{name:'Command'}).fill('Return to the Example Lab tab');
+  await unrelated.bringToFront();
+  await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  await expect(panel.locator('.result-message')).toHaveText('Returned to the verified page.');
+  await expect.poll(()=>worker.evaluate(async()=>(await chrome.tabs.query({active:true,currentWindow:true}))[0]?.url)).toBe('https://example.org/');
+  expect(context.pages()).toHaveLength(before+1);
+  await page.goto('https://example.org/changed');
+  await panel.getByRole('textbox',{name:'Command'}).fill('Return to the Example Lab tab');
+  await unrelated.bringToFront();
+  await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  await expect(panel.locator('.result-message')).toContainText('No tab was switched');
+  await expect.poll(()=>worker.evaluate(async()=>(await chrome.tabs.query({active:true,currentWindow:true}))[0]?.url)).toBe('https://example.com/');
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
