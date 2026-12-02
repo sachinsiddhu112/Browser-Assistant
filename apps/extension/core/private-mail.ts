@@ -51,7 +51,6 @@ export function mailboxPage(expectedUrl:string,search:MailSearch,advance=false,e
   return !!box.width&&!!box.height&&getComputedStyle(node).visibility==='visible'&&!node.closest('[hidden],[aria-hidden="true"]');
  };
  const read=(node:Element|null,max:number)=>node?.textContent?.replace(/\s+/g,' ').trim().slice(0,max)??'';
- const role=main.getAttribute('aria-label');
  const rows:MailMatch[]=[];
  for(const row of main.querySelectorAll('tr.zA,[role="row"]')){
   if(!visible(row))continue;
@@ -67,8 +66,8 @@ export function mailboxPage(expectedUrl:string,search:MailSearch,advance=false,e
  // Only the known enabled Gmail toolbar control, never a model-supplied selector.
  const next=controls.length===1?controls[0]:undefined;
  const range=read(document.querySelector('[role="navigation"] .Dj,.Dj'),80);
- const list=!!rows.length||!!range||role==='Inbox'||[...main.querySelectorAll('[role="status"]')].some(n=>
-  visible(n)&&/^(?:Your .+ tab is empty|No conversations|No messages match your search)[.!]?$/i.test(read(n,120)));
+ const list=!main.closest('[aria-busy="true"]')&&!Array.from(main.querySelectorAll('[aria-busy="true"]')).some(visible)&&(!!rows.length||[...main.querySelectorAll('[role="status"]')].some(n=>
+  visible(n)&&/^(?:Your .+ tab is empty|No conversations|No messages match your search)[.!]?$/i.test(read(n,120))));
  // Volatile result-set fingerprint; never sent to the planner or persisted with mail data.
  let hash=2166136261;
  for(const char of [range,...rows.flatMap(r=>[r.sender,r.subject])].join('\u001f')){
@@ -138,8 +137,9 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
  const next=[...document.querySelectorAll<HTMLElement>('[role="button"],button')].filter(el=>visible(el)&&
   !el.matches('[disabled],[aria-disabled="true"]')&&[el.getAttribute('aria-label'),el.getAttribute('data-tooltip')].includes('Older'));
  const hasMore=scanned>150||next.length>0;
- if(!scanned&&main.getAttribute('aria-label')!=='Inbox'&&
-   ![...main.querySelectorAll('[role="status"]')].some(el=>visible(el)&&/^(?:No conversations|No messages match your search|Your .+ tab is empty)[.!]?$/i.test(read(el))))return null;
+ if(main.closest('[aria-busy="true"]')||[...main.querySelectorAll('[aria-busy="true"]')].some(visible))return null;
+ if(!scanned&&
+   ![...main.querySelectorAll('[role="status"]')].some(el=>visible(el)&&/^(?:No conversations|No messages match your search|Your (?:inbox|[a-z ]+ tab) is empty)[.!]?$/i.test(read(el))))return null;
  fingerprint(read(document.querySelector('.Dj')));
  const page=String(hash>>>0);
  const result={companies:[...named.values()].slice(0,30),scanned:Math.min(150,scanned),ambiguous,hasMore:hasMore||named.size>30,fingerprint:page};

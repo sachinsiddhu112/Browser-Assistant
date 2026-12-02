@@ -242,7 +242,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      await options.reviewSite({...finalSite,goal:site.goal},true);
      await same();
     }
-    if(cacheAllowed&&conversationKey){
+    if(cacheAllowed&&conversationKey&&!localSaved.some(record=>record.key===nameKey||record.aliases?.includes(nameKey))){
      try{
       verifiedInChat=rememberSite(verifiedInChat,nameKey,finalSite.url);
       await browser.storage.session.set({[conversationKey]:{chatId:options.chatId,sites:verifiedInChat}});
@@ -407,17 +407,17 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    const result=await runBrowserAgent({
     signal,goal,taskId,navigationTargets,tabObjective:tabCapability,
     standaloneNavigation:!!directCandidate&&(!directDestination?.follow||mailFollow),
-    requiredNavigation:!!directCandidate,
+    requiredNavigation:!!directDestination,
     mailApplications:mailToday?async checkSignal=>{
      const date=new Date(),today=[date.getFullYear(),String(date.getMonth()+1).padStart(2,'0'),String(date.getDate()).padStart(2,'0')].join('-');
      const companies=new Map<string,string>(),visited=new Set<string>();
      let pages=0,scanned=0,ambiguous=0,hasMore=false;
      const report=(partial:boolean)=>{
-      const scope='Checked '+scanned+' rendered email rows across '+pages+(pages===1?' page':' pages')+' for '+today+'.';
-      const found=companies.size?' Verified confirmations: '+[...companies.values()].join(', ')+'.':' No company could be verified from those rows.';
+      const scope='Checked '+scanned+' rendered email rows across '+pages+(pages===1?' page':' pages')+' for confirmation emails dated '+today+' (local time).';
+      const found=companies.size?' Employers named in those confirmations: '+[...companies.values()].join(', ')+'.':' No company could be verified from those rows.';
       const remainder=(ambiguous?' '+ambiguous+' possible confirmations lacked a verified date or employer.':'')+
        (hasMore||partial?' More rows or pages may be available; they weren’t checked.':'');
-      return {message:scope+found+remainder+' This is not a complete record of applications without email receipts.',
+      return {message:scope+found+remainder+' Email dates do not verify when you submitted an application. Applications without a receipt in these rows were not checked.',
        complete:!ambiguous&&!hasMore&&!partial,verified:pages>0};
      };
      let last:ApplicationEvidence|undefined;
@@ -534,10 +534,9 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       status:collectionChoices.length>1?'ambiguous':current?'current':'stale'}}:{})}:undefined;
      const decision=await decide({...context,...(continuity?{continuity}:{})},planningSignal);
      const request=directDestination;
-     if(decision.kind==='ask'&&request&&!request.literal&&!protectsInference&&
+     if((decision.kind==='finish'||decision.kind==='ask'&&/\b(?:website|site|url|address|link)\b/i.test(decision.message))&&request&&!request.literal&&!protectsInference&&
       !context.candidates.length&&context.taskState?.phase==='start'&&
-      !discoveries.has(request.key)&&parseNamedSite('Open '+request.reference+' website')&&
-      /\b(?:website|site|url|address|link)\b/i.test(decision.message)){
+      !discoveries.has(request.key)&&parseNamedSite('Open '+request.reference+' website')){
       return {kind:'resolve_site',name:request.reference,userReference:request.reference,suggestedUrl:null,placement:request.tab};
      }
      return decision;
@@ -830,7 +829,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
         const actual=await active();
         if(actual.id===next.id){
          expected=actual;
-         return {...status('Verified new tab.'),browserTabId:actual.id};
+         return {...status('Opened a blank new tab'),browserTabId:actual.id};
         }
         if(actual.id!==tab.id)break;
         await new Promise(resolve=>setTimeout(resolve,80));
@@ -846,11 +845,13 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        await same();await browser.tabs.update(next.id,{active:true});
        const actual=await active();if(actual.id!==next.id)return status('The tab switch could not be verified.','uncertain');
        expected=actual;
+       return status(d.operation==='next'?'Switched to the next tab':'Switched to the previous tab');
       }else if(d.operation==='back'){
        return status('The prior destination cannot be checked before Chrome opens it. Use Chrome’s Back button.','blocked');
       }else if(d.operation==='mute'||d.operation==='unmute'){
        const muted=d.operation==='mute';await browser.tabs.update(tab.id,{muted});await same();
        if((await browser.tabs.get(tab.id)).mutedInfo?.muted!==muted)return status('The audio setting could not be verified.','uncertain');
+       return status(muted?'Tab muted':'Tab unmuted');
       }else{
        if(!tab.url?.startsWith('https:'))return status('Select a regular HTTPS page before zooming.','blocked');
        const old=await browser.tabs.getZoom(tab.id),zoom=nextZoom(old,d.operation==='zoom_reset'?'reset':d.operation==='zoom_in'?'in':'out');
@@ -858,9 +859,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        await browser.tabs.setZoomSettings(tab.id,{mode:'automatic',scope:'per-tab'});
        await browser.tabs.setZoom(tab.id,zoom);
        await same();if(Math.abs((await browser.tabs.getZoom(tab.id))-zoom)>.01)return status('The zoom level could not be verified.','uncertain');
-       return status('Page zoom is '+Math.round(zoom*100)+'%.');
+       return status('Page zoom is '+Math.round(zoom*100)+'%');
       }
-      return status('Verified tab operation.');
      },
      select_option:async d=>{
       const tab=await same(),element=observed.elements.find(e=>e.id===d.element);

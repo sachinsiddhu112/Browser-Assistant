@@ -24,7 +24,7 @@ it('checks local list rows below the viewport, filters applications, and binds t
  const click=vi.fn();
  const older={...element(),click,getAttribute:(k:string)=>k==='aria-label'?'Older':null,matches:()=>false};
  const url='https://mail.google.com/mail/u/0/#inbox';
- const list={getAttribute:()=>null,querySelectorAll:(q:string)=>q==='[role="status"]'?[]:rows};
+ const list={closest:()=>null,querySelectorAll:(q:string)=>q.startsWith('tr.')?rows:[]};
  vi.stubGlobal('location',{origin:'https://mail.google.com',href:url});
  vi.stubGlobal('document',{querySelector:(q:string)=>q.startsWith('main')?list:null,querySelectorAll:()=>[older]});
  vi.stubGlobal('getComputedStyle',()=>({visibility:'visible'}));

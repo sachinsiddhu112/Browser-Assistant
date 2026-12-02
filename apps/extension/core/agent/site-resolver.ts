@@ -1,3 +1,4 @@
+import {authorizedTabPlan} from './browser-objectives';
 import {requestedTab} from '../navigation-intent';
 import {parseNamedSite,type SiteIntent,type TabPlacement} from '../site-intent';
 
@@ -7,7 +8,8 @@ export const SAVED_DESTINATIONS='assistant.approvedDestinations';
 const ttl=30*24*60*60*1000;
 export const destinationKey=(value:string)=>value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
 const opener=/^(?:(?:please|could you|can you|would you|i (?:want|need) you to)\s+)*(?:open(?: up)?|launch|(?:bring|pull) up|go to|navigate to|take me to|visit)\s+/i;
-const sequence=/\s+(?:and then|then|after that|and)\s+(?=(?:please\s+)?(?:ask|draft|write|search|find|read|summari[sz]e|show|scroll|open|go|compare|inspect|check|describe|list|play|see|look|launch|visit)\b)|[,;]\s*/i;
+const sequence=/\s+(?:and then|then|after that|followed by)\s+|\s+and\s+(?=(?:please\s+)?(?:ask|draft|write|search|find|read|summari[sz]e|show|scroll|open|go|compare|inspect|check|describe|list|play|see|look|launch|visit|fill|type|enter|select|click|send|submit|review|extract|count|close|delete|download|upload|print|copy|save|archive|sort|filter|translate)\b)|[,;]\s*/i;
+export const destinationFollowUp=(goal:string)=>goal.split(sequence).length>1;
 const clean=(x:string)=>x.trim().replace(/^the\s+/i,'').replace(/\s+(?:website|site|homepage)$/i,'').replace(/^["'“”]|["'“”]$/g,'').trim();
 
 /** Match the copied target against the navigation clause, not the remainder of a prompt. */
@@ -15,7 +17,7 @@ export function groundedDestination(goal:string,request?:DestinationRequest){
  if(/[\r\n]/.test(goal)||(request&&(!destinationKey(request.name)||!destinationKey(request.userReference))))return null;
  const parts=goal.trim().replace(/[!?]+$/,'').split(sequence);
  const first=parts[0];
- if(!first||/\b(?:do not|don't|don’t|never|instead|unless|except)\b/i.test(first))return null;
+ if(!first||authorizedTabPlan(first).length||/\b(?:do not|don't|don’t|never|instead|unless|except)\b/i.test(first))return null;
  const match=first.match(opener);
  if(!match)return null;
  const address=first.slice(match[0].length)

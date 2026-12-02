@@ -25,10 +25,11 @@ test('explicit controls bypass inference while the unified model plans a compoun
     create:async({initialPrompts}:{initialPrompts:{content:string}[]})=>{
      if(!initialPrompts[0]?.content.includes('Return one next action'))throw Error('Wrong model phase');
      return {destroy:()=>{},prompt:async(raw:string)=>{
-      const {goal,history}=JSON.parse(raw);state.goals.push(goal);
+      const {goal}=JSON.parse(raw);state.goals.push(goal);
       const multi=goal==='Could you go a little larger, quiet this tab, then put me in an empty tab?';
-      const steps=multi?['zoom_in','mute','new']:goal==='Zoom in'?['zoom_in']:null;
-      const decision=!steps?{kind:'ask',message:'Which website?'}:history.length<steps.length?{kind:'tab',operation:steps[history.length]}:
+      const steps=multi?['zoom_in','zoom_in','mute','new','new']:goal==='Zoom in'?['zoom_in']:null;
+      const attempt=state.goals.filter(g=>g===goal).length-1;
+      const decision=!steps?{kind:'ask',message:'Which website?'}:attempt<steps.length?{kind:'tab',operation:steps[attempt]}:
        {kind:'finish',status:'done',message:multi?'Opened a blank new tab':'Page zoom is 110%'};
       return JSON.stringify({decision});
      }};
@@ -43,6 +44,7 @@ test('explicit controls bypass inference while the unified model plans a compoun
   };
   await run('Zoom in');
   await expect(panel.locator('.result-message')).toContainText('110%');
+  const oldCount=context.pages().length;
   const opened=context.waitForEvent('page');
   await run('Could you go a little larger, quiet this tab, then put me in an empty tab?');
   await opened;
@@ -52,6 +54,7 @@ test('explicit controls bypass inference while the unified model plans a compoun
    return {muted:tab.mutedInfo?.muted,zoom:await chrome.tabs.getZoom(tab.id!)};
   });
   expect(original).toEqual({muted:true,zoom:1.25});
+  expect(context.pages()).toHaveLength(oldCount+1);
   expect(await panel.evaluate(()=>(window as any).orderedFixture.goals)).toEqual(Array(4).fill('Could you go a little larger, quiet this tab, then put me in an empty tab?'));
   await run('Open that site');
   await expect(panel.locator('.result-message')).toHaveText('Which website?');

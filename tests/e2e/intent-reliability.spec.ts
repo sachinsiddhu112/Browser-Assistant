@@ -46,6 +46,7 @@ test('the extension stops after the verified tab count and checks dated Gmail re
   expect(context.pages()).toHaveLength(baseline+4);
 
   const openMailbox=async(goal:string,html:string)=>{
+   await panel.evaluate(()=>{delete (window as any).releaseMailbox});
    const opened=context.waitForEvent('page');
    await run(goal);
    const review=panel.getByRole('button',{name:'Open and continue'});
@@ -61,7 +62,8 @@ test('the extension stops after the verified tab count and checks dated Gmail re
   await openMailbox('Open Gmail in new tab','<main aria-label="Inbox">Gmail fixture</main>');
   await expect(panel.locator('.result-message')).toContainText('Opened the verified website in a new tab');
   const row=(subject:string,date:string)=>'<tr class="zA"><td><span class="bog">'+subject+'</span><time datetime="'+date+'">Date</time></td></tr>';
-  const mail=await openMailbox('Open Gmail in new tab and check in which companies I applied today for job',
+  const gmailTask='Open Gmail in new tab and check in which companies I applied today for job';
+  const mail=await openMailbox(gmailTask,
    '<main aria-label="Inbox"><table>'+row('Thanks for applying to Acme',dates.today)+row('Application received: Acme',dates.today)+
    row('Thank you for applying to Zenith',dates.today)+row('Thanks for applying to YesterdayCo',dates.yesterday)+
    row('Interview for Acme',dates.today)+row('Job alert: ExampleCo',dates.today)+row('Application received',dates.today)+
@@ -72,10 +74,21 @@ test('the extension stops after the verified tab count and checks dated Gmail re
    '},{once:true});</script>');
   await expect(mail).toHaveURL('https://mail.google.com/mail/u/0/#inbox');
   const result=panel.locator('.result-message');
-  await expect(result).toContainText('Verified confirmations: Acme, Zenith, Northwind');
+  await expect(result).toContainText('Employers named in those confirmations: Acme, Zenith, Northwind');
   await expect(result).toContainText('8 rendered email rows across 2 pages');
   await expect(result).toContainText('weren’t checked');
   await expect(result).not.toContainText('YesterdayCo');
-  expect(await panel.evaluate(()=>(window as any).intentFixture)).toEqual({cloudCalls:0,mailCreates:2});
+  await expect(result).toContainText('Email dates do not verify when you submitted');
+  await openMailbox(gmailTask,'<main aria-label="Inbox"></main><script>'+
+   'setTimeout(()=>document.querySelector("main").innerHTML='+JSON.stringify('<table>'+row('Application received: DelayedCo',dates.today)+'</table>')+',850);</script>');
+  await expect(result).toContainText('Employers named in those confirmations: DelayedCo');
+  await expect(result).toContainText('1 rendered email rows across 1 page');
+  await openMailbox(gmailTask,'<main aria-label="Inbox"><p role="status">Your inbox is empty.</p></main>');
+  await expect(result).toContainText('0 rendered email rows across 1 page');
+  await expect(result).toContainText('No company could be verified from those rows');
+  await openMailbox(gmailTask,'<main aria-label="Inbox"></main>');
+  await expect(result).toContainText('No rendered Gmail message list could be verified');
+  await expect(panel.locator('.task-outcome summary')).toContainText('partially completed');
+  expect(await panel.evaluate(()=>(window as any).intentFixture)).toEqual({cloudCalls:0,mailCreates:5});
  }finally{await context.close();await rm(directory,{recursive:true,force:true})}
 });

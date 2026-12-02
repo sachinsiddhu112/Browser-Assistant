@@ -1,7 +1,7 @@
 import type {AgentContext,AgentDecision} from '@browser-assistant/shared';
 
 import {capabilityRegistry,verifiesCapability} from './capabilities';
-import type {TabObjective} from './browser-objectives';
+import {authorizedTabPlan,type TabObjective} from './browser-objectives';
 import {TaskState} from './task-state';
 import {BrowserPreflightFailure,classifyBrowserPreflight,RecoveryBudget} from './recovery';
 import {PlannerFailure,type Diagnostic,type PlannerProvider} from './diagnostics';
@@ -55,13 +55,15 @@ export type AgentRunResult=
  |{kind:'result';message:string;private?:true;outcome?:TaskOutcomeReport;collection?:ChatNote['collection'];recheckOutcome?:RecheckOutcome;reconcileOutcome?:RecheckOutcome;correctOutcome?:CorrectOutcome}
  |{kind:'question';message:string;mail?:NonNullable<ChatNote['mail']>;page?:NonNullable<ChatNote['page']>};
 export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
- if(input.tabObjective&&(!Number.isInteger(input.tabObjective.count)||input.tabObjective.count<1||input.tabObjective.count>8)){
+ const tabPlan=input.tabObjective?[input.tabObjective]:authorizedTabPlan(input.goal);
+ if(tabPlan.some(({count})=>!Number.isInteger(count)||count<1)||tabPlan.reduce((n,t)=>n+t.count,0)>8){
   input.diagnostic?.({provider:'deterministic',action:'tab',stage:'validation',verification:'stopped',recovery:0,sideEffect:'none',code:'OBJECTIVE_COUNT_EXCEEDED'});
   return {kind:'result',message:'Specify between one and eight new tabs. No tabs were opened.'};
  }
+ const approvedTabSteps=tabPlan.flatMap(({operation,count})=>Array<TabObjective['operation']>(count).fill(operation));
  const history:AgentContext['history']=[];
  const performed=new Set<string>();
- const state=new TaskState(input.goal,input.navigationTargets,{tab:input.tabObjective,standaloneNavigation:input.standaloneNavigation,requiredNavigation:input.requiredNavigation,mailApplications:!!input.mailApplications,list:input.listOutcome,contextualAction:input.contextualAction});
+ const state=new TaskState(input.goal,input.navigationTargets,{tabPlan,standaloneNavigation:input.standaloneNavigation,requiredNavigation:input.requiredNavigation,mailApplications:!!input.mailApplications,list:input.listOutcome,contextualAction:input.contextualAction});
  const budget=new RecoveryBudget();
  let draftPending=false,sent=false,lastDraftStale=false,actions=0,sequence=0;
  let deterministic=false;
@@ -85,10 +87,10 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
  })));
  const result=(message:string,code?:Diagnostic['code'],report?:TaskOutcomeReport)=>{
   if(!report&&state.objectives.length)report=currentReport(code);
-  if(report?.status==='completed'&&code==='PRIVATE_PROCESSING_UNAVAILABLE')
-   report=outcomeReport([...report.objectives,{id:'o'+(report.objectives.length+1),label:'Check the requested follow-up',
+  if(report?.status==='completed'&&code)
+   report=outcomeReport([...report.objectives,{id:'o'+(report.objectives.length+1),label:'Verify task completion',
     requirement:'requested_criteria_satisfied',mandatory:true,dependsOn:report.objectives.map(row=>row.id),
-    status:'blocked',revision:1,checks:0,message:'Private processing is unavailable.'}]);
+    status:code==='UNVERIFIED'||code==='RECONCILIATION_REQUIRED'?'uncertain':'blocked',revision:1,checks:0,message}]);
   const verified=report?report.status==='completed'&&!code:!code;
   const uncertain=code==='UNVERIFIED'||code==='RECONCILIATION_REQUIRED'||report?.status==='uncertain';
   state.complete(input.signal.aborted?'cancelled':code==='POLICY_BLOCKED'||code==='BROWSER_CONTEXT_CHANGED'?'blocked':verified?'verified':'partial');
@@ -378,6 +380,11 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    if(lastDraftStale)
     return result('The editable field changed. No text was entered into the replacement.','STALE_TARGET');
    const partial=state.partial();
+   if(state.active==='unverified_follow_up'){
+    const summary=state.has('navigate')&&observation.text?.length&&decision.status==='done'?
+      '\n\nUnverified page summary: '+decision.message:'';
+    return result(partial!+summary,'OUTCOME_UNVERIFIED');
+   }
    if(partial){
     const referenceFailure=input.contextualAction?input.contextualFailure?.():undefined;
     if(referenceFailure)return result(referenceFailure.message,referenceFailure.code);
@@ -392,6 +399,12 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
     !hasEvidence?'OUTCOME_UNVERIFIED':decision.status==='partial'?'PREMATURE_FINISH':undefined);
   }
   const kind=decision.kind;
+  const tabStep=state.receipts.filter(r=>r.kind==='tab').length;
+  if(kind==='tab'&&(state.active!=='tab'||approvedTabSteps[tabStep]!==decision.operation)){
+   const code=approvedTabSteps.length&&tabStep>=approvedTabSteps.length?'OBJECTIVE_ALREADY_COMPLETE':'ACTION_UNAVAILABLE';
+   if(!recover(kind,'validation',code,'That tab operation is not the next authorized operation. No extra tab action was taken.'))break;
+   continue;
+  }
   const repeatableKey=kind==='navigate'?'navigate:'+decision.candidate:kind==='resolve'||kind==='resolve_site'?'resolve:'+decision.name.normalize('NFKC').trim().toLowerCase():undefined;
   const dup=repeatableKey&&performed.has(repeatableKey)||state.navigationComplete&&
    (kind==='navigate'||kind==='resolve_site'||kind==='resolve');
@@ -457,7 +470,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    if(!recover(kind,'execution',outcome.code??'STALE_TARGET',outcome.summary))break;
    continue;
   }
-  if(outcome.status==='verified'&&input.tabObjective?.operation==='new'&&
+  if(outcome.status==='verified'&&decision.kind==='tab'&&decision.operation==='new'&&
     (!Number.isInteger(outcome.browserTabId)||state.receipts.some(r=>r.browserTabId===outcome.browserTabId)))
    outcome={status:'uncertain',summary:'A distinct new tab could not be verified. The operation was not repeated.'};
   const verified=outcome.status==='verified';
@@ -490,17 +503,18 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    emit({action:kind,stage:'completion',verification:'stopped'});
    return outcome.mailQuestion?{kind:'question' as const,message:outcome.summary,...outcome.mailQuestion}:{kind:'question' as const,message:outcome.question!};
   }
-  if(input.tabObjective&&kind==='tab')emit({action:'tab',stage:'verification',verification:'verified',objectiveId:receipt.objectiveId,
-   requestedCount:input.tabObjective.count,verifiedCount:state.objectives.filter(o=>o.status==='verified').length});
-  if(!state.current&&input.tabObjective){
-   const {operation,count}=input.tabObjective;
-   return result(operation==='new'?'Opened '+(count===1?'a blank new tab.':count+' new tabs.'):outcome.summary);
+  if(kind==='tab')emit({action:'tab',stage:'verification',verification:'verified',objectiveId:receipt.objectiveId,
+   requestedCount:approvedTabSteps.length,verifiedCount:tabStep+1});
+  if(!state.current&&kind==='tab'){
+   const count=approvedTabSteps.length;
+   return result(decision.operation==='new'&&approvedTabSteps.every(op=>op==='new')&&count>1?
+    'Opened '+count+' new tabs':outcome.summary);
   }
   if(!state.current&&input.standaloneNavigation)
    return result('Opened the verified website in '+(input.navigationPlacement==='current'?'this tab.':'a new tab.'));
   if(outcome.handoff){state.complete('partial');emit({action:kind,stage:'completion',verification:'stopped'});return {kind:'handoff' as const}}
   if(outcome.finalResult!==undefined)return result(outcome.finalResult);
-  if(outcome.privateResult!==undefined){emit({action:kind,stage:'completion',verification:'verified'});return {kind:'result' as const,message:outcome.privateResult,private:true as const}}
+  if(outcome.privateResult!==undefined)return {...result(outcome.privateResult,state.current?'OUTCOME_UNVERIFIED':undefined),private:true as const};
   if(kind==='draft'){draftPending=true;lastDraftStale=false}
   if(kind==='send_prompt'){
    draftPending=false;sent=true;

@@ -254,3 +254,9 @@ Validation boundaries:
 - Deployed-provider smoke (synthetic observations, no private content): the existing API returned HTTP 200 and a draft decision bound to the supplied composer for “Open ChatGPT in new tab and ask for writing a morning post for X”. This does not verify live ChatGPT or Gmail browser behavior.
 - Example sanitized diagnostics: `deterministic · resolve_site · verification · known_origin`, then `deterministic · navigate · verification · o1`; Gmail results themselves do not appear in diagnostic exports.
 - The change requires a rebuilt extension. It does not require a backend API deployment.
+
+#### PR #27 review follow-up
+- Tab operation authority comes from a bounded, locally grounded action sequence. A proposed model step cannot add, reorder, or replay a tab operation. Supported paraphrases use this same limit. Unrecognized scope cannot authorize arbitrary tab actions.
+- A verified destination is not proof of a completed compound request. A follow-up without an independently supported verification requirement remains visibly unverified, even if the planner says the run finished. Read-only page summaries may still be shown as unverified.
+- Dated Gmail results refer to confirmation email dates in local time, not confirmed application submission dates. An unpopulated Inbox container is not an empty-list observation; a rendered list or explicit empty state is required.
+- Generic initial objective decomposition, arbitrary mixed-action plans, and fully independent provider selection per objective remain future work. Browser fixtures are not live-provider or live-website results.
