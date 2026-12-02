@@ -1,29 +1,51 @@
-export const JOURNAL_VERSION=2;
+export const JOURNAL_VERSION=3;
 export const HISTORY_KEY='assistant.context.durableHistory';
 export const DAY=86_400_000;
 export const RETENTION_DAYS=30;
 export const MAX_TASKS=160;
 export const MAX_ACTIONS=48;
+export const MAX_GRAPH_REVISIONS=20;
+export const MAX_TASK_TURNS=32;
+export const MAX_INTERRUPTED_TASKS=12;
 
 export type ActionIdentity={taskId:string;actionId:number;objectiveId?:string;operation:string};
 export type TaskStatus='running'|'completed'|'partial'|'blocked'|'uncertain'|'awaiting_clarification'|'cancelled';
 export type ObjectiveSpec={id:string;requirement:string;dependsOn:readonly string[]};
-export type JournalEvent=ActionIdentity&{objectives:readonly ObjectiveSpec[];objectiveVerified?:true;phase:'dispatching'|'not_dispatched'|'verified'|'uncertain'};
+export type JournalEvent=ActionIdentity&{objectives:readonly ObjectiveSpec[];objectiveRevision?:number;objectiveVerified?:true;phase:'dispatching'|'not_dispatched'|'verified'|'uncertain'};
 export type TaskScope={taskId:string;conversationId:string;turnId:string};
 export type AttemptStatus=JournalEvent['phase']|'prepared';
 
 export type Conversation={id:string;mode:'durable';schemaVersion:typeof JOURNAL_VERSION;createdAt:number;updatedAt:number};
 export type Turn={id:string;conversationId:string;createdAt:number};
-export type Link={id:string;turnId:string;taskId:string;relation:'originated'};
-export type Task={id:string;conversationId:string;originTurnId:string;status:TaskStatus;createdAt:number;updatedAt:number};
-export type Objective={id:string;taskId:string;requirement:string;dependsOn:readonly string[];revision:1;status:'pending'|'verified'};
-export type Attempt={id:string;objectiveId:string;taskId:string;executedInTurnId:string;operation:string;status:AttemptStatus;createdAt:number;dispatchedAt?:number};
+export type TurnTaskRelation='originated'|'continued'|'corrected'|'clarified'|'undo_requested'|'referenced'|'reported';
+export type Link={id:string;turnId:string;taskId:string;relation:TurnTaskRelation};
+export type Task={id:string;conversationId:string;originTurnId:string;activeTurnId:string;revision:number;status:TaskStatus;createdAt:number;updatedAt:number};
+export type Objective={id:string;taskId:string;requirement:string;dependsOn:readonly string[];revision:number;status:'pending'|'verified'|'needs_review'|'retired';sourceTurnId?:string};
+export type Attempt={id:string;objectiveId:string;objectiveRevision?:number;taskId:string;executedInTurnId:string;operation:string;status:AttemptStatus;createdAt:number;dispatchedAt?:number};
 export type PendingAttempt=Attempt&{status:'prepared'|'dispatching'|'uncertain'};
-export type Receipt={id:string;actionAttemptId:string;objectiveId:string;taskId:string;executedInTurnId:string;operation:string;createdAt:number};
+export type Receipt={id:string;actionAttemptId:string;objectiveId:string;objectiveRevision?:number;taskId:string;executedInTurnId:string;operation:string;createdAt:number};
+
+export type ObjectiveRevision=Objective&{objectiveId:string;taskRevision:number;createdAt:number};
+export type ObjectiveCorrection={expectedRevision:number;objectives:readonly ObjectiveSpec[];changedObjectiveIds?:readonly string[]};
+export type InterruptedTaskSummary={
+ taskId:string;conversationId:string;updatedAt:number;status:'running'|'uncertain';pendingCount:number;receiptCount:number;
+ objectiveSummaries:Pick<Objective,'id'|'requirement'|'status'|'revision'>[];
+ receiptSummaries:Pick<Receipt,'operation'|'objectiveId'|'objectiveRevision'|'createdAt'>[];
+ pendingAttempts:Pick<PendingAttempt,'operation'|'objectiveId'|'objectiveRevision'|'status'|'createdAt'>[];
+};
 
 export interface ContextJournal {
  begin(scope:TaskScope):Promise<void>;
  record(scope:TaskScope,event:JournalEvent):Promise<void>;
+ /** Links a known conversation turn; references/reports do not move active execution authority. */
+ linkTurn(scope:TaskScope,relation:Exclude<TurnTaskRelation,'originated'>):Promise<void>;
+ /** Atomically replace unfinished graph intent; dependent verified evidence requires explicit review. */
+ reviseObjectives(scope:TaskScope,correction:ObjectiveCorrection):Promise<{revision:number;objectives:Objective[]}>;
+ listObjectives(scope:TaskScope):Promise<Objective[]>;
+ objectiveHistory(scope:TaskScope,localObjectiveId:string):Promise<ObjectiveRevision[]>;
+ linksByTask(scope:TaskScope):Promise<Link[]>;
+ linksByTurn(conversationId:string,turnId:string):Promise<Link[]>;
+ recentInterrupted(limit?:number):Promise<InterruptedTaskSummary[]>;
  finish(scope:TaskScope,status:TaskStatus):Promise<void>;
  recent(conversationId:string):Promise<Task[]>;
  receipts(taskId:string):Promise<Receipt[]>;
@@ -41,16 +63,23 @@ export function canTransition(from:AttemptStatus,to:JournalEvent['phase']){
 }
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const validId=(v:string)=>uuid.test(v);
-export function validateJournalEvent(scope:TaskScope,event:JournalEvent){
- if(event.taskId!==scope.taskId||!Number.isInteger(event.actionId)||event.actionId<1||event.actionId>MAX_ACTIONS||
- !/^[a-z_]{2,35}$/.test(event.operation)||event.objectives.length>10||
- !['dispatching','not_dispatched','verified','uncertain'].includes(event.phase))throw new Error('Invalid action journal event.');
+export const validObjectiveId=(id:string)=>/^o[1-9][0-9]?$/.test(id);
+export function validateObjectiveSpecs(objectives:readonly ObjectiveSpec[]){
+ if(objectives.length>10)throw new Error('Invalid journal objective graph.');
  const seen=new Set<string>();
- for(const o of event.objectives){
-  if(!/^o[1-9][0-9]?$/.test(o.id)||seen.has(o.id)||!/^[a-z_]{2,48}$/.test(o.requirement)||
+ for(const o of objectives){
+  if(!validObjectiveId(o.id)||seen.has(o.id)||!/^[a-z_]{2,48}$/.test(o.requirement)||
    o.dependsOn.some(d=>!seen.has(d))||new Set(o.dependsOn).size!==o.dependsOn.length)throw new Error('Invalid journal objective graph.');
   seen.add(o.id);
  }
+ return seen;
+}
+export function validateJournalEvent(scope:TaskScope,event:JournalEvent){
+ if(event.taskId!==scope.taskId||!Number.isInteger(event.actionId)||event.actionId<1||event.actionId>MAX_ACTIONS||
+ !/^[a-z_]{2,35}$/.test(event.operation)||
+ (event.objectiveRevision!==undefined&&(!Number.isInteger(event.objectiveRevision)||event.objectiveRevision<1||event.objectiveRevision>MAX_GRAPH_REVISIONS))||
+ !['dispatching','not_dispatched','verified','uncertain'].includes(event.phase))throw new Error('Invalid action journal event.');
+ const seen=validateObjectiveSpecs(event.objectives);
  if(event.objectiveId&&!seen.has(event.objectiveId))throw new Error('Invalid journal objective reference.');
 }
 export function taskCanExpire(status:TaskStatus){

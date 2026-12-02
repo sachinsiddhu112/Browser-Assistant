@@ -1,5 +1,7 @@
 # Browser Assistant: context architecture integration draft
 
+For current schema v3, architecture and behavior, see [Context architecture](CONTEXT-ARCHITECTURE.md). The initial-slice notes below are kept as implementation history.
+
 ## Scope and baseline
 
 Based on main `4856383f` (merged PR #27). This draft implements the first context-persistence slice and a bounded preceding-turn undo. It does not complete the attached architecture plan or change the cloud API. Do not merge, deploy, or publish it as the complete upgrade.

@@ -28,6 +28,7 @@ type Input={
  ready?(requirement:'draft'|'send_prompt',initial:AgentContext['observation']):Promise<AgentContext['observation']>;
  taskId?:string;
  journal?(event:JournalEvent):Promise<void>;
+ journalCorrection?(event:JournalEvent,taskStatus?:'completed'|'partial'|'uncertain'|'blocked'):Promise<void>;
  /** Read-only, document-bound post-send observation. Never dispatches or retries a browser write. */
  verifyPromptResponse?(signal:AbortSignal):Promise<OutcomeCheck>;
  reconcileSubmission?(signal:AbortSignal):Promise<OutcomeCheck & {observationId?:string}>;
@@ -215,30 +216,39 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    // Consume the displayed capability before any cancellation, checkpoint, or browser API can throw.
    outcomeOverrides.set(id,{code:'NAVIGATION_NOT_DISPATCHED'});
    if(signal.aborted)return {message:'Correction cancelled before dispatch. No browser action ran.',outcome:currentReport()};
-   try{await input.checkpoint({history,inFlight:true})}
+   const actionId=++sequence;
+   const event={taskId:input.taskId??'',actionId,objectiveId:id,operation:'navigate',
+    objectives:state.objectives.map(({id,requirement,dependsOn})=>({id,requirement,dependsOn}))};
+   try{
+    await input.checkpoint({history,inFlight:true});
+    await input.journalCorrection?.({...event,phase:'dispatching'});
+   }
    catch{return {message:'The correction could not be recorded safely. No navigation was attempted.',outcome:currentReport()}}
    if(signal.aborted){
     await input.checkpoint({history,inFlight:false}).catch(()=>{});
+    await input.journalCorrection?.({...event,phase:'not_dispatched'},'blocked').catch(()=>{});
     return {message:'Correction cancelled before dispatch. No browser action ran.',outcome:currentReport()};
    }
    let correction:NavigationCorrection;
    try{correction=await correct(signal)}
    catch{correction={status:'uncertain',message:'I couldn’t verify the correction. Check the destination before trying again.'}}
-   sequence++;
    if(correction.status==='verified'&&correction.observationId){
     outcomeOverrides.set(id,{revision:2});
-    const receipt=state.verify('navigate',correction.observationId,sequence,candidate);
+    const receipt=state.verify('navigate',correction.observationId,actionId,candidate);
     history.push({kind:'navigate',status:'verified',summary:'Verified the selected corrected navigation.'});
-    const saved=await input.checkpoint({history,inFlight:false,receipt:{actionId:sequence,kind:'navigate',objectiveId:receipt.objectiveId}})
-     .then(()=>true,()=>false);
-    emit({action:'navigate',stage:'verification',objectiveId:id,requirementId:'destination_matches',verification:'verified',sideEffect:'confirmed'});
     const report=currentReport();
+    const saved=await Promise.all([
+     input.checkpoint({history,inFlight:false,receipt:{actionId,kind:'navigate',objectiveId:receipt.objectiveId}}),
+     input.journalCorrection?.({...event,phase:'verified',objectiveVerified:true},report.status==='completed'?'completed':'partial'),
+    ]).then(()=>true,()=>false);
+    emit({action:'navigate',stage:'verification',objectiveId:id,requirementId:'destination_matches',verification:'verified',sideEffect:'confirmed'});
     return {message:correction.message+(!saved?' The confirmed result could not be recorded for later use.':'')+
      (report.status!=='completed'?' No other objective was retried.':''),outcome:report};
    }
    const uncertain=correction.status!=='blocked';
    outcomeOverrides.set(id,{status:uncertain?'uncertain':'blocked',code:uncertain?'OUTCOME_UNVERIFIED':'NAVIGATION_NOT_DISPATCHED'});
    await input.checkpoint({history,inFlight:uncertain}).catch(()=>{});
+   await input.journalCorrection?.({...event,phase:uncertain?'uncertain':'not_dispatched'},uncertain?'uncertain':'blocked').catch(()=>{});
    emit({action:'navigate',stage:'verification',objectiveId:id,requirementId:'destination_matches',verification:uncertain?'uncertain':'stopped',
     sideEffect:uncertain?'possible':'none',code:uncertain?'OUTCOME_UNVERIFIED':'NAVIGATION_NOT_DISPATCHED'});
    return {message:correction.message,outcome:currentReport()};

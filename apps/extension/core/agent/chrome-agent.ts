@@ -1,4 +1,4 @@
-import {AgentDecisionError,agentDecisionSchema,agentPrompt,dynamicAgentDecisionSchema,dynamicAgentTaskPrompt,objectRecord,objectivePlanFormat,objectivePlanPrompt,parseObjectivePlanInput,parseObjectivePlanReply,type ObjectivePlan,type AgentContext,type AgentContinuity,type AgentDecision} from '@browser-assistant/shared';
+import {AgentDecisionError,agentDecisionSchema,agentPrompt,dynamicAgentDecisionSchema,dynamicAgentTaskPrompt,objectRecord,objectivePlanFormat,objectivePlanPrompt,parseObjectivePlanInput,parseObjectivePlanReply,projectPublicSearchCandidates,type ObjectivePlan,type AgentContext,type AgentContinuity,type AgentDecision} from '@browser-assistant/shared';
 import {createLocalTaskModel,checkGuidedModel} from '../guided-model';
 import {assertSiteAccess,pageTarget} from '../page-access';
 import {requestedTab,verifiedNavigationDestination} from '../navigation-intent';
@@ -124,7 +124,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    else if(++cloudCalls>8)throw new Error('The task reached its cloud planning limit. No later action ran.');
    correlationId=undefined;
    planningProvider='cloud';
-   const planned=await decideWithCloud({...context,goal:subgoal},signal);
+   const publicSearch=await publicSearchProjection(context);
+   const planned=await decideWithCloud({...context,goal:subgoal,...(publicSearch?{publicSearch}:{})},signal);
    correlationId=planned.correlationId;
    return planned.decision;
   }
@@ -364,10 +365,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    // dispatched. A timeout after dispatch is deliberately never eligible.
    if(tabBefore.status==='loading'||tabBefore.pendingUrl){
     const originalDocument=bound?.documentIds[0];
-    const correctNavigation=originalDocument&&tab.url&&permission?async(retrySignal:AbortSignal)=>
-     navigator.locks.request('browser-assistant-agent-'+windowId,{ifAvailable:true},async lock=>{
+    const correctNavigation=originalDocument&&tab.url&&permission?async(retrySignal:AbortSignal)=>{
       const blocked=(message:string)=>({status:'blocked' as const,message});
-      if(!lock)return blocked('Another browser task is active.');
       let dispatched=false;
       try{
        retrySignal.throwIfAborted();signal.throwIfAborted();
@@ -391,7 +390,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       }catch{/* Preserve uncertain state for any attempt that may have dispatched. */}
       return dispatched?{status:'uncertain' as const,message:'Navigation may have occurred. Check the tab before trying anything else.'}:
        blocked('The original navigation could not be revalidated. Nothing was opened.');
-     }):undefined;
+     }:undefined;
     return {...status('The source tab is still loading. No navigation was attempted.','blocked'),
      ...(correctNavigation?{code:'NAVIGATION_NOT_DISPATCHED' as const,correctNavigation}:{})};
    }
@@ -509,6 +508,22 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   let searchScope:PublicSearchAuthority|undefined;
   let scopedSearchDispatched=false;
   let scopedSearchTab:{id:number;url:string}|undefined;
+  let publicSearchBinding:{id:number;url:string;documentId:string}|undefined;
+  async function publicSearchProjection(context:AgentContext){
+   const receipt=publicSearchBinding,doc=bound;
+   if(!receipt||!doc||protectsInference||!context.history.some(row=>row.kind==='search'&&row.status==='verified')||
+    !context.taskState?.availableActions.some(action=>action==='open_link'||action==='resolve_item')||
+    context.observation.id!==observed.id||doc.documentIds[0]!==receipt.documentId||
+    /(?:my|our)/i.test(focus?.source??goal))return;
+   const tab=await same();
+   if(tab.id!==receipt.id||tab.url!==receipt.url||!googleResultsPage(tab.url))return;
+   const verified=await pageTarget(doc);
+   await same();
+   if(verified.documentIds[0]!==receipt.documentId)return;
+   return projectPublicSearchCandidates({observationId:context.observation.id,
+    receipt:{observationId:context.observation.id,provider:'google',authorizedPublic:true},
+    items:items.filter(item=>item.observationId===context.observation.id).map(({id,kind,title,url})=>({id,kind,title,domain:new URL(url).hostname}))});
+  }
   async function searchDestination(text:string,placement:'new'|'current',engine:'google'|'youtube'){
    const cue=engine==='youtube'?/\b(?:search|find|look up)\b.*\b(?:youtube|you tube)\b/i:/\b(?:search|look up|google|find)\b/i;
    const planned=focus?.authority.kind==='search'?focus.authority:undefined;
@@ -529,6 +544,16 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     const u=new URL(raw);return u.origin==='https://www.google.com'&&u.pathname==='/search'&&u.searchParams.get('q')===query;
    }))return status('The search result page could not be verified.','uncertain');
    if(searchScope&&expected?.url&&expected.id===next.id)scopedSearchTab={id:expected.id,url:expected.url};
+   // Only a search executed for an independently grounded public objective
+   // can authorize this observation projection, never a Google hostname alone.
+   publicSearchBinding=undefined;
+   if(engine==='google'&&(planned||searchScope)&&expected?.url&&expected.id===next.id&&!/\b(?:my|our)\b/i.test(goal)){
+    try{
+     const document=await pageTarget({tabId:next.id});
+     const after=await same();
+     if(after.url&&googleResultsPage(after.url))publicSearchBinding={id:after.id,url:after.url,documentId:document.documentIds[0]};
+    }catch{signal.throwIfAborted()}
+   }
    return status(engine==='youtube'?'YouTube search results opened.':'Opened verified public search results.');
   }
   const preferEditor=new TaskState(goal).required.includes('draft');
@@ -693,10 +718,28 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    const plannedList=inferred?.find(o=>o.authority.kind==='list')?.authority;
    const listCount=plannedList?.kind==='list'?plannedList.count:requestedCount;
    const receipts:{actionId:number;kind:string;objectiveId?:string}[]=[];
+   let correctionScope:TaskScope|undefined,correctionRevision:number|undefined;
    const result=await runBrowserAgent({
     signal,goal,taskId,navigationTargets,tabObjective:tabCapability,modelObjectives:inferred,
     focus:o=>{focus=o},actualProvider:()=>planningProvider,
     journal:journal&&journalScope?event=>journal.record(journalScope,event):undefined,
+    journalCorrection:journal&&journalScope?async(event,taskStatus)=>{
+     if(event.phase==='dispatching'){
+      if(!event.objectiveId||(await browser.storage.local.get(HISTORY_KEY))[HISTORY_KEY]!==true)
+       throw Error('The active history setting no longer allows recording this retry.');
+      const scope={...journalScope,turnId:crypto.randomUUID()};
+      await journal.linkTurn(scope,'corrected');
+      const revised=await journal.reviseObjectives(scope,{objectives:event.objectives,expectedRevision:1,changedObjectiveIds:[event.objectiveId]});
+      const objective=revised.objectives.find(row=>row.id===scope.taskId+':'+event.objectiveId);
+      if(!objective||objective.status!=='pending')throw Error('The selected correction is no longer pending.');
+      await journal.record(scope,{...event,objectiveRevision:objective.revision});
+      correctionScope=scope;correctionRevision=objective.revision;
+     }else{
+      if(!correctionScope||!correctionRevision)throw Error('No retry dispatch was recorded.');
+      await journal.record(correctionScope,{...event,objectiveRevision:correctionRevision});
+      if(taskStatus)await journal.finish(correctionScope,taskStatus);
+     }
+    }:undefined,
     standaloneNavigation:!!directCandidate&&(!directDestination?.follow||mailFollow),
     requiredNavigation:!!directCandidate||!!directDestination?.explicitSite,
     authorizedSearch:searchScope,
@@ -1293,6 +1336,13 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      result.outcome?.status==='completed'?'completed':result.outcome?.status==='uncertain'?'uncertain':
      result.outcome?.status==='failed'?'blocked':'partial';
     await journal.finish(journalScope,taskStatus);
+   }
+   if(result.kind==='result'&&result.correctOutcome){
+    const correct=result.correctOutcome;
+    result.correctOutcome=async(ids,signal)=>await navigator.locks.request('browser-assistant-agent-'+windowId,{ifAvailable:true},async lock=>{
+     if(!lock)return {message:'Another browser task is active. No retry ran.',outcome:result.outcome!};
+     return correct(ids,signal);
+    });
    }
    if(!options.incognito&&options.chatId&&options.turnId&&changes.length&&!untrackedChange&&
     result.kind==='result'&&result.outcome?.status==='completed'&&result.outcome.objectives.every(o=>o.requirement==='tab_operation_verified')){

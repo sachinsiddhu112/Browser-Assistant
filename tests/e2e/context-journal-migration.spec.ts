@@ -27,13 +27,13 @@ test.beforeEach(async({page})=>{
  await page.goto(fixtureOrigin);
 });
 
-test('upgrades an interrupted v1 journal atomically and keeps evidence non-executable',async({page})=>{
- const r=await page.evaluate(async({journalModule,tables})=>{
+for(const legacyVersion of [1,2])test('upgrades an interrupted v'+legacyVersion+' journal atomically and keeps evidence non-executable',async({page})=>{
+ const r=await page.evaluate(async({journalModule,tables,legacyVersion})=>{
   const req=<T>(r:IDBRequest<T>)=>new Promise<T>((resolve,reject)=>{
    r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);
   });
-  const name='migration-fixture';
-  const open=indexedDB.open(name,1);
+  const name='migration-fixture-'+legacyVersion;
+  const open=indexedDB.open(name,legacyVersion);
   open.onupgradeneeded=()=>{
    for(const table of tables)open.result.createObjectStore(table,{keyPath:'id'});
   };
@@ -47,7 +47,7 @@ test('upgrades an interrupted v1 journal atomically and keeps evidence non-execu
    transaction.oncomplete=()=>resolve();transaction.onabort=()=>reject(transaction.error);
   });
   const row=(store:string,value:object)=>transaction.objectStore(store).add(value);
-  row('conversations',{id:conversationId,mode:'durable',schemaVersion:1,createdAt:timestamp,updatedAt:timestamp});
+  row('conversations',{id:conversationId,mode:'durable',schemaVersion:legacyVersion,createdAt:timestamp,updatedAt:timestamp});
   row('conversationTurns',{id:turnId,conversationId,createdAt:timestamp});
   row('tasks',{id:taskId,conversationId,originTurnId:turnId,status:'running',createdAt:timestamp,updatedAt:timestamp});
   row('turnTaskLinks',{id:taskId+':'+turnId,turnId,taskId,relation:'originated'});
@@ -77,9 +77,9 @@ test('upgrades an interrupted v1 journal atomically and keeps evidence non-execu
   active.close();
   await db.removeConversation(conversationId);
   return {blocked,wrongScope,old,interrupted,replay,receipts,preserved,version,schema,index,after:await db.recent(conversationId)};
- },{journalModule,tables});
+ },{journalModule,tables,legacyVersion});
  expect(r).toMatchObject({blocked:true,wrongScope:true,old:[{status:'dispatching'}],interrupted:[{status:'uncertain'}],replay:true,
-  receipts:[],preserved:[{status:'uncertain'}],version:2,schema:{schemaVersion:2},index:['taskId','status'],after:[]});
+  receipts:[],preserved:[{status:'uncertain'}],version:3,schema:{schemaVersion:3},index:['taskId','status'],after:[]});
 });
 
 test('rolls back a failed receipt transaction and serializes competing attempt IDs',async({page})=>{
@@ -162,4 +162,93 @@ test('enforces the task cap by evicting safe completed records before refusing t
    retained:found.some(row=>row.id===retained.taskId),partial:found.filter(row=>row.status==='partial').length};
  },journalModule);
  expect(result).toEqual({next:true,count:160,completedGone:true,retained:true,partial:159});
+});
+
+test('links follow-up provenance, preserves receipts, and atomically invalidates only the corrected branch',async({page})=>{
+ const result=await page.evaluate(async moduleUrl=>{
+  const {createIndexedJournal}=await import(moduleUrl);
+  const journal:ContextJournal=createIndexedJournal(indexedDB,'revision-fixture');
+  const scope={conversationId:crypto.randomUUID(),taskId:crypto.randomUUID(),turnId:crypto.randomUUID()};
+  const nextScope=()=>({...scope,turnId:crypto.randomUUID()});
+  const blocked=(work:Promise<unknown>)=>work.then(()=>false,()=>true);
+  const initial=[
+   {id:'o1',requirement:'navigation',dependsOn:[]},
+   {id:'o2',requirement:'draft',dependsOn:['o1']},
+   {id:'o3',requirement:'zoom',dependsOn:[]},
+   {id:'o4',requirement:'response',dependsOn:['o2']},
+  ];
+  const event=(actionId:number,objectiveId:string,objectiveRevision?:number,objectives=initial)=>({
+   taskId:scope.taskId,actionId,objectiveId,operation:'observe',objectives,objectiveRevision,phase:'dispatching' as const,
+  });
+  await journal.begin(scope);
+  for(const [i,id] of ['o1','o2','o3'].entries()){
+   const next=event(i+1,id);
+   await journal.record(scope,next);
+   await journal.record(scope,{...next,phase:'verified',objectiveVerified:true});
+  }
+  await journal.finish(scope,'partial');
+  const reader=nextScope();
+  await journal.linkTurn(reader,'referenced');
+  const deniedReference=await blocked(journal.record(reader,event(4,'o4')));
+  const correction=nextScope();
+  await journal.begin({...correction,taskId:crypto.randomUUID()});
+  await journal.linkTurn(correction,'corrected');
+  const crossConversation=await blocked(journal.linkTurn({...nextScope(),conversationId:crypto.randomUUID()},'continued'));
+  const blockedOldTurn=await blocked(journal.finish(scope,'completed'));
+  const invalidGraph=await blocked(journal.reviseObjectives(correction,{expectedRevision:1,objectives:[...initial].reverse()}));
+  const badConfig=await blocked(journal.reviseObjectives(correction,{expectedRevision:1,objectives:initial.slice(1)}));
+  const before=await journal.listObjectives(correction);
+  const revise={expectedRevision:1,objectives:initial,changedObjectiveIds:['o1']};
+  const race=await Promise.allSettled([journal.reviseObjectives(correction,revise),journal.reviseObjectives(correction,revise)]);
+  const after=await journal.listObjectives(correction);
+  const blockedDependent=await blocked(journal.record(correction,event(4,'o4',2)));
+  const blockedRepeat=await blocked(journal.record(correction,event(4,'o1',2)));
+  await journal.finish(correction,'completed');
+  const history=await journal.objectiveHistory(correction,'o2');
+  const receipts=await journal.receipts(scope.taskId);
+  const taskLinks=await journal.linksByTask(scope);
+  const turnLinks=await journal.linksByTurn(scope.conversationId,correction.turnId);
+  const task=(await journal.recent(scope.conversationId)).find(row=>row.id===scope.taskId);
+  const map=(rows:typeof before)=>Object.fromEntries(rows.map(o=>[o.id.split(':').at(-1),[o.revision,o.status]]));
+  await journal.removeConversation(scope.conversationId);
+  return {deniedReference,crossConversation,blockedOldTurn,invalidGraph,badConfig,blockedDependent,blockedRepeat,
+   before:map(before),after:map(after),race:race.map(x=>x.status).sort(),history:history.map(o=>[o.revision,o.status]),
+   receipts:receipts.map(r=>r.objectiveRevision),taskStatus:task?.status,taskRevision:task?.revision,
+   taskLinkCount:taskLinks.length,turnLinkCount:turnLinks.length,cleared:await journal.linksByTurn(scope.conversationId,correction.turnId)};
+ },journalModule);
+ expect(result).toMatchObject({deniedReference:true,crossConversation:true,blockedOldTurn:true,invalidGraph:true,badConfig:true,
+  blockedDependent:true,blockedRepeat:true,race:['fulfilled','rejected'],
+  before:{o1:[1,'verified'],o2:[1,'verified'],o3:[1,'verified'],o4:[1,'pending']},
+  after:{o1:[2,'needs_review'],o2:[2,'needs_review'],o3:[1,'verified'],o4:[2,'pending']},
+  history:[[1,'verified'],[2,'needs_review']],receipts:[1,1,1],taskStatus:'partial',taskRevision:2,
+  taskLinkCount:3,turnLinkCount:2,cleared:[]});
+});
+
+test('provides a bounded cross-conversation review without moving or dispatching interrupted tasks',async({page})=>{
+ const result=await page.evaluate(async moduleUrl=>{
+  const {createIndexedJournal}=await import(moduleUrl);
+  let t=Date.now();
+  const journal:ContextJournal=createIndexedJournal(indexedDB,'interrupted-review-fixture',()=>t++);
+  const newScope=()=>({conversationId:crypto.randomUUID(),taskId:crypto.randomUUID(),turnId:crypto.randomUUID()});
+  const earlier=newScope(),later=newScope(),done=newScope();
+  await journal.begin(earlier);
+  const dispatch={taskId:earlier.taskId,actionId:1,objectiveId:'o1',phase:'dispatching' as const,operation:'type',
+   objectives:[{id:'o1',dependsOn:[],requirement:'draft'}]};
+  await journal.record(earlier,dispatch);
+  await journal.finish(earlier,'completed');
+  await journal.begin(later);
+  await journal.begin(done);await journal.finish(done,'completed');
+  const referenced={...earlier,turnId:crypto.randomUUID()};
+  await journal.linkTurn(referenced,'reported');
+  const refused=await journal.linkTurn({...earlier,turnId:crypto.randomUUID()},'corrected').then(()=>false,()=>true);
+  const reviewed=await journal.recentInterrupted(2);
+  const pending=await journal.pendingAttempts(earlier);
+  return {refused,reviewed,pendingStatus:pending[0]?.status,bounded:(await journal.recentInterrupted(1)).length};
+ },journalModule);
+ expect(result).toMatchObject({refused:true,pendingStatus:'dispatching',bounded:1,reviewed:[
+  {status:'running',pendingCount:0,receiptCount:0,objectiveSummaries:[]},
+  {status:'uncertain',pendingCount:1,receiptCount:0,objectiveSummaries:[{requirement:'draft',revision:1}],
+   pendingAttempts:[{operation:'type',status:'dispatching',objectiveRevision:1}]},
+ ]});
+ expect(JSON.stringify(result.reviewed)).not.toMatch(/tabId|documentId|https|authorization|executedInTurnId/);
 });

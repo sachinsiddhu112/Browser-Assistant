@@ -10,6 +10,7 @@ test('retrying one approved destination does not replay an independent verified 
   args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
  try{
   const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  await worker.evaluate(()=>chrome.storage.local.set({'assistant.context.durableHistory':true}));
   const source=await context.newPage();
   const requests:string[]=[];
   await context.route('https://example.com/**',route=>{requests.push(route.request().url());return route.fulfill({contentType:'text/html',body:'<main><h1>Controlled fixture</h1></main>'})});
@@ -50,5 +51,22 @@ test('retrying one approved destination does not replay an independent verified 
   await expect(panel.locator('.task-outcome summary')).toContainText('completed (2/2 verified)');
   expect(requests).toEqual(['https://example.com/start','https://example.com/first','https://example.com/second']);
   await expect(panel.getByRole('button',{name:'Retry objective o2'})).toHaveCount(0);
+  await expect.poll(()=>panel.evaluate(async()=>{
+   const open=indexedDB.open('browser-assistant-context-v1');
+   const db=await new Promise<IDBDatabase>((resolve,reject)=>{open.onsuccess=()=>resolve(open.result);open.onerror=()=>reject(open.error)});
+   try{
+    const names=['turnTaskLinks','objectives','actionReceipts'] as const;
+    const tx=db.transaction(names);
+    const [links,objectives,receipts]=await Promise.all(names.map(key=>{
+     const read=tx.objectStore(key).getAll();
+     return new Promise<any[]>((resolve,reject)=>{read.onsuccess=()=>resolve(read.result);read.onerror=()=>reject(read.error)});
+    }));
+    return {links:links.map(row=>row.relation).sort(),
+     objectives:objectives.map(row=>[row.id.split(':').at(-1),row.revision,row.status]),
+     receipts:receipts.map(row=>[row.objectiveId.split(':').at(-1),row.objectiveRevision,
+      links.find(link=>link.turnId===row.executedInTurnId)?.relation])};
+   }finally{db.close()}
+  })).toEqual({links:['corrected','originated'],objectives:[['o1',1,'verified'],['o2',2,'verified']],
+   receipts:[['o1',1,'originated'],['o2',2,'corrected']]});
  }finally{await context.close();await rm(path,{recursive:true,force:true})}
 });
