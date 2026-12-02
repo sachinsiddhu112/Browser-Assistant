@@ -55,6 +55,10 @@ export type AgentRunResult=
  |{kind:'result';message:string;private?:true;outcome?:TaskOutcomeReport;collection?:ChatNote['collection'];recheckOutcome?:RecheckOutcome;reconcileOutcome?:RecheckOutcome;correctOutcome?:CorrectOutcome}
  |{kind:'question';message:string;mail?:NonNullable<ChatNote['mail']>;page?:NonNullable<ChatNote['page']>};
 export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
+ if(input.tabObjective&&(!Number.isInteger(input.tabObjective.count)||input.tabObjective.count<1||input.tabObjective.count>8)){
+  input.diagnostic?.({provider:'deterministic',action:'tab',stage:'validation',verification:'stopped',recovery:0,sideEffect:'none',code:'OBJECTIVE_COUNT_EXCEEDED'});
+  return {kind:'result',message:'Specify between one and eight new tabs. No tabs were opened.'};
+ }
  const history:AgentContext['history']=[];
  const performed=new Set<string>();
  const state=new TaskState(input.goal,input.navigationTargets,{tab:input.tabObjective,standaloneNavigation:input.standaloneNavigation,requiredNavigation:input.requiredNavigation,mailApplications:!!input.mailApplications,list:input.listOutcome,contextualAction:input.contextualAction});
@@ -486,6 +490,8 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    emit({action:kind,stage:'completion',verification:'stopped'});
    return outcome.mailQuestion?{kind:'question' as const,message:outcome.summary,...outcome.mailQuestion}:{kind:'question' as const,message:outcome.question!};
   }
+  if(input.tabObjective&&kind==='tab')emit({action:'tab',stage:'verification',verification:'verified',objectiveId:receipt.objectiveId,
+   requestedCount:input.tabObjective.count,verifiedCount:state.objectives.filter(o=>o.status==='verified').length});
   if(!state.current&&input.tabObjective){
    const {operation,count}=input.tabObjective;
    return result(operation==='new'?'Opened '+(count===1?'a blank new tab.':count+' new tabs.'):outcome.summary);

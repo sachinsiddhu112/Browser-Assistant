@@ -8,7 +8,7 @@ export type Diagnostic={
  provider:PlannerProvider;
  action:AgentDecision['kind']|'plan'|'observe'|'list_items'|'mail_applications';
  stage:'planning'|'validation'|'execution'|'verification'|'observation'|'authorization'|'completion';
- code?:PlannerCode|OutcomeCode|'STALE_TARGET'|'POLICY_BLOCKED'|'UNVERIFIED'|'EXECUTION_STOPPED'|'PRIVATE_PROCESSING_UNAVAILABLE'|'INVALID_TARGET'|'INVALID_ELEMENT_REFERENCE'|'OBSERVATION_MISMATCH'|'WRONG_ELEMENT_KIND'|'OBJECTIVE_ALREADY_COMPLETE'|'ACTION_UNAVAILABLE'|'PREMATURE_FINISH'|'PAGE_NOT_READY'|'TASK_CANCELLED'|'BUDGET_EXHAUSTED'|'WRONG_TARGET_PURPOSE'|'OBSERVATION_TRANSIENT'|'BROWSER_CONTEXT_CHANGED';
+ code?:PlannerCode|OutcomeCode|'STALE_TARGET'|'POLICY_BLOCKED'|'UNVERIFIED'|'EXECUTION_STOPPED'|'PRIVATE_PROCESSING_UNAVAILABLE'|'INVALID_TARGET'|'INVALID_ELEMENT_REFERENCE'|'OBSERVATION_MISMATCH'|'WRONG_ELEMENT_KIND'|'OBJECTIVE_ALREADY_COMPLETE'|'OBJECTIVE_COUNT_EXCEEDED'|'ACTION_UNAVAILABLE'|'PREMATURE_FINISH'|'PAGE_NOT_READY'|'TASK_CANCELLED'|'BUDGET_EXHAUSTED'|'WRONG_TARGET_PURPOSE'|'OBSERVATION_TRANSIENT'|'BROWSER_CONTEXT_CHANGED';
  verification:'verified'|'not_attempted'|'uncertain'|'stopped';
  resolutionSource?:'explicit'|'saved'|'conversation'|'known_origin'|'model_proposal'|'search';
  recovery:number;
@@ -19,6 +19,8 @@ export type Diagnostic={
  requirementId?:string;
  outcomeAttempt?:number;
  eligibleControls?:number;
+ requestedCount?:number;
+ verifiedCount?:number;
  durationMs?:number;
  sideEffect?:'none'|'possible'|'confirmed';
  correlationId?:string;

@@ -11,7 +11,7 @@ for(const {provider,terminal} of [
 const streaming=terminal!=='no-response';
 const lateSubmission=terminal==='late-submission';
 test('the '+provider+' planner waits for a delayed editor and recovers on the verified destination'+(streaming?' with response evidence: '+terminal:''),async()=>{
- const goal='Open ChatGPT in new tab and ask to write a morning greeting post for X.';
+ const goal='Open ChatGPT in new tab and ask for writing a morning post for X';
  const prompt='Write a short morning greeting post for X.';
  const pageOnly='fixture page headline must not appear in execution diagnostics';
  const responseOnly='fixture response must not appear in execution diagnostics';

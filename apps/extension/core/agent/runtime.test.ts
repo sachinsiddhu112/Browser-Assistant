@@ -430,3 +430,11 @@ describe('trusted browser objectives',()=>{
   expect(JSON.stringify(input.checkpoint.mock.calls)).not.toContain('confidential');
  });
 });
+
+it('rejects an explicit count outside the browser limit without planning or executing',async()=>{
+ const {input}=fixture([]);
+ const result=await runBrowserAgent({...input,tabObjective:{operation:'new',count:12}});
+ expect(result.message).toContain('No tabs were opened');
+ expect(input.tools.tab).not.toHaveBeenCalled();
+ expect(input.decide).not.toHaveBeenCalled();
+});

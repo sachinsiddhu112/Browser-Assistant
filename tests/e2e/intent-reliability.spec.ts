@@ -65,11 +65,15 @@ test('the extension stops after the verified tab count and checks dated Gmail re
    '<main aria-label="Inbox"><table>'+row('Thanks for applying to Acme',dates.today)+row('Application received: Acme',dates.today)+
    row('Thank you for applying to Zenith',dates.today)+row('Thanks for applying to YesterdayCo',dates.yesterday)+
    row('Interview for Acme',dates.today)+row('Job alert: ExampleCo',dates.today)+row('Application received',dates.today)+
-   '</table><button aria-label="Older">Older</button></main>');
+   '</table><button aria-label="Older">Older</button></main><script>'+
+   'document.querySelector("button").addEventListener("click",()=>{'+
+   'document.querySelector("table").innerHTML='+JSON.stringify('<tbody>'+row('Application received: Northwind',dates.today)+'</tbody>')+';'+
+   'document.querySelector("button").replaceWith(Object.assign(document.createElement("button"),{ariaLabel:"Older",textContent:"Older"}));'+
+   '},{once:true});</script>');
   await expect(mail).toHaveURL('https://mail.google.com/mail/u/0/#inbox');
   const result=panel.locator('.result-message');
-  await expect(result).toContainText('Verified confirmations: Acme, Zenith');
-  await expect(result).toContainText('7 rendered email rows');
+  await expect(result).toContainText('Verified confirmations: Acme, Zenith, Northwind');
+  await expect(result).toContainText('8 rendered email rows across 2 pages');
   await expect(result).toContainText('weren’t checked');
   await expect(result).not.toContainText('YesterdayCo');
   expect(await panel.evaluate(()=>(window as any).intentFixture)).toEqual({cloudCalls:0,mailCreates:2});
