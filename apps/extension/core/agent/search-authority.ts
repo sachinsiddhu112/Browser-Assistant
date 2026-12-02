@@ -1,7 +1,8 @@
+import {contextualOrdinal} from './item-catalog';
 import {tabObjective} from './browser-objectives';
 import {requestedTab} from '../navigation-intent';
 
-export type PublicSearchAuthority={engine:'google'|'youtube';query:string;placement:'new'|'current';hasFollowUp:boolean};
+export type PublicSearchAuthority={engine:'google'|'youtube';query:string;placement:'new'|'current';hasFollowUp:boolean;result?:{action:'play'|'open';position:number;placement:'new'|'current'}};
 const normalized=(text:string)=>text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
 const delimiters=/(?:[,;]\s*(?:(?:and\s+)?then\s+|and\s+)?|\s+(?:and then|then|and)\s+)(?=(?:please\s+)?(?:search|show|tell|list|read|play|open|visit|compare|summari[sz]e|check|find|scroll|describe|select|inspect)\b)/gi;
 const extract=/^(?:please\s+)?search(?:\s+(google|youtube|you tube))?\s+for\s+(.+)$/i;
@@ -26,7 +27,12 @@ export function publicSearchAuthority(goal:string,verifiedDestination?:string):P
  const engine=match![1]?normalized(match![1])==='google'?'google':'youtube':
   host==='youtube.com'||host==='www.youtube.com'?'youtube':'google';
  const placement=opensBlank?'new':requestedTab(sourcePlacement??'','current');
- return {engine,query,placement,hasFollowUp:index<clauses.length-1};
+ const next=clauses.length===index+2?clauses[index+1]:undefined;
+ const ordinal=next&&contextualOrdinal(next);
+ const result=ordinal&&typeof ordinal.position==='number'&&
+   (ordinal.action==='play'&&engine==='youtube'&&requestedTab(next,'current')==='current'||ordinal.action==='open'&&engine==='google')?
+   {action:ordinal.action,position:ordinal.position,placement:requestedTab(next,'current')}:undefined;
+ return {engine,query,placement,hasFollowUp:index<clauses.length-1,...(result?{result}:{})};
 }
 export function matchesPublicSearch(scope:PublicSearchAuthority,engine:PublicSearchAuthority['engine'],text:string){
  return engine===scope.engine&&!unsafe.test(text)&&normalized(scope.query)===normalized(text);

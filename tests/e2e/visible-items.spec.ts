@@ -70,6 +70,10 @@ test('resolves regular page cards by title or position and verifies a reviewed Y
    }) as typeof chrome.scripting.executeScript;
    const create=chrome.tabs.create.bind(chrome.tabs);
    chrome.tabs.create=async options=>{
+    if(options.url==='https://www.youtube.com/'){
+     const tab=await create({...options,url:'about:blank'});
+     return new Promise(resolve=>{g.releaseYouTube=()=>resolve(tab)});
+    }
     if(options.url!=='https://example.com/gamma')return create(options);
     const tab=await create({...options,url:'about:blank'});
     return new Promise(resolve=>{g.releaseGamma=()=>resolve(tab)});
@@ -80,6 +84,9 @@ test('resolves regular page cards by title or position and verifies a reviewed Y
      throw Error('Page content reached the cloud');
     const {id,resolvedItem,items=[]}=body.observation;
     const goal=body.goal;
+    if(goal.startsWith('Open YouTube')){
+     return Response.json({decision:{kind:'youtube_search',text:'JavaScript event loop',placement:'new'}});
+    }
     if(goal.startsWith('Search YouTube')){
      return Response.json({decision:body.history.length?{kind:'finish',status:'done',message:'YouTube search results opened'}:
       {kind:'youtube_search',text:'example music',placement:'current'}});
@@ -165,6 +172,22 @@ test('resolves regular page cards by title or position and verifies a reviewed Y
   expect(loads).toEqual(['zyxwvutsrqp','lmnopqrstuv']);
   expect(await panel.evaluate(()=>(globalThis as any).autoplayDenials)).toBe(1);
   expect(await site.locator('video').evaluate(el=>({paused:(el as HTMLVideoElement).paused,muted:(el as HTMLVideoElement).muted}))).toEqual({paused:true,muted:false});
+  const before=context.pages().length;
+  const pendingTab=context.waitForEvent('page');
+  await run('Open YouTube in a new tab, search for JavaScript event loop, and play the first video.');
+  await panel.getByRole('region',{name:'Website access review'}).getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
+  const compound=await pendingTab;
+  await expect.poll(()=>panel.evaluate(()=>typeof (globalThis as any).releaseYouTube)).toBe('function');
+  await compound.goto('https://www.youtube.com/');
+  await panel.evaluate(()=>(globalThis as any).releaseYouTube());
+  await expect(review).toContainText('First song');
+  await expect(compound).toHaveURL('https://www.youtube.com/results?search_query=JavaScript%20event%20loop');
+  expect(context.pages()).toHaveLength(before+1);
+  await approve();
+  await expect(compound).toHaveURL('https://www.youtube.com/watch?v=abcdefghijk');
+  await expect(panel.getByRole('status')).toContainText('The video is playing muted',{timeout:12000});
+  await expect(panel.locator('.task-outcome summary')).toContainText('completed (3/3 verified)');
+  expect(loads).toEqual(['zyxwvutsrqp','lmnopqrstuv','abcdefghijk']);
   const sent=JSON.stringify(await panel.evaluate(()=>(globalThis as any).itemRequests));
   expect(sent).not.toContain('https://example.org/beta');
   expect(sent).not.toContain('Third song');

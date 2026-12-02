@@ -1,4 +1,5 @@
 import type {AgentContext,AgentDecision} from '@browser-assistant/shared';
+import type {PublicSearchAuthority} from './search-authority';
 import type {JournalEvent} from '../context/contracts';
 
 import {capabilityRegistry,verifiesCapability} from './capabilities';
@@ -32,7 +33,7 @@ type Input={
  listOutcome?:ListVerification;
  tabObjective?:TabObjective;
  standaloneNavigation?:boolean;
- authorizedSearch?:{hasFollowUp:boolean};
+ authorizedSearch?:PublicSearchAuthority;
  requiredNavigation?:boolean;
  mailApplications?(signal:AbortSignal):Promise<{message:string;complete:boolean;verified:boolean}>;
  navigationPlacement?:'new'|'current';
@@ -497,7 +498,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
     (!Number.isInteger(outcome.browserTabId)||state.receipts.some(r=>r.browserTabId===outcome.browserTabId)))
    outcome={status:'uncertain',summary:'A distinct new tab could not be verified. The operation was not repeated.'};
   const verified=outcome.status==='verified';
-  if(verified&&kind===input.contextualAction&&!outcome.contextualTargetVerified){
+  if(verified&&(kind===input.contextualAction||state.active===kind&&(kind==='open_link'||kind==='play_media'))&&!outcome.contextualTargetVerified){
    await journalPhase('uncertain');
    if(state.current)outcomeOverrides.set(state.current.id,{status:'uncertain',code:'OUTCOME_UNVERIFIED'});
    emit({action:kind,stage:'verification',verification:'uncertain',code:'OUTCOME_UNVERIFIED',sideEffect:'possible',correlationId});
@@ -536,7 +537,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    return result(decision.operation==='new'&&approvedTabSteps.every(op=>op==='new')&&count>1?
     'Opened '+count+' new tabs':outcome.summary);
   }
-  if(!state.current&&input.authorizedSearch&&(kind==='search'||kind==='youtube_search'))return result(outcome.summary);
+  if(!state.current&&input.authorizedSearch&&(kind==='search'||kind==='youtube_search'||kind==='open_link'||kind==='play_media'))return result(outcome.summary);
   if(!state.current&&input.standaloneNavigation)
    return result('Opened the verified website in '+(input.navigationPlacement==='current'?'this tab.':'a new tab.'));
   if(outcome.handoff){state.complete('partial');emit({action:kind,stage:'completion',verification:'stopped'});return {kind:'handoff' as const}}

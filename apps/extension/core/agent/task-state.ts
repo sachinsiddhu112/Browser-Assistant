@@ -1,13 +1,14 @@
 import type {AgentContext,AgentDecision,AgentTaskState} from '@browser-assistant/shared';
 import {validateObjectivePlan,verifiesCapability,type CapabilityRequirement} from './capabilities';
 import type {TabObjective} from './browser-objectives';
+import type {PublicSearchAuthority} from './search-authority';
 import {destinationFollowUp,groundedDestination} from './site-resolver';
 import {parseNamedSite,parseSiteIntent,type SiteIntent} from '../site-intent';
 
 type Action=AgentDecision['kind'];
 type Requirement=CapabilityRequirement;
 type EvidenceAction=Action|'list_items'|'mail_applications';
-export type TaskScope={tabPlan?:readonly TabObjective[];standaloneNavigation?:boolean;authorizedSearch?:{hasFollowUp:boolean};requiredNavigation?:boolean;mailApplications?:boolean;list?:{expectedCount:number;requiresSearch:boolean};contextualAction?:'open_link'|'play_media'};
+export type TaskScope={tabPlan?:readonly TabObjective[];standaloneNavigation?:boolean;authorizedSearch?:PublicSearchAuthority;requiredNavigation?:boolean;mailApplications?:boolean;list?:{expectedCount:number;requiresSearch:boolean};contextualAction?:'open_link'|'play_media'};
 type Objective={id:string;dependsOn:readonly string[];requirement:Requirement;target?:string;
  status:'pending'|'in_progress'|'verified'|'partial'|'blocked'};
 type Receipt={actionId:number;kind:EvidenceAction;observationId:string;objectiveId?:string;read?:true;browserTabId?:number};
@@ -45,8 +46,9 @@ export class TaskState {
    const after=required.lastIndexOf('navigate')+1;
    required.splice(after,0,'catalog_search');
   }
+  if(scope.authorizedSearch?.result)required.push(scope.authorizedSearch.result.action==='play'?'play_media':'open_link');
   const followUp=groundedDestination(goal)?.follow;
-  if(scope.authorizedSearch&&!scope.list&&scope.authorizedSearch.hasFollowUp||
+  if(scope.authorizedSearch&&!scope.authorizedSearch.result&&!scope.list&&scope.authorizedSearch.hasFollowUp||
    !scope.authorizedSearch&&!scope.mailApplications&&required.includes('navigate')&&followUp&&!(targets.length>1)&&
    (destinationFollowUp(followUp)||!scope.mailApplications&&!scope.list&&!scope.contextualAction&&!(next&&required.includes('draft'))))
    required.push('unverified_follow_up');
@@ -106,13 +108,13 @@ export class TaskState {
   }
   if(this.active==='navigate')return actions.filter(kind=>kind==='resolve'||kind==='resolve_site'||kind==='navigate'||kind==='wait'||kind==='ask'||kind==='finish');
   if(this.active==='catalog_search')return actions.filter(kind=>['search','youtube_search','ask','finish','wait'].includes(kind));
+  if(this.active==='open_link'||this.active==='play_media')return actions.filter(kind=>kind===this.active||kind==='resolve_item'||kind==='ask'||kind==='finish'||kind==='wait');
   if(this.required.includes('list_items')){
    const allowed:Action[]=['ask','finish','wait'];
    return actions.filter(kind=>allowed.includes(kind));
   }
   if(this.required.includes('open_link')||this.required.includes('play_media')){
    const allowed:Action[]=['resolve_item','ask','finish','wait'];
-   if(this.active==='open_link'||this.active==='play_media')allowed.push(this.active);
    return actions.filter(kind=>allowed.includes(kind));
   }
   if(this.active==='tab')return actions.filter(kind=>kind==='tab'||kind==='ask'||kind==='finish');

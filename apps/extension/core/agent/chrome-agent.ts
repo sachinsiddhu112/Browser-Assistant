@@ -384,6 +384,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   }
   let searchScope:PublicSearchAuthority|undefined;
   let scopedSearchDispatched=false;
+  let scopedSearchTab:{id:number;url:string}|undefined;
   async function searchDestination(text:string,placement:'new'|'current',engine:'google'|'youtube'){
    const cue=engine==='youtube'?/\b(?:search|find|look up)\b.*\b(?:youtube|you tube)\b/i:/\b(?:search|look up|google|find)\b/i;
    if(protectsInference||text.length>200||/@|https?:|[\n\r]/.test(text)||
@@ -402,6 +403,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     if(engine==='youtube')return sameYouTubeDestination(raw,url);
     const u=new URL(raw);return u.origin==='https://www.google.com'&&u.pathname==='/search'&&u.searchParams.get('q')===query;
    }))return status('The search result page could not be verified.','uncertain');
+   if(searchScope&&expected?.url&&expected.id===next.id)scopedSearchTab={id:expected.id,url:expected.url};
    return status(engine==='youtube'?'YouTube search results opened.':'Opened verified public search results.');
   }
   const preferEditor=new TaskState(goal).required.includes('draft');
@@ -577,6 +579,22 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       return {observationId:observation.id,titles:subset.map(i=>i.title),collection};
      }}:undefined,
     decide:async(context,planningSignal)=>{
+     const resultScope=searchScope?.result;
+     if(resultScope&&scopedSearchTab){
+      if(expected?.id!==scopedSearchTab.id||expected?.url!==scopedSearchTab.url||!bound)
+       return {kind:'finish',status:'partial',message:'The verified search results are no longer active.'};
+      const eligible=items.filter(i=>i.kind===(resultScope.action==='play'?'video':'search_result')&&i.position===resultScope.position&&
+       context.observation.elements.some(e=>e.id===i.id));
+      if(eligible.length!==1)return {kind:'wait'};
+      const item=eligible[0];
+      if(selected?.id===item.id&&!selectionInvalid)return resultScope.action==='play'?
+       {kind:'play_media',observation:context.observation.id,element:item.id}:
+       {kind:'open_link',observation:context.observation.id,element:item.id,placement:resultScope.placement};
+      if(!context.taskState?.availableActions.includes('resolve_item'))return {kind:'wait'};
+      contextualItem=item.id;
+      return {kind:'resolve_item',observation:context.observation.id,referenceType:'position',value:String(item.position),group:item.groupId};
+     }
+
      if(reference&&collectionChoices.length){
       if(!saved)return {kind:'ask',message:'Which earlier list do you mean? Try “Open first search result”, “Open first link”, or “Play first video”.'};
       const fail=(message:string):AgentDecision=>{
@@ -742,7 +760,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       if(selectionInvalid||!selected||selected.id!==item.id||selected.action!=='open')
        return status('The link was not resolved and bound to this request. Nothing was opened.','blocked');
       if(!await recheckItem(item,tab,d.observation))return status('The visible items changed. Re-run the request.','blocked');
-      const place=requestedTab(goal,d.placement);
+      const place=searchScope?.result?.action==='open'&&contextualItem===item.id?searchScope.result.placement:requestedTab(goal,d.placement);
       const site=parseSiteIntent('Open '+item.url+' in '+(place==='current'?'the same':'a new')+' tab');
       if(!site||publicResearchUrl(item.url)!==item.url)return status('The link is not a supported public destination.','blocked');
       await assertSiteAccess(site.url);
@@ -752,7 +770,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       const outcome=await navigate(site,true);
       if(outcome.status!=='verified')return outcome;
       const message='Opened '+(item.kind==='search_result'?'Visible search result '+item.position+': ':'')+item.title+' '+(place==='new'?'in a new tab.':'in this tab.');
-      return /\b(?:then|after that|and)\b/i.test(goal)?status(message):{...status(message),finalResult:message,contextualTargetVerified:contextualItem===item.id?true:undefined};
+      return /\b(?:then|after that|and)\b/i.test(goal)&&!searchScope?.result?status(message):{...status(message),finalResult:message,contextualTargetVerified:contextualItem===item.id?true:undefined};
      },
      play_media:async d=>{
       const tab=await same(),item=items.find(x=>x.id===d.element);

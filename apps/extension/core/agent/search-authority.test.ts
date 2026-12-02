@@ -11,7 +11,7 @@ describe('scoped public search',()=>{
  });
  it('scopes a follow-up search to the already opened site rather than the navigation allocation',()=>{
   const scope=publicSearchAuthority('Open YouTube in a new tab, search for JavaScript event loop, and play the first video.','https://www.youtube.com/');
-  expect(scope).toEqual({engine:'youtube',query:'JavaScript event loop',placement:'current',hasFollowUp:true});
+  expect(scope).toEqual({engine:'youtube',query:'JavaScript event loop',placement:'current',hasFollowUp:true,result:{action:'play',position:1,placement:'current'}});
  });
  it('does not reinterpret private or multiple searches or punctuation inside a simple query',()=>{
   expect(publicSearchAuthority('Open a new tab and search for my api key')).toBeUndefined();
