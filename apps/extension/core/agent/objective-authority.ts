@@ -11,7 +11,7 @@ type SourceAuthority=
  | {kind:'item';action:'open'|'play';position:number;placement:'new'|'current'}
  | {kind:'reviewed_search_item';placement:'new'|'current'}
  | {kind:'draft'}
- | {kind:'summary';count?:number}
+ | {kind:'summary';count?:number;heading?:string}
  | {kind:'list';count:number}
  | {kind:'send'}
  | {kind:'unsupported'};
@@ -24,6 +24,22 @@ const trim=(t:string)=>t.trim().replace(/[.!?]+$/,'').trim();
 const normalize=(t:string)=>t.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
 const operations=/\b(?:navigate|visit|open|search|find|list|play|watch|draft|write|type|fill|enter|send|submit|prompt|ask|scroll|summarize|compare|show|read)\b/i;
 const sideEffects=/\b(?:click|send|delete|purchase|submit|pay|change|upload|download|sign in|log in|archive|unsubscribe)\b/i;
+export function summaryAuthority(clause:string):Extract<SourceAuthority,{kind:'summary'}>|undefined{
+ const clean=trim(clause);
+ const points=/\s+in\s+([\p{L}\p{N}]+)\s+(?:bullet\s+)?points?$/iu.exec(clean);
+ const count=points?(['one','two','three','four','five','six','seven','eight'].indexOf(points[1].toLowerCase())+1||
+  (/^[1-8]$/.test(points[1])?Number(points[1]):0)):undefined;
+ if(count===0)return;
+ const body=clean.slice(0,points?.index??clean.length);
+ const base={kind:'summary' as const,...(count?{count}:{})};
+ if(/^(?:please\s+)?summari[sz]e (?:it|the (?:page|article|documentation|results)|this (?:page|article))$/i.test(body))return base;
+ const heading=(
+  /^(?:please\s+)?summari[sz]e (?:the )?section (?:about|on|titled|called) (.{1,88})$/i.exec(body)?.[1]??
+  /^(?:please\s+)?(?:find|locate) (?:the )?section (?:about|on|titled|called) (.{1,88}?),?\s+and\s+summari[sz]e it$/i.exec(body)?.[1]
+ )?.trim().replace(/^["“']|["”']$/g,'').replace(/,$/,'').trim();
+ if(!heading||forbidden.test(heading)||/[@<>\r\n]|https?:|(?:^|\s)(?:my|our)\s/is.test(heading))return;
+ return {...base,heading};
+}
 
 export function bindObjectiveAuthority(entries:readonly WireObjective[],goal:string,bindSite:(destination:NonNullable<ReturnType<typeof groundedDestination>>)=>string|undefined):BoundObjective[]{
  const clauses=goal.split(markers).map(trim).filter(Boolean);
@@ -88,12 +104,8 @@ export function bindObjectiveAuthority(entries:readonly WireObjective[],goal:str
     !entries.slice(0,entries.indexOf(entry)).some(v=>v.capability==='list_items'))
    return done({...base,requirement:'list_items',authority:{kind:'list',count:args.count}});
   if(capability==='summarize_page'&&typeof args.instruction==='string'&&goalContains(clause,args.instruction)){
-   const summary=/^\s*(?:please\s+)?summari[sz]e (?:it|the (?:page|article|documentation|results)|this (?:page|article))(?:\s+in\s+([\p{L}\p{N}]+)\s+(?:bullet\s+)?points?)?\s*$/iu.exec(clause);
-   if(summary){
-    const count=summary[1]?(['one','two','three','four','five','six','seven','eight'].indexOf(summary[1].toLowerCase())+1||
-     (/^[1-8]$/.test(summary[1])?Number(summary[1]):0)):undefined;
-    if(count!==0)return done({...base,requirement:'summarize_page',authority:{kind:'summary',...(count?{count}:{})}});
-   }
+   const authority=summaryAuthority(clause);
+   if(authority)return done({...base,requirement:'summarize_page',authority});
   }
   if(capability==='draft'&&/^\s*(?:please\s+)?(?:draft|write|type|enter|fill)\b/i.test(clause)&&
     typeof args.instruction==='string'&&goalContains(clause,args.instruction))
