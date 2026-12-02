@@ -672,7 +672,7 @@ test('temporary chat restores follow-up context, permits a different task and re
      const {goal,observation,previous,history}=JSON.parse(raw);
      if(goal==='The registration deadline'){
       const working=JSON.parse(previous);
-      if(working.pending.request!=='Find the date shown here'||!working.recent.some((t:any)=>t.request==='Scroll down'&&t.output==='Page scrolled'))
+      if(working.pending.request!=='Find the date shown here'||working.recent.some((t:any)=>t.request==='Scroll down'))
        throw Error('Missing working chat');
       if(!observation.text.includes('Registration closes Friday.'))throw Error('Expected grounded evidence');
       return JSON.stringify({decision:{kind:'finish',status:'done',message:'Registration closes Friday.'}});

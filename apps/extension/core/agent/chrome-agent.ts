@@ -662,7 +662,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    let inferred:BoundObjective[]|undefined;
    let currentPresented:PresentedCollection|undefined;
    const knownScope=new TaskState(goal,navigationTargets,{requiredNavigation:!!directCandidate||!!directDestination?.explicitSite,authorizedSearch:searchScope});
-   if(!tabCapability&&!mailToday&&!protectsInference&&!privateMailbox(expected.url??'')&&!reference&&!searchScope&&!navigationTargets.length&&
+   if(!tabCapability&&!requestedSource&&!mailToday&&!protectsInference&&!privateMailbox(expected.url??'')&&!reference&&!searchScope&&!navigationTargets.length&&
     possibleCompound(goal)&&(!knownScope.required.length||knownScope.required.includes('unverified_follow_up'))){
     try{
      const input=parseObjectivePlanInput({mode:'objectives',version:1,goal:maskCloudText(goal),
