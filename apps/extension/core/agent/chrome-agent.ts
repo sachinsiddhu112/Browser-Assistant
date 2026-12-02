@@ -10,6 +10,7 @@ import {contextualOrdinal,explicitItemOpen,goalContains,itemIdentity,ordinal,pre
 import {sameYouTubeDestination} from '../youtube';
 import {mediaDestination,observeMediaItems,verifyMediaPlayback} from './media-adapter';
 import {privateInferenceIntent} from './data-policy';
+import {matchesPublicSearch,publicSearchAuthority,type PublicSearchAuthority} from './search-authority';
 import {tabObjective} from './browser-objectives';
 import {nextZoom} from '../tab-operations';
 import {assertTabOriginAllowed} from '../blocked-origins';
@@ -381,18 +382,25 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    await same();
    return itemKey(fresh,doc.documentIds[0],tab.url)===itemKey(items,doc.documentIds[0],tab.url);
   }
+  let searchScope:PublicSearchAuthority|undefined;
+  let scopedSearchDispatched=false;
   async function searchDestination(text:string,placement:'new'|'current',engine:'google'|'youtube'){
    const cue=engine==='youtube'?/\b(?:search|find|look up)\b.*\b(?:youtube|you tube)\b/i:/\b(?:search|look up|google|find)\b/i;
-   if(protectsInference||!cue.test(goal)||!goalContains(goal,text)||text.length>200||/@|https?:|[\n\r]/.test(text))
+   if(protectsInference||text.length>200||/@|https?:|[\n\r]/.test(text)||
+    (searchScope?!matchesPublicSearch(searchScope,engine,text):!cue.test(goal)||!goalContains(goal,text)))
     return status('I could not ground that public search in your request. No search was sent.','blocked');
    const tab=await same();
-   const url=engine==='youtube'?'https://www.youtube.com/results?search_query='+encodeURIComponent(text):'https://www.google.com/search?q='+encodeURIComponent(text);
+   if(searchScope&&scopedSearchDispatched)return status('This authorized search was already attempted. It will not be repeated.','blocked');
+   const query=searchScope?.query??text;
+   const url=engine==='youtube'?'https://www.youtube.com/results?search_query='+encodeURIComponent(query):'https://www.google.com/search?q='+encodeURIComponent(query);
    await assertSiteAccess(url);
    signal.throwIfAborted();
-   const next=requestedTab(goal,placement)==='new'?await browser.tabs.create({windowId,active:true,url}):await browser.tabs.update(tab.id,{url});
+   const useTab=searchScope?.placement??requestedTab(goal,placement);
+   if(searchScope)scopedSearchDispatched=true;
+   const next=useTab==='new'?await browser.tabs.create({windowId,active:true,url}):await browser.tabs.update(tab.id,{url});
    if(next?.id===undefined||!await waitForTab(next.id,raw=>{
     if(engine==='youtube')return sameYouTubeDestination(raw,url);
-    const u=new URL(raw);return u.origin==='https://www.google.com'&&u.pathname==='/search'&&u.searchParams.get('q')===text;
+    const u=new URL(raw);return u.origin==='https://www.google.com'&&u.pathname==='/search'&&u.searchParams.get('q')===query;
    }))return status('The search result page could not be verified.','uncertain');
    return status(engine==='youtube'?'YouTube search results opened.':'Opened verified public search results.');
   }
@@ -464,6 +472,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      if(site)add({...site,goal:after?.replace(/[.!?]$/,'')},source.title,false);
     }
    }
+   searchScope=protectsInference?undefined:publicSearchAuthority(goal,directCandidate?candidates.get(directCandidate)?.site.url:undefined);
    const mailFollow=!!directCandidate&&!!directDestination?.follow&&
     privateMailbox(candidates.get(directCandidate)!.site.url)&&requestsTodayApplications(directDestination.follow);
    const mailToday=mailFollow||!directCandidate&&!!expected.url&&privateMailbox(expected.url)&&requestsTodayApplications(goal);
@@ -473,6 +482,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     journal:journal&&journalScope?event=>journal.record(journalScope,event):undefined,
     standaloneNavigation:!!directCandidate&&(!directDestination?.follow||mailFollow),
     requiredNavigation:!!directCandidate||!!directDestination?.explicitSite,
+    authorizedSearch:searchScope,
     mailApplications:mailToday?async checkSignal=>{
      const date=new Date(),today=[date.getFullYear(),String(date.getMonth()+1).padStart(2,'0'),String(date.getDate()).padStart(2,'0')].join('-');
      const companies=new Map<string,string>(),visited=new Set<string>();

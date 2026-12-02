@@ -62,7 +62,7 @@ test('the extension stops after the verified tab count and checks dated Gmail re
   await openMailbox('Open Gmail in new tab','<main aria-label="Inbox">Gmail fixture</main>');
   await expect(panel.locator('.result-message')).toContainText('Opened the verified website in a new tab');
   const row=(subject:string,date:string)=>'<tr class="zA"><td><span class="bog">'+subject+'</span><time datetime="'+date+'">Date</time></td></tr>';
-  const gmailTask='Open Gmail in new tab and check in which companies I applied today for job';
+  const gmailTask='Open Gmail in a new tab, check today’s job application confirmation emails, and list the company names.';
   const mail=await openMailbox(gmailTask,
    '<main aria-label="Inbox"><table>'+row('Thanks for applying to Acme',dates.today)+row('Application received: Acme',dates.today)+
    row('Thank you for applying to Zenith',dates.today)+row('Thanks for applying to YesterdayCo',dates.yesterday)+

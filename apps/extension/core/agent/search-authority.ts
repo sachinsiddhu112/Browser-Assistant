@@ -1,0 +1,33 @@
+import {tabObjective} from './browser-objectives';
+import {requestedTab} from '../navigation-intent';
+
+export type PublicSearchAuthority={engine:'google'|'youtube';query:string;placement:'new'|'current';hasFollowUp:boolean};
+const normalized=(text:string)=>text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+const delimiters=/(?:[,;]\s*(?:(?:and\s+)?then\s+|and\s+)?|\s+(?:and then|then|and)\s+)(?=(?:please\s+)?(?:search|show|tell|list|read|play|open|visit|compare|summari[sz]e|check|find|scroll|describe|select|inspect)\b)/gi;
+const extract=/^(?:please\s+)?search(?:\s+(google|youtube|you tube))?\s+for\s+(.+)$/i;
+const unsafe=/@|https?:|[\r\n\x00-\x1f]|\b(?:password|access token|api key|otp|private key)\b/i;
+const terminator=/\s+(?:in|on)\s+(?:a |the )?(new|another|separate|same|current|this|existing) tab$/i;
+
+// This parser supplies authority, not intent: models still parse or propose an
+// operation. Each authorized clause is bound to its exact query and destination
+// allocation. Unknown or repeated clauses never inherit this tab budget.
+export function publicSearchAuthority(goal:string,verifiedDestination?:string):PublicSearchAuthority|undefined{
+ const clauses=goal.trim().replace(/[.!?]$/,'').split(delimiters);
+ const matched=clauses.map((clause,index)=>({index,match:extract.exec(clause.trim())})).filter(row=>row.match);
+ if(matched.length!==1)return;
+ const {index,match}=matched[0];
+ const opensBlank=index===1&&tabObjective(clauses[0])?.operation==='new'&&tabObjective(clauses[0])?.count===1;
+ if(index!==1||!opensBlank&&!verifiedDestination)return;
+ const sourcePlacement=terminator.exec(match![2])?.[0];
+ const query=(sourcePlacement?match![2].slice(0,-sourcePlacement.length):match![2]).trim();
+ if(!query||query.length>200||unsafe.test(query)||!normalized(query))return;
+ let host:string|undefined;
+ if(verifiedDestination)try{host=new URL(verifiedDestination).hostname}catch{return}
+ const engine=match![1]?normalized(match![1])==='google'?'google':'youtube':
+  host==='youtube.com'||host==='www.youtube.com'?'youtube':'google';
+ const placement=opensBlank?'new':requestedTab(sourcePlacement??'','current');
+ return {engine,query,placement,hasFollowUp:index<clauses.length-1};
+}
+export function matchesPublicSearch(scope:PublicSearchAuthority,engine:PublicSearchAuthority['engine'],text:string){
+ return engine===scope.engine&&!unsafe.test(text)&&normalized(scope.query)===normalized(text);
+}

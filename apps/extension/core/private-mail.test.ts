@@ -1,5 +1,5 @@
 import {describe,expect,it,vi} from 'vitest';
-import {mailboxPage,mailPreviewCount,privateMailbox} from './private-mail';
+import {mailboxPage,mailPreviewCount,privateMailbox,requestsTodayApplications} from './private-mail';
 describe('local inbox preview',()=>{
  it('recognizes common count and preview requests without interpreting mutations',()=>{
   expect(mailPreviewCount('read first five mails')).toBe(5);
@@ -37,4 +37,11 @@ it('checks local list rows below the viewport, filters applications, and binds t
   expect(mailboxPage(url,search,true,result?.page??null)).toMatchObject({next:true});
   expect(click).toHaveBeenCalledOnce();
  }finally{vi.unstubAllGlobals()}
+});
+
+it('treats a company-name output request as part of a read-only dated scan',()=>{
+ expect(requestsTodayApplications("check today's job application confirmation emails, and list the company names.")).toBe(true);
+ expect(requestsTodayApplications('check in which companies I applied today for job')).toBe(true);
+ expect(requestsTodayApplications("check today's job application confirmation emails and forward them")).toBe(false);
+ expect(requestsTodayApplications("check today's job application confirmation emails and list the company names and email them")).toBe(false);
 });

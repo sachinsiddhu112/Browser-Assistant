@@ -7,7 +7,7 @@ import {parseNamedSite,parseSiteIntent,type SiteIntent} from '../site-intent';
 type Action=AgentDecision['kind'];
 type Requirement=CapabilityRequirement;
 type EvidenceAction=Action|'list_items'|'mail_applications';
-export type TaskScope={tabPlan?:readonly TabObjective[];standaloneNavigation?:boolean;requiredNavigation?:boolean;mailApplications?:boolean;list?:{expectedCount:number;requiresSearch:boolean};contextualAction?:'open_link'|'play_media'};
+export type TaskScope={tabPlan?:readonly TabObjective[];standaloneNavigation?:boolean;authorizedSearch?:{hasFollowUp:boolean};requiredNavigation?:boolean;mailApplications?:boolean;list?:{expectedCount:number;requiresSearch:boolean};contextualAction?:'open_link'|'play_media'};
 type Objective={id:string;dependsOn:readonly string[];requirement:Requirement;target?:string;
  status:'pending'|'in_progress'|'verified'|'partial'|'blocked'};
 type Receipt={actionId:number;kind:EvidenceAction;observationId:string;objectiveId?:string;read?:true;browserTabId?:number};
@@ -41,8 +41,13 @@ export class TaskState {
    next?['navigate','draft',...(/^(?:ask|prompt|send|submit)$/i.test(next[1])?['send_prompt' as const]:[])]:
    directDraft.test(goal)?['draft']:site&&!site.goal||parseNamedSite(goal)?['navigate']:[];
   if(!scope.tabPlan?.length&&scope.requiredNavigation&&!required.includes('navigate'))required.unshift('navigate');
+  if(scope.authorizedSearch&&!required.includes('catalog_search')){
+   const after=required.lastIndexOf('navigate')+1;
+   required.splice(after,0,'catalog_search');
+  }
   const followUp=groundedDestination(goal)?.follow;
-  if(required.includes('navigate')&&followUp&&!(targets.length>1)&&
+  if(scope.authorizedSearch&&!scope.list&&scope.authorizedSearch.hasFollowUp||
+   !scope.authorizedSearch&&!scope.mailApplications&&required.includes('navigate')&&followUp&&!(targets.length>1)&&
    (destinationFollowUp(followUp)||!scope.mailApplications&&!scope.list&&!scope.contextualAction&&!(next&&required.includes('draft'))))
    required.push('unverified_follow_up');
   this.objectives=validateObjectivePlan(required.map((requirement,i)=>({id:'o'+(i+1),dependsOn:i?['o'+i]:[],requirement,
@@ -100,8 +105,9 @@ export class TaskState {
    if(observation.mailContinuation)actions.push('mail_next');
   }
   if(this.active==='navigate')return actions.filter(kind=>kind==='resolve'||kind==='resolve_site'||kind==='navigate'||kind==='wait'||kind==='ask'||kind==='finish');
+  if(this.active==='catalog_search')return actions.filter(kind=>['search','youtube_search','ask','finish','wait'].includes(kind));
   if(this.required.includes('list_items')){
-   const allowed:Action[]=this.active==='catalog_search'?['search','youtube_search','ask','finish','wait']:['ask','finish','wait'];
+   const allowed:Action[]=['ask','finish','wait'];
    return actions.filter(kind=>allowed.includes(kind));
   }
   if(this.required.includes('open_link')||this.required.includes('play_media')){
@@ -126,7 +132,7 @@ export class TaskState {
  }
  partial(){
   if(this.active==='tab')return 'Not all requested tab operations could be verified.';
-  if(this.active==='unverified_follow_up')return 'The website opened, but I couldn’t verify the remaining requested work.';
+  if(this.active==='unverified_follow_up')return (this.has('search')||this.has('youtube_search')?'The search results opened':'The website opened')+', but I couldn’t verify the remaining requested work.';
   if(this.active==='navigate')return this.has('navigate')?'A requested site opened, but a later destination was not verified.':'The requested website was not verified. No later action ran.';
   if(this.active==='draft')return (this.has('navigate')?'The site opened, but ':'')+'the requested draft was not verified.';
   if(this.active==='send_prompt')return 'Draft verified, not sent.';

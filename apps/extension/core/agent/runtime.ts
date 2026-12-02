@@ -32,6 +32,7 @@ type Input={
  listOutcome?:ListVerification;
  tabObjective?:TabObjective;
  standaloneNavigation?:boolean;
+ authorizedSearch?:{hasFollowUp:boolean};
  requiredNavigation?:boolean;
  mailApplications?(signal:AbortSignal):Promise<{message:string;complete:boolean;verified:boolean}>;
  navigationPlacement?:'new'|'current';
@@ -65,7 +66,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
  const approvedTabSteps=tabPlan.flatMap(({operation,count})=>Array<TabObjective['operation']>(count).fill(operation));
  const history:AgentContext['history']=[];
  const performed=new Set<string>();
- const state=new TaskState(input.goal,input.navigationTargets,{tabPlan,standaloneNavigation:input.standaloneNavigation,requiredNavigation:input.requiredNavigation,mailApplications:!!input.mailApplications,list:input.listOutcome,contextualAction:input.contextualAction});
+ const state=new TaskState(input.goal,input.navigationTargets,{tabPlan,authorizedSearch:input.authorizedSearch,standaloneNavigation:input.standaloneNavigation,requiredNavigation:input.requiredNavigation,mailApplications:!!input.mailApplications,list:input.listOutcome,contextualAction:input.contextualAction});
  const budget=new RecoveryBudget();
  let draftPending=false,sent=false,lastDraftStale=false,actions=0,sequence=0;
  let deterministic=false;
@@ -392,7 +393,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
     return result('The editable field changed. No text was entered into the replacement.','STALE_TARGET');
    const partial=state.partial();
    if(state.active==='unverified_follow_up'){
-    const summary=state.has('navigate')&&observation.text?.length&&decision.status==='done'?
+    const summary=(state.has('navigate')||state.has('search')||state.has('youtube_search'))&&observation.text?.length&&decision.status==='done'?
       '\n\nUnverified page summary: '+decision.message:'';
     return result(partial!+summary,'OUTCOME_UNVERIFIED');
    }
@@ -535,6 +536,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    return result(decision.operation==='new'&&approvedTabSteps.every(op=>op==='new')&&count>1?
     'Opened '+count+' new tabs':outcome.summary);
   }
+  if(!state.current&&input.authorizedSearch&&(kind==='search'||kind==='youtube_search'))return result(outcome.summary);
   if(!state.current&&input.standaloneNavigation)
    return result('Opened the verified website in '+(input.navigationPlacement==='current'?'this tab.':'a new tab.'));
   if(outcome.handoff){state.complete('partial');emit({action:kind,stage:'completion',verification:'stopped'});return {kind:'handoff' as const}}

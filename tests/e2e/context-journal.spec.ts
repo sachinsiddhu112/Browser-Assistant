@@ -113,3 +113,50 @@ test('undo follows only the previous turn and restores the verified nondefault t
   expect(await read()).toEqual({muted:true,zoom:1.75});
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
+
+test('a search requested in one new tab ends after that exact verified search',async()=>{
+ const dir=await mkdtemp(resolve(tmpdir(),'assistant-search-scope-'));
+ const extension=resolve('apps/extension/.output/chrome-mv3-test');
+ const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
+  args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ try{
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  const page=await context.newPage();
+  await page.route('https://example.com/**',r=>r.fulfill({contentType:'text/html',body:'<main>Original page</main>'}));
+  await page.goto('https://example.com/');
+  const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  const destination='https://www.google.com/search?q=Agents-Kart';
+  await panel.evaluate(destination=>{
+   const state={creates:0,plans:0,release:undefined as undefined|(()=>void)};
+   Object.assign(globalThis,{fixtureSearchScope:state});
+   Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{availability:async()=> 'unavailable'}});
+   globalThis.fetch=async()=>{
+    state.plans++;
+    return Response.json({decision:{kind:'search',text:'agents kart',placement:'current'}});
+   };
+   const create=chrome.tabs.create.bind(chrome.tabs);
+   chrome.tabs.create=async options=>{
+    if(options.url!==destination)return create(options);
+    state.creates++;
+    const base=await create({...options,url:'about:blank'});
+    return new Promise(resolve=>{state.release=()=>resolve(base)});
+   };
+  },destination);
+  const before=context.pages().length;
+  const next=context.waitForEvent('page');
+  await panel.getByRole('textbox',{name:'Command'}).fill('Open a new tab and search Google for Agents-Kart.');
+  await page.bringToFront();
+  await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  const tab=await next;
+  await expect.poll(()=>panel.evaluate(()=>typeof (globalThis as any).fixtureSearchScope.release)).toBe('function');
+  await tab.route('https://www.google.com/search?**',r=>r.fulfill({contentType:'text/html',body:'<main>Search fixture</main>'}));
+  await tab.goto(destination);
+  await panel.evaluate(()=>(globalThis as any).fixtureSearchScope.release());
+  await expect(panel.locator('.result-message')).toHaveText('Opened verified public search results.');
+  await expect(panel.locator('.task-outcome summary')).toContainText('completed (1/1 verified)');
+  expect(context.pages()).toHaveLength(before+1);
+  expect(await panel.evaluate(()=>{
+   const {creates,plans}=(globalThis as any).fixtureSearchScope;return {creates,plans};
+  })).toEqual({creates:1,plans:1});
+ }finally{await context.close();await rm(dir,{recursive:true,force:true})}
+});
