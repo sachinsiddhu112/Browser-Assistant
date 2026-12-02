@@ -1,0 +1,94 @@
+import {test,expect,chromium} from '@playwright/test';
+import {resolve} from 'node:path';
+import {mkdtemp,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+
+test('the extension stops after the verified tab count and checks dated Gmail receipts without inference',async()=>{
+ const directory=await mkdtemp(resolve(tmpdir(),'assistant-intent-reliability-'));
+ const extension=resolve('apps/extension/.output/chrome-mv3-test');
+ const context=await chromium.launchPersistentContext(directory,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
+  args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ try{
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  const source=await context.newPage();
+  await source.route('https://example.org/**',r=>r.fulfill({contentType:'text/html',body:'<main>Original page</main>'}));
+  await source.goto('https://example.org/');
+  const panel=await context.newPage();
+  await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  const dates=await panel.evaluate(()=>{
+   const fixture={cloudCalls:0,mailCreates:0};
+   const create=chrome.tabs.create.bind(chrome.tabs);
+   chrome.tabs.create=async options=>{
+    if(options.url!=='https://mail.google.com/')return create(options);
+    fixture.mailCreates++;
+    const tab=await create({...options,url:'about:blank'});
+    return new Promise(resolve=>Object.assign(window,{releaseMailbox:()=>resolve(tab)}));
+   };
+   Object.assign(window,{intentFixture:fixture});
+   globalThis.fetch=async()=>{fixture.cloudCalls++;throw Error('No cloud inference is expected in this fixture')};
+   Object.defineProperty(window,'LanguageModel',{configurable:true,value:{availability:async()=> 'unavailable'}});
+   const day=(d:Date)=>[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
+   const now=new Date(),yesterday=new Date(now);
+   yesterday.setDate(now.getDate()-1);
+   return {today:day(now),yesterday:day(yesterday)};
+  });
+  const run=async(goal:string)=>{
+   await panel.getByRole('textbox',{name:'Command'}).fill(goal);
+   await source.bringToFront();
+   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  };
+  const baseline=context.pages().length;
+  await run('Open new tab');
+  await expect(panel.locator('.result-message')).toContainText('Opened a blank new tab');
+  expect(context.pages()).toHaveLength(baseline+1);
+  await run('Open three new tabs');
+  await expect(panel.locator('.result-message')).toContainText('Opened 3 new tabs');
+  expect(context.pages()).toHaveLength(baseline+4);
+
+  const openMailbox=async(goal:string,html:string)=>{
+   await panel.evaluate(()=>{delete (window as any).releaseMailbox});
+   const opened=context.waitForEvent('page');
+   await run(goal);
+   const review=panel.getByRole('button',{name:'Open and continue'});
+   const signal=await Promise.race([opened.then(()=>false),review.waitFor({state:'visible'}).then(()=>true)]);
+   if(signal)await review.evaluate((button:HTMLButtonElement)=>button.click());
+   const mail=await opened;
+   await expect.poll(()=>panel.evaluate(()=>typeof (window as any).releaseMailbox)).toBe('function');
+   await mail.route('https://mail.google.com/**',r=>r.fulfill({contentType:'text/html',body:html}));
+   await mail.goto('https://mail.google.com/mail/u/0/#inbox');
+   await panel.evaluate(()=>(window as any).releaseMailbox());
+   return mail;
+  };
+  await openMailbox('Open Gmail in new tab','<main aria-label="Inbox">Gmail fixture</main>');
+  await expect(panel.locator('.result-message')).toContainText('Opened the verified website in a new tab');
+  const row=(subject:string,date:string)=>'<tr class="zA"><td><span class="bog">'+subject+'</span><time datetime="'+date+'">Date</time></td></tr>';
+  const gmailTask='Open Gmail in new tab and check in which companies I applied today for job';
+  const mail=await openMailbox(gmailTask,
+   '<main aria-label="Inbox"><table>'+row('Thanks for applying to Acme',dates.today)+row('Application received: Acme',dates.today)+
+   row('Thank you for applying to Zenith',dates.today)+row('Thanks for applying to YesterdayCo',dates.yesterday)+
+   row('Interview for Acme',dates.today)+row('Job alert: ExampleCo',dates.today)+row('Application received',dates.today)+
+   '</table><button aria-label="Older">Older</button></main><script>'+
+   'document.querySelector("button").addEventListener("click",()=>{'+
+   'document.querySelector("table").innerHTML='+JSON.stringify('<tbody>'+row('Application received: Northwind',dates.today)+'</tbody>')+';'+
+   'document.querySelector("button").replaceWith(Object.assign(document.createElement("button"),{ariaLabel:"Older",textContent:"Older"}));'+
+   '},{once:true});</script>');
+  await expect(mail).toHaveURL('https://mail.google.com/mail/u/0/#inbox');
+  const result=panel.locator('.result-message');
+  await expect(result).toContainText('Employers named in those confirmations: Acme, Zenith, Northwind');
+  await expect(result).toContainText('8 rendered email rows across 2 pages');
+  await expect(result).toContainText('weren’t checked');
+  await expect(result).not.toContainText('YesterdayCo');
+  await expect(result).toContainText('Email dates do not verify when you submitted');
+  await openMailbox(gmailTask,'<main aria-label="Inbox"></main><script>'+
+   'setTimeout(()=>document.querySelector("main").innerHTML='+JSON.stringify('<table>'+row('Application received: DelayedCo',dates.today)+'</table>')+',850);</script>');
+  await expect(result).toContainText('Employers named in those confirmations: DelayedCo');
+  await expect(result).toContainText('1 rendered email rows across 1 page');
+  await openMailbox(gmailTask,'<main aria-label="Inbox"><p role="status">Your inbox is empty.</p></main>');
+  await expect(result).toContainText('0 rendered email rows across 1 page');
+  await expect(result).toContainText('No company could be verified from those rows');
+  await openMailbox(gmailTask,'<main aria-label="Inbox"></main>');
+  await expect(result).toContainText('No rendered Gmail message list could be verified');
+  await expect(panel.locator('.task-outcome summary')).toContainText('partially completed');
+  expect(await panel.evaluate(()=>(window as any).intentFixture)).toEqual({cloudCalls:0,mailCreates:5});
+ }finally{await context.close();await rm(directory,{recursive:true,force:true})}
+});

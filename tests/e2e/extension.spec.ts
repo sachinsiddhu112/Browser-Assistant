@@ -410,7 +410,8 @@ test('compound site command opens a separate tab, then reads the verified destin
   await expect(destination.getByRole('heading',{name:'Documentation fixture'})).toBeVisible();
   await panel.evaluate(()=>(globalThis as any).releaseFixture());
   await expect(source).toHaveURL('https://example.com/source');
-  await expect(panel.getByRole('status')).toContainText('Verified the opened documentation page.');
+  await expect(panel.getByRole('status')).toContainText('Unverified page summary: Verified the opened documentation page.');
+  await expect(panel.locator('.task-outcome summary')).toContainText('partially completed');
   await panel.getByRole('textbox',{name:'Command'}).fill('Open https://example.com/redirect in this tab');
   await source.bringToFront();
   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());

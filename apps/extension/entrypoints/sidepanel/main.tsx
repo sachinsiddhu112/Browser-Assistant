@@ -11,6 +11,7 @@ import {DictationUnavailable,installEnglishSpeechPack,startLocalDictation,sugges
 import {parseSiteIntent,type SiteIntent,type TabPlacement} from '../../core/site-intent';
 import {assertTabOriginAllowed} from '../../core/blocked-origins';
 import {assertSiteAccess,pageTarget} from '../../core/page-access';
+import {SavedWebsites} from './saved-websites';
 import {WebsiteAccess} from './website-access';
 import {BUNDLED_VOICES,createResultSpeech,installedResultVoices,readVoicePreference} from '../../core/result-speech';
 import {createBundledVoice} from '../../core/bundled-voice';
@@ -528,7 +529,7 @@ function App(){
   {siteReview&&<section className="card review" aria-label="Website access review">
    <h2>{siteReview.tab==='current'?'Open this site in the current tab?':'Open this site in a new tab?'}</h2><p className="target">{siteReview.url}</p>
    {reviewGate.current?.rememberEligible&&<p className="muted">Check this address. A suggested site is not necessarily official.</p>}
-   {reviewGate.current?.rememberEligible&&<label><input type="checkbox" checked={rememberDestination} onChange={e=>setRememberDestination(e.target.checked)}/> Remember this site on this device for 30 days</label>}
+   {reviewGate.current?.rememberEligible&&<label><input type="checkbox" checked={rememberDestination} onChange={e=>setRememberDestination(e.target.checked)}/> Save this website on this device</label>}
    {siteReview.goal&&<p>After it loads: {siteReview.goal}</p>}
    {reviewGate.current?.needsPermission&&<p className="muted">{privateMailbox(siteReview.url)?'Only visible inbox previews are read. They stay on this device.':'Chrome needs access to this site for the next planned step.'}</p>}
    <button className="primary full" type="button" disabled={pending} onClick={confirmPlanSite}>Open and continue <Icon name="arrow"/></button>
@@ -589,7 +590,7 @@ function App(){
     <button type="button" className="quiet" onClick={()=>void navigator.clipboard.writeText(JSON.stringify(executionLog,null,2)).then(()=>setDiagnosticCopy('Copied.'),()=>setDiagnosticCopy('Could not copy the report.'))}>Copy diagnostic report</button>
     {diagnosticCopy&&<small aria-live="polite">{diagnosticCopy}</small>}
     <ol>{executionLog.map((row,index)=><li key={index}>
-     <div>{row.provider} · {row.action} · {row.stage}{row.objective&&<> · {row.objective}</>}</div>
+     <div>{row.provider} · {row.action} · {row.stage}{row.objective&&<> · {row.objective}</>}{row.resolutionSource&&<> · {row.resolutionSource}</>}</div>
      <small>{row.verification.replace('_',' ')} · {row.recovery} recoveries{row.code&&<> · {row.code}</>}{row.validationStage&&<> · {row.validationStage}</>}{row.validationRule&&<> · {row.validationRule}</>}{row.durationMs!==undefined&&<> · {row.durationMs} ms</>}{row.eligibleControls!==undefined&&<> · {row.eligibleControls} controls</>}</small>
      {row.correlationId&&<div><small>Request ID: <code>{row.correlationId}</code></small></div>}
     </li>)}</ol>
@@ -631,6 +632,7 @@ function App(){
    </section>
    <section id="tool-panel-profile" className="card tool-section" aria-labelledby="tool-button-profile" hidden={activeTools!=='profile'}>
     <SavedDetails active={activeTools==='profile'} disabled={busy} onFill={()=>{application.clear();research.clear();void send('DRAFT_PROFILE')}}/>
+    <SavedWebsites active={activeTools==='profile'} disabled={busy}/>
    </section>
    <section id="tool-panel-tools" className="card tool-section" aria-labelledby="tool-button-tools" hidden={activeTools!=='tools'}>
     <div className="settings-body tool-stack">

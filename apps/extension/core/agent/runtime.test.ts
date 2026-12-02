@@ -39,7 +39,7 @@ describe('dynamic browser preview',()=>{
  });
  it('returns a private result directly without exposing inbox data to the model or checkpoint',async()=>{
   const {input}=fixture([{kind:'mail_find',query:'Itron',scope:'applications'}]);
-  const result=await runBrowserAgent({...input,observe:async()=>({...observation,mailbox:true}),tools:{...input.tools,mail_find:async()=>({status:'verified',summary:'Local lookup',privateResult:'Example private inbox row'})}});
+  const result=await runBrowserAgent({...input,goal:'Find Itron application emails',observe:async()=>({...observation,mailbox:true}),tools:{...input.tools,mail_find:async()=>({status:'verified',summary:'Local lookup',privateResult:'Example private inbox row'})}});
   expect(result).toEqual({kind:'result',message:'Example private inbox row',private:true});
   expect(input.decide).toHaveBeenCalledTimes(1);
   expect(JSON.stringify(input.checkpoint.mock.calls)).not.toContain('Example private inbox row');
@@ -396,3 +396,77 @@ it.each(['pre-checkpoint','cancelled','callback-throws','final-checkpoint'] as c
  expect(second.outcome.objectives[0].retryEligible).toBeUndefined();
  expect(correctNavigation).toHaveBeenCalledTimes(failure==='callback-throws'||failure==='final-checkpoint'?1:0);
 });
+
+describe('trusted browser objectives',()=>{
+ for(const count of [1,3]){
+  it('stops after '+count+' tab receipts without consulting a planner that would request extras',async()=>{
+   const {input}=fixture([{kind:'tab',operation:'new'}]);
+   let id=100;
+   const tab=vi.fn(async()=>({status:'verified' as const,summary:'Verified',browserTabId:id++}));
+   const result=await runBrowserAgent({...input,goal:'Open new tab',tabObjective:{operation:'new',count},tools:{...input.tools,tab}});
+   expect(input.decide).not.toHaveBeenCalled();
+   expect(tab).toHaveBeenCalledTimes(count);
+   expect(result.kind==='result'&&result.outcome).toMatchObject({status:'completed',verified:count,required:count});
+   const receipts=input.checkpoint.mock.calls.flatMap(([row])=>row.receipt?[row.receipt]:[]);
+   expect(new Set(receipts.map(row=>row.objectiveId)).size).toBe(count);
+  });
+ }
+ it('does not retry a possibly created tab',async()=>{
+  const {input}=fixture([{kind:'tab',operation:'new'}]);
+  const tab=vi.fn(async()=>({status:'uncertain' as const,summary:'The tab may have opened.'}));
+  const result=await runBrowserAgent({...input,tabObjective:{operation:'new',count:3},tools:{...input.tools,tab}});
+  expect(result.kind==='result'&&result.outcome?.status).toBe('uncertain');
+  expect(tab).toHaveBeenCalledTimes(1);
+  expect(input.decide).not.toHaveBeenCalled();
+ });
+ it('keeps verified navigation when a deterministic private read is partial',async()=>{
+  const {input}=fixture([]);
+  const result=await runBrowserAgent({...input,standaloneNavigation:true,
+   deterministicPlan:()=>({kind:'navigate',candidate:'site-1'}),
+   mailApplications:async()=>({message:'Example confidential result.',complete:false,verified:true})});
+  expect(result).toMatchObject({private:true,outcome:{status:'partially_completed',verified:1,required:2}});
+  expect(input.tools.navigate).toHaveBeenCalledTimes(1);
+  expect(input.decide).not.toHaveBeenCalled();
+  expect(JSON.stringify(input.checkpoint.mock.calls)).not.toContain('confidential');
+ });
+});
+
+it('rejects an explicit count outside the browser limit without planning or executing',async()=>{
+ const {input}=fixture([]);
+ const result=await runBrowserAgent({...input,tabObjective:{operation:'new',count:12}});
+ expect(result.message).toContain('No tabs were opened');
+ expect(input.tools.tab).not.toHaveBeenCalled();
+ expect(input.decide).not.toHaveBeenCalled();
+});
+
+it.each([['Put me in an empty tab',1],['Give me three fresh browser tabs',3]] as const)(
+ 'bounds model-driven tab dispatch for %s to %s verified receipts',async(goal,count)=>{
+  const {input}=fixture([]);
+  const decide=vi.fn(async()=>({kind:'tab',operation:'new'} as const));
+  let id=100;
+  const tab=vi.fn(async()=>({status:'verified' as const,summary:'Opened a blank new tab',browserTabId:id++}));
+  const result=await runBrowserAgent({...input,goal,decide,tools:{...input.tools,tab}});
+  expect(result).toMatchObject({outcome:{status:'completed',required:count,verified:count}});
+  expect(decide).toHaveBeenCalledTimes(count);
+  expect(tab).toHaveBeenCalledTimes(count);
+ });
+
+it('rejects a model-invented tab action and a replay of the preceding tab action',async()=>{
+ const noScope=fixture([]);
+ const extra=vi.fn(async()=>({kind:'tab',operation:'new'} as const));
+ await runBrowserAgent({...noScope.input,goal:'Tell me what is on this page',decide:extra});
+ expect(noScope.input.tools.tab).not.toHaveBeenCalled();
+ const {input}=fixture([{kind:'tab',operation:'mute'},{kind:'tab',operation:'mute'},{kind:'tab',operation:'zoom_in'}]);
+ const tab=vi.fn(async()=>({status:'verified' as const,summary:'Verified tab change'}));
+ const result=await runBrowserAgent({...input,goal:'Quiet this tab, then go a little larger',tools:{...input.tools,tab}});
+ expect(tab.mock.calls.map(args=>(args as unknown as [AgentDecision])[0])).toEqual([{kind:'tab',operation:'mute'},{kind:'tab',operation:'zoom_in'}]);
+ expect(result).toMatchObject({outcome:{status:'completed',verified:2}});
+});
+
+it.each(['Open Gmail and check my inbox','Open example.org then count the charts','Open GitHub and download the report'])(
+ 'cannot claim the whole task completed on navigation alone for %s',async(goal)=>{
+  const {input}=fixture([{kind:'navigate',candidate:'site-1'},{kind:'finish',status:'done',message:'All done.'}]);
+  const result=await runBrowserAgent({...input,goal,requiredNavigation:true});
+  expect(result).toMatchObject({message:expect.stringContaining('couldn’t verify the remaining'),outcome:{
+   status:'partially_completed',required:2,verified:1,objectives:[{status:'verified'},{status:'blocked',requirement:'requested_criteria_satisfied'}]}});
+ });

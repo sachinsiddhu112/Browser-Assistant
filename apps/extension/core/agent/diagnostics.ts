@@ -1,15 +1,16 @@
 import type {AgentDecision,PlannerErrorCode,PlannerErrorStage,PlannerValidationRule,PlannerRecoveryCode} from '@browser-assistant/shared';
 
-export type PlannerProvider='on-device'|'cloud';
+export type PlannerProvider='on-device'|'cloud'|'deterministic';
 export type PlannerCode=PlannerErrorCode;
 export type OutcomeCode='OUTCOME_MISMATCH'|'OUTCOME_UNVERIFIED'|'RESPONSE_GENERATION_FAILED'|'RESPONSE_GENERATION_CANCELLED'|'RESPONSE_GENERATION_TIMEOUT'|'USER_REVIEW_REQUIRED'|'DEPENDENCY_INVALIDATED'|'EXPECTED_COUNT_MISMATCH'|'RECONCILIATION_REQUIRED'|'NAVIGATION_NOT_DISPATCHED'|'REFERENCE_NOT_GROUNDED'|'REFERENCE_AMBIGUOUS'|'REFERENCE_COLLECTION_MISSING'|'REFERENCE_COLLECTION_STALE'|'REFERENCE_ITEM_MISSING'|'REFERENCE_TARGET_CHANGED'|'REFERENCE_CONTEXT_UNAVAILABLE'|'REFERENCE_REQUIRES_APPROVAL';
 type Stage=PlannerErrorStage|'transport'|'validation';
 export type Diagnostic={
  provider:PlannerProvider;
- action:AgentDecision['kind']|'plan'|'observe'|'list_items';
+ action:AgentDecision['kind']|'plan'|'observe'|'list_items'|'mail_applications';
  stage:'planning'|'validation'|'execution'|'verification'|'observation'|'authorization'|'completion';
- code?:PlannerCode|OutcomeCode|'STALE_TARGET'|'POLICY_BLOCKED'|'UNVERIFIED'|'EXECUTION_STOPPED'|'INVALID_TARGET'|'INVALID_ELEMENT_REFERENCE'|'OBSERVATION_MISMATCH'|'WRONG_ELEMENT_KIND'|'OBJECTIVE_ALREADY_COMPLETE'|'ACTION_UNAVAILABLE'|'PREMATURE_FINISH'|'PAGE_NOT_READY'|'TASK_CANCELLED'|'BUDGET_EXHAUSTED'|'WRONG_TARGET_PURPOSE'|'OBSERVATION_TRANSIENT'|'BROWSER_CONTEXT_CHANGED';
+ code?:PlannerCode|OutcomeCode|'STALE_TARGET'|'POLICY_BLOCKED'|'UNVERIFIED'|'EXECUTION_STOPPED'|'PRIVATE_PROCESSING_UNAVAILABLE'|'INVALID_TARGET'|'INVALID_ELEMENT_REFERENCE'|'OBSERVATION_MISMATCH'|'WRONG_ELEMENT_KIND'|'OBJECTIVE_ALREADY_COMPLETE'|'OBJECTIVE_COUNT_EXCEEDED'|'ACTION_UNAVAILABLE'|'PREMATURE_FINISH'|'PAGE_NOT_READY'|'TASK_CANCELLED'|'BUDGET_EXHAUSTED'|'WRONG_TARGET_PURPOSE'|'OBSERVATION_TRANSIENT'|'BROWSER_CONTEXT_CHANGED';
  verification:'verified'|'not_attempted'|'uncertain'|'stopped';
+ resolutionSource?:'explicit'|'saved'|'conversation'|'known_origin'|'model_proposal'|'search';
  recovery:number;
  taskId?:string;
  actionId?:number;
@@ -18,6 +19,8 @@ export type Diagnostic={
  requirementId?:string;
  outcomeAttempt?:number;
  eligibleControls?:number;
+ requestedCount?:number;
+ verifiedCount?:number;
  durationMs?:number;
  sideEffect?:'none'|'possible'|'confirmed';
  correlationId?:string;

@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os';
 const extension=resolve('apps/extension/.output/chrome-mv3-test');
 const args=['--disable-extensions-except='+extension,'--load-extension='+extension];
 
-test('the unified model plans every command and Chrome executes the verified sequence',async()=>{
+test('explicit controls bypass inference while the unified model plans a compound sequence',async()=>{
  const dir=await mkdtemp(resolve(tmpdir(),'assistant-ordered-'));
  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',args});
  try{
@@ -25,10 +25,11 @@ test('the unified model plans every command and Chrome executes the verified seq
     create:async({initialPrompts}:{initialPrompts:{content:string}[]})=>{
      if(!initialPrompts[0]?.content.includes('Return one next action'))throw Error('Wrong model phase');
      return {destroy:()=>{},prompt:async(raw:string)=>{
-      const {goal,history}=JSON.parse(raw);state.goals.push(goal);
+      const {goal}=JSON.parse(raw);state.goals.push(goal);
       const multi=goal==='Could you go a little larger, quiet this tab, then put me in an empty tab?';
-      const steps=multi?['zoom_in','mute','new']:goal==='Zoom in'?['zoom_in']:null;
-      const decision=!steps?{kind:'ask',message:'Which website?'}:history.length<steps.length?{kind:'tab',operation:steps[history.length]}:
+      const steps=multi?['zoom_in','zoom_in','mute','new','new']:goal==='Zoom in'?['zoom_in']:null;
+      const attempt=state.goals.filter(g=>g===goal).length-1;
+      const decision=!steps?{kind:'ask',message:'Which website?'}:attempt<steps.length?{kind:'tab',operation:steps[attempt]}:
        {kind:'finish',status:'done',message:multi?'Opened a blank new tab':'Page zoom is 110%'};
       return JSON.stringify({decision});
      }};
@@ -43,6 +44,7 @@ test('the unified model plans every command and Chrome executes the verified seq
   };
   await run('Zoom in');
   await expect(panel.locator('.result-message')).toContainText('110%');
+  const oldCount=context.pages().length;
   const opened=context.waitForEvent('page');
   await run('Could you go a little larger, quiet this tab, then put me in an empty tab?');
   await opened;
@@ -52,7 +54,8 @@ test('the unified model plans every command and Chrome executes the verified seq
    return {muted:tab.mutedInfo?.muted,zoom:await chrome.tabs.getZoom(tab.id!)};
   });
   expect(original).toEqual({muted:true,zoom:1.25});
-  expect(await panel.evaluate(()=>(window as any).orderedFixture.goals)).toEqual(['Zoom in','Zoom in',...Array(4).fill('Could you go a little larger, quiet this tab, then put me in an empty tab?')]);
+  expect(context.pages()).toHaveLength(oldCount+1);
+  expect(await panel.evaluate(()=>(window as any).orderedFixture.goals)).toEqual(Array(4).fill('Could you go a little larger, quiet this tab, then put me in an empty tab?'));
   await run('Open that site');
   await expect(panel.locator('.result-message')).toHaveText('Which website?');
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
@@ -191,13 +194,13 @@ test('explicit Gmail new-tab lookup preserves the source tab and never calls clo
    globalThis.fetch=async()=>{g.cloudCalls++;throw Error('Private tasks must not use cloud')};
    Object.defineProperty(window,'LanguageModel',{configurable:true,value:{availability:async()=> 'unavailable'}});
   });
-  const run=async()=>{
-   await panel.getByRole('textbox',{name:'Command'}).fill(goal);
+  const run=async(command=goal)=>{
+   await panel.getByRole('textbox',{name:'Command'}).fill(command);
    await site.bringToFront();
    await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
   };
-  await run();
-  await expect(panel.getByRole('alert')).toContainText('requires on-device AI');
+  await run('Find Itron job application emails');
+  await expect(panel.locator('.result-message')).toContainText('needs private processing');
   expect(await panel.evaluate(()=>(globalThis as any).cloudCalls)).toBe(0);
   await panel.evaluate(()=>{
    const g=globalThis as any;

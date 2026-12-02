@@ -79,3 +79,77 @@ test('named navigation opens the right tab, reviews unknown sites and obeys bloc
   expect(context.pages()).toHaveLength(total);
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
+
+test('saved aliases resolve locally; blocked and deleted aliases never silently open their old destination',async()=>{
+ const dir=await mkdtemp(resolve(tmpdir(),'assistant-saved-name-'));
+ const extension=resolve('apps/extension/.output/chrome-mv3-test');
+ const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
+  args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ try{
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  for(const domain of ['example.com','example.org','example.net'])
+   await context.route('https://'+domain+'/**',r=>r.fulfill({contentType:'text/html',body:'<main>Fixture '+domain+'</main>'}));
+  const source=await context.newPage();await source.goto('https://example.com/');
+  const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  const goal='Open the Forge desk website in the same tab';
+  await stubAgentPlan(panel,{[goal]:[
+   {kind:'resolve_site',name:'Forge desk',userReference:'Forge desk',suggestedUrl:null,placement:'current'},
+   {kind:'navigate',candidate:'site-1'},{kind:'finish',status:'done',message:'Opened the reviewed replacement in this tab.'},
+  ]});
+  await panel.evaluate(()=>{
+   const create=chrome.tabs.create.bind(chrome.tabs);
+   chrome.tabs.create=async options=>{
+    if(!options.url?.startsWith('https://www.google.com/search?'))return create(options);
+    const tab=await create({...options,url:'about:blank'});
+    return new Promise(resolve=>{(globalThis as any).discovery={url:options.url,release:()=>resolve(tab)}});
+   };
+  });
+  const settings=panel.getByRole('button',{name:'Saved details'});
+  await settings.click();
+  await panel.getByLabel('Website name',{exact:true}).fill('Forgeworks');
+  await panel.locator('[aria-label="Saved websites"]').getByLabel('Website address',{exact:true}).fill('https://example.org/');
+  await panel.getByLabel('Aliases (optional, separated by commas)').fill('Forge desk, Forge home');
+  await panel.getByRole('button',{name:'Save website',exact:true}).click();
+  const remove=panel.getByRole('button',{name:'Remove Forgeworks'});
+  await expect(remove).toBeVisible();
+  const run=async()=>{
+   await panel.getByRole('textbox',{name:'Command'}).fill(goal);
+   await source.bringToFront();
+   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  };
+  await run();
+  await expect(source).toHaveURL('https://example.org/');
+  await expect(panel.locator('.result-message')).toContainText('in this tab');
+
+  await source.goto('https://example.com/');
+  await worker.evaluate(()=>chrome.storage.local.set({'assistant.blockedOrigins':['https://example.org']}));
+  await run();
+  await expect(panel.getByRole('alert')).toContainText('website is blocked');
+  await expect(source).toHaveURL('https://example.com/');
+  await worker.evaluate(()=>chrome.storage.local.set({'assistant.blockedOrigins':[]}));
+  if(!await remove.isVisible())await settings.click();
+  await remove.click();
+  await expect(remove).toHaveCount(0);
+  await expect(panel.getByText('Website removed.')).toBeVisible();
+
+  // Missing model URL: only bounded public discovery may offer a replacement,
+  // and no destination navigation occurs before the user chooses.
+  const discovered=context.waitForEvent('page');
+  await run();
+  const temporary=await discovered;
+  const url=()=>panel.evaluate(()=>((globalThis as any).discovery?.url??'') as string);
+  await expect.poll(url).toMatch(/Forge/);
+  await temporary.route('https://www.google.com/search?**',r=>r.fulfill({contentType:'text/html',
+   body:'<main><a href="https://example.com/replacement"><h3>Forge desk official website</h3></a></main>'}));
+  await temporary.goto(await url());
+  await panel.evaluate(()=>(globalThis as any).discovery.release());
+  const choices=panel.getByRole('region',{name:'Website choices'});
+  await expect(choices).toBeVisible();
+  await expect(source).toHaveURL('https://example.com/');
+  await expect(choices).not.toContainText('example.org');
+  await source.bringToFront();
+  await choices.getByRole('button',{name:/Forge desk official website/}).evaluate((button:HTMLButtonElement)=>button.click());
+  await expect(source).toHaveURL('https://example.com/replacement');
+  await expect(panel.locator('.result-message')).toContainText('in this tab');
+ }finally{await context.close();await rm(dir,{recursive:true,force:true})}
+});

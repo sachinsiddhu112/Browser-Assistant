@@ -241,3 +241,22 @@ The first complete cutover run passed the composer regression but failed 21 olde
 #### Phase 1 objective scope and review
 The runtime handles authoritative objectives for direct named/literal navigation recognized by the existing resolver, independently explicit URL-opening clauses (up to four in order), and recognized draft / navigate–draft–send requests. Other requests still use the existing general agent. This is not open-ended language-to-objective decomposition. Objective IDs, dependency order, and typed requirements are runtime-owned; a separate receipt must verify each scoped destination and its own draft/send action.
 Provider target fields use enums from the exact observation where supported. The browser independently checks target purpose, kind and observation. Recovery now distinguishes validation, readiness and provider budgets under the same task cap; safe reasons cross the cloud boundary as finite codes. A read-only document race can reobserve; a policy denial, tab switch, or possibly dispatched write cannot automatically repeat.
+
+### Browser intent reliability (follow-up to #26)
+
+- The Run task runtime owns one objective and receipt per explicitly authorized tab operation. It stops when the final receipt is recorded and does not replay unverified effects.
+- Clear literal, saved and known named destinations can be bound locally before inference. Normal navigation review, active-tab binding, permissions, blocklists and landing validation still apply. No backend contract change.
+- The supported same-day applications lookup checks Gmail's rendered rows in the bound document, with no model, cloud payload, or writes. It reports companies with dated confirmation evidence, follows an unambiguous Older control for up to three verified pages, flags ambiguous rows and any remaining pages, and never equates mail receipts to all applications.
+- Scope limits: this is not generic model-authored objective-graph planning. Saved details now includes editable name/address/alias mappings; the existing device-local mappings are migrated on write, while session destinations still expire. Unknown-domain discovery retains its existing review. General model-authored objective graphs, wider provider routing, and authorized private semantic processing are follow-ups.
+
+Validation boundaries:
+- Browser fixture: exact tab and Gmail requests should generate no cloud traffic; an unverified Older click must not be repeated. ChatGPT fixtures retain the separate draft and send reviews and do not bypass outcome verification.
+- Deployed-provider smoke (synthetic observations, no private content): the existing API returned HTTP 200 and a draft decision bound to the supplied composer for “Open ChatGPT in new tab and ask for writing a morning post for X”. This does not verify live ChatGPT or Gmail browser behavior.
+- Example sanitized diagnostics: `deterministic · resolve_site · verification · known_origin`, then `deterministic · navigate · verification · o1`; Gmail results themselves do not appear in diagnostic exports.
+- The change requires a rebuilt extension. It does not require a backend API deployment.
+
+#### PR #27 review follow-up
+- Tab operation authority comes from a bounded, locally grounded action sequence. A proposed model step cannot add, reorder, or replay a tab operation. Supported paraphrases use this same limit. Unrecognized scope cannot authorize arbitrary tab actions.
+- A verified destination is not proof of a completed compound request. A follow-up without an independently supported verification requirement remains visibly unverified, even if the planner says the run finished. Read-only page summaries may still be shown as unverified.
+- Dated Gmail results refer to confirmation email dates in local time, not confirmed application submission dates. An unpopulated Inbox container is not an empty-list observation; a rendered list or explicit empty state is required.
+- Generic initial objective decomposition, arbitrary mixed-action plans, and fully independent provider selection per objective remain future work. Browser fixtures are not live-provider or live-website results.
