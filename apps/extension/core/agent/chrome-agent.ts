@@ -407,7 +407,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    const result=await runBrowserAgent({
     signal,goal,taskId,navigationTargets,tabObjective:tabCapability,
     standaloneNavigation:!!directCandidate&&(!directDestination?.follow||mailFollow),
-    requiredNavigation:!!directDestination,
+    requiredNavigation:!!directCandidate||!!directDestination?.explicitSite,
     mailApplications:mailToday?async checkSignal=>{
      const date=new Date(),today=[date.getFullYear(),String(date.getMonth()+1).padStart(2,'0'),String(date.getDate()).padStart(2,'0')].join('-');
      const companies=new Map<string,string>(),visited=new Set<string>();
@@ -534,7 +534,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       status:collectionChoices.length>1?'ambiguous':current?'current':'stale'}}:{})}:undefined;
      const decision=await decide({...context,...(continuity?{continuity}:{})},planningSignal);
      const request=directDestination;
-     if((decision.kind==='finish'||decision.kind==='ask'&&/\b(?:website|site|url|address|link)\b/i.test(decision.message))&&request&&!request.literal&&!protectsInference&&
+     if((decision.kind==='finish'&&request?.explicitSite||decision.kind==='ask'&&/\b(?:website|site|url|address|link)\b/i.test(decision.message))&&request&&!request.literal&&!protectsInference&&
       !context.candidates.length&&context.taskState?.phase==='start'&&
       !discoveries.has(request.key)&&parseNamedSite('Open '+request.reference+' website')){
       return {kind:'resolve_site',name:request.reference,userReference:request.reference,suggestedUrl:null,placement:request.tab};

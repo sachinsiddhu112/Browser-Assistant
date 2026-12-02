@@ -34,7 +34,7 @@ export function groundedDestination(goal:string,request?:DestinationRequest){
  const next=goal.match(sequence);
  const follow=next?.index===undefined?undefined:goal.slice(next.index+next[0].length).trim().slice(0,450);
  const tab=requestedTab(first,/\b(?:fresh|own) (?:browser )?tab\b/i.test(first)?'new':request?.placement??'new');
- return {reference,literal,tab,follow,key:destinationKey(reference)};
+ return {reference,literal,tab,follow,key:destinationKey(reference),explicitSite:!!literal||!!parseNamedSite(first)};
 }
 
 /** Syntactic public HTTPS policy. This does not establish publisher identity. */
