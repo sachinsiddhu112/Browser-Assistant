@@ -29,7 +29,8 @@ test('durable execution history is opt-in, relational, private, and deletable fr
   await expect(result).toHaveText('Opened a blank new tab');
   expect(await panel.evaluate(async()=>(await indexedDB.databases()).map(d=>d.name))).not.toContain('browser-assistant-context-v1');
 
-  await optIn.check();
+  await optIn.click();
+  await expect(optIn).toBeChecked();
   await expect.poll(()=>worker.evaluate(async()=>(await chrome.storage.local.get('assistant.context.durableHistory'))['assistant.context.durableHistory'])).toBe(true);
   await run();
   await expect(result).toHaveText('Opened a blank new tab');
@@ -108,9 +109,12 @@ test('undo follows only the previous turn and restores the verified nondefault t
   await run('Mute this tab and zoom in once');
   await expect(result).toHaveText('Page zoom is 150%');
   await worker.evaluate(id=>chrome.tabs.setZoom(id,1.75),id);
+  const manuallyChanged=await read();
+  expect(manuallyChanged.muted).toBe(true);
+  expect(manuallyChanged.zoom).toBeCloseTo(1.75,5);
   await run('Revert previous changes');
   await expect(result).toContainText('Nothing was overwritten');
-  expect(await read()).toEqual({muted:true,zoom:1.75});
+  expect(await read()).toEqual(manuallyChanged);
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
 
