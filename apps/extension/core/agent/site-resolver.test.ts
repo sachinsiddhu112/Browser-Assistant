@@ -34,9 +34,9 @@ describe('dynamic destination boundary',()=>{
  });
  it('keeps only bounded, current approved records and permits a deliberate replacement',()=>{
   const now=2000000000000;
-  const stored=rememberSite([{key:'excaldraw',explicitSite:true,url:'https://old.com/',at:now},{key:'unsafe',url:'http://example.org/',at:now},
+  const stored=rememberSite([{key:'excaldraw',url:'https://old.com/',at:now},{key:'unsafe',url:'http://example.org/',at:now},
    {key:'expired',url:'https://old.com/',at:0}],'excaldraw','https://excalidraw.com/',now);
-  expect(stored).toEqual([{key:'excaldraw',explicitSite:true,url:'https://excalidraw.com/',at:now}]);
+  expect(stored).toEqual([{key:'excaldraw',url:'https://excalidraw.com/',at:now}]);
   expect(verifiedSiteRecords(stored,now+31*24*60*60*1000)).toEqual([]);
  });
  it('only accepts the exact typed resolver shape and allows a null model URL',()=>{
