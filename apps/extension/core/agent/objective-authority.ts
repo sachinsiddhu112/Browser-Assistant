@@ -9,8 +9,9 @@ type SourceAuthority=
  | {kind:'navigate';destination:NonNullable<ReturnType<typeof groundedDestination>>}
  | {kind:'search';query:string;placement:'new'|'current';engine:'google'|'youtube'}
  | {kind:'item';action:'open'|'play';position:number;placement:'new'|'current'}
+ | {kind:'reviewed_search_item';placement:'new'|'current'}
  | {kind:'draft'}
- | {kind:'summary'}
+ | {kind:'summary';count?:number}
  | {kind:'list';count:number}
  | {kind:'send'}
  | {kind:'unsupported'};
@@ -74,13 +75,26 @@ export function bindObjectiveAuthority(entries:readonly WireObjective[],goal:str
     if(placement==='new')newTabs++;
     return done({...base,requirement:capability,authority:{kind:'item',...ordinal,position:ordinal.position,placement}});
    }
+   const search=last?.authority;
+   if(capability==='open_link'&&search?.kind==='search'&&search.engine==='google'&&last&&dependsOn.includes(last.id)&&
+      /^(?:please\s+)?(?:open|visit|go to)\s+(?:the\s+)?(?:official (?:website|site|documentation)|(?:most )?relevant (?:result|link))(?:\s+(?:in|on)\s+(?:a |the )?(?:new|another|separate|same|current|this|existing) tab)?$/i.test(clause)&&
+      typeof args.reference==='string'&&/^(?:the\s+)?(?:official (?:website|site|documentation)|(?:most )?relevant (?:result|link))$/i.test(args.reference)&&goalContains(clause,args.reference)&&
+      args.placement===placement&&(placement==='current'||newTabs<3)){
+    if(placement==='new')newTabs++;
+    return done({...base,requirement:'open_link',authority:{kind:'reviewed_search_item',placement}});
+   }
   }
   if(capability==='list_items'&&presentedCount(clause)===args.count&&typeof args.count==='number'&&
     !entries.slice(0,entries.indexOf(entry)).some(v=>v.capability==='list_items'))
    return done({...base,requirement:'list_items',authority:{kind:'list',count:args.count}});
-  if(capability==='summarize_page'&&/^\s*(?:please\s+)?summari[sz]e (?:it|the (?:page|article|documentation|results)|this (?:page|article))\s*$/i.test(clause)&&
-    typeof args.instruction==='string'&&goalContains(clause,args.instruction))
-   return done({...base,requirement:'summarize_page',authority:{kind:'summary'}});
+  if(capability==='summarize_page'&&typeof args.instruction==='string'&&goalContains(clause,args.instruction)){
+   const summary=/^\s*(?:please\s+)?summari[sz]e (?:it|the (?:page|article|documentation|results)|this (?:page|article))(?:\s+in\s+([\p{L}\p{N}]+)\s+(?:bullet\s+)?points?)?\s*$/iu.exec(clause);
+   if(summary){
+    const count=summary[1]?(['one','two','three','four','five','six','seven','eight'].indexOf(summary[1].toLowerCase())+1||
+     (/^[1-8]$/.test(summary[1])?Number(summary[1]):0)):undefined;
+    if(count!==0)return done({...base,requirement:'summarize_page',authority:{kind:'summary',...(count?{count}:{})}});
+   }
+  }
   if(capability==='draft'&&/^\s*(?:please\s+)?(?:draft|write|type|enter|fill)\b/i.test(clause)&&
     typeof args.instruction==='string'&&goalContains(clause,args.instruction))
    return done({...base,requirement:'draft',authority:{kind:'draft'}});

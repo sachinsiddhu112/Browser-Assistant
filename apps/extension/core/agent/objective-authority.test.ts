@@ -21,4 +21,19 @@ describe('objective authority',()=>{
    expect(bindObjectiveAuthority([nav,{...search,args}],goal,()=> 'site-1')[1]).toMatchObject({requirement:'unverified_follow_up'});
   }
  });
+ it('grounds a reviewed named-type result in an immediately preceding authorized Google search',()=>{
+  const how='Search Google for React documentation; then open the official website';
+  const first={...search,id:'o1',source:'Search Google for React documentation',dependsOn:[],args:{query:'React documentation',placement:'current'}};
+  const second={id:'o2',capability:'open_link',source:'open the official website',dependsOn:['o1'],args:{reference:'official website',placement:'current'}};
+  expect(bindObjectiveAuthority([first,second],how,()=>undefined)[1]).toMatchObject({requirement:'open_link',authority:{kind:'reviewed_search_item',placement:'current'}});
+  expect(bindObjectiveAuthority([first,{...second,dependsOn:[]}],how,()=>undefined)[1].requirement).toBe('unverified_follow_up');
+  expect(bindObjectiveAuthority([first,{...second,args:{...second.args,placement:'new'}}],how,()=>undefined)[1].requirement).toBe('unverified_follow_up');
+ });
+ it('binds only the explicitly requested visible summary count',()=>{
+  const goal='summarize it in five points';
+  const summary={id:'o1',capability:'summarize_page',source:goal,dependsOn:[],args:{instruction:goal}};
+  expect(bindObjectiveAuthority([summary],goal,()=>undefined)[0].authority).toEqual({kind:'summary',count:5});
+  const excessive='summarize it in nine points';
+  expect(bindObjectiveAuthority([{...summary,source:excessive,args:{instruction:excessive}}],excessive,()=>undefined)[0].requirement).toBe('unverified_follow_up');
+ });
 });
