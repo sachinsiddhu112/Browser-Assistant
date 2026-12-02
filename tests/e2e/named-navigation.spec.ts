@@ -107,7 +107,7 @@ test('saved aliases resolve locally; blocked and deleted aliases never silently 
   const settings=panel.getByRole('button',{name:'Saved details'});
   await settings.click();
   await panel.getByLabel('Website name',{exact:true}).fill('Forgeworks');
-  await panel.getByLabel('Website address',{exact:true}).fill('https://example.org/');
+  await panel.locator('[aria-label="Saved websites"]').getByLabel('Website address',{exact:true}).fill('https://example.org/');
   await panel.getByLabel('Aliases (optional, separated by commas)').fill('Forge desk, Forge home');
   await panel.getByRole('button',{name:'Save website',exact:true}).click();
   const remove=panel.getByRole('button',{name:'Remove Forgeworks'});
