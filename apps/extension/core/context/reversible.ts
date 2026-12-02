@@ -13,7 +13,8 @@ export const ReversibleTurn=z.object({
 }).strict();
 export type ReversibleTurn=z.infer<typeof ReversibleTurn>;
 export const reversibleKey=(windowId:number)=>'assistant.reversible.'+windowId;
-export const requestsUndo=(goal:string)=>/^(?:(?:please|could you|can you|would you)\s+)*(?:undo|revert|reverse)(?:\s+(?:the |my |your )?(?:last |previous )?changes)?[.!?]*$/i.test(goal.trim());
+export const reversibleHistoryKey=(windowId:number)=>reversibleKey(windowId)+'.history';
+export const requestsUndo=(goal:string)=>/^(?:(?:please|could you|can you|would you)\s+)*(?:undo|revert|reverse)(?:\s+(?:the |my |your )?(?:last |previous )?changes|\s+(?:the )?(?:previous )?(?:mute|unmute|zoom)(?: and (?:mute|unmute|zoom))? changes)?[.!?]*$/i.test(goal.trim());
 export function resolveUndo(raw:unknown,conversationId:string,previousTurnId:string|undefined,now=Date.now()){
  const parsed=ReversibleTurn.safeParse(raw);
  if(!parsed.success)return;

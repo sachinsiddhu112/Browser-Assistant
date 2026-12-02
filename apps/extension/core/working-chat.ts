@@ -18,8 +18,11 @@ export const PresentedCollection=z.object({
  id:z.string().uuid(),kind:z.enum(['search_results','video_results','visible_items']),
  tabId:z.number().int().nonnegative(),documentId:z.string().min(1).max(100),
  sourceKey:z.string().regex(/^[0-9a-f]{64}$/),createdAt:z.number().int().nonnegative(),
- items:z.array(z.object({id:z.string().uuid(),identity:z.string().regex(/^[0-9a-f]{64}$/)}).strict()).min(1).max(12),
-}).strict();
+ items:z.array(z.object({id:z.string().uuid(),identity:z.string().regex(/^[0-9a-f]{64}$/),
+  position:z.number().int().min(1).max(99).optional()}).strict()).min(1).max(12),
+}).strict().refine(({items})=>items.every(item=>item.position===undefined)||
+ items.every(({position},index)=>position!==undefined&&(index===0||position>(items[index-1].position??Infinity))),
+ {message:'Presented positions must be complete, unique and increasing.',path:['items']});
 export type PresentedCollection=z.infer<typeof PresentedCollection>;
 export const ChatNote=z.object({
  result:short,kind:z.enum(['result','question','status']),page:z.object({tabId:z.number().int().nonnegative(),url:z.string().url().max(1500),documentId:z.string().min(1).max(100),completedSteps:z.number().int().min(0).max(5).optional()}).strict().optional(),mail:z.object({query:z.string().min(1).max(100),application:z.boolean(),page:z.number().int().min(1).max(8),fingerprint:z.string().regex(/^\d{1,10}$/)}).strict().optional(),sources:z.array(Source).max(3).optional(),verified:z.array(VerifiedOutcome).max(4).optional(),collection:PresentedCollection.optional(),

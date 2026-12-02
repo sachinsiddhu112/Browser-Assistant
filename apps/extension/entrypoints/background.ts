@@ -3,7 +3,8 @@ import {assertOriginAllowed,assertTabOriginAllowed,readBlockedOrigins,UNKNOWN_HI
 import {clearNavigationReference,explicitNextGoal,requestedTab} from '../core/navigation-intent';
 import {pageCatalogKey,visiblePageLinks} from '../core/page-links';
 import {assertSiteAccess,pageTarget,requireWebTab} from '../core/page-access';
-import {reversibleKey} from '../core/context/reversible';
+import {DraftContinuations} from '../core/context/draft-continuation';
+import {reversibleHistoryKey,reversibleKey} from '../core/context/reversible';
 import {addChatNote,beginChatTurn,chatKey,freshChat,taskKey,WorkingChat,type VerifiedOutcome} from '../core/working-chat';
 import {inspectYouTubePlayer,readYouTubeChoices,sameYouTubeDestination} from '../core/youtube';
 import {inspectProfileForm,matchSavedDetails,Profile,ProfileTarget,ProfileValuesKey,emptyProfile} from '../core/profile';
@@ -380,7 +381,9 @@ export default defineBackground(()=>{
      throw new Error('Temporary chat context is unavailable in incognito.');
     }
     if(req.type==='CHAT_RESET'){
-     await browser.storage.session.remove([chatKey(windowId),taskKey(windowId),reversibleKey(windowId)]);
+     const before=await readChat(windowId);
+     await new DraftContinuations(browser.storage.session).clear(windowId+':'+before.id);
+     await browser.storage.session.remove([chatKey(windowId),taskKey(windowId),reversibleKey(windowId),reversibleHistoryKey(windowId)]);
      return {chat:freshChat()};
     }
     const chat=await readChat(windowId);

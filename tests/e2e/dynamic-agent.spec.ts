@@ -186,6 +186,15 @@ for(const [provider,name,markup,button,mode] of [
     await expect(panel.locator('.result-message')).toContainText('not sent');
     await expect(destination.locator('#transcript')).toBeEmpty();
     expect(await content()).toBe(message);
+    await panel.getByRole('textbox',{name:'Command'}).fill('Send it');
+    await destination.bringToFront();
+    await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+    await expect(draft).toContainText('Previously approved AI prompt');
+    await expect(destination.locator('#transcript')).toBeEmpty();
+    await draft.getByRole('button',{name:'Send prompt'}).evaluate((el:HTMLButtonElement)=>el.click());
+    await expect(panel.locator('.result-message')).toContainText('approved prompt submission was verified');
+    await expect(destination.locator('body')).toHaveAttribute('data-writes','1');
+    await expect(destination.locator('body')).toHaveAttribute('data-sends','1');
    }else{
     await draft.getByRole('button',{name:'Send prompt'}).evaluate((el:HTMLButtonElement)=>el.click());
     await expect(destination.locator('#transcript p')).toHaveText(message);

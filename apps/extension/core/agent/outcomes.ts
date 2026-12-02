@@ -11,7 +11,7 @@ export type OutcomeCheck={
 };
 type CheckStatus=OutcomeCheck['status'];
 export type ObjectiveOutcomeStatus=CheckStatus|'partial'|'blocked'|'invalidated';
-export type ObjectiveRequirement='tab_operation_verified'|'mail_application_evidence'|'destination_matches'|'text_matches'|'submission_confirmed'|'response_generation_completed'|'requested_criteria_satisfied'|'result_count_matches'|'item_identity_matches'|'search_results_opened'|'media_playback_confirmed';
+export type ObjectiveRequirement='tab_operation_verified'|'mail_application_evidence'|'destination_matches'|'text_matches'|'submission_confirmed'|'response_generation_completed'|'requested_criteria_satisfied'|'result_count_matches'|'item_identity_matches'|'search_results_opened'|'media_playback_confirmed'|'observed_page_summarized';
 export type OutcomeEvidence={kind:'action';actionId:number;observationId:string}|{kind:'read';revision:number;attempt:number;observationId?:string};
 export type OutcomeDefinition={id:string;label:string;requirement:ObjectiveRequirement;dependsOn:readonly string[];mandatory:boolean;
  action?:{status:'verified'|'blocked'|'uncertain'|'cancelled';evidence?:OutcomeEvidence};

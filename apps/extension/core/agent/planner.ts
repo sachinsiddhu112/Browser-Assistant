@@ -144,3 +144,19 @@ export async function decideWithCloud(context:AgentContext,signal:AbortSignal){
   return {decision:bind({decision:record.decision}),correlationId};
  }catch(error){throw new PlannerFailure('INVALID_DECISION',true,failureMessages.INVALID_DECISION,correlationId,'validation',error instanceof AgentDecisionError?error.rule:undefined,error instanceof AgentDecisionError?error.recoveryCode:undefined)}
 }
+
+/** The versioned graph call has no page text, URLs, history, or persisted ids. */
+export async function proposeCloudObjectives(input:import('@browser-assistant/shared').ObjectivePlanInput,signal:AbortSignal){
+ const {parseObjectivePlanInput,parseObjectivePlanReply}=await import('@browser-assistant/shared');
+ await assertOriginAllowed(PLANNER_ORIGIN);
+ signal.throwIfAborted();
+ const response=await fetch(PLANNER_ORIGIN+'/planner/next',{
+  method:'POST',headers:{'Content-Type':'application/json'},cache:'no-store',
+  credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',
+  body:JSON.stringify(parseObjectivePlanInput(input)),signal:AbortSignal.any([signal,AbortSignal.timeout(12_000)]),
+ });
+ if(!response.ok)throw parsePlannerFailure(response.status,null);
+ const body:unknown=await response.json();
+ if(!objectRecord(body)||Object.keys(body).some(k=>k!=='decision'&&k!=='correlationId'))throw Error('Invalid objective reply.');
+ return parseObjectivePlanReply({decision:body.decision},input);
+}

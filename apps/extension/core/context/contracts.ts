@@ -1,3 +1,4 @@
+export const JOURNAL_VERSION=2;
 export const HISTORY_KEY='assistant.context.durableHistory';
 export const DAY=86_400_000;
 export const RETENTION_DAYS=30;
@@ -11,12 +12,13 @@ export type JournalEvent=ActionIdentity&{objectives:readonly ObjectiveSpec[];obj
 export type TaskScope={taskId:string;conversationId:string;turnId:string};
 export type AttemptStatus=JournalEvent['phase']|'prepared';
 
-export type Conversation={id:string;mode:'durable';schemaVersion:1;createdAt:number;updatedAt:number};
+export type Conversation={id:string;mode:'durable';schemaVersion:typeof JOURNAL_VERSION;createdAt:number;updatedAt:number};
 export type Turn={id:string;conversationId:string;createdAt:number};
 export type Link={id:string;turnId:string;taskId:string;relation:'originated'};
 export type Task={id:string;conversationId:string;originTurnId:string;status:TaskStatus;createdAt:number;updatedAt:number};
 export type Objective={id:string;taskId:string;requirement:string;dependsOn:readonly string[];revision:1;status:'pending'|'verified'};
 export type Attempt={id:string;objectiveId:string;taskId:string;executedInTurnId:string;operation:string;status:AttemptStatus;createdAt:number;dispatchedAt?:number};
+export type PendingAttempt=Attempt&{status:'prepared'|'dispatching'|'uncertain'};
 export type Receipt={id:string;actionAttemptId:string;objectiveId:string;taskId:string;executedInTurnId:string;operation:string;createdAt:number};
 
 export interface ContextJournal {
@@ -25,6 +27,10 @@ export interface ContextJournal {
  finish(scope:TaskScope,status:TaskStatus):Promise<void>;
  recent(conversationId:string):Promise<Task[]>;
  receipts(taskId:string):Promise<Receipt[]>;
+ /** Historical metadata only; not enough to replay or reconstruct an executable target. */
+ pendingAttempts(scope:TaskScope):Promise<PendingAttempt[]>;
+ /** Preserve that a dispatched attempt may already have had an effect. Never creates receipts. */
+ markInterrupted(scope:TaskScope,attemptId:string):Promise<void>;
  removeConversation(conversationId:string):Promise<void>;
  clear():Promise<void>;
 }
@@ -48,5 +54,7 @@ export function validateJournalEvent(scope:TaskScope,event:JournalEvent){
  if(event.objectiveId&&!seen.has(event.objectiveId))throw new Error('Invalid journal objective reference.');
 }
 export function taskCanExpire(status:TaskStatus){
- return status==='completed'||status==='partial'||status==='blocked'||status==='cancelled';
+ return status==='completed'||status==='cancelled';
 }
+export const pendingAttempt=(row:Attempt):row is PendingAttempt=>
+ row.status==='prepared'||row.status==='dispatching'||row.status==='uncertain';

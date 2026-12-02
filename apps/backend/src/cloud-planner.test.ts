@@ -542,3 +542,88 @@ test('opt-in planner continuity is bounded structural context only and remains o
   {...continuity,outcomes:[{kind:'response_quality',status:'verified',text:'private'}]},
  ])assert.throws(()=>parseAgentPreview({...seed,continuity:invalid}),{status:400});
 });
+
+test('objective planning uses an explicit v1 public projection and narrow schema',async()=>{
+ const {parseObjectivePlanInput}=await import('./objective-plan.generated');
+ const input=parseObjectivePlanInput({mode:'objectives',version:1,goal:'Open YouTube in a new tab, search for JavaScript, and play the first video.',
+  snapshot:{surface:'public',capabilities:['navigate','catalog_search','play_media'],selectors:['e1']}});
+ const objectives=[
+  {id:'o1',capability:'navigate',dependsOn:[],source:'Open YouTube in a new tab',args:{destination:'YouTube',placement:'new'}},
+  {id:'o2',capability:'catalog_search',dependsOn:['o1'],source:'search for JavaScript',args:{query:'JavaScript',placement:'current'}},
+  {id:'o3',capability:'play_media',dependsOn:['o2'],source:'play the first video',args:{selector:null,reference:'first video',placement:'current'}},
+ ];
+ assert.deepEqual(await requestCloudStep(input,{apiKey:'fixture-key',model:'fixture-model'},async(_url,req)=>{
+  const provider=JSON.parse(String(req?.body));
+  const projected=JSON.parse(provider.input[1].content.split('\n')[1]);
+  assert.deepEqual(projected,input);
+  assert.equal(provider.store,false);
+  assert.equal(provider.text.format.name,'browser_objectives_v1');
+  const variants=provider.text.format.schema.properties.decision.properties.objectives.items.anyOf;
+  assert.deepEqual(variants.map((v:{properties:{capability:{enum:string[]}}})=>v.properties.capability.enum[0]),['navigate','catalog_search','play_media','unsupported']);
+  return responseWith({version:1,objectives});
+ }),{version:1,objectives});
+});
+
+test('objective request excludes cloud-private capabilities, arbitrary history, URLs and common secrets',async()=>{
+ const {parseObjectivePlanInput}=await import('./objective-plan.generated');
+ const seed={mode:'objectives',version:1,goal:'Open a new tab',snapshot:{surface:'blank',capabilities:['tab'],selectors:[]}};
+ const {snapshot}=seed;
+ for(const invalid of [
+  {...seed,version:2}, {...seed,history:['raw chat']},
+  {...seed,goal:'Open https://private.example/inbox'},
+  {...seed,goal:'Search owner@example.com'},
+  {...seed,goal:'Search using token: secret-fixture'},
+  {...seed,snapshot:{...snapshot,surface:'private'}},
+  {...seed,snapshot:{...snapshot,capabilities:['mail_applications']}},
+  {...seed,snapshot:{...snapshot,selectors:['e1']}},
+  {...seed,snapshot:{...snapshot,surface:'public',selectors:['actual DOM id']}},
+  {...seed,snapshot:{...snapshot,title:'Private page title'}},
+ ])assert.throws(()=>parseObjectivePlanInput(invalid),{rule:'request'});
+});
+
+test('objective output independently rejects unknown capabilities, cyclic dependencies, ungrounded args and surplus authority fields',async()=>{
+ const {parseObjectivePlanInput,parseObjectivePlanReply}=await import('./objective-plan.generated');
+ const input=parseObjectivePlanInput({mode:'objectives',version:1,goal:'Open Example and draft hello',
+  snapshot:{surface:'public',capabilities:['navigate','draft','send_prompt','verify_response','open_link'],selectors:['e1']}});
+ const nav={id:'o1',capability:'navigate',dependsOn:[],source:'Open Example',args:{destination:'Example',placement:'current'}};
+ const draft={id:'o2',capability:'draft',dependsOn:['o1'],source:'draft hello',args:{instruction:'hello'}};
+ const reply=(...objectives:unknown[])=>({decision:{version:1,objectives}});
+ assert.equal(parseObjectivePlanReply(reply(nav,draft),input).objectives.length,2);
+ assert.deepEqual(parseObjectivePlanReply(reply(nav,{id:'o2',capability:'unsupported',dependsOn:['o1'],source:'draft hello',args:{}}),input).objectives[1].args,{});
+ for(const [plan,rule] of [
+  [reply(nav,{...draft,id:'o1'}),'duplicate_id'],
+  [reply({...nav,dependsOn:['o2']},draft),'dependency'],
+  [reply(nav,{...draft,dependsOn:['o2']}),'dependency'],
+  [reply(nav,{...draft,capability:'send_prompt',args:{}}),'dependency'],
+  [reply(nav,{...draft,capability:'verify_response',args:{}}),'dependency'],
+  [reply(nav,{...draft,capability:'mail_applications',args:{}}),'capability'],
+  [reply(nav,{...draft,source:'draft a password'}),'source'],
+  [reply(nav,{...draft,args:{instruction:'email it externally'}}),'arguments'],
+  [reply({...nav,args:{...nav.args,approved:true}},draft),'arguments'],
+  [reply({...nav,args:{...nav.args,destination:'https://invented.example'}},draft),'arguments'],
+  [reply(nav,{...draft,capability:'open_link',args:{selector:'e2',reference:null,placement:'current'}}),'arguments'],
+ ])assert.throws(()=>parseObjectivePlanReply(plan,input),{rule});
+ await assert.rejects(requestCloudStep(input,{apiKey:'fixture-key',model:'fixture-model'},async()=>responseWith({version:1,objectives:[{...nav,dependsOn:['o1']}]})),
+  (e:unknown)=>(e as {getResponse():Record<string,unknown>}).getResponse().code==='INVALID_DECISION');
+});
+
+test('public page summaries are opt-in proposals grounded in the exact request, not model-provided evidence',async()=>{
+ const {parseObjectivePlanInput,parseObjectivePlanReply}=await import('./objective-plan.generated');
+ const input=parseObjectivePlanInput({mode:'objectives',version:1,goal:'Open Example and summarize this page',
+  snapshot:{surface:'public',capabilities:['navigate','summarize_page'],selectors:[]}});
+ const nav={id:'o1',capability:'navigate',dependsOn:[],source:'Open Example',args:{destination:'Example',placement:'current'}};
+ const summary={id:'o2',capability:'summarize_page',dependsOn:['o1'],source:'summarize this page',args:{instruction:'summarize this page'}};
+ const reply=(proposal:unknown)=>({decision:{version:1,objectives:[nav,proposal]}});
+ assert.deepEqual(parseObjectivePlanReply(reply(summary),input).objectives[1],summary);
+ assert.throws(()=>parseObjectivePlanReply(reply({...summary,args:{instruction:'write a different summary'}}),input),{rule:'arguments'});
+ assert.throws(()=>parseObjectivePlanReply(reply({...summary,args:{...summary.args,summary:'fabricated contents'}}),input),{rule:'arguments'});
+ assert.throws(()=>parseObjectivePlanReply(reply(summary),{...input,snapshot:{...input.snapshot,capabilities:['navigate']}}),{rule:'capability'});
+});
+
+test('objective transport does not contact the provider if an internal caller bypasses request validation',async()=>{
+ const input={mode:'objectives',version:1,goal:'Summarize this public page',
+  snapshot:{surface:'public',capabilities:['summarize_page'],selectors:[],pageText:'private untrusted contents'}} as const;
+ let calls=0;
+ await assert.rejects(requestCloudStep(input,{apiKey:'fixture-key',model:'fixture-model'},async()=>{calls++;return responseWith(null)}),{rule:'request'});
+ assert.equal(calls,0);
+});

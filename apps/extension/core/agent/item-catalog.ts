@@ -1,6 +1,7 @@
-import type {PageItem} from '@browser-assistant/shared';
+import type {AgentContext,PageItem} from '@browser-assistant/shared';
 import type {PresentedCollection} from '../working-chat';
 import {clearNavigationReference} from '../navigation-intent';
+import {publicResearchUrl} from '../research';
 
 export type BoundItem=PageItem & {url:string;nodeRef?:string};
 const words=['first','second','third','fourth','fifth','sixth','seventh','eighth','ninth','tenth','eleventh','twelfth'];
@@ -48,15 +49,16 @@ export function explicitItemOpen(goal:string,item:BoundItem,items:readonly Bound
 // These are authorization checks for a generic reference, not a website or task route.
 export function contextualOrdinal(goal:string){
  const g=norm(goal).replace(/^(?:(?:please|can you|could you|would you) )+/,'').replace(/ please$/,'');
- const match=/^(open|visit|view|play|watch) (?:(?:the|very) )*(?:(?:number|item|result|video) )?(last|[a-z]+|[1-9]\d?(?:st|nd|rd|th)?)(?: (?:one|item|(?:search )?result|link|video))?(?: in (?:a|the|this) (?:new|another|same|current) tab)?$/.exec(g);
+ const match=/^(open|visit|view|play|watch|listen to) (?:(?:the|very) )*(?:(?:number|item|result|video) )?(last|[a-z]+|[1-9]\d?(?:st|nd|rd|th)?)(?: (?:(?:one )?(?:item|(?:search )?result|link|video)|one))?(?: (on (?:this|(?:the )?current) page|from (?:this|(?:the )?current) page|you showed(?: me)?|from (?:the|that) (?:earlier|previous) list))?(?: in (?:a|the|this) (?:new|another|same|current) tab)?$/.exec(g);
  if(!match||['open','not','never','close'].includes(match[2]))return;
  const cardinal=/\b(?:number|item|result|video) \w+/.test(g)?['one','two','three','four','five','six','seven','eight','nine','ten','eleven','twelve'].indexOf(match[2])+1:0;
  const position:number|'last'|null=match[2]==='last'?'last':cardinal||ordinal(match[2]);
  if(position===null)return;
  // A bare number needs an explicit item cue; do not reinterpret a site or name.
  if(/^\d+$/.test(match[2])&&!/\b(?:item|result|video|link|number|one)\b/.test(g))return;
- const action=['play','watch'].includes(match[1])?'play' as const:'open' as const;
- return {action,position};
+ const action=['play','watch','listen to'].includes(match[1])?'play' as const:'open' as const;
+ const scope=match[3]?(match[3].endsWith(' page')?'current' as const:'presented' as const):undefined;
+ return {action,position,...(scope?{scope}:{})};
 }
 
 export function presentedCount(goal:string){
@@ -79,10 +81,99 @@ export async function reconcilePresented(collection:PresentedCollection,position
  if(Date.now()-collection.createdAt>15*60_000)return {error:'REFERENCE_COLLECTION_STALE'} as const;
  if(collection.tabId!==source.tabId||collection.documentId!==source.documentId||collection.sourceKey!==await referenceKey(source.url))
   return {error:'REFERENCE_CONTEXT_UNAVAILABLE'} as const;
- const expected=collection.items[position==='last'?collection.items.length-1:position-1];
+ // Newly presented lists retain original ranks, including gaps. Legacy
+ // lists stored no rank and use their previously displayed dense ordering.
+ const expected=position==='last'?collection.items.at(-1):
+  collection.items.some(item=>item.position!==undefined)?collection.items.find(item=>item.position===position):collection.items[position-1];
  if(!expected)return {error:'REFERENCE_ITEM_MISSING'} as const;
  const keys=await Promise.all(fresh.map(itemIdentity));
  const matches=fresh.filter((_,i)=>keys[i]===expected.identity);
  if(matches.length!==1)return {error:matches.length?'REFERENCE_AMBIGUOUS':'REFERENCE_TARGET_CHANGED'} as const;
  return {item:matches[0]} as const;
+}
+
+/** Match a local catalog to the exact observation and its exposed link IDs.
+ * Bindings, titles and URLs returned here are local-only data. Keep positions
+ * from the observed collection, including gaps left by unsupported results. */
+export function boundResultItems(
+ observation: Pick<AgentContext['observation'],'id'|'elements'|'items'>,
+ items:readonly BoundItem[],
+ options:{groupId?:string;collection?:PageItem['collection'];kind?:PageItem['kind'];limit?:number}={},
+){
+ const cap=options.limit??24;
+ if(!Number.isInteger(cap)||cap<1||cap>24||!observation.items?.length)return [];
+ const elements=new Map<string,typeof observation.elements[number]>();
+ const duplicates=new Set<string>();
+ for(const element of observation.elements){
+  if(elements.has(element.id))duplicates.add(element.id);
+  elements.set(element.id,element);
+ }
+ const exposed=new Map<string,PageItem>();
+ for(const entry of observation.items){
+  if(exposed.has(entry.id))duplicates.add(entry.id);
+  exposed.set(entry.id,entry);
+ }
+ const localIds=new Set<string>();
+ for(const item of items){
+  if(item.observationId!==observation.id)continue;
+  if(localIds.has(item.id))duplicates.add(item.id);
+  localIds.add(item.id);
+ }
+ return items.filter(item=>{
+  const itemRecord=exposed.get(item.id);
+  const element=elements.get(item.id);
+  return !duplicates.has(item.id)&&element?.kind==='link'&&item.observationId===observation.id&&itemRecord?.observationId===observation.id&&
+   item.kind===itemRecord.kind&&item.position===itemRecord.position&&item.groupId===itemRecord.groupId&&item.collection===itemRecord.collection&&
+   item.title===itemRecord.title&&item.title.trim().length>0&&item.title.length<=300&&item.url.length<=450&&
+   Number.isSafeInteger(item.position)&&item.position>0&&
+   (!options.kind||item.kind===options.kind)&&(!options.collection||item.collection===options.collection)&&(!options.groupId||item.groupId===options.groupId);
+ }).slice(0,cap);
+}
+
+/** The observed collection can expose an address, but that alone does not
+ * make it safe to list as an eligible destination or execute. */
+export function eligibleBoundItemUrl(item:BoundItem){
+ if(item.kind==='video')return /^https:\/\/www\.youtube\.com\/watch\?v=[\w-]{11}$/.test(item.url);
+ return publicResearchUrl(item.url)===item.url;
+}
+
+/** Collect one visible content group. Missing ordinal slots are not filled
+ * with later entries, nor do duplicate destinations silently change rank. */
+export function collectBoundResults(
+ observation:Parameters<typeof boundResultItems>[0],
+ items:readonly BoundItem[],
+ count:number,
+ kind?:PageItem['kind'],
+){
+ if(!Number.isInteger(count)||count<1||count>12)return {status:'unavailable' as const,items:[],missingPositions:[]};
+ const candidates=boundResultItems(observation,items,{collection:'content',kind});
+ const groups=new Set(candidates.map(item=>item.groupId));
+ if(groups.size!==1)return {status:groups.size?'ambiguous' as const:'unavailable' as const,items:[],missingPositions:[]};
+ const target:BoundItem[]=[],missingPositions:number[]=[];
+ const seen=new Set<string>();
+ for(let position=1;position<=count;position++){
+  const atPosition=candidates.filter(item=>item.position===position);
+  if(atPosition.length>1)return {status:'ambiguous' as const,items:[],missingPositions:[]};
+  const item=atPosition[0];
+  if(!item||!eligibleBoundItemUrl(item)||seen.has(item.url)){missingPositions.push(position);continue}
+  seen.add(item.url);target.push(item);
+ }
+ return {status:target.length===count?'complete' as const:'partial' as const,items:target,missingPositions};
+}
+
+
+/** Assign rank before destination validation and deduplication. The raw array
+ * must be the local organic Google DOM capture, never model output. */
+export function rankedSearchResultItems(raw:unknown,observationId:string):BoundItem[]{
+ if(!Array.isArray(raw)||!observationId)return [];
+ const seen=new Set<string>(),items:BoundItem[]=[];
+ for(let i=0;i<Math.min(raw.length,24);i++){
+  const candidate=raw[i] as {url?:unknown;title?:unknown}|null;
+  if(typeof candidate?.url!=='string'||typeof candidate.title!=='string')continue;
+  const url=publicResearchUrl(candidate.url),title=candidate.title.trim().slice(0,300);
+  if(!url||!title||seen.has(url))continue;
+  seen.add(url);
+  items.push({id:'e'+(33+i),observationId,kind:'search_result',title,position:i+1,groupId:'g1',collection:'content',url});
+ }
+ return items;
 }

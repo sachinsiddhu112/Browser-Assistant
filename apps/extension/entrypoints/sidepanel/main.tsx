@@ -1,6 +1,8 @@
 import {outcomeReport,type TaskOutcomeReport} from '../../core/agent/outcomes';
 import type {Diagnostic} from '../../core/agent/diagnostics';
 import type {AgentRunResult} from '../../core/agent/runtime';
+import {scopedWorkingContext} from '../../core/context/context-manager';
+import {contextualOrdinal} from '../../core/agent/item-catalog';
 import {runChromeAgent} from '../../core/agent/chrome-agent';
 import {approvesNextMailPage,privateMailbox} from '../../core/private-mail';
 import {chatKey,chatSources,cloudConversation,relevantCollections,modelContext,pendingQuestion,taskKey,WorkingChat,type ChatNote} from '../../core/working-chat';
@@ -339,17 +341,28 @@ function App(){
     chatTurn.current=started.turn?.id;past=WorkingChat.parse(started.past);
     setChat(WorkingChat.parse(started.chat));
    }else chatTurn.current=undefined;
-   const collections=past?relevantCollections(past):[];
+   const scope=past?scopedWorkingContext(past,goal):undefined;
+   const ordinalScope=contextualOrdinal(goal)?.scope;
+   if(scope?.resolved.status==='ambiguous'&&ordinalScope==='presented'){
+    setIntentQuestion('Which earlier result list do you mean? Name the search or open the result list again.');
+    return;
+   }
+   const collections=ordinalScope==='current'?[]:scope?.collections.length?scope.collections:
+    ordinalScope==='presented'?[]:past?relevantCollections(past):[];
+   if(ordinalScope==='presented'&&!collections.length){
+    setIntentQuestion('I can’t verify which earlier list you mean. Name the search or open the result list again.');
+    return;
+   }
    const result=await runChromeAgent({windowId:window.id,goal,signal,incognito:window.incognito,
-    chatId:past?.id,turnId:chatTurn.current,previousTurnId:past?.turns.at(-1)?.id,previous:past?.turns.length?modelContext(past):undefined,progress:setAgentProgress,
+    chatId:past?.id,turnId:chatTurn.current,previousTurnId:past?.turns.at(-1)?.id,previous:scope?.local,progress:setAgentProgress,
     diagnostic:event=>setExecutionLog(items=>[...items.slice(-39),event]),
     selectSite:(name,placement)=>withApproval(()=>chooseSiteForPlan(name,placement,signal)),
     selectItem:items=>withApproval(()=>pickItem(items,signal)),
     reviewSite:(site,permission,remember,discover)=>withApproval(()=>reviewPlanSite(site,permission,signal,remember,discover)),
     reviewDraft:draft=>withApproval(()=>approveComposer(draft,signal)),
-    pendingMail:past?pendingQuestion(past):undefined,
-    previousSources:past?chatSources(past):[],
-    presented:collections,continuity:past?cloudConversation(past,collections):undefined,
+    pendingMail:scope?.question??(past&&approvesNextMailPage(goal)?pendingQuestion(past):undefined),
+    previousSources:scope?.sources.length?scope.sources:past&&/\b(?:first|second|third) (?:verified )?source\b/i.test(goal)?chatSources(past):[],
+    presented:collections,continuity:scope?.continuity??(past&&collections.length?cloudConversation({...past,turns:past.turns.slice(-1)},collections):undefined),
     startResearch:async plan=>{
      const cancel=()=>research.stop();
      signal.addEventListener('abort',cancel,{once:true});

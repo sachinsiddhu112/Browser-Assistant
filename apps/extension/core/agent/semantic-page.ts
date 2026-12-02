@@ -1,6 +1,6 @@
 import type {AgentElementKind,AgentPurpose} from '@browser-assistant/shared';
 type PageRequest={kind:'observe';id:string;draftText?:string;allowSend?:boolean;preferEditor?:boolean}|
- {kind:'target'|'expand'|'draft'|'send'|'select'|'verify_send';id:string;element:string;text?:string;option?:string};
+ {kind:'target'|'expand'|'draft'|'send'|'select'|'verify_send'|'verify_existing_draft';id:string;element:string;text?:string;option?:string};
 type Entry={node:HTMLElement;kind:AgentElementKind;purpose:AgentPurpose;label:string;target?:string;container:Element|null;group?:Element;collection?:'content'|'navigation';options?:{id:string;label:string}[]};
 /** Runs in Chrome's isolated world. References never leave the document. */
 export function semanticPage(expectedUrl:string,request:PageRequest){
@@ -9,6 +9,7 @@ export function semanticPage(expectedUrl:string,request:PageRequest){
   baAgentObservation?:{id:string;map:Map<string,Entry>};
   baVerifiedEditor?:HTMLElement;
   baPendingDraft?:{id:string;element:string;node:HTMLElement};
+  baDraftAnchor?:{id:string;element:string;node:HTMLElement};
  };
  const visible=(el:HTMLElement)=>{
   const r=el.getBoundingClientRect();
@@ -80,12 +81,26 @@ export function semanticPage(expectedUrl:string,request:PageRequest){
   for(let i=0;i<5&&near&&near!==document.body&&near.tagName!=='MAIN';i++,near=near.parentElement)
    if(near.contains(button.node))return field.node;
  };
+ if(request.kind==='verify_existing_draft'){
+  const anchor=host.baDraftAnchor;
+  if(!anchor||anchor.id!==request.id||anchor.element!==request.element||!request.text||
+    !anchor.node.isConnected||!hit(anchor.node))return null;
+  // Exact original editor only. Replacements and ambiguous controls are
+  // unverified, even when another control contains identical text.
+  const editor=classify(anchor.node);
+  if(editor?.kind!=='editable'||editor.purpose!=='composer'||
+    fieldValue(anchor.node)!==request.text.replace(/\r\n?/g,'\n'))return null;
+  host.baVerifiedEditor=anchor.node;
+  return {kind:'verified' as const};
+ }
  if(request.kind==='verify_send'){
   const pending=sentState.baPendingSend;
   if(!pending||pending.id!==request.id||pending.element!==request.element||!request.text)return null;
   if(pending.field.isConnected&&fieldValue(pending.field).trim())return null;
   if(exactVisibleCopy(request.text)){
    delete sentState.baPendingSend;
+   delete host.baDraftAnchor;
+   delete host.baVerifiedEditor;
    return {kind:'verified' as const};
   }
   return null;
@@ -199,6 +214,7 @@ export function semanticPage(expectedUrl:string,request:PageRequest){
   delete host.baVerifiedEditor;
   const ticket={id:request.id,element:request.element,node};
   host.baPendingDraft=ticket;
+  host.baDraftAnchor=ticket;
   try{
    if(field){
     setter!.call(node,text);

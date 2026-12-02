@@ -1,0 +1,105 @@
+import type {ObjectiveSpec} from './capabilities';
+
+import {groundedDestination} from './site-resolver';
+import {contextualOrdinal,goalContains,presentedCount} from './item-catalog';
+import {requestedTab} from '../navigation-intent';
+
+type WireObjective={id:string;capability:string;dependsOn:readonly string[];source:string;args:object};
+type SourceAuthority=
+ | {kind:'navigate';destination:NonNullable<ReturnType<typeof groundedDestination>>}
+ | {kind:'search';query:string;placement:'new'|'current';engine:'google'|'youtube'}
+ | {kind:'item';action:'open'|'play';position:number;placement:'new'|'current'}
+ | {kind:'draft'}
+ | {kind:'summary'}
+ | {kind:'list';count:number}
+ | {kind:'send'}
+ | {kind:'unsupported'};
+export type BoundObjective=ObjectiveSpec & {source:string;authority:SourceAuthority};
+
+const forbidden=/\b(?:do not|don't|never|instead|unless|except|password|passcode|otp|secret|token|credit card|api key|cvv)\b/i;
+const markers=/\s*(?:;|,\s*(?:and\s+)?then\b|\b(?:and\s+then|then|followed\s+by|after\s+that|afterwards)\b)\s*/i;
+export const possibleCompound=(goal:string)=>goal.split(markers).filter(s=>s.trim()).length>1;
+const trim=(t:string)=>t.trim().replace(/[.!?]+$/,'').trim();
+const normalize=(t:string)=>t.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+const operations=/\b(?:navigate|visit|open|search|find|list|play|watch|draft|write|type|fill|enter|send|submit|prompt|ask|scroll|summarize|compare|show|read)\b/i;
+const sideEffects=/\b(?:click|send|delete|purchase|submit|pay|change|upload|download|sign in|log in|archive|unsubscribe)\b/i;
+
+export function bindObjectiveAuthority(entries:readonly WireObjective[],goal:string,bindSite:(destination:NonNullable<ReturnType<typeof groundedDestination>>)=>string|undefined):BoundObjective[]{
+ const clauses=goal.split(markers).map(trim).filter(Boolean);
+ const fallback=(source:string,id:string,dependsOn:readonly string[]):BoundObjective=>({id,dependsOn,source,requirement:'unverified_follow_up',authority:{kind:'unsupported'}});
+ let last:BoundObjective|undefined;
+ let newTabs=0,lastClause=-1;
+ const covered=new Set<string>();
+ const bindings=entries.map((entry):BoundObjective=>{
+  const {id,capability,dependsOn}=entry,source=trim(entry.source);
+  const args=entry.args as Record<string,unknown>;
+  const base={id,dependsOn,source};
+  const matches=clauses.filter(part=>part===source||part.startsWith(source+' ')||source.startsWith(part+' '));
+  const done=(objective:BoundObjective)=>{last=objective;return objective};
+  // An inferred action needs one identifiable user clause. Do not import
+  // surrounding text or count the same source material as independent permissions.
+  if(matches.length!==1||!goal.includes(entry.source)||forbidden.test(source)||covered.has(matches[0]))
+   return done(fallback(source,id,dependsOn));
+  const clause=matches[0],sourceOrder=clauses.indexOf(clause);
+  if(sourceOrder<=lastClause)throw Error('The proposed objectives changed the user’s operation order.');
+  lastClause=sourceOrder;covered.add(clause);
+  if(!operations.test(clause)||!operations.test(source)||sideEffects.test(clause)&&capability!=='send_prompt')
+   return done(fallback(clause,id,dependsOn));
+  if(capability==='navigate'){
+   const destination=groundedDestination(clause);
+   if(destination&&!destination.follow&&typeof args.destination==='string'&&
+    normalize(args.destination)===normalize(destination.reference)&&args.placement===destination.tab&&
+    (destination.tab==='current'||newTabs<3)){
+    const target=bindSite(destination);
+    if(target){if(destination.tab==='new')newTabs++;return done({...base,requirement:'navigate',target,authority:{kind:'navigate',destination}})}
+   }
+  }
+  if(capability==='catalog_search'&&/^\s*(?:please\s+)?(?:search|find|look up)\b/i.test(clause)&&typeof args.query==='string'&&
+   args.query.length<=200&&goalContains(clause,args.query)&&!/@|https?:|[\r\n]/i.test(args.query)){
+   const match=/\b(?:search|look up|find)\s+(?:(google|youtube|you tube)\s+)?(?:for\s+)?(.+)$/i.exec(clause);
+   const query=match?.[2].replace(/\s+(?:in|on)\s+(?:a |the )?(?:new|another|separate|same|current|this|existing) tab$/i,'').trim();
+   if(query&&normalize(query)===normalize(args.query)){
+    const placement=requestedTab(clause,'current'),engine=match?.[1]&&/^you ?tube$/i.test(match[1])?'youtube':'google';
+    if((placement==='current'||newTabs<3)&&args.placement===placement){
+     if(placement==='new')newTabs++;
+     return done({...base,requirement:'catalog_search',authority:{kind:'search',query,placement,engine}});
+    }
+   }
+  }
+  if(capability==='open_link'||capability==='play_media'){
+   const ordinal=contextualOrdinal(clause),placement=requestedTab(clause,'current');
+   if(ordinal&&typeof ordinal.position==='number'&&typeof args.reference==='string'&&goalContains(clause,args.reference)&&
+      args.placement===placement&&ordinal.action===(capability==='open_link'?'open':'play')&&
+      (placement==='current'||capability==='open_link'&&newTabs<3)){
+    if(placement==='new')newTabs++;
+    return done({...base,requirement:capability,authority:{kind:'item',...ordinal,position:ordinal.position,placement}});
+   }
+  }
+  if(capability==='list_items'&&presentedCount(clause)===args.count&&typeof args.count==='number'&&
+    !entries.slice(0,entries.indexOf(entry)).some(v=>v.capability==='list_items'))
+   return done({...base,requirement:'list_items',authority:{kind:'list',count:args.count}});
+  if(capability==='summarize_page'&&/^\s*(?:please\s+)?summari[sz]e (?:it|the (?:page|article|documentation|results)|this (?:page|article))\s*$/i.test(clause)&&
+    typeof args.instruction==='string'&&goalContains(clause,args.instruction))
+   return done({...base,requirement:'summarize_page',authority:{kind:'summary'}});
+  if(capability==='draft'&&/^\s*(?:please\s+)?(?:draft|write|type|enter|fill)\b/i.test(clause)&&
+    typeof args.instruction==='string'&&goalContains(clause,args.instruction))
+   return done({...base,requirement:'draft',authority:{kind:'draft'}});
+  if(capability==='send_prompt'&&/^\s*(?:please\s+)?(?:send|submit)\b/i.test(clause)&&
+    last?.requirement==='draft'&&dependsOn.includes(last.id))
+   return done({...base,requirement:'send_prompt',authority:{kind:'send'}});
+  // Quantities and tab operations already have a verified deterministic path.
+  // Do not let generic proposals extend it or synthesize a tab side effect.
+
+  return done(fallback(clause,id,dependsOn));
+ });
+ const omitted=clauses.filter(part=>!covered.has(part));
+ if(omitted.length){
+  const used=new Set(bindings.map(o=>o.id));
+  const next=Array.from({length:10},(_,i)=>'o'+(i+1)).find(id=>!used.has(id));
+  if(!next)throw Error('The plan omitted part of this request. Narrow the task before continuing.');
+  return [fallback(omitted[0],next,[])];
+ }
+ // Preserve user order when the model forgot a dependency across physical
+ // effects. Unrelated read-only decomposition can evolve separately.
+ return bindings.map((item,index)=>({...item,dependsOn:[...new Set([...item.dependsOn,...(index?[bindings[index-1].id]:[])])]}));
+}

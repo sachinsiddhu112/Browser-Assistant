@@ -4,7 +4,7 @@ import type {ObjectiveRequirement} from './outcomes';
 type RequirementSpec={
  label:string;requirement:ObjectiveRequirement;
  execution:'browser'|'model-assisted';data:'tab metadata'|'public structure'|'local mailbox';
- verification:readonly (AgentDecision['kind']|'list_items'|'mail_applications')[];
+ verification:readonly (AgentDecision['kind']|'list_items'|'mail_applications'|'page_summary')[];
  retry:'read-only'|'pre-dispatch'|'none';
 };
 export const capabilityRegistry={
@@ -17,6 +17,7 @@ export const capabilityRegistry={
  open_link:{label:'Open the originally listed item',requirement:'item_identity_matches',execution:'model-assisted',data:'public structure',verification:['open_link'],retry:'pre-dispatch'},
  play_media:{label:'Verify playback of the originally listed video',requirement:'media_playback_confirmed',execution:'model-assisted',data:'public structure',verification:['play_media'],retry:'read-only'},
  unverified_follow_up:{label:'Verify the remaining requested work',requirement:'requested_criteria_satisfied',execution:'model-assisted',data:'public structure',verification:[],retry:'none'},
+ summarize_page:{label:'Summarize the verified page',requirement:'observed_page_summarized',execution:'model-assisted',data:'public structure',verification:['page_summary'],retry:'read-only'},
  mail_applications:{label:'Check dated application confirmations locally',requirement:'mail_application_evidence',execution:'browser',data:'local mailbox',verification:['mail_applications'],retry:'read-only'},
 } as const satisfies Record<string,RequirementSpec>;
 export type CapabilityRequirement=keyof typeof capabilityRegistry;

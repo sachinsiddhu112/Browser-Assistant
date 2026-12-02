@@ -1,0 +1,125 @@
+import {chatSources,cloudConversation,modelContext,pendingQuestion,type PresentedCollection,type WorkingChat} from '../working-chat';
+import {contextualOrdinal} from '../agent/item-catalog';
+import type {ReversibleTurn} from './reversible';
+
+type WorkingTurn=WorkingChat['turns'][number];
+export type TurnIntent='new_task'|'continue_task'|'clarification_answer'|'correct_task'|'undo_action'|
+ 'reference_previous_item'|'reference_previous_page'|'question_about_previous_work';
+export type ReferenceCandidate={reference:string;kind:'turn'|'question'|'collection';objectives:readonly string[];collectionKind?:PresentedCollection['kind']};
+export type ReferenceProposal={reference:string};
+export type WorkingContextOptions={tabId?:number;documentId?:string;now?:number;maxAgeMs?:number;proposal?:ReferenceProposal};
+export type WorkingContextResolution=
+ |{status:'none'|'ambiguous';intent:TurnIntent;candidates:ReferenceCandidate[]}
+ |{status:'selected';intent:TurnIntent;candidates:ReferenceCandidate[];chat:WorkingChat;turn:WorkingTurn;collections:PresentedCollection[]};
+const MAX_CANDIDATES=5;
+const MAX_LINKED_TURNS=6;
+const DEFAULT_MAX_COLLECTION_AGE=5*60_000;
+const currentPage=/\b(?:current|this) (?:page|tab)\b/i;
+const itemSelection=/\b(?:open|go to|select|play|choose)\b/i;
+const itemReference=/\b(?:first|second|third|fourth|fifth|last|(?:\d+(?:st|nd|rd|th)?))\s+(?:(?:one|search|video)\s+)?(?:items?|results?|links?|videos?|ones?)\b/i;
+const previous=/\b(?:earlier|previous|you (?:showed|found|listed|opened)|from (?:the )?last|before)\b/i;
+const pendingAnswer=/^(?:yes|no|ok(?:ay)?|sure|go ahead|continue|next|the (?:first|second|third) one)(?:[.!?]|\s|$)/i;
+const termTokens=(value:string)=>[...new Set(value.toLowerCase().match(/[\p{L}\p{N}][\p{L}\p{N}-]{2,}/gu)??[])];
+const stopTerms=new Set(['about','after','again','and','ask','before','change','changes','continue','correct','earlier','find','first','from','give','last','later','now','okay','one','open','please','previous','result','results','revert','second','show','showed','summarize','task','tell','that','the','them','then','there','third','this','use','using','want','what','when','where','which','write','you','your']);
+const terms=(value:string)=>termTokens(value).filter(word=>!stopTerms.has(word));
+
+export function classifyWorkingTurn(chat:WorkingChat,input:string):TurnIntent{
+ if(/\b(?:undo|revert|reverse)\b/i.test(input))return 'undo_action';
+ if(/\b(?:open (?:a|two|three|[0-9]+) new tabs?|search (?:google|youtube) for)\b/i.test(input)&&!previous.test(input))return 'new_task';
+ if(contextualOrdinal(input)||itemSelection.test(input)&&itemReference.test(input)||/\b(?:the|that) (?:result|link|video) you (?:showed|found|listed)\b/i.test(input))return 'reference_previous_item';
+ if(pendingQuestion(chat)&&pendingAnswer.test(input)&&!(/\b(?:new tab|new search|instead)\b/i.test(input)))return 'clarification_answer';
+ if(/\b(?:correct (?:the|that)|instead of|change (?:the|that|my)|replace (?:the|that|my))\b/i.test(input))return 'correct_task';
+ if(/\b(?:go back|return|switch back) to\b/i.test(input)||previous.test(input)&&/\b(?:page|tab|site|website)\b/i.test(input))return 'reference_previous_page';
+ if(/\b(?:what|which|when|where|why|how)\b/i.test(input)&&previous.test(input))return 'question_about_previous_work';
+ if(/\b(?:continue|resume|remaining|finish (?:that|the)|draft you|the draft|the same|hit the button to|now (?:hit|click|send|submit))\b/i.test(input))return 'continue_task';
+ return 'new_task';
+}
+
+function usableCollection(value:PresentedCollection|undefined,options:WorkingContextOptions,requireCurrent:boolean){
+ if(!value)return;
+ const age=(options.now??Date.now())-value.createdAt;
+ if(age<0||age>(options.maxAgeMs??DEFAULT_MAX_COLLECTION_AGE))return;
+ if(requireCurrent&&(options.tabId!==value.tabId||!options.documentId||options.documentId!==value.documentId))return;
+ return value;
+}
+
+function relatedTurns(chat:WorkingChat,selected:WorkingTurn){
+ // An explicit resumes link is the only evidence for carrying other turns.
+ const byId=new Map(chat.turns.map(t=>[t.id,t])),ids=new Set<string>([selected.id]);
+ let parent=selected.resumes;
+ while(parent&&!ids.has(parent)&&ids.size<MAX_LINKED_TURNS){
+  const turn=byId.get(parent);if(!turn)break;
+  ids.add(parent);parent=turn.resumes;
+ }
+ return chat.turns.filter(t=>ids.has(t.id));
+}
+
+export function resolveWorkingContext(chat:WorkingChat,input:string,options:WorkingContextOptions={}):WorkingContextResolution{
+ const intent=classifyWorkingTurn(chat,input);
+ if(intent==='new_task'||intent==='undo_action')return {status:'none',intent,candidates:[]};
+ const query=terms(input),current=currentPage.test(input),historic=previous.test(input);
+ const question=pendingQuestion(chat);
+ const latest=chat.turns.at(-1);
+ const eligible=chat.turns.flatMap((turn)=>{
+  const collection=usableCollection(turn.note?.collection,options,current);
+  const samePage=turn.note?.page?.tabId===options.tabId&&!!options.documentId&&turn.note?.page?.documentId===options.documentId;
+  const evidence=[...terms(turn.input),...terms(turn.note?.result??'')];
+  const matches=query.filter(word=>evidence.includes(word)).length;
+  const earlier=historic||matches>0;
+  if(intent==='clarification_answer'&&(!question||turn.id!==question.id&&turn.resumes!==question.id||turn.note?.kind!=='question'))return [];
+  if(intent==='reference_previous_item'&&(!collection||!earlier&&!current&&turn.id!==latest?.id))return [];
+  if(intent==='reference_previous_page'&&!turn.note?.page&&!collection&&!turn.note?.verified?.length)return [];
+  if((intent==='continue_task'||intent==='correct_task')&&!turn.note)return [];
+  if(current&&intent!=='reference_previous_item'&&!samePage)return [];
+  if(intent==='continue_task'&&!historic&&!matches&&turn.id!==latest?.id&&!samePage)return [];
+  const score=(intent==='clarification_answer'?10+Number(turn.id===latest?.id):0)+matches*10+(samePage&&current?4:0)+
+   (turn.note?.outcomeKinds?.some(o=>o.status==='pending'||o.status==='partial')&&intent==='continue_task'?2:0);
+  const summary:ReferenceCandidate={reference:turn.id,kind:collection?'collection':turn.note?.kind==='question'?'question':'turn',
+   objectives:turn.note?.objectiveKinds??[],...(collection?{collectionKind:collection.kind}:{})};
+  return [{turn,collection,score,summary}];
+ }).reverse().sort((a,b)=>b.score-a.score).slice(0,MAX_CANDIDATES);
+ const candidates=eligible.map(c=>c.summary);
+ if(!eligible.length)return {status:'none',intent,candidates};
+ const proposed=options.proposal&&eligible.find(c=>c.summary.reference===options.proposal?.reference);
+ if(options.proposal&&!proposed)return {status:'ambiguous',intent,candidates};
+ const first=eligible[0];
+ // Tie-breaking by recency alone cannot resolve differently scoped historical targets.
+ if(!proposed&&eligible.slice(1).some(other=>other.score===first.score&&
+   (other.collection||first.collection?other.collection?.id!==first.collection?.id:
+    (other.turn.resumes??other.turn.id)!==(first.turn.resumes??first.turn.id))))
+  return {status:'ambiguous',intent,candidates};
+ // A model may rank other eligible summaries, but not overrule explicit matching evidence.
+ if(proposed&&proposed.score<first.score)return {status:'ambiguous',intent,candidates};
+ const selected=proposed??first;
+ return {status:'selected',intent,candidates,chat:{id:chat.id,turns:relatedTurns(chat,selected.turn)},
+  turn:selected.turn,collections:selected.collection?[selected.collection]:[]};
+}
+
+export function projectWorkingContext(resolution:WorkingContextResolution,provider:'local'|'cloud'){
+ if(resolution.status!=='selected')return undefined;
+ return provider==='cloud'?cloudConversation(resolution.chat,resolution.collections):modelContext(resolution.chat);
+}
+
+export function scopedWorkingContext(chat:WorkingChat,input:string,options:WorkingContextOptions={}){
+ const resolved=resolveWorkingContext(chat,input,options);
+ const selected=resolved.status==='selected'?resolved:undefined;
+ return {resolved,local:selected?modelContext(selected.chat):undefined,
+  continuity:selected?cloudConversation(selected.chat,selected.collections):undefined,
+  collections:selected?.collections??[],question:selected?pendingQuestion(selected.chat):undefined,
+  sources:selected?chatSources(selected.chat):[]};
+}
+
+export function resolveReversibleContext(records:readonly ReversibleTurn[],conversationId:string,goal:string,now=Date.now()){
+ const namedProperties=[
+  ...(/\b(?:un)?mut(?:e|ed|ing)\b/i.test(goal)?['muted' as const]:[]),
+  ...(/\bzoom(?:ed|ing)?\b/i.test(goal)?['zoom' as const]:[]),
+ ];
+ const eligible=records.filter(r=>r.conversationId===conversationId&&r.status==='ready'&&r.createdAt<=now&&now-r.createdAt<=30*60_000)
+  .filter(r=>namedProperties.every(property=>r.changes.some(change=>change.property===property)))
+  .sort((a,b)=>b.createdAt-a.createdAt);
+ if(!eligible.length)return {status:'none' as const};
+ const selected=eligible[0];
+ if(eligible.length>1&&(namedProperties.length>0||selected.createdAt===eligible[1].createdAt))return {status:'ambiguous' as const};
+ return {status:'selected' as const,record:selected,changes:namedProperties.length?
+  selected.changes.filter(change=>namedProperties.includes(change.property)):selected.changes};
+}

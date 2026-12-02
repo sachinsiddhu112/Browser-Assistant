@@ -35,7 +35,7 @@ test('durable execution history is opt-in, relational, private, and deletable fr
   await run();
   await expect(result).toHaveText('Opened a blank new tab');
   const journal=()=>panel.evaluate(async()=>{
-   const request=indexedDB.open('browser-assistant-context-v1',1);
+   const request=indexedDB.open('browser-assistant-context-v1');
    const db=await new Promise<IDBDatabase>((resolve,reject)=>{
     request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);
    });
@@ -162,5 +162,49 @@ test('a search requested in one new tab ends after that exact verified search',a
   expect(await panel.evaluate(()=>{
    const {creates,plans}=(globalThis as any).fixtureSearchScope;return {creates,plans};
   })).toEqual({creates:1,plans:1});
+ }finally{await context.close();await rm(dir,{recursive:true,force:true})}
+});
+
+test('versioned objective proposals stay grounded and minimize cloud inputs during execution',async()=>{
+ const dir=await mkdtemp(resolve(tmpdir(),'assistant-objective-v1-'));
+ const extension=resolve('apps/extension/.output/chrome-mv3-test');
+ const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
+  args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ try{
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  await worker.evaluate(()=>chrome.storage.local.set({'assistant.approvedDestinations':[
+   {key:'example lab',name:'Example Lab',url:'https://example.org/',at:Date.now(),source:'user_saved'}
+  ]}));
+  const page=await context.newPage();
+  await context.route('https://example.com/**',r=>r.fulfill({contentType:'text/html',body:'<main>SECRET-FIXTURE-CONTENT</main>'}));
+  await context.route('https://example.org/**',r=>r.fulfill({contentType:'text/html',body:'<main>Lab</main>'}));
+  await context.route('https://www.google.com/search?**',r=>r.fulfill({contentType:'text/html',body:'<main>Search fixture</main>'}));
+  await page.goto('https://example.com/');
+  const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  await panel.evaluate(()=>{
+   const trace:unknown[]=[];
+   Object.assign(globalThis,{objectiveFixtureTrace:trace});
+   Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{availability:async()=> 'unavailable'}});
+   globalThis.fetch=async(_url,init)=>{
+    const input=JSON.parse(String(init?.body));
+    trace.push(input);
+    if(input.mode==='objectives')return Response.json({decision:{version:1,objectives:[
+     {id:'o1',capability:'catalog_search',dependsOn:[],source:'Search Google for JavaScript',args:{query:'JavaScript',placement:'current'}},
+     {id:'o2',capability:'navigate',dependsOn:['o1'],source:'open Example Lab in this tab',args:{destination:'Example Lab',placement:'current'}},
+    ]}});
+    return Response.json({decision:{kind:'search',text:'JavaScript',placement:'current'}});
+   };
+  });
+  const before=context.pages().length;
+  await panel.getByRole('textbox',{name:'Command'}).fill('Search Google for JavaScript; then open Example Lab in this tab');
+  await page.bringToFront();
+  await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  await expect(page).toHaveURL('https://example.org/');
+  await expect(panel.locator('.task-outcome summary')).toContainText('completed (2/2 verified)');
+  const calls=await panel.evaluate(()=>(globalThis as any).objectiveFixtureTrace);
+  expect(calls.map((v:{mode:string})=>v.mode)).toEqual(['objectives','agent']);
+  expect(calls[1].goal).toBe('Search Google for JavaScript');
+  expect(JSON.stringify(calls)).not.toMatch(/SECRET-FIXTURE-CONTENT|example\.org|example\.com/);
+  expect(context.pages()).toHaveLength(before);
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });

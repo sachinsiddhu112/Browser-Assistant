@@ -23,6 +23,8 @@ describe('execution history contract',()=>{
  it('keeps unfinished or uncertain work out of automatic retention cleanup',()=>{
   expect(taskCanExpire('running')).toBe(false);
   expect(taskCanExpire('awaiting_clarification')).toBe(false);
+  expect(taskCanExpire('partial')).toBe(false);
+  expect(taskCanExpire('blocked')).toBe(false);
   expect(taskCanExpire('uncertain')).toBe(false);
   expect(taskCanExpire('completed')).toBe(true);
  });

@@ -1,0 +1,68 @@
+import {describe,expect,it} from 'vitest';
+import {addChatNote,beginChatTurn,freshChat,type ChatNote,type PresentedCollection,type WorkingChat} from '../working-chat';
+import {resolveWorkingContext,scopedWorkingContext,resolveReversibleContext} from './context-manager';
+import type {ReversibleTurn} from './reversible';
+
+const now=5_000_000;
+const collection=(tabId:number,documentId:string,age=0):PresentedCollection=>({
+ id:crypto.randomUUID(),kind:'search_results',tabId,documentId,sourceKey:'a'.repeat(64),createdAt:now-age,
+ items:[{id:crypto.randomUUID(),identity:'b'.repeat(64)},{id:crypto.randomUUID(),identity:'c'.repeat(64)}],
+});
+function append(chat:WorkingChat,input:string,note?:ChatNote,resumes?:string){
+ const next=beginChatTurn(chat,input);return note?addChatNote(next.chat,next.turn.id,note,resumes):next.chat;
+}
+describe('relationship-scoped follow-up context',()=>{
+ it('selects an explicitly mentioned older partial collection, not an unrelated newer one',()=>{
+  const older=collection(7,'d-old');
+  const earlier=append(freshChat(),'Show NestJS documentation results',{kind:'result',result:'Only two NestJS results were verified',collection:older,outcomeKinds:[{kind:'count',status:'partial'}]});
+  const chat=append(earlier,'List React resources',{kind:'result',result:'Found React resources',collection:collection(8,'d-new')});
+  const scoped=scopedWorkingContext(chat,'Open the second result you showed earlier for NestJS',{now});
+  expect(scoped.collections).toEqual([older]);
+  expect(scoped.local).toContain('NestJS');
+  expect(scoped.local).not.toContain('React');
+  expect(JSON.stringify(scoped.continuity)).not.toMatch(/NestJS|React|d-old|d-new/);
+  expect(scoped.continuity?.outcomes).toEqual([{kind:'count',status:'partial'}]);
+ });
+ it('never promotes a historical collection for an explicit live page without exact fresh document binding',()=>{
+  const earlier=append(freshChat(),'Show NestJS documentation results',{kind:'result',result:'Found results',collection:collection(7,'d-old')});
+  expect(scopedWorkingContext(earlier,'Open first item from current page',{now}).collections).toEqual([]);
+  expect(scopedWorkingContext(earlier,'Open first item from current page',{now,tabId:7,documentId:'new-document'}).collections).toEqual([]);
+  expect(scopedWorkingContext(earlier,'Open first item from current page',{now,tabId:7,documentId:'d-old'}).collections).toHaveLength(1);
+  expect(scopedWorkingContext(earlier,'Open first item from current page',{now:now+16*60_000,tabId:7,documentId:'d-old'}).collections).toHaveLength(0);
+ });
+ it('returns bounded eligible candidates, rejects invented references, and does not let a proposal override named evidence',()=>{
+  let chat=append(freshChat(),'Find NestJS guides',{kind:'result',result:'List shown',collection:collection(1,'d1')});
+  const first=chat.turns[0];
+  chat=append(chat,'Find React guides',{kind:'result',result:'List shown',collection:collection(2,'d2')});
+  const second=chat.turns[1];
+  const goal='Open the first item shown earlier';
+  expect(resolveWorkingContext(chat,goal,{now}).status).toBe('ambiguous');
+  expect(resolveWorkingContext(chat,goal,{now,proposal:{reference:'fabricated'}}).status).toBe('ambiguous');
+  expect(resolveWorkingContext(chat,goal,{now,proposal:{reference:first.id}})).toMatchObject({status:'selected',turn:{id:first.id}});
+  expect(resolveWorkingContext(chat,goal+' for NestJS',{now,proposal:{reference:second.id}}).status).toBe('ambiguous');
+  expect(scopedWorkingContext(chat,'Open a new tab and search Google for TypeScript').continuity).toBeUndefined();
+ });
+ it('includes only the selected turn and explicit ancestors for continuation and pending clarification',()=>{
+  const base=append(freshChat(),'Open ChatGPT and prepare a draft',{kind:'result',result:'Draft is ready'});
+  const noise=append(base,'Open YouTube',{kind:'result',result:'YouTube opened'});
+  const question=append(noise,'Continue ChatGPT',{kind:'question',result:'Should I use the draft?',objectiveKinds:['draft']},base.turns[0].id);
+  const resolved=scopedWorkingContext(question,'Yes');
+  expect(resolved.resolved).toMatchObject({status:'selected',intent:'clarification_answer'});
+  expect(resolved.local).toContain('ChatGPT');
+  expect(resolved.local).not.toContain('YouTube');
+  expect(resolved.question?.id).toBe(base.turns[0].id);
+ });
+ it('resolves an operation from the matching prior task without carrying unrelated changes',()=>{
+  const id=crypto.randomUUID();
+  const base={conversationId:id,turnId:crypto.randomUUID(),taskId:crypto.randomUUID(),status:'ready',createdAt:now-100,changes:[
+   {tabId:7,documentId:'a',url:'https://github.com',property:'muted',before:false,after:true},
+   {tabId:7,documentId:'a',url:'https://github.com',property:'zoom',before:1.25,after:1.5},
+  ]} satisfies ReversibleTurn;
+  const other={...base,taskId:crypto.randomUUID(),createdAt:now-10,changes:[
+   {tabId:8,documentId:'b',url:'https://youtube.com',property:'muted',before:false,after:true},
+  ]} satisfies ReversibleTurn;
+  expect(resolveReversibleContext([other,base],id,'Revert the zoom change',now)).toMatchObject({status:'selected',record:{taskId:base.taskId},changes:[{property:'zoom'}]});
+  expect(resolveReversibleContext([other,base],id,'Revert the mute change',now)).toEqual({status:'ambiguous'});
+  expect(resolveReversibleContext([base],crypto.randomUUID(),'Revert previous changes',now)).toEqual({status:'none'});
+ });
+});

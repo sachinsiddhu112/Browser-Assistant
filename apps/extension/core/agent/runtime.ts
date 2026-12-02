@@ -1,4 +1,5 @@
 import type {AgentContext,AgentDecision} from '@browser-assistant/shared';
+import type {BoundObjective} from './objective-authority';
 import type {PublicSearchAuthority} from './search-authority';
 import type {JournalEvent} from '../context/contracts';
 
@@ -19,7 +20,7 @@ type Outcome={code?:Diagnostic['code'];status:'verified'|'stale'|'uncertain'|'bl
  handoff?:true;question?:string;mailQuestion?:{page:NonNullable<ChatNote['page']>;mail:NonNullable<ChatNote['mail']>}};
 type ListVerification={
  expectedCount:number;requiresSearch:boolean;
- verify(observation:AgentContext['observation'],signal:AbortSignal):Promise<{observationId:string;titles:readonly string[];collection?:ChatNote['collection']}|undefined>;
+ verify(observation:AgentContext['observation'],signal:AbortSignal):Promise<{observationId:string;titles:readonly string[];positions?:readonly number[];collection?:ChatNote['collection']}|undefined>;
 };
 type Input={
  signal:AbortSignal;goal:string;previous?:string;
@@ -31,8 +32,12 @@ type Input={
  verifyPromptResponse?(signal:AbortSignal):Promise<OutcomeCheck>;
  reconcileSubmission?(signal:AbortSignal):Promise<OutcomeCheck & {observationId?:string}>;
  listOutcome?:ListVerification;
+ summarizePage?(observation:AgentContext['observation'],signal:AbortSignal):Promise<string|undefined>;
  tabObjective?:TabObjective;
  standaloneNavigation?:boolean;
+ modelObjectives?:readonly BoundObjective[];
+ focus?(objective:BoundObjective|undefined):void;
+ actualProvider?():PlannerProvider;
  authorizedSearch?:PublicSearchAuthority;
  requiredNavigation?:boolean;
  mailApplications?(signal:AbortSignal):Promise<{message:string;complete:boolean;verified:boolean}>;
@@ -49,7 +54,7 @@ type Input={
  diagnostic?(event:Diagnostic):void;
  correlation?():string|undefined;
  pause?(ms:number):Promise<void>;
- checkpoint(record:{history:AgentContext['history'];inFlight:boolean;receipt?:{actionId:number;kind:AgentDecision['kind']|'list_items'|'mail_applications';objectiveId?:string;read?:true}}):Promise<void>;
+ checkpoint(record:{history:AgentContext['history'];inFlight:boolean;receipt?:{actionId:number;kind:AgentDecision['kind']|'list_items'|'mail_applications'|'page_summary';objectiveId?:string;read?:true}}):Promise<void>;
 };
 type OutcomeContinuation={message:string;outcome:TaskOutcomeReport;recheckOutcome?:RecheckOutcome;reconcileOutcome?:RecheckOutcome};
 export type RecheckOutcome=(signal:AbortSignal)=>Promise<OutcomeContinuation>;
@@ -67,14 +72,15 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
  const approvedTabSteps=tabPlan.flatMap(({operation,count})=>Array<TabObjective['operation']>(count).fill(operation));
  const history:AgentContext['history']=[];
  const performed=new Set<string>();
- const state=new TaskState(input.goal,input.navigationTargets,{tabPlan,authorizedSearch:input.authorizedSearch,standaloneNavigation:input.standaloneNavigation,requiredNavigation:input.requiredNavigation,mailApplications:!!input.mailApplications,list:input.listOutcome,contextualAction:input.contextualAction});
+ const state=new TaskState(input.goal,input.navigationTargets,{tabPlan,modelObjectives:input.modelObjectives,authorizedSearch:input.authorizedSearch,standaloneNavigation:input.standaloneNavigation,requiredNavigation:input.requiredNavigation,mailApplications:!!input.mailApplications,list:input.listOutcome,contextualAction:input.contextualAction});
  const budget=new RecoveryBudget();
  let draftPending=false,sent=false,lastDraftStale=false,actions=0,sequence=0;
+ let displayList:{message:string;collection?:ChatNote['collection']}|undefined;
  let deterministic=false;
  let correlationId:string|undefined,listReadAttempts=0;
  let lastListObservationId:string|undefined;
  const outcomeOverrides=new Map<string,Partial<ObjectiveOutcome>>();
- const emit=(event:Omit<Diagnostic,'provider'|'recovery'>)=>input.diagnostic?.({provider:deterministic?'deterministic':input.provider??'on-device',
+ const emit=(event:Omit<Diagnostic,'provider'|'recovery'>)=>input.diagnostic?.({provider:deterministic?'deterministic':input.actualProvider?.()??input.provider??'on-device',
   recovery:budget.total,taskId:input.taskId,actionId:sequence,objective:state.active??state.objective,objectiveId:state.current?.id,...event});
  const actionObjectives=(code?:Diagnostic['code']):Array<OutcomeDefinition & {action:NonNullable<OutcomeDefinition['action']>}>=>{
   return state.objectives.map(o=>{
@@ -86,7 +92,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
      input.signal.aborted?'cancelled':'blocked',evidence}};
   });
  };
- const journalRead=async(operation:'list_items'|'mail_applications',objectiveId:string)=>{
+ const journalRead=async(operation:'list_items'|'mail_applications'|'page_summary',objectiveId:string)=>{
   if(!input.journal||!input.taskId)return;
   const event={taskId:input.taskId,actionId:sequence,objectiveId,operation,objectives:
    state.objectives.map(({id,requirement,dependsOn})=>({id,requirement,dependsOn}))};
@@ -106,7 +112,8 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   const uncertain=code==='UNVERIFIED'||code==='RECONCILIATION_REQUIRED'||report?.status==='uncertain';
   state.complete(input.signal.aborted?'cancelled':code==='POLICY_BLOCKED'||code==='BROWSER_CONTEXT_CHANGED'?'blocked':verified?'verified':'partial');
   emit({action:'finish',stage:'completion',verification:verified?'verified':uncertain?'uncertain':'stopped',code});
-  return {kind:'result' as const,message,...(report?{outcome:report}:{})};
+  return {kind:'result' as const,message:(displayList&&displayList.message!==message?displayList.message+'\n\n':'')+message,
+   ...(displayList?.collection?{collection:displayList.collection}:{}),...(report?{outcome:report}:{})};
  };
  async function verifyAfterSend(receipt:{actionId:number;observationId:string;read?:true},checkSignal=input.signal){
   const actions=actionObjectives();
@@ -285,6 +292,8 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    throw error;
   }
   input.signal.throwIfAborted();
+  input.focus?.(input.modelObjectives?.find(o=>o.id===state.current?.id));
+  if(input.modelObjectives&&state.active==='unverified_follow_up')return result(state.partial()!,'OUTCOME_UNVERIFIED');
   const allCandidates=input.candidates(),candidates=state.candidatesFor(allCandidates);
   const taskState=state.projection(observation,candidates,input.provider==='cloud');
   emit({action:'observe',stage:'observation',verification:'verified',eligibleControls:observation.elements.length});
@@ -314,7 +323,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
     if(await retryListRead('The requested list has not been verified yet.'))continue;
     return result('I couldn’t verify one unambiguous list of visible items.','OUTCOME_UNVERIFIED');
    }
-   if(read.observationId!==observation.id||read.titles.length>expectedCount||read.titles.some(t=>!t.trim()||t.length>300))
+   if(read.observationId!==observation.id||read.titles.length>expectedCount||read.positions&&(read.positions.length!==read.titles.length||read.positions.some((p,i)=>!Number.isInteger(p)||p<1||p>expectedCount||i>0&&p<=read.positions![i-1]))||read.titles.some(t=>!t.trim()||t.length>300))
     return result('The list evidence did not match the browser observation.','OBSERVATION_MISMATCH');
    const actualCount=read.titles.length,match=actualCount===expectedCount;
    if(!match&&await retryListRead('The visible list is shorter than requested. Checking the current page again.'))continue;
@@ -330,8 +339,25 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
     await input.checkpoint({history,inFlight:false,receipt:{actionId:sequence,kind:'list_items',objectiveId:receipt.objectiveId,read:true}});
    }
    const message=(match?'First '+expectedCount+' verified items:':'Only '+actualCount+' of '+expectedCount+' requested items could be verified:')+
-    (read.titles.length?'\n\n'+read.titles.map((title,i)=>(i+1)+'. '+title).join('\n'):'');
-   return {...result(message,code),...(read.collection?.items.length===actualCount?{collection:read.collection}:{})};
+    (read.titles.length?'\n\n'+read.titles.map((title,i)=>(read.positions?.[i]??i+1)+'. '+title).join('\n'):'');
+   displayList={message,...(read.collection?.items.length===actualCount?{collection:read.collection}:{})};
+   if(!code&&input.modelObjectives&&state.current)continue;
+   return result(message,code);
+  }
+  if(state.active==='summarize_page'){
+   if(!input.summarizePage)return result(state.partial()!,'OUTCOME_UNVERIFIED');
+   const objective=state.current!;
+   const summary=await input.summarizePage(observation,input.signal);
+   input.signal.throwIfAborted();
+   if(!summary)return result('I couldn’t summarize the verified page with an available private model. No page text was sent to the cloud.','OUTCOME_UNVERIFIED');
+   await journalRead('page_summary',objective.id);
+   const receipt=state.verify('page_summary',observation.id,sequence,undefined,false,true);
+   await input.checkpoint({history,inFlight:false,receipt:{actionId:sequence,kind:'page_summary',objectiveId:receipt.objectiveId,read:true}});
+   if(!state.current)return result(summary);
+   if(state.active==='summarize_page')return result(summary,'OUTCOME_UNVERIFIED');
+   // A summary is an observable output; do not lose it if more actions follow.
+   displayList={message:displayList?displayList.message+'\n\n'+summary:summary,collection:displayList?.collection};
+   continue;
   }
   if(state.active==='mail_applications'&&input.mailApplications){
    deterministic=true;
@@ -537,11 +563,12 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    return result(decision.operation==='new'&&approvedTabSteps.every(op=>op==='new')&&count>1?
     'Opened '+count+' new tabs':outcome.summary);
   }
+  if(!state.current&&input.modelObjectives)return result(kind==='draft'?'Draft verified, not sent.':outcome.summary);
   if(!state.current&&input.authorizedSearch&&(kind==='search'||kind==='youtube_search'||kind==='open_link'||kind==='play_media'))return result(outcome.summary);
   if(!state.current&&input.standaloneNavigation)
    return result('Opened the verified website in '+(input.navigationPlacement==='current'?'this tab.':'a new tab.'));
   if(outcome.handoff){state.complete('partial');emit({action:kind,stage:'completion',verification:'stopped'});return {kind:'handoff' as const}}
-  if(outcome.finalResult!==undefined)return result(outcome.finalResult);
+  if(outcome.finalResult!==undefined&&(!input.modelObjectives||!state.current))return result(outcome.finalResult);
   if(outcome.privateResult!==undefined)return {...result(outcome.privateResult,state.current?'OUTCOME_UNVERIFIED':undefined),private:true as const};
   if(kind==='draft'){draftPending=true;lastDraftStale=false}
   if(kind==='send_prompt'){
