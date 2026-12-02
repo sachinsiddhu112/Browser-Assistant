@@ -36,7 +36,7 @@ test('the '+provider+' planner waits for a delayed editor and recovers on the ve
     const tab=await create({...options,url:'about:blank'});
     return new Promise(resolve=>Object.assign(window,{releaseContinuityNavigation:()=>resolve(tab)}));
    };
-   let candidate:string|undefined;
+   let candidate='site-1';
    let sentInvalid=false,sentRepeat=false;
    const decide=(state:any)=>{
     const {observation,history,candidates}=state;

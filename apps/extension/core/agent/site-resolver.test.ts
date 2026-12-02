@@ -1,6 +1,6 @@
 import {describe,expect,it} from 'vitest';
 import {parseAgentDecision} from '@browser-assistant/shared';
-import {checkedSite,groundedDestination,rememberSite,verifiedNamedLanding,verifiedSiteRecords} from './site-resolver';
+import {checkedSite,groundedDestination,trustedDestination,rememberSite,verifiedNamedLanding,verifiedMailboxLanding,verifiedSiteRecords} from './site-resolver';
 
 const candidate={name:'Excalidraw',userReference:'excaldraw',suggestedUrl:'https://excalidraw.com/',placement:'current' as const};
 
@@ -45,4 +45,34 @@ describe('dynamic destination boundary',()=>{
   for(const invalid of [{...decision,userReference:''},{...decision,suggestedUrl:123},{...decision,script:'anything'},{...decision,suggestedUrl:'a'.repeat(451)}])
    expect(()=>parseAgentDecision({decision:invalid})).toThrow(/Invalid/);
  });
+});
+
+describe('model-independent resolution',()=>{
+ it('resolves known compound navigation even when the provider has no URL',()=>{
+  const chat=groundedDestination('Open ChatGPT in new tab and ask for writing a morning post for X')!;
+  expect(trustedDestination(chat,[],[])).toMatchObject({source:'known_origin',site:{url:'https://chatgpt.com/',tab:'new',goal:'ask for writing a morning post for X'}});
+  const gmail=groundedDestination('Open Gmail in new tab')!;
+  expect(trustedDestination(gmail,[],[])).toMatchObject({source:'known_origin',site:{url:'https://mail.google.com/',tab:'new'}});
+ });
+ it('prefers a deliberate local mapping over context, but never replaces a literal',()=>{
+  const request=groundedDestination('Open ChatGPT in a new tab')!;
+  const at=Date.now();
+  const saved=[{key:'chatgpt',url:'https://example.org/',at}],chat=[{key:'chatgpt',url:'https://example.com/',at}];
+  expect(trustedDestination(request,saved,chat)).toMatchObject({source:'saved',site:{url:'https://example.org/'}});
+  const explicit=groundedDestination('Open https://chatgpt.com/ in a new tab')!;
+  expect(trustedDestination(explicit,saved,chat)).toMatchObject({source:'explicit',site:{url:'https://chatgpt.com/'}});
+ });
+});
+
+it('keeps deliberately saved aliases without expiring conversation evidence',()=>{
+ const now=Date.now(),at=now-45*86400_000;
+ const raw=[{key:'team docs',name:'Team Docs',url:'https://example.org/',at,aliases:['Handbook']}];
+ expect(verifiedSiteRecords(raw,now)).toEqual([]);
+ const destination=trustedDestination(groundedDestination('Open Handbook in a new tab')!,verifiedSiteRecords(raw,now,true),[]);
+ expect(destination).toMatchObject({source:'saved',site:{url:'https://example.org/'}});
+});
+it('accepts a Gmail home redirect to the account inbox but not a thread or an unrelated site',()=>{
+ expect(verifiedMailboxLanding('https://mail.google.com/','https://mail.google.com/mail/u/0/#inbox')).toBe(true);
+ expect(verifiedMailboxLanding('https://mail.google.com/','https://mail.google.com/mail/u/0/#inbox/opaque-thread')).toBe(false);
+ expect(verifiedMailboxLanding('https://mail.google.com/','https://accounts.google.com/')).toBe(false);
 });

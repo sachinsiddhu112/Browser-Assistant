@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os';
 const extension=resolve('apps/extension/.output/chrome-mv3-test');
 const args=['--disable-extensions-except='+extension,'--load-extension='+extension];
 
-test('the unified model plans every command and Chrome executes the verified sequence',async()=>{
+test('explicit controls bypass inference while the unified model plans a compound sequence',async()=>{
  const dir=await mkdtemp(resolve(tmpdir(),'assistant-ordered-'));
  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',args});
  try{
@@ -52,7 +52,7 @@ test('the unified model plans every command and Chrome executes the verified seq
    return {muted:tab.mutedInfo?.muted,zoom:await chrome.tabs.getZoom(tab.id!)};
   });
   expect(original).toEqual({muted:true,zoom:1.25});
-  expect(await panel.evaluate(()=>(window as any).orderedFixture.goals)).toEqual(['Zoom in','Zoom in',...Array(4).fill('Could you go a little larger, quiet this tab, then put me in an empty tab?')]);
+  expect(await panel.evaluate(()=>(window as any).orderedFixture.goals)).toEqual(Array(4).fill('Could you go a little larger, quiet this tab, then put me in an empty tab?'));
   await run('Open that site');
   await expect(panel.locator('.result-message')).toHaveText('Which website?');
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
@@ -191,13 +191,13 @@ test('explicit Gmail new-tab lookup preserves the source tab and never calls clo
    globalThis.fetch=async()=>{g.cloudCalls++;throw Error('Private tasks must not use cloud')};
    Object.defineProperty(window,'LanguageModel',{configurable:true,value:{availability:async()=> 'unavailable'}});
   });
-  const run=async()=>{
-   await panel.getByRole('textbox',{name:'Command'}).fill(goal);
+  const run=async(command=goal)=>{
+   await panel.getByRole('textbox',{name:'Command'}).fill(command);
    await site.bringToFront();
    await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
   };
-  await run();
-  await expect(panel.getByRole('alert')).toContainText('requires on-device AI');
+  await run('Find Itron job application emails');
+  await expect(panel.locator('.result-message')).toContainText('needs private processing');
   expect(await panel.evaluate(()=>(globalThis as any).cloudCalls)).toBe(0);
   await panel.evaluate(()=>{
    const g=globalThis as any;

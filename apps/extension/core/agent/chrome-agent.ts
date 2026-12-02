@@ -9,9 +9,11 @@ import type {pendingQuestion,PresentedCollection} from '../working-chat';
 import {contextualOrdinal,explicitItemOpen,goalContains,itemIdentity,ordinal,presentedCount,reconcilePresented,referenceKey,resolveItem,type BoundItem} from './item-catalog';
 import {sameYouTubeDestination} from '../youtube';
 import {mediaDestination,observeMediaItems,verifyMediaPlayback} from './media-adapter';
+import {privateInferenceIntent} from './data-policy';
+import {tabObjective} from './browser-objectives';
 import {nextZoom} from '../tab-operations';
 import {assertTabOriginAllowed} from '../blocked-origins';
-import {approvesNextMailPage,captureMailPreviews,mailboxPage,privateMailbox} from '../private-mail';
+import {approvesNextMailPage,captureMailPreviews,captureApplicationEvidence,type ApplicationEvidence,requestsTodayApplications,mailboxPage,privateMailbox} from '../private-mail';
 import {parseNamedSite,parseSiteIntent,type SiteIntent,type TabPlacement} from '../site-intent';
 import {captureResponseEvidence} from './response-evidence';
 import {semanticPage,verifyDraft} from './semantic-page';
@@ -20,7 +22,7 @@ import {runBrowserAgent,type AgentRunResult} from './runtime';
 import {bindPlannerReply,decideWithCloud} from './planner';
 import {BrowserPreflightFailure,classifyBrowserPreflight} from './recovery';
 import {PlannerFailure,type Diagnostic} from './diagnostics';
-import {checkedSite,groundedDestination,rememberSite,SAVED_DESTINATIONS,verifiedNamedLanding,verifiedSiteRecords} from './site-resolver';
+import {checkedSite,groundedDestination,trustedDestination,rememberSite,SAVED_DESTINATIONS,verifiedNamedLanding,verifiedMailboxLanding,verifiedSiteRecords} from './site-resolver';
 type NavigationOutcome={status:'verified'|'stale'|'uncertain'|'blocked';summary:string;question?:string;
  code?:'NAVIGATION_NOT_DISPATCHED';
  correctNavigation?:(signal:AbortSignal)=>Promise<{status:'verified'|'blocked'|'uncertain';message:string;observationId?:string}>};
@@ -46,8 +48,10 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
  return navigator.locks.request('browser-assistant-agent-'+windowId,{ifAvailable:true},async lock=>{
   if(!lock)throw new Error('A dynamic task is already running in this window.');
   signal.throwIfAborted();
+  const tabCapability=tabObjective(goal);
+  const directDestination=groundedDestination(goal);
   let local:Awaited<ReturnType<typeof createLocalTaskModel>>|undefined;
-  if(await checkGuidedModel()==='available'){
+  if(!tabCapability&&await checkGuidedModel()==='available'){
    try{local=await createLocalTaskModel(agentPrompt+' '+dynamicAgentTaskPrompt,signal)}catch{signal.throwIfAborted()}
   }
   let cloudCalls=0,cloudRecoveries=0;
@@ -71,16 +75,22 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   // This is an outbound authorization policy, not a planner workflow or site selector.
   // Other sites can receive reviewed drafts, but submission remains manual.
   const aiOrigins=new Set(['https://chatgpt.com','https://claude.ai','https://gemini.google.com']);
-  const allowPromptSend=()=>!sentPrompt&&!localOnly&&!!draft&&aiOrigins.has(new URL(draft.url).origin);
+  const allowPromptSend=()=>!sentPrompt&&!protectsInference&&!!draft&&aiOrigins.has(new URL(draft.url).origin);
   const resumeMail=approvesNextMailPage(goal);
-  const localOnly=options.incognito||(resumeMail&&!!options.pendingMail?.mail)||/\b(?:password|passcode|otp|secret|api\s*key|token|profile|email|gmail|private key|credit card|cvv|personal details)\b/i.test(goal);
+  // These restrictions apply to inference/discovery data, not to the browser
+  // capability. A direct public destination or tab operation needs no model.
+  const protectiveIntent=privateInferenceIntent(goal,options.incognito,resumeMail&&!!options.pendingMail?.mail);
+  const protectsInference=protectiveIntent!==undefined;
+  const operationNeedsLocal=(observation:AgentContext['observation'])=>protectsInference||observation.mailbox===true||
+   !!expected?.url&&privateMailbox(expected.url);
   async function decide(context:AgentContext,signal:AbortSignal){
    if(local){
     const raw=await local.prompt(JSON.stringify(context),{signal,responseConstraint:context.taskState?dynamicAgentDecisionSchema(context.taskState,{snapshot:context}):agentDecisionSchema});
     try{return bindPlannerReply(JSON.parse(raw),context)}
     catch(error){throw new PlannerFailure('INVALID_DECISION',true,'Chrome’s on-device planner returned an invalid next action.',undefined,'validation',error instanceof AgentDecisionError?error.rule:'json_parse',error instanceof AgentDecisionError?error.recoveryCode:undefined)}
    }
-   if(localOnly||expected?.url&&privateMailbox(expected.url))throw new Error('This task requires on-device AI. Nothing was sent to the cloud.');
+   if(operationNeedsLocal(context.observation))
+    throw new BrowserPreflightFailure('PRIVATE_PROCESSING_UNAVAILABLE','This step needs private processing that isn’t available. Nothing from the private page was sent to the cloud.');
    if(context.recovery&&cloudRecoveries<2)cloudRecoveries++;
    else if(++cloudCalls>8)throw new Error('The task reached its cloud planning limit. No later action ran.');
    correlationId=undefined;
@@ -91,7 +101,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   const candidates=new Map<string,{site:SiteIntent;reviewed:boolean;label:string;nameKey?:string;proposal?:boolean}>();
   const discoveries=new Set<string>();
   const conversationKey=options.chatId?'assistant.verifiedSites.'+windowId:undefined;
-  const cacheAllowed=!localOnly&&!!conversationKey;
+  const cacheAllowed=!options.incognito&&!!conversationKey;
+  const localSaved=options.incognito?[]:verifiedSiteRecords((await browser.storage.local.get(SAVED_DESTINATIONS))[SAVED_DESTINATIONS],Date.now(),true);
   let verifiedInChat:ReturnType<typeof verifiedSiteRecords>=[];
   if(cacheAllowed&&conversationKey){
    const saved=(await browser.storage.session.get(conversationKey))[conversationKey];
@@ -166,7 +177,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   async function navigate(site:SiteIntent,reviewed:boolean,nameKey?:string,discoveryReference?:string):Promise<NavigationOutcome>{
    await assertSiteAccess(site.url);
    const permission=await browser.permissions.contains({origins:[site.origin+'/*']});
-   const canDiscover=!!(discoveryReference&&nameKey&&!localOnly&&!discoveries.has(nameKey));
+   const canDiscover=!!(discoveryReference&&nameKey&&!protectsInference&&!discoveries.has(nameKey));
    const remember=(!reviewed||!permission)&&await options.reviewSite(site,!permission,cacheAllowed&&!!nameKey,canDiscover);
    if(remember==='search'&&canDiscover&&discoveryReference&&nameKey){
     await same();
@@ -219,12 +230,13 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    }
    const next=site.tab==='current'?await browser.tabs.update(tab.id,{url:site.url}):
     await browser.tabs.create({url:site.url,active:true,windowId});
-   const verify=nameKey?verifiedNamedLanding:verifiedNavigationDestination;
+   const verify=(target:string,landed:string)=>verifiedMailboxLanding(target,landed)||
+    (nameKey?verifiedNamedLanding:verifiedNavigationDestination)(target,landed);
    if(next?.id===undefined||!await waitForTab(next.id,url=>verify(site.url,url)))
     return status('Could not verify the destination. No later step ran.','uncertain');
    const landed=expected?.url;
-   if(nameKey&&landed){
-    const finalSite=checkedSite(landed,site.tab??'new');
+   if(nameKey&&landed&&(!privateMailbox(site.url)||privateMailbox(landed))){
+    const finalSite=checkedSite(verifiedMailboxLanding(site.url,landed)?site.url:landed,site.tab??'new');
     if(!finalSite)return status('The destination changed. No later step ran.','uncertain');
     if(finalSite.origin!==site.origin&&!await browser.permissions.contains({origins:[finalSite.origin+'/*']})){
      await options.reviewSite({...finalSite,goal:site.goal},true);
@@ -236,7 +248,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       await browser.storage.session.set({[conversationKey]:{chatId:options.chatId,sites:verifiedInChat}});
       if(remember)await navigator.locks.request('browser-assistant-destination-cache',async()=>{
        const stored=(await browser.storage.local.get(SAVED_DESTINATIONS))[SAVED_DESTINATIONS];
-       await browser.storage.local.set({[SAVED_DESTINATIONS]:rememberSite(stored,nameKey,finalSite.url)});
+       await browser.storage.local.set({[SAVED_DESTINATIONS]:rememberSite(stored,nameKey,finalSite.url,Date.now(),true)});
       });
      }catch{/* An optional cache must not affect an already verified landing. */}
     }
@@ -244,7 +256,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    return status('Verified destination opened.');
   }
   async function discoverSite(ref:string,nameKey:string,tab:TabPlacement,follow:string|undefined,onFound:(site:SiteIntent)=>NavigationOutcome|Promise<NavigationOutcome>):Promise<NavigationOutcome>{
-   if(!localOnly&&!discoveries.has(nameKey)){
+   if(!protectsInference&&!discoveries.has(nameKey)){
     discoveries.add(nameKey);
     let safe:SiteIntent|null=null;
     try{
@@ -260,7 +272,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     }
     if(safe)return onFound(safe);
    }
-   return {...status('Site lookup needs an address.'),question:'What is the official HTTPS address for '+ref+'?'};
+   return {...status('No eligible destination was found.'),question:'I couldn’t verify a website for '+ref+'. Can you give me its full name or a link?'};
   }
   async function target(d:{observation:string;element:string},kind:'target'|'expand'|'draft'|'select'|'send'|'verify_send',text?:string,option?:string){
    const preflight=async()=>{
@@ -310,7 +322,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   }
   async function searchDestination(text:string,placement:'new'|'current',engine:'google'|'youtube'){
    const cue=engine==='youtube'?/\b(?:search|find|look up)\b.*\b(?:youtube|you tube)\b/i:/\b(?:search|look up|google|find)\b/i;
-   if(localOnly||!cue.test(goal)||!goalContains(goal,text)||text.length>200||/@|https?:|[\n\r]/.test(text))
+   if(protectsInference||!cue.test(goal)||!goalContains(goal,text)||text.length>200||/@|https?:|[\n\r]/.test(text))
     return status('I could not ground that public search in your request. No search was sent.','blocked');
    const tab=await same();
    const url=engine==='youtube'?'https://www.youtube.com/results?search_query='+encodeURIComponent(text):'https://www.google.com/search?q='+encodeURIComponent(text);
@@ -324,11 +336,13 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    return status(engine==='youtube'?'YouTube search results opened.':'Opened verified public search results.');
   }
   const preferEditor=new TaskState(goal).required.includes('draft');
+  let directCandidate:string|undefined;
+  let navigationFinished=false;
   const observe=async()=>{
      const tab=await same(),id=crypto.randomUUID();
      bound=undefined;items=[];
      observed={id,elements:[],text:[]};
-     if(!tab.url?.startsWith('https:'))return observed;
+     if(tabCapability||!tab.url?.startsWith('https:'))return observed;
      if(privateMailbox(tab.url))return {...observed,mailbox:true,
       mailContinuation:resumeMail&&options.pendingMail?.page?.tabId===tab.id&&options.pendingMail?.page?.url===tab.url};
      try{
@@ -365,10 +379,16 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    expected=await active();
    const authorizedSites=explicitDestinationSequence(goal);
    const navigationTargets=authorizedSites.map(site=>add(site,site.origin,false));
-   const explicit=groundedDestination(goal,{name:'destination',userReference:'destination',suggestedUrl:null,placement:'new'});
-   if(!navigationTargets.length&&explicit?.literal){
-    const site=checkedSite(explicit.literal,explicit.tab,explicit.follow);
-    if(site)add(site,site.origin,false);
+   if(!navigationTargets.length&&directDestination){
+    const trusted=trustedDestination(directDestination,localSaved,verifiedInChat);
+    if(trusted){
+     const {site,source}=trusted;
+     await assertSiteAccess(site.url);
+     directCandidate=add(site,directDestination.reference,source==='saved'||source==='conversation',
+      source==='explicit'?undefined:directDestination.key);
+     options.diagnostic?.({action:'resolve_site',stage:'verification',verification:'verified',provider:'deterministic',
+      resolutionSource:source,recovery:0,taskId});
+    }
    }
    const requestedSource=/\b(?:open|visit|view) (?:the )?(first|second|third) (?:verified )?source\b/i.exec(goal);
    if(requestedSource&&!options.incognito&&!/\b(?:not|never|don't|unless|or)\b/i.test(goal)){
@@ -380,9 +400,64 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      if(site)add({...site,goal:after?.replace(/[.!?]$/,'')},source.title,false);
     }
    }
+   const mailFollow=!!directCandidate&&!!directDestination?.follow&&
+    privateMailbox(candidates.get(directCandidate)!.site.url)&&requestsTodayApplications(directDestination.follow);
+   const mailToday=mailFollow||!directCandidate&&!!expected.url&&privateMailbox(expected.url)&&requestsTodayApplications(goal);
    const receipts:{actionId:number;kind:string;objectiveId?:string}[]=[];
    const result=await runBrowserAgent({
-    signal,goal,taskId,navigationTargets,previous:options.previous,progress:options.progress,provider:local?'on-device':'cloud',
+    signal,goal,taskId,navigationTargets,tabObjective:tabCapability,
+    standaloneNavigation:!!directCandidate&&(!directDestination?.follow||mailFollow),
+    requiredNavigation:!!directCandidate,
+    mailApplications:mailToday?async checkSignal=>{
+     const date=new Date(),today=[date.getFullYear(),String(date.getMonth()+1).padStart(2,'0'),String(date.getDate()).padStart(2,'0')].join('-');
+     const companies=new Map<string,string>(),visited=new Set<string>();
+     let pages=0,scanned=0,ambiguous=0,hasMore=false;
+     const report=(partial:boolean)=>{
+      const scope='Checked '+scanned+' rendered email rows across '+pages+(pages===1?' page':' pages')+' for '+today+'.';
+      const found=companies.size?' Verified confirmations: '+[...companies.values()].join(', ')+'.':' No company could be verified from those rows.';
+      const remainder=(ambiguous?' '+ambiguous+' possible confirmations lacked a verified date or employer.':'')+
+       (hasMore||partial?' More rows or pages may be available; they weren’t checked.':'');
+      return {message:scope+found+remainder+' This is not a complete record of applications without email receipts.',
+       complete:!ambiguous&&!hasMore&&!partial,verified:pages>0};
+     };
+     let last:ApplicationEvidence|undefined;
+     const first=await same();
+     if(!first.url||!privateMailbox(first.url))return {message:'Sign in to Gmail to check application confirmations.',complete:false,verified:false};
+     const doc=await pageTarget({tabId:first.id});
+     try{for(let page=0;page<3;page++){
+      let read:ApplicationEvidence|undefined;
+      for(let attempt=0;attempt<10;attempt++){
+       checkSignal.throwIfAborted();
+       const tab=await active();
+       if(tab.id!==first.id||!tab.url||!privateMailbox(tab.url))return report(true);
+       const verifiedDocument=await pageTarget(doc);
+       const [capture]=await browser.scripting.executeScript({target:verifiedDocument,func:captureApplicationEvidence,args:[tab.url,today]});
+       const confirmed=await active();
+       if(confirmed.id!==tab.id||confirmed.url!==tab.url)return report(true);
+       if(capture?.documentId===doc.documentIds[0]&&capture.result&&!visited.has(capture.result.fingerprint)){
+        read=capture.result;expected=confirmed;break;
+       }
+       await new Promise(resolve=>setTimeout(resolve,180));
+      }
+      if(!read){
+       return pages?report(true):{message:'No rendered Gmail message list could be verified. Open your inbox and try again.',complete:false,verified:false};
+      }
+      last=read;visited.add(read.fingerprint);
+      pages++;scanned+=read.scanned;ambiguous+=read.ambiguous;hasMore=read.hasMore;
+      for(const company of read.companies)companies.set(company.normalize('NFKC').toLowerCase(),company);
+      if(!hasMore||page===2)return report(false);
+      const tab=await same(),verifiedDocument=await pageTarget(doc);
+      checkSignal.throwIfAborted();
+      const [moved]=await browser.scripting.executeScript({target:verifiedDocument,func:captureApplicationEvidence,args:[tab.url!,today,last.fingerprint]});
+      if(moved?.documentId!==doc.documentIds[0]||moved.result?.advanced!==true)return report(true);
+      // Wait for newly rendered evidence. Never repeat an uncertain click.
+     }}catch(error){checkSignal.throwIfAborted();if(!pages)throw error}
+     return report(true);
+    }:undefined,
+    navigationPlacement:directDestination?.tab,
+    deterministicPlan:context=>directCandidate&&!navigationFinished&&context.candidates.some(c=>c.id===directCandidate)&&
+      context.taskState?.availableActions.includes('navigate')?{kind:'navigate',candidate:directCandidate}:undefined,
+    previous:options.previous,progress:options.progress,provider:local?'on-device':'cloud',
     diagnostic:options.diagnostic,correlation:()=>correlationId,
     checkpoint:async record=>{
      // Store progress types only, not goals, draft text, page text or model summaries.
@@ -408,7 +483,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     candidates:()=>[...candidates].map(([id,{label}])=>({id,label})),
     contextualAction:reference&&collectionChoices.length?(reference.action==='play'?'play_media':'open_link'):undefined,
     contextualFailure:()=>contextFailure,
-    listOutcome:requestedCount&&!localOnly?{expectedCount:requestedCount,requiresSearch:needsSearch,
+    listOutcome:requestedCount&&!protectsInference?{expectedCount:requestedCount,requiresSearch:needsSearch,
      verify:async(observation,checkSignal)=>{
       checkSignal.throwIfAborted();
       const tab=await same();
@@ -457,7 +532,15 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       top.sourceKey===await referenceKey(expected.url)&&Date.now()-top.createdAt<=15*60_000;
      const continuity:AgentContinuity|undefined=prior?{...prior,...(top?{presented:{count:top.items.length,
       status:collectionChoices.length>1?'ambiguous':current?'current':'stale'}}:{})}:undefined;
-     return decide({...context,...(continuity?{continuity}:{})},planningSignal);
+     const decision=await decide({...context,...(continuity?{continuity}:{})},planningSignal);
+     const request=directDestination;
+     if(decision.kind==='ask'&&request&&!request.literal&&!protectsInference&&
+      !context.candidates.length&&context.taskState?.phase==='start'&&
+      !discoveries.has(request.key)&&parseNamedSite('Open '+request.reference+' website')&&
+      /\b(?:website|site|url|address|link)\b/i.test(decision.message)){
+      return {kind:'resolve_site',name:request.reference,userReference:request.reference,suggestedUrl:null,placement:request.tab};
+     }
+     return decision;
     },
     verifyPromptResponse:async(checkSignal)=>{
      checkSignal.throwIfAborted();
@@ -517,14 +600,11 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        await assertSiteAccess(literal.url);
        return bind(literal,false,false);
       }
-      const stored=cacheAllowed?(await browser.storage.local.get(SAVED_DESTINATIONS))[SAVED_DESTINATIONS]:undefined;
-      const trusted=[...verifiedInChat,...verifiedSiteRecords(stored)].filter(v=>v.key===request.key);
-      for(const saved of trusted){
-       const site=checkedSite(saved.url,request.tab);
-       if(!site)continue;
-       try{await assertSiteAccess(site.url)}catch{continue}
+      const trusted=trustedDestination(request,localSaved,verifiedInChat);
+      if(trusted){
+       await assertSiteAccess(trusted.site.url);
        await same();
-       return bind(site,true);
+       return bind(trusted.site,trusted.source==='saved'||trusted.source==='conversation');
       }
       if(d.suggestedUrl){
        const proposal=checkedSite(d.suggestedUrl,request.tab);
@@ -543,7 +623,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       const grounded=(' '+normalize(goal)+' ').includes(' '+normalize(named.name)+' ');
       // Local page text is not allowed to supply a string that the extension sends
       // to the search engine. Known sites may be proposed but still need review.
-      if(!named.known&&(!grounded||localOnly))
+      if(!named.known&&(!grounded||protectsInference))
        return status('Confirm the site name or paste its official HTTPS address. No search was sent.','blocked');
       const source=await same();
       const site=named.known??await options.selectSite(named.name,d.placement);
@@ -555,7 +635,10 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      },
      navigate:async d=>{
       const candidate=candidates.get(d.candidate);
-      return candidate?navigate(candidate.site,candidate.reviewed,candidate.nameKey,candidate.proposal?candidate.label:undefined):status('Website candidate is unavailable.','blocked');
+      if(!candidate)return status('Website candidate is unavailable.','blocked');
+      const result=await navigate(candidate.site,candidate.reviewed,candidate.nameKey,candidate.proposal?candidate.label:undefined);
+      if(result.status==='verified'&&d.candidate===directCandidate)navigationFinished=true;
+      return result;
      },
      resolve_item:async d=>{
       const tab=await same();
@@ -642,7 +725,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       return status('Scroll completed on the verified tab.');
      },
      research:async d=>{
-      if(localOnly||!/\b(?:research|compare|comparison|differences|look up)\b/i.test(goal)||
+      if(protectsInference||!/\b(?:research|compare|comparison|differences|look up)\b/i.test(goal)||
        !goal.toLowerCase().includes(d.text.toLowerCase())||/[@\r\n]/.test(d.text))
        return status('I could not ground a public research topic in your request.','blocked');
       const plan=parseResearch('Research '+d.text);
@@ -660,7 +743,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      },
      youtube_play:async d=>{
       const normalize=(t:string)=>(' '+t.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim()+' ');
-      if(localOnly||!/(?:^|\b)(?:play|listen to)\b/i.test(goal)||!/\b(?:youtube|youtbue|youtub|you tube)\b/i.test(goal)||
+      if(protectsInference||!/(?:^|\b)(?:play|listen to)\b/i.test(goal)||!/\b(?:youtube|youtbue|youtub|you tube)\b/i.test(goal)||
        d.text.length>200||!normalize(goal).includes(normalize(d.text))||/[@\r\n]/.test(d.text))
        return status('I could not ground the requested YouTube title. No search was sent.','blocked');
       const tab=await same();
@@ -740,9 +823,19 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       signal.throwIfAborted();
       if(d.operation==='new'){
        const next=await browser.tabs.create({windowId,active:true});
-       const actual=await active();
-       if(actual.id!==next.id)return status('Could not verify the new tab.','uncertain');
-       expected=actual;
+       // Reconcile this exact returned tab ID; never create a replacement.
+       if(next.id===undefined||next.id===tab.id)return status('Could not verify a distinct new tab.','uncertain');
+       for(let attempt=0;attempt<4;attempt++){
+        signal.throwIfAborted();
+        const actual=await active();
+        if(actual.id===next.id){
+         expected=actual;
+         return {...status('Verified new tab.'),browserTabId:actual.id};
+        }
+        if(actual.id!==tab.id)break;
+        await new Promise(resolve=>setTimeout(resolve,80));
+       }
+       return status('Could not verify the new tab. I didn’t create another.','uncertain');
       }else if(d.operation==='next'||d.operation==='previous'){
        const tabs=(await browser.tabs.query({windowId})).sort((a,b)=>a.index-b.index);
        if(tabs.length<2)return status('There is no other tab in this window.','blocked');

@@ -3,7 +3,7 @@ import type {Diagnostic} from './diagnostics';
 
 type Failure={stage:Diagnostic['stage'];code:NonNullable<Diagnostic['code']>;sideEffect:'none'|'possible'|'confirmed';retryable:boolean};
 export class BrowserPreflightFailure extends Error{
- constructor(readonly code:'OBSERVATION_TRANSIENT'|'POLICY_BLOCKED'|'BROWSER_CONTEXT_CHANGED',message:string){super(message)}
+ constructor(readonly code:'OBSERVATION_TRANSIENT'|'POLICY_BLOCKED'|'BROWSER_CONTEXT_CHANGED'|'PRIVATE_PROCESSING_UNAVAILABLE',message:string){super(message)}
 }
 export function classifyBrowserPreflight(error:unknown){
  if(error instanceof BrowserPreflightFailure)return error;

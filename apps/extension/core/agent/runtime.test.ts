@@ -396,3 +396,37 @@ it.each(['pre-checkpoint','cancelled','callback-throws','final-checkpoint'] as c
  expect(second.outcome.objectives[0].retryEligible).toBeUndefined();
  expect(correctNavigation).toHaveBeenCalledTimes(failure==='callback-throws'||failure==='final-checkpoint'?1:0);
 });
+
+describe('trusted browser objectives',()=>{
+ for(const count of [1,3]){
+  it('stops after '+count+' tab receipts without consulting a planner that would request extras',async()=>{
+   const {input}=fixture([{kind:'tab',operation:'new'}]);
+   let id=100;
+   const tab=vi.fn(async()=>({status:'verified' as const,summary:'Verified',browserTabId:id++}));
+   const result=await runBrowserAgent({...input,goal:'Open new tab',tabObjective:{operation:'new',count},tools:{...input.tools,tab}});
+   expect(input.decide).not.toHaveBeenCalled();
+   expect(tab).toHaveBeenCalledTimes(count);
+   expect(result.kind==='result'&&result.outcome).toMatchObject({status:'completed',verified:count,required:count});
+   const receipts=input.checkpoint.mock.calls.flatMap(([row])=>row.receipt?[row.receipt]:[]);
+   expect(new Set(receipts.map(row=>row.objectiveId)).size).toBe(count);
+  });
+ }
+ it('does not retry a possibly created tab',async()=>{
+  const {input}=fixture([{kind:'tab',operation:'new'}]);
+  const tab=vi.fn(async()=>({status:'uncertain' as const,summary:'The tab may have opened.'}));
+  const result=await runBrowserAgent({...input,tabObjective:{operation:'new',count:3},tools:{...input.tools,tab}});
+  expect(result.kind==='result'&&result.outcome?.status).toBe('uncertain');
+  expect(tab).toHaveBeenCalledTimes(1);
+  expect(input.decide).not.toHaveBeenCalled();
+ });
+ it('keeps verified navigation when a deterministic private read is partial',async()=>{
+  const {input}=fixture([]);
+  const result=await runBrowserAgent({...input,standaloneNavigation:true,
+   deterministicPlan:()=>({kind:'navigate',candidate:'site-1'}),
+   mailApplications:async()=>({message:'Example confidential result.',complete:false,verified:true})});
+  expect(result).toMatchObject({private:true,outcome:{status:'partially_completed',verified:1,required:2}});
+  expect(input.tools.navigate).toHaveBeenCalledTimes(1);
+  expect(input.decide).not.toHaveBeenCalled();
+  expect(JSON.stringify(input.checkpoint.mock.calls)).not.toContain('confidential');
+ });
+});

@@ -1,13 +1,15 @@
 import type {AgentContext,AgentDecision,AgentTaskState} from '@browser-assistant/shared';
+import {validateObjectivePlan,verifiesCapability,type CapabilityRequirement} from './capabilities';
+import type {TabObjective} from './browser-objectives';
 import {parseNamedSite,parseSiteIntent,type SiteIntent} from '../site-intent';
 
 type Action=AgentDecision['kind'];
-type Requirement='navigate'|'draft'|'send_prompt'|'catalog_search'|'list_items'|'open_link'|'play_media';
-type EvidenceAction=Action|'list_items';
-export type TaskScope={list?:{expectedCount:number;requiresSearch:boolean};contextualAction?:'open_link'|'play_media'};
+type Requirement=CapabilityRequirement;
+type EvidenceAction=Action|'list_items'|'mail_applications';
+export type TaskScope={tab?:TabObjective;standaloneNavigation?:boolean;requiredNavigation?:boolean;mailApplications?:boolean;list?:{expectedCount:number;requiresSearch:boolean};contextualAction?:'open_link'|'play_media'};
 type Objective={id:string;dependsOn:readonly string[];requirement:Requirement;target?:string;
  status:'pending'|'in_progress'|'verified'|'partial'|'blocked'};
-type Receipt={actionId:number;kind:EvidenceAction;observationId:string;objectiveId?:string;read?:true};
+type Receipt={actionId:number;kind:EvidenceAction;observationId:string;objectiveId?:string;read?:true;browserTabId?:number};
 type Status='running'|'waiting_approval'|'recovering'|'verified'|'partial'|'blocked'|'cancelled';
 const navigation=/^(?:(?:please|could you|can you|would you)\s+)*(?:open(?: up)?|go to|launch|visit|navigate to|(?:pull|bring) up|take me to)\s+/i;
 const follow=/\b(?:and(?: then)?|then|after that)\s+(?:please\s+)?(ask|prompt|send|submit|draft|type|enter)\b/i;
@@ -33,12 +35,13 @@ export class TaskState {
  constructor(goal:string,targets:readonly string[]=[],scope:TaskScope={}){
   const next=navigation.test(goal)?follow.exec(goal):null;
   const site=parseSiteIntent(goal);
-  const required:Requirement[]=scope.list?(scope.list.requiresSearch?['catalog_search','list_items']:['list_items']):
+  const required:Requirement[]=scope.tab?Array<Requirement>(scope.tab.count).fill('tab'):scope.mailApplications?(scope.standaloneNavigation?['navigate','mail_applications']:['mail_applications']):scope.standaloneNavigation?['navigate']:scope.list?(scope.list.requiresSearch?['catalog_search','list_items']:['list_items']):
    scope.contextualAction?[scope.contextualAction]:targets.length?targets.map(()=> 'navigate' as const):
    next?['navigate','draft',...(/^(?:ask|prompt|send|submit)$/i.test(next[1])?['send_prompt' as const]:[])]:
    directDraft.test(goal)?['draft']:site&&!site.goal||parseNamedSite(goal)?['navigate']:[];
-  this.objectives=required.map((requirement,i)=>({id:'o'+(i+1),dependsOn:i?['o'+i]:[],requirement,
-   ...(targets[i]?{target:targets[i]}:{}),status:i?'pending':'in_progress'}));
+  if(scope.requiredNavigation&&!required.includes('navigate')&&!scope.list&&!scope.contextualAction)required.unshift('navigate');
+  this.objectives=validateObjectivePlan(required.map((requirement,i)=>({id:'o'+(i+1),dependsOn:i?['o'+i]:[],requirement,
+   ...(targets[i]?{target:targets[i]}:{})}))).map((objective,i)=>({...objective,status:i?'pending':'in_progress'}));
  }
  get required(){return this.objectives.map(o=>o.requirement)}
  get phase():AgentTaskState['phase']{
@@ -57,13 +60,13 @@ export class TaskState {
   const target=this.current?.target;
   return candidates.filter(candidate=>!this.alreadyNavigated(candidate.id)&&(!target||candidate.id===target));
  }
- verify(kind:EvidenceAction,observationId:string,actionId:number,candidate?:string,contextualTargetVerified=false,read=false){
+ verify(kind:EvidenceAction,observationId:string,actionId:number,candidate?:string,contextualTargetVerified=false,read=false,browserTabId?:number){
   const active=this.current;
-  const matches=active?.requirement===kind||active?.requirement==='catalog_search'&&(kind==='search'||kind==='youtube_search');
+  const matches=!!active&&verifiesCapability(active.requirement,kind);
   const fills=active&&matches&&(!active.target||candidate===active.target)&&
    !(kind==='navigate'&&candidate&&this.alreadyNavigated(candidate))&&
    (!(kind==='open_link'||kind==='play_media')||contextualTargetVerified);
-  this.receipts.push({actionId,kind,observationId,...(active?{objectiveId:active.id}:{}),...(read?{read:true}:{})});
+  this.receipts.push({actionId,kind,observationId,...(active?{objectiveId:active.id}:{}),...(read?{read:true}:{}),...(browserTabId===undefined?{}:{browserTabId})});
   if(kind==='navigate'&&candidate)this.verifiedCandidates.add(candidate);
   if(fills){active.status='verified';if(this.current)this.current.status='in_progress'}
   return this.receipts.at(-1)!;
@@ -99,7 +102,7 @@ export class TaskState {
    if(this.active==='open_link'||this.active==='play_media')allowed.push(this.active);
    return actions.filter(kind=>allowed.includes(kind));
   }
-  if(this.required.includes('navigate')){
+  if(this.required.includes('navigate')&&(this.current||this.required.includes('draft'))){
    const scoped:Action[]=this.active==='navigate'?['resolve','resolve_site','navigate','wait','ask','finish']:
     this.active==='draft'?['draft','wait','ask','finish']:
     this.active==='send_prompt'?['send_prompt','wait','ask','finish']:['wait','ask','finish'];
@@ -111,7 +114,7 @@ export class TaskState {
   const availableActions=this.available(observation,candidates,cloud);
   const readiness=this.active==='draft'&&!availableActions.includes('draft')||this.active==='send_prompt'&&!availableActions.includes('send_prompt')?'waiting' as const:'ready' as const;
   return {objective:this.objective,phase:this.phase,readiness,availableActions,
-   completedActions:[...new Set(this.receipts.flatMap(r=>r.kind==='list_items'?[]:[r.kind]))].slice(-10)};
+   completedActions:[...new Set(this.receipts.flatMap(r=>r.kind==='list_items'||r.kind==='mail_applications'?[]:[r.kind]))].slice(-10)};
  }
  partial(){
   if(this.active==='navigate')return this.has('navigate')?'A requested site opened, but a later destination was not verified.':'The requested website was not verified. No later action ran.';
