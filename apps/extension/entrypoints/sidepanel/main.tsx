@@ -12,6 +12,7 @@ import {parseSiteIntent,type SiteIntent,type TabPlacement} from '../../core/site
 import {assertTabOriginAllowed} from '../../core/blocked-origins';
 import {assertSiteAccess,pageTarget} from '../../core/page-access';
 import {SavedWebsites} from './saved-websites';
+import {ExecutionHistory} from './execution-history';
 import {WebsiteAccess} from './website-access';
 import {BUNDLED_VOICES,createResultSpeech,installedResultVoices,readVoicePreference} from '../../core/result-speech';
 import {createBundledVoice} from '../../core/bundled-voice';
@@ -340,7 +341,7 @@ function App(){
    }else chatTurn.current=undefined;
    const collections=past?relevantCollections(past):[];
    const result=await runChromeAgent({windowId:window.id,goal,signal,incognito:window.incognito,
-    chatId:past?.id,previous:past?.turns.length?modelContext(past):undefined,progress:setAgentProgress,
+    chatId:past?.id,turnId:chatTurn.current,previousTurnId:past?.turns.at(-1)?.id,previous:past?.turns.length?modelContext(past):undefined,progress:setAgentProgress,
     diagnostic:event=>setExecutionLog(items=>[...items.slice(-39),event]),
     selectSite:(name,placement)=>withApproval(()=>chooseSiteForPlan(name,placement,signal)),
     selectItem:items=>withApproval(()=>pickItem(items,signal)),
@@ -639,6 +640,7 @@ function App(){
      <button className="secondary" type="button" disabled={pending} onClick={()=>void send('SHOW_OVERLAY')}>Show assistant on page</button>
      <button className="secondary" type="button" disabled={busy||!command.trim()} onClick={()=>void prepare()}>{preparing?'Preparing…':'Suggest a supported command'}</button>
     </div>
+    <ExecutionHistory active={activeTools==='tools'} disabled={busy} conversationId={chat?.id}/>
    </section>
   </div>
   <footer><Icon name="shield"/><span>You review links and form changes before they happen.</span></footer>

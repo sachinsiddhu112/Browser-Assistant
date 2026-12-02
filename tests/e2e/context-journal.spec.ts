@@ -1,0 +1,115 @@
+import {chromium,expect,test} from '@playwright/test';
+import {mkdtemp,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {resolve} from 'node:path';
+
+test('durable execution history is opt-in, relational, private, and deletable from the panel',async()=>{
+ const dir=await mkdtemp(resolve(tmpdir(),'assistant-history-'));
+ const extension=resolve('apps/extension/.output/chrome-mv3-test');
+ const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
+  args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ try{
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  const page=await context.newPage();
+  await page.route('https://example.com/**',r=>r.fulfill({contentType:'text/html',body:'<main>PRIVATE-FIXTURE-CONTENT</main>'}));
+  await page.goto('https://example.com/');
+  const panel=await context.newPage();
+  await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  const command=panel.getByRole('textbox',{name:'Command'});
+  const result=panel.locator('.result-message');
+  const run=async()=>{
+   await command.fill('Open a blank new tab');
+   await page.bringToFront();
+   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  };
+  await panel.getByRole('button',{name:'More tools'}).click();
+  const optIn=panel.getByRole('checkbox',{name:'Keep execution history on this device'});
+  await expect(optIn).not.toBeChecked();
+  await run();
+  await expect(result).toHaveText('Opened a blank new tab');
+  expect(await panel.evaluate(async()=>(await indexedDB.databases()).map(d=>d.name))).not.toContain('browser-assistant-context-v1');
+
+  await optIn.check();
+  await expect.poll(()=>worker.evaluate(async()=>(await chrome.storage.local.get('assistant.context.durableHistory'))['assistant.context.durableHistory'])).toBe(true);
+  await run();
+  await expect(result).toHaveText('Opened a blank new tab');
+  const journal=()=>panel.evaluate(async()=>{
+   const request=indexedDB.open('browser-assistant-context-v1',1);
+   const db=await new Promise<IDBDatabase>((resolve,reject)=>{
+    request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);
+   });
+   const stores=['conversations','conversationTurns','tasks','turnTaskLinks','objectives','actionAttempts','actionReceipts'];
+   try{
+    const tx=db.transaction(stores);
+    return Object.fromEntries(await Promise.all(stores.map(async key=>{
+     const read=tx.objectStore(key).getAll();
+     const values=await new Promise<any[]>((resolve,reject)=>{read.onsuccess=()=>resolve(read.result);read.onerror=()=>reject(read.error)});
+     return [key,values] as const;
+    })));
+   }finally{db.close()}
+  });
+  const rows=await journal();
+  expect(rows.conversations).toHaveLength(1);
+  const [task]=rows.tasks,[turn]=rows.conversationTurns,[action]=rows.actionAttempts,[receipt]=rows.actionReceipts;
+  expect(task).toMatchObject({originTurnId:turn.id,status:'completed',conversationId:rows.conversations[0].id});
+  expect(rows.turnTaskLinks).toEqual([expect.objectContaining({turnId:turn.id,taskId:task.id,relation:'originated'})]);
+  expect(action.status).toBe('verified');
+  expect(receipt).toMatchObject({actionAttemptId:action.id,executedInTurnId:turn.id,objectiveId:rows.objectives[0].id,operation:'tab'});
+  expect(rows.objectives[0].status).toBe('verified');
+  expect(JSON.stringify(rows)).not.toMatch(/PRIVATE-FIXTURE|example\.com|Open a blank/);
+  await panel.getByRole('button',{name:'Delete this chat’s execution history'}).click();
+  await panel.getByRole('button',{name:'Confirm delete'}).click();
+  await expect(panel.getByText('Local execution history deleted.')).toBeVisible();
+  expect(Object.values(await journal()).every(rows=>rows.length===0)).toBe(true);
+ }finally{await context.close();await rm(dir,{recursive:true,force:true})}
+});
+
+test('undo follows only the previous turn and restores the verified nondefault tab settings',async()=>{
+ const dir=await mkdtemp(resolve(tmpdir(),'assistant-undo-'));
+ const extension=resolve('apps/extension/.output/chrome-mv3-test');
+ const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
+  args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ try{
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  await context.route('https://example.com/**',r=>r.fulfill({contentType:'text/html',body:'<main>Undo fixture</main>'}));
+  const source=await context.newPage();await source.goto('https://example.com/');
+  const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  const command=panel.getByRole('textbox',{name:'Command'}),result=panel.locator('.result-message');
+  await panel.evaluate(()=>{
+   Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{
+    availability:async()=> 'available',
+    create:async()=>({destroy(){},prompt:async(raw:string)=>{
+     const {history}=JSON.parse(raw);
+     return JSON.stringify({decision:{kind:'tab',operation:history.length?'zoom_in':'mute'}});
+    }}),
+   }});
+   globalThis.fetch=async()=>{throw new Error('The fixture must not use cloud')};
+  });
+  const id=await worker.evaluate(async()=>(await chrome.tabs.query({url:'https://example.com/*'}))[0].id!);
+  await worker.evaluate(async id=>{
+   await chrome.tabs.setZoomSettings(id,{mode:'automatic',scope:'per-tab'});
+   await chrome.tabs.setZoom(id,1.25);
+  },id);
+  const run=async(goal:string)=>{
+   await command.fill(goal);await source.bringToFront();
+   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  };
+  const read=()=>worker.evaluate(async id=>({muted:(await chrome.tabs.get(id)).mutedInfo?.muted,zoom:await chrome.tabs.getZoom(id)}),id);
+  await run('Mute this tab and zoom in once');
+  await expect(result).toHaveText('Page zoom is 150%');
+  expect(await read()).toEqual({muted:true,zoom:1.5});
+  await run('Revert previous changes');
+  await expect(result).toHaveText('Restored the previous task’s 2 changes.');
+  expect(await read()).toEqual({muted:false,zoom:1.25});
+  await run('Revert previous changes');
+  await expect(result).toContainText('no eligible change');
+  expect(await read()).toEqual({muted:false,zoom:1.25});
+
+  await run('Mute this tab and zoom in once');
+  await expect(result).toHaveText('Page zoom is 150%');
+  await worker.evaluate(id=>chrome.tabs.setZoom(id,1.75),id);
+  await run('Revert previous changes');
+  await expect(result).toContainText('Nothing was overwritten');
+  expect(await read()).toEqual({muted:true,zoom:1.75});
+ }finally{await context.close();await rm(dir,{recursive:true,force:true})}
+});

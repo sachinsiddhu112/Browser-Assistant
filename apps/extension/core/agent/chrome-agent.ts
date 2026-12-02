@@ -22,12 +22,15 @@ import {runBrowserAgent,type AgentRunResult} from './runtime';
 import {bindPlannerReply,decideWithCloud} from './planner';
 import {BrowserPreflightFailure,classifyBrowserPreflight} from './recovery';
 import {PlannerFailure,type Diagnostic} from './diagnostics';
+import {createIndexedJournal} from '../context/indexeddb';
+import {expectedAfter,requestsUndo,resolveUndo,reversibleKey,sameValue,TabChange,type ReversibleTurn} from '../context/reversible';
+import {HISTORY_KEY,type TaskScope,type TaskStatus} from '../context/contracts';
 import {checkedSite,groundedDestination,trustedDestination,rememberSite,SAVED_DESTINATIONS,verifiedNamedLanding,verifiedMailboxLanding,verifiedSiteRecords} from './site-resolver';
 type NavigationOutcome={status:'verified'|'stale'|'uncertain'|'blocked';summary:string;question?:string;
  code?:'NAVIGATION_NOT_DISPATCHED';
  correctNavigation?:(signal:AbortSignal)=>Promise<{status:'verified'|'blocked'|'uncertain';message:string;observationId?:string}>};
 type Options={
- windowId:number;goal:string;signal:AbortSignal;previous?:string;incognito?:boolean;chatId?:string;
+ windowId:number;goal:string;signal:AbortSignal;previous?:string;incognito?:boolean;chatId?:string;turnId?:string;previousTurnId?:string;
  selectSite(name:string,placement:TabPlacement):Promise<SiteIntent>;
  selectItem(items:{id:string;title:string;url:string;position:number;groupId:string}[]):Promise<string|undefined>;
  reviewSite(site:SiteIntent,needsPermission:boolean,rememberEligible?:boolean,canDiscover?:boolean):Promise<boolean|'search'|void>;
@@ -50,8 +53,9 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   signal.throwIfAborted();
   const tabCapability=tabObjective(goal);
   const directDestination=groundedDestination(goal);
+  const undo=requestsUndo(goal);
   let local:Awaited<ReturnType<typeof createLocalTaskModel>>|undefined;
-  if(!tabCapability&&await checkGuidedModel()==='available'){
+  if(!undo&&!tabCapability&&await checkGuidedModel()==='available'){
    try{local=await createLocalTaskModel(agentPrompt+' '+dynamicAgentTaskPrompt,signal)}catch{signal.throwIfAborted()}
   }
   let cloudCalls=0,cloudRecoveries=0;
@@ -110,6 +114,12 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   }
   const key=agentCheckpointKey(windowId);
   const taskId=crypto.randomUUID();
+  const changes:TabChange[]=[];
+  let untrackedChange=false;
+  const journalScope:TaskScope|undefined=!options.incognito&&options.chatId&&options.turnId&&
+   (await browser.storage.local.get(HISTORY_KEY))[HISTORY_KEY]===true?
+   {taskId,conversationId:options.chatId,turnId:options.turnId}:undefined;
+  const journal=journalScope?createIndexedJournal(indexedDB):undefined;
   const checkpoint=await browser.storage.session.get(key);
   if(objectRecord(checkpoint[key])&&checkpoint[key].inFlight)options.progress('The earlier action may have run. Check the page before continuing; no earlier step will be replayed.');
   let expected:{id:number;url?:string}|undefined, bound:Awaited<ReturnType<typeof pageTarget>>|undefined;
@@ -131,6 +141,57 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    if(!expected||tab.id!==expected.id||tab.url!==expected.url)throw new BrowserPreflightFailure('BROWSER_CONTEXT_CHANGED','The active tab changed. No later step ran.');
    return tab;
   };
+  async function reversibleDocument(tab:{id:number;url?:string}){
+   if(!options.chatId||!options.turnId||options.incognito||!tab.url?.startsWith('https:'))return;
+   try{
+    const {documentIds}=await pageTarget({tabId:tab.id});
+    await same();
+    return {tabId:tab.id,url:tab.url,documentId:documentIds[0]};
+   }catch{await same();return undefined}
+  }
+  function captureChange(change:TabChange|null){
+   const parsed=TabChange.safeParse(change);
+   if(!parsed.success){untrackedChange=true;return}
+   if(!sameValue(parsed.data.before,parsed.data.after))changes.push(parsed.data);
+  }
+  async function undoChanges():Promise<AgentRunResult>{
+   if(!options.chatId||!options.turnId||options.incognito)
+    return {kind:'result',message:'There is no eligible browser change to undo in this chat.'};
+   const key=reversibleKey(windowId);
+   const record=resolveUndo((await browser.storage.session.get(key))[key],options.chatId,options.previousTurnId);
+   const latest=record&&expectedAfter(record.changes);
+   if(!record||!latest?.length)return {kind:'result',message:'There is no eligible change from the immediately preceding task to undo.'};
+   async function validate(change:TabChange,value:boolean|number){
+    const tab=await same();
+    if(tab.id!==change.tabId||tab.url!==change.url)return false;
+    try{await pageTarget({tabId:tab.id,documentIds:[change.documentId]})}catch{return false}
+    await same();
+    const current=change.property==='muted'?(await browser.tabs.get(tab.id)).mutedInfo?.muted:await browser.tabs.getZoom(tab.id);
+    await same();
+    return sameValue(current,value);
+   }
+   for(const change of latest)if(!await validate(change,change.after))
+    return {kind:'result',message:'The original tab or settings have changed. Nothing was overwritten.'};
+   signal.throwIfAborted();
+   // A stopped inverse write is never repeated on inferred state.
+   await browser.storage.session.set({[key]:{...record,status:'dispatched',reversalTurnId:options.turnId,verifiedRestores:0} satisfies ReversibleTurn});
+   let restored=0;
+   for(const change of [...record.changes].reverse()){
+    if(signal.aborted||!await validate(change,change.after))break;
+    try{
+     signal.throwIfAborted();
+     if(change.property==='muted')await browser.tabs.update(change.tabId,{muted:change.before});
+     else await browser.tabs.setZoom(change.tabId,change.before);
+     if(!await validate(change,change.before))break;
+     restored++;
+     await browser.storage.session.set({[key]:{...record,status:'dispatched',reversalTurnId:options.turnId,verifiedRestores:restored} satisfies ReversibleTurn});
+    }catch{break}
+   }
+   if(restored!==record.changes.length)
+    return {kind:'result',message:'Restored '+restored+' of '+record.changes.length+' settings. The remaining changes were not replayed.'};
+   await browser.storage.session.set({[key]:{...record,status:'reversed',reversalTurnId:options.turnId,verifiedRestores:restored} satisfies ReversibleTurn});
+   return {kind:'result',message:'Restored the previous task’s '+restored+(restored===1?' change.':' changes.')};
+  }
   const add=(site:SiteIntent,label:string,reviewed:boolean,nameKey?:string,proposal=false)=>{
    const existing=[...candidates].find(([,c])=>c.site.url===site.url&&c.site.tab===site.tab);
    if(existing)return existing[0];
@@ -375,8 +436,11 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      }
      return observed;
     };
+  let journalStarted=false;
   try{
    expected=await active();
+   if(undo)return await undoChanges();
+   if(journal&&journalScope){await journal.begin(journalScope);journalStarted=true}
    const authorizedSites=explicitDestinationSequence(goal);
    const navigationTargets=authorizedSites.map(site=>add(site,site.origin,false));
    if(!navigationTargets.length&&directDestination){
@@ -406,6 +470,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    const receipts:{actionId:number;kind:string;objectiveId?:string}[]=[];
    const result=await runBrowserAgent({
     signal,goal,taskId,navigationTargets,tabObjective:tabCapability,
+    journal:journal&&journalScope?event=>journal.record(journalScope,event):undefined,
     standaloneNavigation:!!directCandidate&&(!directDestination?.follow||mailFollow),
     requiredNavigation:!!directCandidate||!!directDestination?.explicitSite,
     mailApplications:mailToday?async checkSignal=>{
@@ -849,16 +914,22 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       }else if(d.operation==='back'){
        return status('The prior destination cannot be checked before Chrome opens it. Use Chrome’s Back button.','blocked');
       }else if(d.operation==='mute'||d.operation==='unmute'){
-       const muted=d.operation==='mute';await browser.tabs.update(tab.id,{muted});await same();
+       const binding=await reversibleDocument(tab), before=(await browser.tabs.get(tab.id)).mutedInfo?.muted;
+       const muted=d.operation==='mute';signal.throwIfAborted();await browser.tabs.update(tab.id,{muted});await same();
        if((await browser.tabs.get(tab.id)).mutedInfo?.muted!==muted)return status('The audio setting could not be verified.','uncertain');
+       const afterBinding=await reversibleDocument(tab);
+       captureChange(binding&&afterBinding?.documentId===binding.documentId&&typeof before==='boolean'?{...binding,property:'muted',before,after:muted}:null);
        return status(muted?'Tab muted':'Tab unmuted');
       }else{
        if(!tab.url?.startsWith('https:'))return status('Select a regular HTTPS page before zooming.','blocked');
+       const binding=await reversibleDocument(tab);
        const old=await browser.tabs.getZoom(tab.id),zoom=nextZoom(old,d.operation==='zoom_reset'?'reset':d.operation==='zoom_in'?'in':'out');
        await same();
        await browser.tabs.setZoomSettings(tab.id,{mode:'automatic',scope:'per-tab'});
        await browser.tabs.setZoom(tab.id,zoom);
        await same();if(Math.abs((await browser.tabs.getZoom(tab.id))-zoom)>.01)return status('The zoom level could not be verified.','uncertain');
+       const afterBinding=await reversibleDocument(tab);
+       captureChange(binding&&afterBinding?.documentId===binding.documentId?{...binding,property:'zoom',before:old,after:zoom}:null);
        return status('Page zoom is '+Math.round(zoom*100)+'%');
       }
      },
@@ -939,11 +1010,23 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      },
     },
    });
+   if(journal&&journalScope){
+    const taskStatus:TaskStatus=result.kind==='question'?'awaiting_clarification':result.kind==='handoff'?'partial':
+     result.outcome?.status==='completed'?'completed':result.outcome?.status==='uncertain'?'uncertain':
+     result.outcome?.status==='failed'?'blocked':'partial';
+    await journal.finish(journalScope,taskStatus);
+   }
+   if(!options.incognito&&options.chatId&&options.turnId&&changes.length&&!untrackedChange&&
+    result.kind==='result'&&result.outcome?.status==='completed'&&result.outcome.objectives.every(o=>o.requirement==='tab_operation_verified')){
+    await browser.storage.session.set({[reversibleKey(windowId)]:{conversationId:options.chatId,taskId,turnId:options.turnId,
+     changes,status:'ready',createdAt:Date.now()} satisfies ReversibleTurn});
+   }
    if(result.kind==='result'&&saved&&result.outcome?.objectives.some(row=>
     (row.requirement==='item_identity_matches'||row.requirement==='media_playback_confirmed')&&row.status==='verified'))
     return {...result,continuedCollection:saved};
    return result;
   }catch(error){
+   if(journalStarted&&journal&&journalScope)await journal.finish(journalScope,signal.aborted?'cancelled':'blocked').catch(()=>{});
    if(verifiedPrompt)return {kind:'result' as const,message:'Prompt submission verified. Check the AI tab for its response.'};
    throw error;
   }finally{local?.destroy()}

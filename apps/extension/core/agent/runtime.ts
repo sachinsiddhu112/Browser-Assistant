@@ -1,4 +1,5 @@
 import type {AgentContext,AgentDecision} from '@browser-assistant/shared';
+import type {JournalEvent} from '../context/contracts';
 
 import {capabilityRegistry,verifiesCapability} from './capabilities';
 import {authorizedTabPlan,type TabObjective} from './browser-objectives';
@@ -24,6 +25,7 @@ type Input={
  observe():Promise<AgentContext['observation']>;
  ready?(requirement:'draft'|'send_prompt',initial:AgentContext['observation']):Promise<AgentContext['observation']>;
  taskId?:string;
+ journal?(event:JournalEvent):Promise<void>;
  /** Read-only, document-bound post-send observation. Never dispatches or retries a browser write. */
  verifyPromptResponse?(signal:AbortSignal):Promise<OutcomeCheck>;
  reconcileSubmission?(signal:AbortSignal):Promise<OutcomeCheck & {observationId?:string}>;
@@ -81,6 +83,13 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
     action:{status:evidence?'verified':(code==='UNVERIFIED'||code==='RECONCILIATION_REQUIRED')&&state.current?.id===o.id?'uncertain':
      input.signal.aborted?'cancelled':'blocked',evidence}};
   });
+ };
+ const journalRead=async(operation:'list_items'|'mail_applications',objectiveId:string)=>{
+  if(!input.journal||!input.taskId)return;
+  const event={taskId:input.taskId,actionId:sequence,objectiveId,operation,objectives:
+   state.objectives.map(({id,requirement,dependsOn})=>({id,requirement,dependsOn}))};
+  await input.journal({...event,phase:'dispatching'});
+  await input.journal({...event,phase:'verified',objectiveVerified:true});
  };
  const currentReport=(code?:Diagnostic['code'])=>outcomeReport(actionObjectives(code).map(({action,...objective})=>({
   ...objective,status:action.status,evidence:action.evidence,revision:1,checks:0,...outcomeOverrides.get(objective.id),
@@ -314,6 +323,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    emit({action:'list_items',stage:'verification',objectiveId:objective.id,requirementId:'result_count_matches',
     verification:match?'verified':'stopped',code,outcomeAttempt:listReadAttempts,sideEffect:'none'});
    if(match){
+    await journalRead('list_items',objective.id);
     const receipt=state.verify('list_items',observation.id,sequence,undefined,false,true);
     await input.checkpoint({history,inFlight:false,receipt:{actionId:sequence,kind:'list_items',objectiveId:receipt.objectiveId,read:true}});
    }
@@ -334,6 +344,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    }
    input.signal.throwIfAborted();
    if(mail.complete){
+    await journalRead('mail_applications',objectiveId);
     state.verify('mail_applications',observation.id,sequence,undefined,false,true);
     await input.checkpoint({history,inFlight:false,receipt:{actionId:sequence,kind:'mail_applications',objectiveId,read:true}});
    }else outcomeOverrides.set(objectiveId,{status:mail.verified?'partial':'failed',code:'OUTCOME_UNVERIFIED'});
@@ -445,13 +456,22 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   state.status='running';
   input.progress('Working on step '+actions+': '+kind.replace('_',' '));
   await input.checkpoint({history,inFlight:true});
+  const actionId=sequence,objectiveId=state.current?.id;
+  const journalScope=input.journal&&input.taskId?{taskId:input.taskId,actionId,operation:kind,objectiveId,objectives:
+   state.objectives.map(({id,requirement,dependsOn})=>({id,requirement,dependsOn}))}:undefined;
+  const journalPhase=async(phase:JournalEvent['phase'],objectiveVerified?:true)=>{
+   if(journalScope)await input.journal?.({...journalScope,phase,objectiveVerified});
+  };
   input.signal.throwIfAborted();
+  await journalPhase('dispatching');
+  if(input.signal.aborted){await journalPhase('not_dispatched');input.signal.throwIfAborted()}
   const tool=input.tools[decision.kind] as (action:Action)=>Promise<Outcome>;
   let outcome:Outcome;
   try{outcome=await tool(decision)}
   catch(error){
    input.signal.throwIfAborted();
    if(error instanceof BrowserPreflightFailure){
+    await journalPhase('not_dispatched');
     await input.checkpoint({history,inFlight:false});
     if(error.code==='OBSERVATION_TRANSIENT'){
      if(!recover(kind,'execution',error.code,error.message))break;
@@ -460,11 +480,13 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
     emit({action:kind,stage:'authorization',code:error.code,verification:'stopped',sideEffect:'none',correlationId});
     return result(error.message,error.code);
    }
+   await journalPhase('uncertain');
    terminalCode='UNVERIFIED';
    emit({action:kind,stage:'execution',code:terminalCode,verification:'uncertain',sideEffect:'possible',correlationId});
    throw error;
   }
   if(outcome.status==='stale'){
+   await journalPhase('not_dispatched');
    if(kind==='draft')lastDraftStale=true;
    await input.checkpoint({history,inFlight:false});
    if(!recover(kind,'execution',outcome.code??'STALE_TARGET',outcome.summary))break;
@@ -475,6 +497,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    outcome={status:'uncertain',summary:'A distinct new tab could not be verified. The operation was not repeated.'};
   const verified=outcome.status==='verified';
   if(verified&&kind===input.contextualAction&&!outcome.contextualTargetVerified){
+   await journalPhase('uncertain');
    if(state.current)outcomeOverrides.set(state.current.id,{status:'uncertain',code:'OUTCOME_UNVERIFIED'});
    emit({action:kind,stage:'verification',verification:'uncertain',code:'OUTCOME_UNVERIFIED',sideEffect:'possible',correlationId});
    await input.checkpoint({history,inFlight:true});
@@ -484,6 +507,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    code:outcome.code??(outcome.status==='uncertain'?'UNVERIFIED':outcome.status==='blocked'?'POLICY_BLOCKED':undefined),
    verification:verified?'verified':outcome.status==='uncertain'?'uncertain':'stopped',sideEffect:verified?'confirmed':outcome.status==='uncertain'?'possible':'none',correlationId});
   if(!verified){
+   await journalPhase(outcome.status==='uncertain'?'uncertain':'not_dispatched');
    await input.checkpoint({history,inFlight:outcome.status==='uncertain'});
    if(kind==='send_prompt'&&outcome.status==='uncertain')return reconcileSend(outcome.summary,observation.id);
    if(decision.kind==='navigate'&&outcome.status==='blocked'&&outcome.code==='NAVIGATION_NOT_DISPATCHED')
@@ -491,6 +515,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    return result(outcome.summary,outcome.code??(outcome.status==='uncertain'?'UNVERIFIED':'POLICY_BLOCKED'));
   }
   const receipt=state.verify(kind,observation.id,sequence,decision.kind==='navigate'?decision.candidate:undefined,outcome.contextualTargetVerified===true,false,outcome.browserTabId);
+  await journalPhase('verified',objectiveId&&state.objectives.find(o=>o.id===objectiveId)?.status==='verified'?true:undefined);
   history.push({kind,status:'verified',summary:outcome.summary});
   await input.checkpoint({history,inFlight:false,receipt:{actionId:sequence,kind,objectiveId:receipt.objectiveId}});
   if(kind==='send_prompt'&&input.verifyPromptResponse)return await verifyAfterSend(receipt);

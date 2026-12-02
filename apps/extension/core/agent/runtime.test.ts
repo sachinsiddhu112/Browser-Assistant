@@ -470,3 +470,21 @@ it.each(['Open Gmail and check my inbox','Open example.org then count the charts
   expect(result).toMatchObject({message:expect.stringContaining('couldn’t verify the remaining'),outcome:{
    status:'partially_completed',required:2,verified:1,objectives:[{status:'verified'},{status:'blocked',requirement:'requested_criteria_satisfied'}]}});
  });
+
+it('persists dispatch before the browser call and persists verification after it',async()=>{
+ const {input}=fixture([]);
+ const events:string[]=[];
+ const journal=vi.fn(async(event:{phase:string})=>{events.push(event.phase)});
+ const tab=vi.fn(async()=>{events.push('browser');return {status:'verified' as const,summary:'Opened a blank new tab',browserTabId:2}});
+ await runBrowserAgent({...input,goal:'Open a new tab',taskId:'fixture-task',tabObjective:{operation:'new',count:1},
+  journal,tools:{...input.tools,tab}});
+ expect(events).toEqual(['dispatching','browser','verified']);
+ expect(journal.mock.calls[1][0]).toMatchObject({objectiveId:'o1',objectiveVerified:true,operation:'tab'});
+});
+
+it('stops before any browser side effect when durable dispatch storage fails',async()=>{
+ const {input}=fixture([]);
+ await expect(runBrowserAgent({...input,goal:'Open a new tab',taskId:'fixture-task',tabObjective:{operation:'new',count:1},
+  journal:async()=>{throw new Error('IndexedDB unavailable')}})).rejects.toThrow('IndexedDB unavailable');
+ expect(input.tools.tab).not.toHaveBeenCalled();
+});
