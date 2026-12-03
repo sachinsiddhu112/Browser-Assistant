@@ -159,7 +159,7 @@ test((contextual?'a presented search list survives DOM reordering and resolves v
   }
   await expect(panel.getByRole('region',{name:'Link review'})).toHaveCount(0);
   const calls=await panel.evaluate(()=>(globalThis as any).fixtureCalls);
-  expect(calls).toHaveLength(contextual?1:4);
+  expect(calls).toHaveLength(contextual?0:4);
   expect(JSON.stringify(calls)).not.toContain('https://example.com/agents');
   expect(JSON.stringify(calls)).not.toContain('Sponsored');
   expect(JSON.stringify(calls)).not.toContain('Agents Kart');

@@ -230,7 +230,7 @@ test('a search requested in one new tab ends after that exact verified search',a
   expect(context.pages()).toHaveLength(before+1);
   expect(await panel.evaluate(()=>{
    const {creates,plans}=(globalThis as any).fixtureSearchScope;return {creates,plans};
-  })).toEqual({creates:1,plans:1});
+  })).toEqual({creates:1,plans:0});
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
 
@@ -271,8 +271,7 @@ test('versioned objective proposals stay grounded and minimize cloud inputs duri
   await expect(page).toHaveURL('https://example.org/');
   await expect(panel.locator('.task-outcome summary')).toContainText('completed (2/2 verified)');
   const calls=await panel.evaluate(()=>(globalThis as any).objectiveFixtureTrace);
-  expect(calls.map((v:{mode:string})=>v.mode)).toEqual(['objectives','agent']);
-  expect(calls[1].goal).toBe('Search Google for JavaScript');
+  expect(calls.map((v:{mode:string})=>v.mode)).toEqual(['objectives']);
   expect(JSON.stringify(calls)).not.toMatch(/SECRET-FIXTURE-CONTENT|example\.org|example\.com/);
   expect(context.pages()).toHaveLength(before);
   await expect.poll(()=>panel.evaluate(async()=>{

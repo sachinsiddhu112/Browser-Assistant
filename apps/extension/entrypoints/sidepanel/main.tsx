@@ -171,19 +171,24 @@ function App(){
    itemGate.current=finish;setItemChoices(items);signal.addEventListener('abort',abort,{once:true});
   });
  }
- const [referenceChoices,setReferenceChoices]=useState<{id:string;label:string;current:boolean}[]|null>(null);
- const referenceGate=useRef<((id?:string)=>void)|null>(null);
+ const [referenceChoices,setReferenceChoices]=useState<{id:string;label:string;current:boolean;available:boolean;token:string}[]|null>(null);
+ const referenceGate=useRef<{token:string;finish:(id?:string)=>void}|null>(null);
  function pickReference(choices:NonNullable<typeof referenceChoices>,signal:AbortSignal){
   signal.throwIfAborted();
   return new Promise<string|undefined>(resolve=>{
+   referenceGate.current?.finish();
+   const token=choices[0]?.token??crypto.randomUUID();
+   let settled=false;
    const abort=()=>finish();
    function finish(id?:string){
-    signal.removeEventListener('abort',abort);
-    referenceGate.current=null;setReferenceChoices(null);
-    resolve(choices.some(choice=>choice.id===id)?id:undefined);
+    if(settled)return;
+    settled=true;signal.removeEventListener('abort',abort);
+    if(referenceGate.current?.token===token){referenceGate.current=null;setReferenceChoices(null)}
+    resolve(!signal.aborted&&choices.some(choice=>choice.id===id&&choice.available)?id:undefined);
    }
-   referenceGate.current=finish;setReferenceChoices(choices);
+   referenceGate.current={token,finish};setReferenceChoices(choices);
    signal.addEventListener('abort',abort,{once:true});
+   if(signal.aborted)finish();
   });
  }
  const [agentProgress,setAgentProgress]=useState('');
@@ -405,19 +410,43 @@ function App(){
    }
    if(past&&scope?.resolved.status==='ambiguous'&&ordinalScope!=='current'&&
      scope.resolved.intent==='reference_previous_item'){
-    const choices=scope.resolved.candidates.flatMap((candidate,index)=>{
+    const token=crypto.randomUUID();
+    const choices=(await Promise.all(scope.resolved.candidates.map(async(candidate,index)=>{
      const turn=past?.turns.find(turn=>turn.id===candidate.reference);
      const list=turn?.note?.collection;
-     return turn&&list?[{id:turn.id,label:'List '+(index+1)+': '+turn.input,
-      current:list.tabId===liveReference?.tabId&&list.documentId===liveReference.documentId}]:[];
-    });
-    if(choices.length<2){
+     if(!turn||!list)return undefined;
+     let available=false;
+     const current=list.tabId===liveReference?.tabId&&list.documentId===liveReference.documentId;
+     try{
+      const tab=await browser.tabs.get(list.tabId);
+      if(tab.windowId===window.id&&tab.url?.startsWith('https:')&&!privateMailbox(tab.url)){
+       const target=await pageTarget({tabId:list.tabId});
+       available=target.documentIds[0]===list.documentId;
+      }
+     }catch{/* Closed or inaccessible source is not selectable. */}
+     const kind=list.kind==='search_results'?'Search results':list.kind==='video_results'?'Video results':'Page items';
+     const time=new Date(list.createdAt).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'});
+     return {id:turn.id,label:kind+' '+(index+1)+' · '+list.items.length+' items · '+time+' · Tab '+list.tabId+' — '+turn.input,current,available,token};
+    }))).filter((choice):choice is NonNullable<typeof choice>=>!!choice);
+    signal.throwIfAborted();
+    if(!choices.some(choice=>choice.available)){
      setIntentQuestion('Which earlier result list do you mean? Name the search or open the result list again.');
      return;
     }
     const selection=await withApproval(()=>pickReference(choices,signal));
     signal.throwIfAborted();
     if(!selection){setIntentQuestion('No earlier list was chosen. No action ran.');return;}
+    const stored=await browser.storage.session.get(chatKey(window.id));
+    const latest=WorkingChat.safeParse(stored[chatKey(window.id)]);
+    if(!latest.success||latest.data.id!==past.id||latest.data.turns.at(-1)?.id!==chatTurn.current){
+     setIntentQuestion('The conversation changed while choosing a list. No action ran.');return;
+    }
+    const chosen=past.turns.find(t=>t.id===selection)?.note?.collection;
+    if(!chosen){setIntentQuestion('That earlier list is no longer available. No action ran.');return;}
+    try{
+     const tab=await browser.tabs.get(chosen.tabId),doc=await pageTarget({tabId:chosen.tabId});
+     if(tab.windowId!==window.id||doc.documentIds[0]!==chosen.documentId)throw Error('Stale collection');
+    }catch{setIntentQuestion('The selected source page changed or closed. No action ran.');return;}
     scope=await resolveRunTaskContext(past,goal,{...liveReference,selectedByUser:selection},history);
     signal.throwIfAborted();
     if(scope.resolved.status!=='selected'||scope.resolved.turn.id!==selection||!scope.collections.length){
@@ -640,10 +669,10 @@ function App(){
    <h2>Which earlier result list do you mean?</h2>
    <p>The selected list must still match its original open page.</p>
    <ul className="choice-list">{referenceChoices.map(choice=><li key={choice.id}>
-    <button type="button" className="secondary full" onClick={()=>referenceGate.current?.(choice.id)}>
-     {choice.label}{choice.current?' (current tab)':''}
+    <button type="button" className="secondary full" disabled={!choice.available} onClick={()=>{if(referenceGate.current?.token===choice.token)referenceGate.current.finish(choice.id)}}>
+     {choice.label}{choice.current?' (current tab)':choice.available?' (source open)':' (source unavailable)'}
     </button></li>)}</ul>
-   <button type="button" className="quiet" onClick={()=>referenceGate.current?.()}>Cancel</button>
+   <button type="button" className="quiet" onClick={()=>{if(referenceGate.current?.token===referenceChoices[0]?.token)referenceGate.current?.finish()}}>Cancel</button>
   </section>}
   {itemChoices&&<section className="card review" aria-label="Choose a visible item">
    <h2>Which title or section did you mean?</h2>

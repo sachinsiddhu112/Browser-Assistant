@@ -64,3 +64,8 @@ Explicit current-document discovery has separate authority and bounded isolated-
 ## Seventh batch: local Gmail preview evidence
 
 Expanded dated receipt extraction to full title/datetime/aria-label stamps, including weekday-prefixed and day-month-year labels, with conflicting dates and bare times treated as ambiguous. Employer evidence can come from explicit confirmation wording in subject or snippet; conflicting names and generic ATS names are rejected. Pagination recognizes additional English labels. Synthetic row regression added. No mail bodies opened, no private cloud inference, no Gmail search or unread-state change. Body inspection and local semantic extraction remain pending. CI/live verification pending.
+
+
+## Eighth batch: reference review lifecycle and deterministic CI assertions
+
+Historical collection selection is now one-shot, with a per-picker token, abort settlement and stale-button rejection. Choices include collection kind, count, local creation time and tab identity, and unavailable source documents are disabled. Before continuation the panel checks the current chat and turn and rebinds the selected source document; the existing runtime still verifies item identity and permissions. Browser integration coverage for the new lifecycle remains to be run. Updated obsolete model-call assertions in three Chromium fixture files, preserving browser-effect and privacy checks. Prior logs also identify a separate compound-navigation review failure, not fixed here. Exact-head CI pending.
