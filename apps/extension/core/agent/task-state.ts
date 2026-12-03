@@ -16,6 +16,16 @@ type Receipt={actionId:number;kind:EvidenceAction;observationId:string;objective
 type Status='running'|'waiting_approval'|'recovering'|'verified'|'partial'|'blocked'|'cancelled';
 const navigation=/^(?:(?:please|could you|can you|would you)\s+)*(?:open(?: up)?|go to|launch|visit|navigate to|(?:pull|bring) up|take me to)\s+/i;
 const follow=/\b(?:and(?: then)?|then|after that)\s+(?:please\s+)?(ask|prompt|send|submit|draft|type|enter)\b/i;
+// Verification here is a read of the response to the newly approved send,
+// not a second browser action or permission to infer a send from draft prose.
+function explicitDraftSendChain(tail:string|undefined){
+ if(!tail)return false;
+ const clauses=tail.trim().replace(/[.!?]+$/,'').split(/[,;]\s*(?:(?:and\s+)?then\s+|and\s+)?|\s+(?:and(?: then)?|then|after that)\s+(?=(?:please\s+)?(?:send|submit|verify|check|confirm)\b)/i);
+ return (clauses.length===2||clauses.length===3)&&
+  /^(?:please\s+)?(?:draft|type|enter|write)\s+(?:a|the|this)\s+prompt\b/i.test(clauses[0])&&
+  /^(?:please\s+)?(?:send|submit)\s+(?:it|(?:the|this)\s+prompt)$/i.test(clauses[1])&&
+  (clauses.length===2||/^(?:please\s+)?(?:verify|check|confirm)\s+(?:that\s+)?(?:a|the|an)\s+(?:new\s+)?response\s+(?:(?:is|was|has been)\s+generated|(?:has\s+)?finished)$/i.test(clauses[2]));
+}
 const directDraft=/^(?:(?:please|could you|can you|would you)\s+)*(?:draft|type|enter|fill)\b/i;
 
 /** A narrow explicit multi-site case. Each clause must independently authorize
@@ -42,10 +52,13 @@ export class TaskState {
    this.objectives=validateObjectivePlan(scope.modelObjectives).map((o,i)=>({...o,status:i?'pending':'in_progress'}));
    return;
   }
+  const followUp=groundedDestination(goal)?.follow;
+  const approvedPromptChain=explicitDraftSendChain(followUp);
   const next=navigation.test(goal)?follow.exec(goal):null;
   const site=parseSiteIntent(goal);
   const required:Requirement[]=scope.tabPlan?.length?scope.tabPlan.flatMap(({count})=>Array<Requirement>(count).fill('tab')):scope.mailApplications?(scope.standaloneNavigation?['navigate','mail_applications']:['mail_applications']):scope.standaloneNavigation?['navigate']:scope.list?(scope.list.requiresSearch?['catalog_search','list_items']:['list_items']):
    scope.contextualAction?[scope.contextualAction]:targets.length?targets.map(()=> 'navigate' as const):
+   approvedPromptChain?['navigate','draft','send_prompt']:
    next?['navigate','draft',...(/^(?:ask|prompt|send|submit)$/i.test(next[1])?['send_prompt' as const]:[])]:
    directDraft.test(goal)?['draft']:site&&!site.goal||parseNamedSite(goal)?['navigate']:[];
   if(!scope.tabPlan?.length&&scope.requiredNavigation&&!required.includes('navigate'))required.unshift('navigate');
@@ -54,9 +67,8 @@ export class TaskState {
    required.splice(after,0,'catalog_search');
   }
   if(scope.authorizedSearch?.result)required.push(scope.authorizedSearch.result.action==='play'?'play_media':'open_link');
-  const followUp=groundedDestination(goal)?.follow;
   if(scope.authorizedSearch&&!scope.authorizedSearch.result&&!scope.list&&scope.authorizedSearch.hasFollowUp||
-   !scope.authorizedSearch&&!scope.mailApplications&&required.includes('navigate')&&followUp&&!(targets.length>1)&&
+   !scope.authorizedSearch&&!scope.mailApplications&&!approvedPromptChain&&required.includes('navigate')&&followUp&&!(targets.length>1)&&
    (destinationFollowUp(followUp)||!scope.mailApplications&&!scope.list&&!scope.contextualAction&&!(next&&required.includes('draft'))))
    required.push('unverified_follow_up');
   this.objectives=validateObjectivePlan(required.map((requirement,i)=>({id:'o'+(i+1),dependsOn:i?['o'+i]:[],requirement,

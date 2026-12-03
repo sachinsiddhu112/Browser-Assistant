@@ -488,3 +488,38 @@ it('stops before any browser side effect when durable dispatch storage fails',as
   journal:async()=>{throw new Error('IndexedDB unavailable')}})).rejects.toThrow('IndexedDB unavailable');
  expect(input.tools.tab).not.toHaveBeenCalled();
 });
+
+it.each(['grows','drifts','cancelled'] as const)('selectively rechecks only the short list when it %s',async mode=>{
+ const {input}=fixture([{kind:'search',text:'Agents-Kart',placement:'new'}]);
+ const controller=new AbortController();
+ let sample=0;
+ const verify=vi.fn<NonNullable<Parameters<typeof runBrowserAgent>[0]['listOutcome']>['verify']>()
+  .mockImplementation(async obs=>({observationId:obs.id,titles:['Original first'],positions:[1]}));
+ const recheck=vi.fn(async()=>{
+  if(mode==='cancelled')controller.abort();
+  return {observationId:'rechecked-'+(++sample),titles:[mode==='drifts'?'Changed first':'Original first','Second','Third']};
+ });
+ const journalCorrection=vi.fn(async()=>{});
+ const initial=await runBrowserAgent({...input,goal:'Search Agents-Kart and show the first three items',pause:async()=>{},
+  observe:async()=>({...observation,id:'fresh-'+(++sample)}),journalCorrection,
+  listOutcome:{expectedCount:3,requiresSearch:true,verify,recheck}});
+ if(initial.kind!=='result'||!initial.correctOutcome)throw Error('Correction should be eligible');
+ expect(initial.outcome).toMatchObject({status:'partially_completed',verified:1,required:2,
+  objectives:[{id:'o1',status:'verified'},{id:'o2',status:'partial',retryEligible:true}]});
+ const rejected=await initial.correctOutcome(['o1'],controller.signal);
+ expect(rejected.message).toContain('not eligible');
+ expect(recheck).not.toHaveBeenCalled();
+ const corrected=await initial.correctOutcome(['o2'],controller.signal);
+ expect(corrected.outcome.objectives[0]).toEqual(initial.outcome?.objectives[0]);
+ expect(corrected.outcome.objectives[1].retryEligible).toBeUndefined();
+ expect(corrected.outcome.status).toBe(mode==='grows'?'completed':'partially_completed');
+ if(mode==='grows'){
+  expect(corrected.message).toContain('3. Third');
+  expect(journalCorrection).toHaveBeenLastCalledWith(expect.objectContaining({phase:'verified',operation:'list_items',objectiveId:'o2'}),'completed');
+ }else expect(journalCorrection).not.toHaveBeenCalled();
+ await initial.correctOutcome(['o2'],new AbortController().signal);
+ expect(recheck).toHaveBeenCalledTimes(1);
+ expect(input.tools.search).toHaveBeenCalledTimes(1);
+ expect(input.decide).toHaveBeenCalledTimes(1);
+ expect(verify).toHaveBeenCalledTimes(3);
+});

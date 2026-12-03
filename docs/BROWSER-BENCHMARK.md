@@ -72,6 +72,7 @@ These fixtures document coverage, not production results. Use the workflow run f
 
 | Benchmark scope | Chromium fixture | Evidence limits |
 |---|---|---|
+| BA-07 exact wording | `destination-continuity.spec.ts`, “BA-07” | Intercepted AI site and deterministic model. Separate draft/send approvals and independent response evidence; the character constraint is left for review, not automatic verification. |
 | BA-08 exact wording | `reviewed-search-objective.spec.ts`, “benchmark BA-08” | Intercepted homepage, search results and destination; model responses mocked. Checks all four outcomes in one run, with no extra tab or search. |
 | BA-09 exact wording | `section-summary.spec.ts`, “benchmark G” | Intercepted search and documentation pages, deterministic cloud/local responses. Verifies one new search tab, two bounded public candidates, fresh destination approval, verified navigation, and five points from the specific section without exporting its text. |
 | BA-43 subset: delayed, scroll-revealed and reordered results | `search-followup.spec.ts`, context modes | Fixture only. Confirms one search, bounded collection, and an explicit partial result if ranks change; does not certify Google’s current production markup. |

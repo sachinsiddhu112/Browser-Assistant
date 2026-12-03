@@ -18,10 +18,32 @@ type NavigationCorrection={status:'verified'|'blocked'|'uncertain';message:strin
 type Outcome={code?:Diagnostic['code'];status:'verified'|'stale'|'uncertain'|'blocked';summary:string;privateResult?:string;finalResult?:string;
  browserTabId?:number;contextualTargetVerified?:true;correctNavigation?(signal:AbortSignal):Promise<NavigationCorrection>;
  handoff?:true;question?:string;mailQuestion?:{page:NonNullable<ChatNote['page']>;mail:NonNullable<ChatNote['mail']>}};
+type ListRead={observationId:string;titles:readonly string[];positions?:readonly number[];collection?:ChatNote['collection']};
 type ListVerification={
  expectedCount:number;requiresSearch:boolean;
- verify(observation:AgentContext['observation'],signal:AbortSignal):Promise<{observationId:string;titles:readonly string[];positions?:readonly number[];collection?:ChatNote['collection']}|undefined>;
+ verify(observation:AgentContext['observation'],signal:AbortSignal):Promise<ListRead|undefined>;
+ /** Trusted adapter must rebind to the original document and only read: no scroll or provider call. */
+ recheck?(signal:AbortSignal):Promise<ListRead|undefined>;
 };
+const rankAt=(read:ListRead,i:number)=>read.positions?.[i]??i+1;
+function validListRead(read:ListRead,count:number){
+ return !!read.observationId&&read.titles.length<=count&&
+  (!read.positions||read.positions.length===read.titles.length&&
+   read.positions.every((p,i)=>Number.isInteger(p)&&p>=1&&p<=count&&(!i||p>read.positions![i-1])))&&
+  read.titles.every(t=>t.trim()&&t.length<=300);
+}
+function preservesListEvidence(prior:ListRead,fresh:ListRead){
+ if(prior.collection&&(!fresh.collection||fresh.collection.tabId!==prior.collection.tabId||
+   fresh.collection.documentId!==prior.collection.documentId||fresh.collection.sourceKey!==prior.collection.sourceKey))return false;
+ return prior.titles.every((title,i)=>{
+  const j=fresh.titles.findIndex((_,idx)=>rankAt(fresh,idx)===rankAt(prior,i));
+  return j>=0&&fresh.titles[j]===title&&(!prior.collection||
+   !!prior.collection.items[i]&&fresh.collection?.items[j]?.identity===prior.collection.items[i].identity);
+ });
+}
+const listOutput=(read:ListRead,expected:number)=>
+ (read.titles.length===expected?'First '+expected+' verified items:':'Only '+read.titles.length+' of '+expected+' requested items could be verified:')+
+ (read.titles.length?'\n\n'+read.titles.map((title,i)=>rankAt(read,i)+'. '+title).join('\n'):'');
 type Input={
  signal:AbortSignal;goal:string;previous?:string;
  observe():Promise<AgentContext['observation']>;
@@ -59,7 +81,7 @@ type Input={
  pause?(ms:number):Promise<void>;
  checkpoint(record:{history:AgentContext['history'];inFlight:boolean;receipt?:{actionId:number;kind:AgentDecision['kind']|'list_items'|'mail_applications'|'page_summary';objectiveId?:string;read?:true}}):Promise<void>;
 };
-type OutcomeContinuation={message:string;outcome:TaskOutcomeReport;recheckOutcome?:RecheckOutcome;reconcileOutcome?:RecheckOutcome};
+type OutcomeContinuation={message:string;outcome:TaskOutcomeReport;collection?:ChatNote['collection'];recheckOutcome?:RecheckOutcome;reconcileOutcome?:RecheckOutcome};
 export type RecheckOutcome=(signal:AbortSignal)=>Promise<OutcomeContinuation>;
 export type CorrectOutcome=(objectiveIds:readonly string[],signal:AbortSignal)=>Promise<OutcomeContinuation>;
 export type AgentRunResult=
@@ -257,6 +279,65 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   };
   return {...initial,correctOutcome};
  }
+ function offerListCorrection(id:string,prior:ListRead,expectedCount:number,message:string){
+  const recheck=input.listOutcome?.recheck;
+  if(!recheck||!prior.titles.length)return result(message,'EXPECTED_COUNT_MISMATCH');
+  outcomeOverrides.set(id,{...outcomeOverrides.get(id),retryEligible:true});
+  const initial=result(message,'EXPECTED_COUNT_MISMATCH');
+  let spent=false;
+  const correctOutcome:CorrectOutcome=async(requested,signal)=>{
+   if(spent||requested.length!==1||requested[0]!==id||state.current?.id!==id)
+    return {message:'That list objective is not eligible for a retry.',outcome:currentReport()};
+   spent=true;
+   outcomeOverrides.set(id,{...outcomeOverrides.get(id),retryEligible:undefined});
+   const unchanged=(reason:string)=>({message:reason+' The earlier verified list was left unchanged.',outcome:currentReport()});
+   let best=prior;
+   const seen=new Set([prior.observationId]);
+   for(let attempt=1;attempt<=2;attempt++){
+    if(signal.aborted)return unchanged('List checking was stopped.');
+    let fresh:ListRead|undefined;
+    try{fresh=await recheck(signal)}catch{return unchanged('Could not safely recheck the original page.')}
+    if(signal.aborted)return unchanged('List checking was stopped.');
+    if(!fresh)break;
+    if(seen.has(fresh.observationId)||!validListRead(fresh,expectedCount)||!preservesListEvidence(best,fresh))
+     return unchanged('Could not verify that the new list preserves the already verified results.');
+    seen.add(fresh.observationId);
+    if(fresh.titles.length>best.titles.length)best=fresh;
+    if(best.titles.length===expectedCount)break;
+    if(attempt===1)await (input.pause??(ms=>new Promise<void>(resolve=>setTimeout(resolve,ms))))(250);
+   }
+   if(best===prior)return unchanged('No additional items were verified.');
+   const match=best.titles.length===expectedCount,checks=listReadAttempts+seen.size-1;
+   if(match){
+    const actionId=++sequence;
+    const event={taskId:input.taskId??'',actionId,objectiveId:id,operation:'list_items',
+     objectives:state.objectives.map(({id,requirement,dependsOn})=>({id,requirement,dependsOn}))};
+    try{await input.journalCorrection?.({...event,phase:'dispatching'})}
+    catch{return unchanged('Could not safely record the corrected list.')}
+    if(signal.aborted){
+     await input.journalCorrection?.({...event,phase:'not_dispatched'},'partial').catch(()=>{});
+     return unchanged('List checking was stopped.');
+    }
+    const receipt=state.verify('list_items',best.observationId,actionId,undefined,false,true);
+    outcomeOverrides.set(id,{status:'verified',expectedCount,actualCount:best.titles.length,revision:2,checks,
+     evidence:{kind:'read',revision:2,attempt:checks,observationId:best.observationId}});
+    const report=currentReport();
+    const saved=await Promise.all([
+     input.checkpoint({history,inFlight:false,receipt:{actionId,kind:'list_items',objectiveId:receipt.objectiveId,read:true}}),
+     input.journalCorrection?.({...event,phase:'verified',objectiveVerified:true},report.status==='completed'?'completed':'partial'),
+    ]).then(()=>true,()=>false);
+    emit({action:'list_items',stage:'verification',objectiveId:id,requirementId:'result_count_matches',verification:'verified',
+     outcomeAttempt:checks,sideEffect:'none'});
+    return {message:listOutput(best,expectedCount)+(!saved?' The confirmed result could not be recorded for later use.':'')+
+     (report.status==='completed'?'':'\n\nNo other objective was retried.'),outcome:report,
+     ...(best.collection?.items.length===best.titles.length?{collection:best.collection}:{})};
+   }
+   outcomeOverrides.set(id,{status:'partial',expectedCount,actualCount:best.titles.length,checks,code:'EXPECTED_COUNT_MISMATCH'});
+   return {message:listOutput(best,expectedCount),outcome:currentReport(),
+    ...(best.collection?.items.length===best.titles.length?{collection:best.collection}:{})};
+  };
+  return {...initial,correctOutcome};
+ }
  let nextRecovery:AgentContext['recovery'], lastFailure:string|undefined, terminalCode:Diagnostic['code'];
  const recover=(action:Diagnostic['action'],stage:Diagnostic['stage'],code:NonNullable<Diagnostic['code']>,
    summary:string,retryable=true,error?:PlannerFailure)=>{
@@ -337,7 +418,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
     if(await retryListRead('The requested list has not been verified yet.'))continue;
     return result('I couldn’t verify one unambiguous list of visible items.','OUTCOME_UNVERIFIED');
    }
-   if(read.observationId!==observation.id||read.titles.length>expectedCount||read.positions&&(read.positions.length!==read.titles.length||read.positions.some((p,i)=>!Number.isInteger(p)||p<1||p>expectedCount||i>0&&p<=read.positions![i-1]))||read.titles.some(t=>!t.trim()||t.length>300))
+   if(read.observationId!==observation.id||!validListRead(read,expectedCount))
     return result('The list evidence did not match the browser observation.','OBSERVATION_MISMATCH');
    const actualCount=read.titles.length,match=actualCount===expectedCount;
    if(!match&&await retryListRead('The visible list is shorter than requested. Checking the current page again.'))continue;
@@ -352,11 +433,10 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
     const receipt=state.verify('list_items',observation.id,sequence,undefined,false,true);
     await input.checkpoint({history,inFlight:false,receipt:{actionId:sequence,kind:'list_items',objectiveId:receipt.objectiveId,read:true}});
    }
-   const message=(match?'First '+expectedCount+' verified items:':'Only '+actualCount+' of '+expectedCount+' requested items could be verified:')+
-    (read.titles.length?'\n\n'+read.titles.map((title,i)=>(read.positions?.[i]??i+1)+'. '+title).join('\n'):'');
+   const message=listOutput(read,expectedCount);
    displayList={message,...(read.collection?.items.length===actualCount?{collection:read.collection}:{})};
    if(!code&&input.modelObjectives&&state.current)continue;
-   return result(message,code);
+   return code?offerListCorrection(objective.id,read,expectedCount,message):result(message);
   }
   if(state.active==='summarize_page'){
    if(!input.summarizePage)return result(state.partial()!,'OUTCOME_UNVERIFIED');

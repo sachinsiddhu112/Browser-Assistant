@@ -783,6 +783,57 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    let listExpansion:{documentId:string;ranks:Map<number,string>;scrolls:number;stopped:boolean;drifted:boolean}|undefined;
    const receipts:{actionId:number;kind:string;objectiveId?:string}[]=[];
    let correctionScope:TaskScope|undefined,correctionRevision:number|undefined;
+   async function verifyList(observation:AgentContext['observation'],checkSignal:AbortSignal,allowExpansion:boolean){
+      if(!listCount)return;
+      checkSignal.throwIfAborted();
+      const tab=await same();
+      if(observation.id!==observed.id||!tab.url||!bound)return;
+      const checkedDocument=bound;
+      const search=publicSearchBinding;
+      const collected=collectBoundResults(observation,items,listCount);
+      const publicList=search&&search.id===tab.id&&search.url===tab.url&&search.documentId===checkedDocument.documentIds[0];
+      if(listExpansion&&(listExpansion.documentId!==checkedDocument.documentIds[0]||!publicList))return;
+      if(allowExpansion&&!resumed&&publicList&&collected.status!=='ambiguous'){
+       const ranks=new Map(items.filter(item=>item.kind==='search_result').map(item=>[item.position,item.url]));
+       listExpansion??={documentId:search.documentId,ranks,scrolls:0,stopped:false,drifted:false};
+       const expansion=listExpansion;
+       if(expansion.drifted||[...expansion.ranks].some(([position,url])=>ranks.get(position)!==url)){
+        expansion.drifted=true;
+        throw new BrowserPreflightFailure('BROWSER_CONTEXT_CHANGED','The search result order changed during collection.');
+       }
+       expansion.ranks=ranks;
+       const hasRenderedPrefix=collected.items.every((item,index)=>item.position===index+1);
+       if(collected.status==='partial'&&hasRenderedPrefix&&expansion.scrolls<2&&!expansion.stopped){
+        const target=await pageTarget(checkedDocument);
+        await same();checkSignal.throwIfAborted();
+        expansion.scrolls++;
+        const [probe]=await browser.scripting.executeScript({target,func:(expectedUrl:string)=>{
+         if(location.href!==expectedUrl||document.visibilityState!=='visible')return false;
+         const root=document.scrollingElement;
+         if(!root||root.scrollHeight-(scrollY+innerHeight)<2)return false;
+         scrollBy({top:Math.round(innerHeight*.9),behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
+         return true;
+        },args:[tab.url]});
+        checkSignal.throwIfAborted();
+        await same();
+        if(probe?.documentId!==checkedDocument.documentIds[0])
+         throw new BrowserPreflightFailure('BROWSER_CONTEXT_CHANGED','The search document changed during collection.');
+        if(!probe.result)expansion.stopped=true;
+       }
+      }
+      if(collected.status==='unavailable'||collected.status==='ambiguous')return;
+      const subset=collected.items;
+      const kind:PresentedCollection['kind']=subset.every(i=>i.kind==='video')?'video_results':subset.every(i=>i.kind==='search_result')?'search_results':'visible_items';
+      const collection=options.chatId&&subset.length?{id:crypto.randomUUID(),kind,tabId:tab.id,
+       sourceKey:await referenceKey(tab.url),documentId:bound.documentIds[0],createdAt:Date.now(),
+       items:await Promise.all(subset.map(async i=>({id:crypto.randomUUID(),identity:await itemIdentity(i),position:i.position})))}:undefined;
+      checkSignal.throwIfAborted();
+      const commit=await pageTarget(bound);
+      await same();
+      if(commit.documentIds[0]!==bound.documentIds[0])return;
+      currentPresented=collection;
+      return {observationId:observation.id,titles:subset.map(i=>i.title),positions:subset.map(i=>i.position),collection};
+   }
    const result=await runBrowserAgent({
     signal,goal,taskId,navigationTargets,tabObjective:tabCapability,modelObjectives:inferred,initialSequence:resumed?.previousActionId,
     focus:o=>{focus=o},actualProvider:()=>planningProvider,
@@ -892,56 +943,28 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     contextualAction:reference&&collectionChoices.length?(reference.action==='play'?'play_media':'open_link'):undefined,
     contextualFailure:()=>contextFailure,
     listOutcome:listCount&&!protectsInference?{expectedCount:listCount,requiresSearch:!resumed&&needsSearch,
-     verify:async(observation,checkSignal)=>{
-      checkSignal.throwIfAborted();
-      const tab=await same();
-      if(observation.id!==observed.id||!tab.url||!bound)return;
-      const checkedDocument=bound;
-      const search=publicSearchBinding;
-      const collected=collectBoundResults(observation,items,listCount);
-      const publicList=search&&search.id===tab.id&&search.url===tab.url&&search.documentId===checkedDocument.documentIds[0];
-      if(listExpansion&&(listExpansion.documentId!==checkedDocument.documentIds[0]||!publicList))return;
-      if(!resumed&&publicList&&collected.status!=='ambiguous'){
-       const ranks=new Map(items.filter(item=>item.kind==='search_result').map(item=>[item.position,item.url]));
-       listExpansion??={documentId:search.documentId,ranks,scrolls:0,stopped:false,drifted:false};
-       const expansion=listExpansion;
-       if(expansion.drifted||[...expansion.ranks].some(([position,url])=>ranks.get(position)!==url)){
-        expansion.drifted=true;
-        throw new BrowserPreflightFailure('BROWSER_CONTEXT_CHANGED','The search result order changed during collection.');
+     verify:(observation,signal)=>verifyList(observation,signal,true),
+     recheck:resumed||options.incognito?undefined:async checkSignal=>{
+       // correctOutcome already holds the window's exclusive browser lock.
+       if(!currentPresented)return;
+       const prior=currentPresented;
+       checkSignal.throwIfAborted();
+       const tab=await same();
+       if(!tab.url||tab.id!==prior.tabId||prior.sourceKey!==await referenceKey(tab.url)||privateSurface())return;
+       const page=await pageTarget({tabId:tab.id,documentIds:[prior.documentId]});
+       if(page.documentIds[0]!==prior.documentId)return;
+       const snapshot=await observe();
+       checkSignal.throwIfAborted();
+       if(!bound||bound.documentIds[0]!==prior.documentId)return;
+       const check=await verifyList(snapshot,checkSignal,false);
+       const fresh=check?.collection;
+       if(!fresh||prior.items.some(item=>!fresh.items.some(row=>row.position===item.position&&row.identity===item.identity))){
+        currentPresented=prior;
+        return;
        }
-       expansion.ranks=ranks;
-       const hasRenderedPrefix=collected.items.every((item,index)=>item.position===index+1);
-       if(collected.status==='partial'&&hasRenderedPrefix&&expansion.scrolls<2&&!expansion.stopped){
-        const target=await pageTarget(checkedDocument);
-        await same();checkSignal.throwIfAborted();
-        expansion.scrolls++;
-        const [probe]=await browser.scripting.executeScript({target,func:(expectedUrl:string)=>{
-         if(location.href!==expectedUrl||document.visibilityState!=='visible')return false;
-         const root=document.scrollingElement;
-         if(!root||root.scrollHeight-(scrollY+innerHeight)<2)return false;
-         scrollBy({top:Math.round(innerHeight*.9),behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
-         return true;
-        },args:[tab.url]});
-        checkSignal.throwIfAborted();
-        await same();
-        if(probe?.documentId!==checkedDocument.documentIds[0])
-         throw new BrowserPreflightFailure('BROWSER_CONTEXT_CHANGED','The search document changed during collection.');
-        if(!probe.result)expansion.stopped=true;
-       }
-      }
-      if(collected.status==='unavailable'||collected.status==='ambiguous')return;
-      const subset=collected.items;
-      const kind:PresentedCollection['kind']=subset.every(i=>i.kind==='video')?'video_results':subset.every(i=>i.kind==='search_result')?'search_results':'visible_items';
-      const collection=options.chatId&&subset.length?{id:crypto.randomUUID(),kind,tabId:tab.id,
-       sourceKey:await referenceKey(tab.url),documentId:bound.documentIds[0],createdAt:Date.now(),
-       items:await Promise.all(subset.map(async i=>({id:crypto.randomUUID(),identity:await itemIdentity(i),position:i.position})))}:undefined;
-      checkSignal.throwIfAborted();
-      const commit=await pageTarget(bound);
-      await same();
-      if(commit.documentIds[0]!==bound.documentIds[0])return;
-      currentPresented=collection;
-      return {observationId:observation.id,titles:subset.map(i=>i.title),positions:subset.map(i=>i.position),collection};
-     }}:undefined,
+       return check;
+     },
+    }:undefined,
     decide:async(context,planningSignal)=>{
      const itemFocus=focus?.authority.kind==='item'?focus.authority:undefined;
      const resultScope=itemFocus??searchScope?.result;

@@ -110,6 +110,8 @@ sequenceDiagram
  R-->>U: Report verified work and remaining limitations
 ```
 
+A partial list can be explicitly rechecked once on the same active document. This recheck never scrolls, reruns the search, or replays another objective; it can add verified ranks but cannot change earlier verified identities.
+
 A public Google search executed in the current run can collect rendered results below the viewport. If the requested list is short and the eligible results form a contiguous prefix, the list verifier may scroll down at most twice on the same verified document and reobserve without rerunning the search. It rejects changed ranks instead of merging incompatible snapshots. This does not enable automatic scrolling on unrelated sites or private pages. If the page does not reveal the requested count, the verified partial list remains partial.
 
 ### 2. Contextual follow-up
