@@ -22,12 +22,29 @@ test('durable execution history is opt-in, relational, private, and deletable fr
    await page.bringToFront();
    await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
   };
+  await panel.evaluate(()=>{
+   const state:{before:any[]}= {before:[]};Object.assign(globalThis,{attemptFixture:state});
+   const create=chrome.tabs.create.bind(chrome.tabs);
+   chrome.tabs.create=async params=>{
+    const win=await chrome.windows.getCurrent();
+    const key='assistant.dispatch.attempts.'+win.id;
+    state.before.push((await chrome.storage.session.get(key))[key]);
+    return create(params);
+   };
+  });
   await panel.getByRole('button',{name:'More tools'}).click();
   const optIn=panel.getByRole('checkbox',{name:'Keep execution history on this device'});
   await expect(optIn).not.toBeChecked();
   await run();
   await expect(result).toHaveText('Opened a blank new tab');
   expect(await panel.evaluate(async()=>(await indexedDB.databases()).map(d=>d.name))).not.toContain('browser-assistant-context-v1');
+  const attempts=await panel.evaluate(async()=>{
+   const win=await chrome.windows.getCurrent(),key='assistant.dispatch.attempts.'+win.id;
+   return {before:(globalThis as any).attemptFixture.before,after:(await chrome.storage.session.get(key))[key]};
+  });
+  expect(attempts.before).toMatchObject([{attempts:[{operation:'tab',objectiveId:'o1',phase:'dispatching'}]}]);
+  expect(attempts.after).toMatchObject({attempts:[{operation:'tab',objectiveId:'o1',phase:'verified'}]});
+  expect(JSON.stringify(attempts)).not.toMatch(/PRIVATE-FIXTURE|example\.com|Open a blank/);
 
   await optIn.click();
   await expect(optIn).toBeChecked();

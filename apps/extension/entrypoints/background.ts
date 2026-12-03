@@ -1,3 +1,4 @@
+import {sessionAttemptsKey} from '../core/context/session-attempts';
 import {privateMailbox} from '../core/private-mail';
 import {assertOriginAllowed,assertTabOriginAllowed,readBlockedOrigins,UNKNOWN_HISTORY} from '../core/blocked-origins';
 import {clearNavigationReference,explicitNextGoal,requestedTab} from '../core/navigation-intent';
@@ -352,7 +353,7 @@ export default defineBackground(()=>{
    }
   }
  }).catch(()=>{});
- browser.windows.onRemoved.addListener(windowId=>{void serial(()=>browser.storage.session.remove([taskKey(windowId),chatKey(windowId)])).catch(()=>{})});
+ browser.windows.onRemoved.addListener(windowId=>{void serial(()=>browser.storage.session.remove([taskKey(windowId),chatKey(windowId),sessionAttemptsKey(windowId)])).catch(()=>{})});
  // Chrome's automatic side-panel toggle intentionally skips the activeTab grant.
  // Use the normal action click, then open the panel during that same gesture.
  const canOpenPanel=typeof browser.sidePanel.open==='function';
@@ -383,7 +384,7 @@ export default defineBackground(()=>{
     if(req.type==='CHAT_RESET'){
      const before=await readChat(windowId);
      await new DraftContinuations(browser.storage.session).clear(windowId+':'+before.id);
-     await browser.storage.session.remove([chatKey(windowId),taskKey(windowId),reversibleKey(windowId),reversibleHistoryKey(windowId)]);
+     await browser.storage.session.remove([chatKey(windowId),taskKey(windowId),reversibleKey(windowId),reversibleHistoryKey(windowId),sessionAttemptsKey(windowId)]);
      return {chat:freshChat()};
     }
     const chat=await readChat(windowId);

@@ -34,6 +34,7 @@ import {classifyDraftFollowup,DraftContinuations,type DraftRecord} from '../cont
 import {BrowserResourceRegistry,type LiveResource} from '../context/resource-registry';
 import {resolveReversibleContext} from '../context/context-manager';
 import {createIndexedJournal} from '../context/indexeddb';
+import {SessionAttempts,sessionAttemptsKey} from '../context/session-attempts';
 import {expectedAfter,readyChanges,requestsUndo,resolveUndo,reversibleHistoryKey,reversibleKey,sameValue,TabChange,ReversibleTurn} from '../context/reversible';
 import {HISTORY_KEY,readOnlyContinuationOperations,type TaskScope,type TaskStatus} from '../context/contracts';
 import {checkedSite,groundedDestination,trustedDestination,rememberSite,SAVED_DESTINATIONS,verifiedNamedLanding,verifiedMailboxLanding,verifiedSiteRecords} from './site-resolver';
@@ -190,6 +191,17 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    (await browser.storage.local.get(HISTORY_KEY))[HISTORY_KEY]===true?
    {taskId,conversationId:options.chatId,turnId:options.turnId}:undefined;
   const journal=journalScope?createIndexedJournal(indexedDB):undefined;
+  let sessionAttempts:SessionAttempts|undefined,sessionAttemptTask:string|undefined;
+  const recordSessionAttempt=async(event:import('../context/contracts').JournalEvent)=>{
+   if(!sessionAttempts||sessionAttemptTask!==taskId){
+    sessionAttemptTask=taskId;
+    sessionAttempts=new SessionAttempts(journalScope??{
+     taskId,conversationId:options.chatId??crypto.randomUUID(),turnId:options.turnId??crypto.randomUUID(),
+    });
+   }
+   sessionAttempts.record(event);
+   if(!options.incognito)await browser.storage.session.set({[sessionAttemptsKey(windowId)]:sessionAttempts.snapshot()});
+  };
   const checkpoint=await browser.storage.session.get(key);
   if(objectRecord(checkpoint[key])&&checkpoint[key].inFlight)options.progress('The earlier action may have run. Check the page before continuing; no earlier step will be replayed.');
   let expected:{id:number;url?:string}|undefined, bound:Awaited<ReturnType<typeof pageTarget>>|undefined;
@@ -932,6 +944,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       return {kind:'result',message:'There is no other tab left in this window. Nothing was closed.'};
      const event={taskId,actionId:1,objectiveId:'o1',operation:'tab_close',
       objectives:[{id:'o1',requirement:'tab',dependsOn:[]}]};
+     await recordSessionAttempt({...event,phase:'dispatching'});
      if(journal&&journalScope){
       await journal.begin(journalScope);journalStarted=true;
       await journal.stageObjectives(journalScope,event.objectives);
@@ -940,6 +953,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      try{
       const stable=await same();
       if(stable.id!==tab.id||stable.url!==tab.url||signal.aborted){
+       await recordSessionAttempt({...event,phase:'not_dispatched'});
        if(journal&&journalScope){
         await journal.record(journalScope,{...event,phase:'not_dispatched'});
         await journal.finish(journalScope,'blocked');
@@ -948,6 +962,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       }
       await browser.tabs.remove(tab.id);
       if(!(await browser.tabs.query({})).some(row=>row.id===tab.id)){
+       await recordSessionAttempt({...event,phase:'verified',objectiveVerified:true});
        if(journal&&journalScope){
         await journal.record(journalScope,{...event,phase:'verified',objectiveVerified:true});
         await journal.finish(journalScope,'completed');
@@ -958,6 +973,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        ]}};
       }
      }catch{/* The dispatch may have occurred. Never retry a close. */}
+     await recordSessionAttempt({...event,phase:'uncertain'}).catch(()=>{});
      if(journal&&journalScope){
       await journal.record(journalScope,{...event,phase:'uncertain'}).catch(()=>{});
       await journal.finish(journalScope,'uncertain').catch(()=>{});
@@ -1137,26 +1153,32 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      if(proof)await journal.bindReadOnlyIntent(durableScope,activeObjective.id,proof);
     },actualProvider:()=>planningProvider,
     stageObjectives:journal&&durableScope&&!resumed?specs=>journal.stageObjectives(durableScope,specs):undefined,
-    journal:journal&&durableScope?event=>{
-     if(!resumed)return journal.record(durableScope,event);
-     if(event.operation!==readOnlyContinuationOperations[resumed.requirement]||event.objectiveId!=='o1')
+    journal:async event=>{
+     const scoped=resumed?{...event,objectiveId:resumed.objectiveId,objectiveRevision:resumed.objectiveRevision,objectives:resumed.objectives}:event;
+     if(resumed&&(event.operation!==readOnlyContinuationOperations[resumed.requirement]||event.objectiveId!=='o1'))
       throw Error('No other action is authorized during a saved read-only continuation.');
-     return journal.record(durableScope,{...event,objectiveId:resumed.objectiveId,objectiveRevision:resumed.objectiveRevision,objectives:resumed.objectives});
-    }:undefined,
-    journalCorrection:journal&&durableScope&&!resumed?async(event,taskStatus)=>{
+     await recordSessionAttempt(scoped);
+     if(journal&&durableScope)await journal.record(durableScope,scoped);
+    },
+    journalCorrection:!resumed?async(event,taskStatus)=>{
      if(event.phase==='dispatching'){
-      if(!event.objectiveId||(await browser.storage.local.get(HISTORY_KEY))[HISTORY_KEY]!==true)
-       throw Error('The active history setting no longer allows recording this retry.');
-      const scope={...durableScope,turnId:crypto.randomUUID()};
-      await journal.linkTurn(scope,'corrected');
-      const revised=await journal.reviseObjectives(scope,{objectives:event.objectives,expectedRevision:1,changedObjectiveIds:[event.objectiveId]});
-      const objective=revised.objectives.find(row=>row.id===scope.taskId+':'+event.objectiveId);
-      if(!objective||objective.status!=='pending')throw Error('The selected correction is no longer pending.');
-      await journal.record(scope,{...event,objectiveRevision:objective.revision});
-      correctionScope=scope;correctionRevision=objective.revision;
-     }else{
-      if(!correctionScope||!correctionRevision)throw Error('No retry dispatch was recorded.');
-      await journal.record(correctionScope,{...event,objectiveRevision:correctionRevision});
+      if(!event.objectiveId)throw Error('The correction has no eligible objective.');
+      if(journal&&durableScope){
+       if((await browser.storage.local.get(HISTORY_KEY))[HISTORY_KEY]!==true)
+        throw Error('The active history setting no longer allows recording this retry.');
+       const scope={...durableScope,turnId:crypto.randomUUID()};
+       await journal.linkTurn(scope,'corrected');
+       const revised=await journal.reviseObjectives(scope,{objectives:event.objectives,expectedRevision:1,changedObjectiveIds:[event.objectiveId]});
+       const objective=revised.objectives.find(row=>row.id===scope.taskId+':'+event.objectiveId);
+       if(!objective||objective.status!=='pending')throw Error('The selected correction is no longer pending.');
+       correctionScope=scope;correctionRevision=objective.revision;
+      }else correctionRevision=(event.objectiveRevision??1)+1;
+     }
+     if(!correctionRevision)throw Error('No retry dispatch was recorded.');
+     const scoped={...event,objectiveRevision:correctionRevision};
+     await recordSessionAttempt(scoped);
+     if(journal&&correctionScope){
+      await journal.record(correctionScope,scoped);
       if(taskStatus)await journal.finish(correctionScope,taskStatus);
      }
     }:undefined,
