@@ -24,7 +24,8 @@ type SourceAuthority=
  | {kind:'list';count:number}
  | {kind:'send'}
  | {kind:'unsupported'};
-export type BoundObjective=ObjectiveSpec & {source:string;authority:SourceAuthority;input?:ObjectiveOutputReference};
+export type BoundObjective=ObjectiveSpec & {source:string;authority:SourceAuthority;input?:ObjectiveOutputReference;additionalInputs?:readonly ObjectiveOutputReference[]};
+export function objectiveInputs(o:BoundObjective):readonly ObjectiveOutputReference[]{return [...(o.input?[o.input]:[]),...(o.additionalInputs??[])];}
 export function resourceOutputKind(o:BoundObjective):'tab'|'page'|undefined{
  const a=o.authority;
  return a.kind==='tab'&&a.operation==='new'?'tab':
@@ -216,7 +217,13 @@ export function bindObjectiveAuthority(entries:readonly WireObjective[],goal:str
   const resource=key&&acceptsResourceOutput(item,key)?{type:'objective_output' as const,objectiveId:producer.id,revision:1,outputKey:key}:undefined;
   const input=collection??resource;
   if(input&&!dependsOn.includes(input.objectiveId))dependsOn.push(input.objectiveId);
-  return {...item,dependsOn,...(input?{input}:{})};
+  // A presented collection can retain the producing page as a separate
+  // prerequisite, but only if no navigation intervened before the list.
+  const listSource=collection?bindings[priorIndex-1]:undefined;
+  const additionalInputs:ObjectiveOutputReference[]=listSource&&resourceOutputKind(listSource)==='page'?
+   [{type:'objective_output',objectiveId:listSource.id,revision:1,outputKey:'page'}]:[];
+  for(const ref of additionalInputs)if(!dependsOn.includes(ref.objectiveId))dependsOn.push(ref.objectiveId);
+  return {...item,dependsOn,...(input?{input}:{}),...(additionalInputs.length?{additionalInputs}:{})};
  });
 }
 
