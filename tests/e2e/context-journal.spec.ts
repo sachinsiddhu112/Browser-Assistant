@@ -65,7 +65,7 @@ test('durable execution history is opt-in, relational, private, and deletable fr
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
 
-test('undo follows only the previous turn and restores the verified nondefault tab settings',async()=>{
+test('BA-34: undo follows only the previous turn and restores the verified nondefault tab settings',async()=>{
  const dir=await mkdtemp(resolve(tmpdir(),'assistant-undo-'));
  const extension=resolve('apps/extension/.output/chrome-mv3-test');
  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
@@ -100,10 +100,10 @@ test('undo follows only the previous turn and restores the verified nondefault t
   await expect(result).toHaveText('Page zoom is 150%');
   expect(await read()).toEqual({muted:true,zoom:1.5});
   await expect(panel.locator('.task-outcome summary')).toContainText('completed (2/2 verified)');
-  await run('Revert previous changes');
+  await run('Revert previous changes.');
   await expect(result).toHaveText('Restored the previous task’s 2 changes.');
   expect(await read()).toEqual({muted:false,zoom:1.25});
-  await run('Revert previous changes');
+  await run('Revert previous changes.');
   await expect(result).toContainText('no eligible change');
   expect(await read()).toEqual({muted:false,zoom:1.25});
 
@@ -113,7 +113,7 @@ test('undo follows only the previous turn and restores the verified nondefault t
   const manuallyChanged=await read();
   expect(manuallyChanged.muted).toBe(true);
   expect(manuallyChanged.zoom).toBeCloseTo(1.75,5);
-  await run('Revert previous changes');
+  await run('Revert previous changes.');
   await expect(result).toContainText('Nothing was overwritten');
   expect(await read()).toEqual(manuallyChanged);
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}

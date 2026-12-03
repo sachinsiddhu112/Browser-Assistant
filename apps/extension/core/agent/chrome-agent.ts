@@ -70,7 +70,9 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   const directDestination=nameReference?null:groundedDestination(goal);
   const repositoryScope=repositoryComparisonScope(goal);
   const undo=requestsUndo(goal),draftFollowup=classifyDraftFollowup(goal);
-  const returnResource=/^(?:(?:please|can you|could you)\s+)*(?:go back|return|switch back) to\b/i.test(goal)&&
+  // An exact browser Back command is not a request to switch to a saved resource.
+  const returnResource=tabCapability?.operation!=='back'&&
+   /^(?:(?:please|can you|could you)\s+)*(?:go back|return|switch back) to\b/i.test(goal)&&
    !/\b(?:not|never|instead|unless|except|delete|subscribe|purchase|send|submit|forward|download|upload)\b/i.test(goal);
   const draftScope=!options.incognito&&options.chatId?windowId+':'+options.chatId:undefined;
   const draftStore=draftScope?new DraftContinuations(browser.storage.session):undefined;

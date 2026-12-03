@@ -43,7 +43,11 @@ for(const [id,goal,expected,verified] of [
   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
   await expect(panel.locator('.result-message')).toContainText(expected);
   if(verified)await expect(panel.locator('.task-outcome summary')).toContainText('completed ('+verified+'/'+verified+' verified)');
-  else await expect(panel.locator('.task-outcome summary')).not.toContainText('completed (1/1 verified)');
+  else{
+   await expect(panel.locator('.task-outcome summary')).not.toContainText('completed (1/1 verified)');
+   await expect(panel.locator('.result-message')).not.toContainText('Which previously visited page');
+   await expect(source).toHaveURL('https://example.com/current');
+  }
   expect(context.pages()).toHaveLength(count+(id==='BA-11'?3:0));
   const state=await worker.evaluate(async sourceId=>{
    const tab=await chrome.tabs.get(sourceId);
