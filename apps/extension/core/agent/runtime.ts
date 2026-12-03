@@ -660,6 +660,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    state.objectives.map(({id,requirement,dependsOn})=>({id,requirement,dependsOn}))}:undefined;
   const journalPhase=async(phase:JournalEvent['phase'],objectiveVerified?:true)=>{
    if(journalScope)await input.journal?.({...journalScope,phase,objectiveVerified});
+   if(phase==='verified'||phase==='not_dispatched'||phase==='uncertain')emit({action:kind,stage:'execution',objectiveId,dispatchState:phase,verification:phase==='verified'?'verified':phase==='not_dispatched'?'stopped':'uncertain'});
   };
   input.signal.throwIfAborted();
   await journalPhase('dispatching');
