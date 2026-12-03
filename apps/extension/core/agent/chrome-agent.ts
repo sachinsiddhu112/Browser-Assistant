@@ -35,6 +35,7 @@ import {maskCloudText} from '../cloud-client';
 import {classifyDraftFollowup,DraftContinuations,type DraftRecord} from '../context/draft-continuation';
 import {BrowserResourceRegistry,SessionResources,type LiveResource} from '../context/resource-registry';
 import {resolveReversibleContext,isSelfContainedSearchTask} from '../context/context-manager';
+import {rememberNavigation,resolveNavigationSource,returnAndSelect,restorableSearch} from '../context/navigation-provenance';
 import {createIndexedJournal} from '../context/indexeddb';
 import {SessionAttempts,sessionAttemptsKey} from '../context/session-attempts';
 import {rememberSessionRelationship,sessionSubmissionClaim} from '../context/session-relationships';
@@ -101,6 +102,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   if(/^(?:please )?(?:open|visit|go to) (?:the link to )?(?:(?:my|the) )?payment settings[.!?]*$/i.test(goal.trim()))
    return {kind:'result',message:PAYMENT_BLOCKED};
   const closeTab=/^(?:please )?close (?:this|the current) tab[.!?]*$/i.test(goal.trim());
+  const restoreSelection=returnAndSelect(goal);
   const tabCapability=tabObjective(goal);
   const freshSearchTask=isSelfContainedSearchTask(goal);
   const nameReference=freshSearchTask?undefined:contextualItemPhrase(goal);
@@ -110,14 +112,14 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   const standaloneSummary=summaryAuthority(goal);
   const undo=requestsUndo(goal),draftFollowup=classifyDraftFollowup(goal);
   // An exact browser Back command is not a request to switch to a saved resource.
-  const returnResource=tabCapability?.operation!=='back'&&
+  const returnResource=!restoreSelection&&tabCapability?.operation!=='back'&&
    /^(?:(?:please|can you|could you)\s+)*(?:go back|return|switch back) to\b/i.test(goal)&&
    !/\b(?:not|never|instead|unless|except|delete|subscribe|purchase|send|submit|forward|download|upload)\b/i.test(goal);
   const draftScope=!options.incognito&&options.chatId?windowId+':'+options.chatId:undefined;
   const draftStore=draftScope?new DraftContinuations(browser.storage.session):undefined;
   let retainedDraft:DraftRecord|undefined;
   let local:Awaited<ReturnType<typeof createLocalTaskModel>>|undefined;
-  if(!undo&&!draftFollowup&&!returnResource&&!tabCapability&&!closeTab&&!repositoryPair&&!standaloneSummary?.paragraphsOnly&&!ownedGuide&&(!directDestination?.savedOnly||!!directDestination.follow)&&await checkGuidedModel()==='available'){
+  if(!undo&&!draftFollowup&&!restoreSelection&&!returnResource&&!tabCapability&&!closeTab&&!repositoryPair&&!standaloneSummary?.paragraphsOnly&&!ownedGuide&&(!directDestination?.savedOnly||!!directDestination.follow)&&await checkGuidedModel()==='available'){
    try{local=await createLocalTaskModel(agentPrompt+' '+dynamicAgentTaskPrompt,signal)}catch{signal.throwIfAborted()}
   }
   let cloudCalls=0,cloudRecoveries=0;
@@ -132,9 +134,9 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   let submissionChecks=0;
   let contextualItem:string|undefined;
   let contextFailure:{message:string;code:'INVALID_TARGET'}|undefined;
-  const reference=freshSearchTask?undefined:contextualOrdinal(goal);
+  const reference=freshSearchTask||restoreSelection?undefined:contextualOrdinal(goal);
   const requestedCount=presentedCount(goal);
-  const collectionChoices=options.incognito||freshSearchTask?[]:options.presented??[];
+  const collectionChoices=options.incognito||freshSearchTask||restoreSelection?[]:options.presented??[];
   const actionChoices=collectionChoices.filter(c=>(reference??nameReference)?.action==='play'?c.kind==='video_results':
    /\b(?:result|search)\b/i.test(goal)?c.kind==='search_results':/\blink\b/i.test(goal)?c.kind==='visible_items':true);
   const saved=actionChoices.length===1?actionChoices[0]:undefined;
@@ -711,6 +713,18 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     return resource.id;
    }catch{/* Optional metadata cannot erase a verified browser effect. */}
   }
+  async function rememberItemNavigation(source:{tabId:number;url:string;documentId:string}){
+   const action=lastSessionDispatch;
+   if(!options.chatId||options.incognito||protectsInference||!action?.objectiveId||
+      !['open_link','play_media'].includes(action.operation)||!restorableSearch(source.url))return;
+   try{
+    const destination=await same();
+    if(!destination.url||privateInferenceSurface(destination.url)||privateMailbox(destination.url))return;
+    const doc=await adapter.bindDocument({tabId:destination.id});await same();
+    await rememberNavigation(browser.storage.session,windowId,{chatId:options.chatId,taskId,objectiveId:action.objectiveId,actionId:action.actionId},
+     source,{tabId:destination.id,url:destination.url,documentId:doc.documentIds[0]});
+   }catch{/* Optional metadata cannot erase an independently verified effect. */}
+  }
   async function recheckItem(item:BoundItem,tab:{id:number;url?:string},observation:string){
    if(!tab.url||!bound)return false;
    const doc=await adapter.bindDocument(bound);
@@ -1170,7 +1184,21 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    let currentPresented:PresentedCollection|undefined;
    let dependencyCollection:PresentedCollection|undefined;
    const knownScope=new TaskState(goal,navigationTargets,{requiredNavigation:!!directCandidate||!!directDestination?.explicitSite,authorizedSearch:searchScope});
-   if(repositoryScope&&directCandidate&&!resumeMail&&!resumed&&!protectsInference&&!privateSurface()&&
+   if(restoreSelection&&!restart){
+    if(options.incognito||!options.chatId||protectsInference||!expected.url||privateSurface())return {kind:'result',message:'No eligible previous search resource is available. Nothing was opened.'};
+    const doc=await adapter.bindDocument({tabId:expected.id});
+    const current=await same();
+    const source=await resolveNavigationSource(browser.storage.session,windowId,options.chatId,{tabId:current.id,url:current.url!,documentId:doc.documentIds[0]});
+    if(!source||restoreSelection.action==='play'&&source.engine!=='youtube')return {kind:'result',message:'I couldn’t verify the previous search results for this page. Return to the results manually; nothing was opened.'};
+    const site=checkedSite(source.url,'current'),destination=groundedDestination('Open '+source.url+' in this tab');
+    if(!site||!destination)return {kind:'result',message:'The saved search destination is not eligible.'};
+    await assertSiteAccess(source.url);await same();
+    const candidate=add(site,'Previously verified search results',false);
+    inferred=[{id:'o1',requirement:'navigate',dependsOn:[],target:candidate,source:goal,authority:{kind:'navigate',destination}},
+     {id:'o2',requirement:restoreSelection.action==='play'?'play_media':'open_link',dependsOn:['o1'],source:restoreSelection.source,
+      authority:{kind:'item',action:restoreSelection.action,position:restoreSelection.position,placement:restoreSelection.placement}}];
+    searchScope=undefined;
+   }else if(repositoryScope&&directCandidate&&!resumeMail&&!resumed&&!protectsInference&&!privateSurface()&&
       candidates.get(directCandidate)?.site.origin==='https://github.com'){
     inferred=[
      {id:'o1',requirement:'navigate',dependsOn:[],target:directCandidate,source:goal,authority:{kind:'navigate',destination:directDestination!}},
@@ -1709,8 +1737,10 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       const permission=await browser.permissions.contains({origins:[site.origin+'/*']});
       if(!permission||!selected.reviewed&&contextualItem!==item.id&&!explicitItemOpen(goal,item,items))await options.reviewSite(site,!permission);
       if(!await recheckItem(item,tab,d.observation))return status('The approved result changed. No link opened.','blocked');
+      const source={tabId:tab.id,url:tab.url,documentId:bound.documentIds[0]};
       const outcome=await navigate(site,true);
       if(outcome.status!=='verified')return outcome;
+      await rememberItemNavigation(source);
       const message='Opened '+(item.kind==='search_result'?'Visible search result '+item.position+': ':'')+item.title+' '+(place==='new'?'in a new tab.':'in this tab.');
       return /\b(?:then|after that|and)\b/i.test(goal)&&!searchScope?.result&&!focus?status(message):{...status(message),finalResult:message,contextualTargetVerified:contextualItem===item.id?true:undefined};
      },
@@ -1727,11 +1757,13 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       if(!await recheckItem(item,tab,d.observation))return status('The approved video changed. Nothing played.','blocked');
       await assertSiteAccess(item.url);
       await same();signal.throwIfAborted();
+      const source={tabId:tab.id,url:tab.url,documentId:bound.documentIds[0]};
       await adapter.navigateTab(tab.id,item.url);
       if(!await waitForTab(tab.id,media.accept))return status('Could not verify that the approved video opened.','uncertain');
       const playback=await verifyMediaPlayback(item,tab.id,same,signal);
       if(playback==='uncertain')return status('Video opened, but playback was not verified. Press Play on the video.','uncertain');
       if(playback==='autoplay-blocked')return status('Chrome blocked autoplay. Press Play on the video.','blocked');
+      await rememberItemNavigation(source);
       const message=playback==='muted'?'The video is playing muted. Unmute it on YouTube to listen.':'Selected video is playing.';
       return {...status(message),finalResult:message,contextualTargetVerified:contextualItem===item.id?true:undefined};
      },

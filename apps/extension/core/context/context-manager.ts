@@ -4,6 +4,7 @@ import {contextualOrdinal,contextualItemPhrase,ownedGuideReference} from '../age
 import {readyChanges,type ReversibleTurn} from './reversible';
 import {groundedDestination} from '../agent/site-resolver';
 import {publicSearchAuthority} from '../agent/search-authority';
+import {returnAndSelect} from './navigation-provenance';
 import type {ContextJournal,TurnTaskRelation} from './contracts';
 
 type WorkingTurn=WorkingChat['turns'][number];
@@ -41,6 +42,7 @@ export function classifyWorkingTurn(chat:WorkingChat,input:string):TurnIntent{
  // A fresh, explicitly grounded search creates its own collection. An ordinal
  // in a later clause cannot make that new collection a historical reference.
  if(isSelfContainedSearchTask(input))return 'new_task';
+ if(returnAndSelect(input))return 'reference_previous_page';
  if(ownedGuideReference(input))return 'reference_previous_page';
  if(contextualOrdinal(input)||contextualItemPhrase(input)||itemSelection.test(input)&&itemReference.test(input)||/\b(?:the|that) (?:result|link|video) you (?:showed|found|listed)\b/i.test(input))return 'reference_previous_item';
  if(pendingQuestion(chat)&&(pendingAnswer.test(input)||/^(?:the|a|an)\s+[\p{L}\p{N} -]{2,70}[.!]?$/iu.test(input.trim()))&&!(/\b(?:new tab|new search|instead|then|open|search|click|scroll|send|undo|show|summari[sz]e)\b/i.test(input)))return 'clarification_answer';
@@ -86,6 +88,7 @@ function relatedTurns(chat:WorkingChat,selected:WorkingTurn){
 
 export function resolveWorkingContext(chat:WorkingChat,input:string,options:WorkingContextOptions={}):WorkingContextResolution{
  const {relationship:intent}=resolveStructuredTurnIntent(chat,input);
+ if(returnAndSelect(input))return {status:'none',intent,candidates:[]};
  if(intent==='new_task'||intent==='undo_action')return {status:'none',intent,candidates:[]};
  const query=terms(input),current=currentPage.test(input),historic=previous.test(input);
  const question=pendingQuestion(chat);

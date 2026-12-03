@@ -1,0 +1,27 @@
+import {describe,expect,it} from 'vitest';
+import {chatKey} from '../working-chat';
+import {navigationProvenanceKey,rememberNavigation,resolveNavigationSource,returnAndSelect,restorableSearch} from './navigation-provenance';
+describe('verified search restoration',()=>{
+ it('parses a return followed by an explicit ordinal, never arbitrary effects',()=>{
+  expect(returnAndSelect('No go back and open third one')).toMatchObject({action:'open',position:3,placement:'current'});
+  expect(returnAndSelect('Return to the previous video results and play the second video')).toMatchObject({action:'play',position:2});
+  for(const command of ['Do not go back and open third one','Go back and delete the third one','Go back and open third one and send a message'])expect(returnAndSelect(command)).toBeUndefined();
+ });
+ it('binds restoration to the exact same conversation, tab and destination document',async()=>{
+  const chatId=crypto.randomUUID(),identity={chatId,taskId:crypto.randomUUID(),objectiveId:'o2',actionId:2};
+  const data:Record<string,unknown>={[chatKey(1)]:{id:chatId}};
+  const storage={get:async(keys:string[])=>Object.fromEntries(keys.map(k=>[k,data[k]])),set:async(items:Record<string,unknown>)=>{Object.assign(data,structuredClone(items))}};
+  const source={tabId:3,url:'https://www.google.com/search?q=Agents-Kart',documentId:'source'};
+  const destination={tabId:3,url:'https://agents-kart.com/',documentId:'dest'};
+  await rememberNavigation(storage,1,identity,source,destination);
+  expect(await resolveNavigationSource(storage,1,chatId,destination)).toEqual({url:source.url,engine:'google'});
+  expect(JSON.stringify(data[navigationProvenanceKey(1)])).not.toContain(destination.url);
+  expect(await resolveNavigationSource(storage,1,chatId,{...destination,documentId:'replacement'})).toBeUndefined();
+  expect(await resolveNavigationSource(storage,1,chatId,{...destination,tabId:4})).toBeUndefined();
+  expect(await resolveNavigationSource(storage,1,chatId,destination,Date.now()+16*60_000)).toBeUndefined();
+  expect(await resolveNavigationSource(storage,1,crypto.randomUUID(),destination)).toBeUndefined();
+ });
+ it('does not retain private or filtered searches',()=>{
+  for(const url of ['https://mail.google.com/mail/u/0/','https://www.google.com/search?q=my+medical+record','https://www.google.com/search?q=React&start=10','https://www.youtube.com/results?search_query=secret+token'])expect(restorableSearch(url)).toBeUndefined();
+ });
+});
