@@ -29,3 +29,8 @@ the positive restart assertion, adding an exact-address mismatch before a
 successful, explicitly requested continuation. The matching read is processed
 locally; restart eligibility is not proof that a page can be sent to a cloud
 model.
+
+
+## Session resource follow-up
+
+Added conversation-scoped bounded browser-resource metadata in Chrome session storage with stable session-local resource IDs across side-panel reloads. Navigation/search and final-result paths register verified resources; history never authorizes execution. Background invalidation covers tab navigation/removal, host permission removal and blocklist changes; reset/window closure clears the session registry. Private/sensitive resources, full URLs and page contents are not persisted by this store. Fresh tab/document/access checks remain required. Unit fixtures cover reload, invalidation and conversation isolation; the return-to-page Chromium fixture now reloads the panel before returning. Arbitrary intermediate-page selection and cross-browser-restart binding remain unsupported. Exact-head CI and live-site behavior require verification.

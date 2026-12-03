@@ -1,5 +1,5 @@
 import {describe,expect,it} from 'vitest';
-import {BrowserResourceRegistry,type LiveResource} from './resource-registry';
+import {BrowserResourceRegistry,SessionResources,sessionResourceKey,type LiveResource} from './resource-registry';
 
 const current=(overrides:Partial<LiveResource>={}):LiveResource=>({
  browserSessionId:'browser-a',windowId:1,tabId:3,documentId:'document-a',origin:'https://example.com',
@@ -64,4 +64,51 @@ it('preserves a revocation tombstone and requires a fresh resource after access 
  const fresh=registry.record(current(),'new-task')!;
  expect(fresh.id).not.toBe(previous.id);
  expect(registry.get(previous.id)?.status).toBe('invalidated');
+});
+
+describe('session resource metadata',()=>{
+ const chat='00000000-0000-4000-8000-000000000001',task='00000000-0000-4000-8000-000000000002';
+ const setup=()=>{
+  const rows:Record<string,unknown>={'assistant.chat.1':{id:chat}};
+  const storage={
+   async get(keys:string|string[]|null){return Object.fromEntries(Object.entries(rows).filter(([key])=>keys===null||(Array.isArray(keys)?keys.includes(key):keys===key)))},
+   async set(items:Record<string,unknown>){Object.assign(rows,structuredClone(items))},
+   async remove(keys:string|string[]){for(const key of Array.isArray(keys)?keys:[keys])delete rows[key]},
+  };
+  const store=()=>new SessionResources(storage,async fn=>fn());
+  return {rows,store};
+ };
+ it('restores a resource across panel recreation but requires fresh binding',async()=>{
+  const {store}=setup(),registry=await store().open(1,chat);
+  const binding=current({browserSessionId:registry.browserSessionId,observedAt:Date.now()});
+  const resource=registry.record(binding,task)!;
+  await store().remember(chat,resource);
+  const restored=await store().open(1,chat);
+  expect(restored.browserSessionId).toBe(registry.browserSessionId);
+  expect(restored.get(resource.id)).toMatchObject({taskIds:[task]});
+  expect(restored.select(resource.id,{...binding,observedAt:Date.now()})).toMatchObject({id:resource.id});
+  expect(restored.select(resource.id,{...binding,permission:false})).toBeUndefined();
+ });
+ it('preserves navigation invalidation across panel recreation',async()=>{
+  const {store}=setup(),registry=await store().open(1,chat);
+  const binding=current({browserSessionId:registry.browserSessionId,observedAt:Date.now()});
+  const resource=registry.record(binding,task)!;
+  await store().remember(chat,resource);
+  await store().invalidate(p=>p.tabId===binding.tabId,'navigated');
+  await store().remember(chat,resource);
+  const restored=await store().open(1,chat);
+  expect(restored.get(resource.id)?.status).toBe('navigated');
+  expect(restored.select(resource.id,binding)).toBeUndefined();
+ });
+ it('does not persist private resources or restore a different conversation',async()=>{
+  const {rows,store}=setup(),registry=await store().open(1,chat);
+  const resource=registry.record(current({browserSessionId:registry.browserSessionId,observedAt:Date.now()}),task,'private')!;
+  await store().remember(chat,resource);
+  expect((await store().open(1,chat)).get(resource.id)).toBeUndefined();
+  const other='00000000-0000-4000-8000-000000000003';
+  rows['assistant.chat.1']={id:other};
+  expect((await store().open(1,other)).browserSessionId).not.toBe(registry.browserSessionId);
+  await store().clear(1);
+  expect(rows[sessionResourceKey(1)]).toBeUndefined();
+ });
 });

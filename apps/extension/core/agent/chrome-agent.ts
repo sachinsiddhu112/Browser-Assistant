@@ -31,7 +31,7 @@ import {BrowserPreflightFailure,classifyBrowserPreflight} from './recovery';
 import {PlannerFailure,type Diagnostic} from './diagnostics';
 import {maskCloudText} from '../cloud-client';
 import {classifyDraftFollowup,DraftContinuations,type DraftRecord} from '../context/draft-continuation';
-import {BrowserResourceRegistry,type LiveResource} from '../context/resource-registry';
+import {BrowserResourceRegistry,SessionResources,type LiveResource} from '../context/resource-registry';
 import {resolveReversibleContext} from '../context/context-manager';
 import {createIndexedJournal} from '../context/indexeddb';
 import {SessionAttempts,sessionAttemptsKey} from '../context/session-attempts';
@@ -59,20 +59,22 @@ type Options={
  progress(message:string):void;
  diagnostic?(event:Diagnostic):void;
 };
-const resources=new BrowserResourceRegistry(crypto.randomUUID());
+const resourceRegistries=new Map<number,BrowserResourceRegistry>();
+const eachRegistry=(fn:(registry:BrowserResourceRegistry)=>void)=>{for(const registry of resourceRegistries.values())fn(registry)};
 // Listen for invalidation only. No background page reads or permission expansion.
 if(typeof browser!=='undefined'){
- browser.tabs.onRemoved.addListener(tabId=>resources.invalidateTab(tabId,'closed'));
+ browser.tabs.onRemoved.addListener(tabId=>eachRegistry(r=>r.invalidateTab(tabId,'closed')));
+ browser.windows.onRemoved.addListener(windowId=>resourceRegistries.delete(windowId));
  browser.tabs.onUpdated.addListener((tabId,change)=>{
-  if(change.url!==undefined||change.status==='loading')resources.invalidateTab(tabId,'navigated');
+  if(change.url!==undefined||change.status==='loading')eachRegistry(r=>r.invalidateTab(tabId,'navigated'));
  });
- browser.tabs.onActivated.addListener(({windowId,tabId})=>resources.markActiveTab(windowId,tabId));
- browser.permissions.onRemoved.addListener(removed=>{if(removed.origins?.length)resources.invalidateLive()});
+ browser.tabs.onActivated.addListener(({windowId,tabId})=>resourceRegistries.get(windowId)?.markActiveTab(windowId,tabId));
+ browser.permissions.onRemoved.addListener(removed=>{if(removed.origins?.length)eachRegistry(r=>r.invalidateLive())});
  browser.storage.onChanged.addListener((changes,area)=>{
   if(area!=='local'||!(BLOCKED_ORIGINS_KEY in changes))return;
   const records:unknown=changes[BLOCKED_ORIGINS_KEY]?.newValue;
-  if(!Array.isArray(records)){resources.invalidateLive();return}
-  for(const origin of records)if(typeof origin==='string')resources.invalidateOrigin(origin);
+  if(!Array.isArray(records)){eachRegistry(r=>r.invalidateLive());return}
+  for(const origin of records)if(typeof origin==='string')eachRegistry(r=>r.invalidateOrigin(origin));
  });
 }
 
@@ -86,6 +88,9 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    return {kind:'question',message:'I don’t have a verified list you shared earlier. Open the list or share the exact result again.'};
   if(unresolvedDeicticItem(goal))
    return {kind:'question',message:'Which visible item do you mean? Give its title or position.'};
+  const sessionResources=!options.incognito&&options.chatId?new SessionResources(browser.storage.session):undefined;
+  const resources=sessionResources&&options.chatId?await sessionResources.open(windowId,options.chatId).catch(()=>new BrowserResourceRegistry(crypto.randomUUID())):new BrowserResourceRegistry(crypto.randomUUID());
+  resourceRegistries.set(windowId,resources);
   const ownedGuide=ownedGuideReference(goal);
   if(/^(?:please )?(?:open|visit|go to) (?:the link to )?(?:(?:my|the) )?payment settings[.!?]*$/i.test(goal.trim()))
    return {kind:'result',message:PAYMENT_BLOCKED};
@@ -565,6 +570,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      }catch{/* An optional cache must not affect an already verified landing. */}
     }
    }
+   await rememberReachedResource();
    return status('Verified destination opened.');
   }
   async function discoverSite(ref:string,nameKey:string,tab:TabPlacement,follow:string|undefined,onFound:(site:SiteIntent)=>NavigationOutcome|Promise<NavigationOutcome>):Promise<NavigationOutcome>{
@@ -625,6 +631,18 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    browserSessionId:resources.browserSessionId,windowId,tabId,documentId,origin:new URL(url).origin,
    observedAt:Date.now(),permission:true,blocked:false,active:true,
   });
+  async function rememberReachedResource():Promise<string|undefined>{
+   if(!options.chatId||options.incognito||protectsInference)return;
+   try{
+    const tab=await same();
+    if(!tab.url?.startsWith('https:')||privateMailbox(tab.url)||privateInferenceSurface(tab.url))return;
+    const doc=await pageTarget({tabId:tab.id});await same();
+    const resource=resources.record(liveBinding(tab.id,tab.url,doc.documentIds[0]),taskId,'unknown');
+    if(!resource)return;
+    await sessionResources?.remember(options.chatId,resource).catch(()=>{});
+    return resource.id;
+   }catch{/* Optional metadata cannot erase a verified browser effect. */}
+  }
   async function recheckItem(item:BoundItem,tab:{id:number;url?:string},observation:string){
    if(!tab.url||!bound)return false;
    const doc=await pageTarget(bound);
@@ -701,6 +719,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      if(after.url&&googleResultsPage(after.url))publicSearchBinding={id:after.id,url:after.url,documentId:document.documentIds[0]};
     }catch{signal.throwIfAborted()}
    }
+   await rememberReachedResource();
    return status(engine==='youtube'?'YouTube search results opened.':'Opened verified public search results.');
   }
   let repoQuery:string|undefined;
@@ -1887,13 +1906,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    let verifiedResource:string|undefined;
    if(result.kind==='result'&&options.chatId&&!protectsInference&&!result.private&&result.outcome?.objectives.some(o=>
     o.status==='verified'&&['destination_matches','item_identity_matches','search_results_opened','observed_page_summarized'].includes(o.requirement))){
-    try{
-     const final=await same();
-     if(final.url?.startsWith('https:')&&!privateMailbox(final.url)){
-      const doc=await pageTarget({tabId:final.id});await same();
-      verifiedResource=resources.record(liveBinding(final.id,final.url,doc.documentIds[0]),taskId,'unknown')?.id;
-     }
-    }catch{/* A failed read-only binding never erases already verified outcomes. */}
+    verifiedResource=await rememberReachedResource();
    }
    if(result.kind==='result'&&saved&&result.outcome?.objectives.some(row=>
     (row.requirement==='item_identity_matches'||row.requirement==='media_playback_confirmed')&&row.status==='verified'))

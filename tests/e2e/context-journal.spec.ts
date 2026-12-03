@@ -253,6 +253,8 @@ test('versioned objective proposals stay grounded and minimize cloud inputs duri
    return (await chrome.storage.session.get(key))[key]?.turns.at(-1)?.note?.resourceId??'';
   })).not.toBe('');
   const unrelated=await context.newPage();await unrelated.goto('https://example.com/');
+  // Recreate panel state; the resource must survive in session storage.
+  await panel.reload();
   await panel.getByRole('textbox',{name:'Command'}).fill('Return to the Example Lab tab');
   await unrelated.bringToFront();
   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());

@@ -1,10 +1,11 @@
 import {sessionAttemptsKey} from '../core/context/session-attempts';
 import {privateMailbox} from '../core/private-mail';
-import {assertOriginAllowed,assertTabOriginAllowed,readBlockedOrigins,UNKNOWN_HISTORY} from '../core/blocked-origins';
+import {assertOriginAllowed,assertTabOriginAllowed,readBlockedOrigins,UNKNOWN_HISTORY,BLOCKED_ORIGINS_KEY} from '../core/blocked-origins';
 import {clearNavigationReference,explicitNextGoal,requestedTab} from '../core/navigation-intent';
 import {pageCatalogKey,visiblePageLinks} from '../core/page-links';
 import {assertSiteAccess,pageTarget,requireWebTab} from '../core/page-access';
 import {DraftContinuations} from '../core/context/draft-continuation';
+import {SessionResources} from '../core/context/resource-registry';
 import {reversibleHistoryKey,reversibleKey} from '../core/context/reversible';
 import {addChatNote,beginChatTurn,chatKey,freshChat,taskKey,WorkingChat,type VerifiedOutcome} from '../core/working-chat';
 import {inspectYouTubePlayer,readYouTubeChoices,sameYouTubeDestination} from '../core/youtube';
@@ -353,7 +354,18 @@ export default defineBackground(()=>{
    }
   }
  }).catch(()=>{});
- browser.windows.onRemoved.addListener(windowId=>{void serial(()=>browser.storage.session.remove([taskKey(windowId),chatKey(windowId),sessionAttemptsKey(windowId)])).catch(()=>{})});
+ const resources=new SessionResources(browser.storage.session);
+ browser.tabs.onRemoved.addListener(tabId=>{void resources.invalidate(p=>p.tabId===tabId,'closed').catch(()=>{})});
+ browser.tabs.onUpdated.addListener((tabId,change)=>{
+  if(change.url!==undefined||change.status==='loading')void resources.invalidate(p=>p.tabId===tabId,'navigated').catch(()=>{});
+ });
+ browser.permissions.onRemoved.addListener(removed=>{if(removed.origins?.length)void resources.invalidate(()=>true,'invalidated').catch(()=>{})});
+ browser.storage.onChanged.addListener((changes,area)=>{
+  if(area!=='local'||!(BLOCKED_ORIGINS_KEY in changes))return;
+  const blocked:unknown=changes[BLOCKED_ORIGINS_KEY]?.newValue;
+  void resources.invalidate(p=>!Array.isArray(blocked)||blocked.includes(p.origin),'invalidated').catch(()=>{});
+ });
+ browser.windows.onRemoved.addListener(windowId=>{void serial(async()=>{await browser.storage.session.remove([taskKey(windowId),chatKey(windowId),sessionAttemptsKey(windowId)]);await resources.clear(windowId)}).catch(()=>{})});
  // Chrome's automatic side-panel toggle intentionally skips the activeTab grant.
  // Use the normal action click, then open the panel during that same gesture.
  const canOpenPanel=typeof browser.sidePanel.open==='function';
@@ -385,6 +397,7 @@ export default defineBackground(()=>{
      const before=await readChat(windowId);
      await new DraftContinuations(browser.storage.session).clear(windowId+':'+before.id);
      await browser.storage.session.remove([chatKey(windowId),taskKey(windowId),reversibleKey(windowId),reversibleHistoryKey(windowId),sessionAttemptsKey(windowId)]);
+     await resources.clear(windowId);
      return {chat:freshChat()};
     }
     const chat=await readChat(windowId);
