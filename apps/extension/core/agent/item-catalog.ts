@@ -4,7 +4,7 @@ import type {PresentedCollection} from '../working-chat';
 import {clearNavigationReference} from '../navigation-intent';
 import {publicResearchUrl} from '../research';
 
-export type BoundItem=PageItem & {url:string;nodeRef?:string};
+export type BoundItem=PageItem & {url:string;nodeRef?:string;logicalSize?:number};
 const words=['first','second','third','fourth','fifth','sixth','seventh','eighth','ninth','tenth','eleventh','twelfth'];
 const norm=(s:string)=>s.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
 export function ordinal(text:string){

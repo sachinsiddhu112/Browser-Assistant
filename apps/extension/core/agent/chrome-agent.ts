@@ -24,7 +24,7 @@ import {assertTabOriginAllowed,BLOCKED_ORIGINS_KEY} from '../blocked-origins';
 import {approvesNextMailPage,captureMailPreviews,captureApplicationEvidence,type ApplicationEvidence,requestsTodayApplications,mailboxPage,privateMailbox} from '../private-mail';
 import {parseNamedSite,parseSiteIntent,type SiteIntent,type TabPlacement} from '../site-intent';
 import {captureResponseEvidence} from './response-evidence';
-import {semanticPage,verifyDraft} from './semantic-page';
+import {semanticPage,verifyDraft,scrollObservedRankedList} from './semantic-page';
 import {explicitDestinationSequence,TaskState} from './task-state';
 import {runBrowserAgent,type AgentRunResult} from './runtime';
 import {bindObjectiveAuthority,localObjectiveProposal,possibleCompound,compoundSearchObjectives,summaryAuthority,type BoundObjective} from './objective-authority';
@@ -256,7 +256,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   let observed:AgentContext['observation'];
   let items:BoundItem[]=[];
   let selected:{id:string;key:string;reviewed:boolean;action:'open'|'play'}|undefined,selectionInvalid=false;
-  const itemKey=(all:readonly BoundItem[],doc:string,url:string)=>JSON.stringify([doc,url,all.map(({id,url,title,groupId,position,kind})=>[id,url,title,groupId,position,kind])]);
+  const itemKey=(all:readonly BoundItem[],doc:string,url:string)=>JSON.stringify([doc,url,all.map(({id,url,title,groupId,position,kind,logicalSize})=>[id,url,title,groupId,position,kind,logicalSize])]);
   const active=async()=>{
    signal.throwIfAborted();
    const [tab]=await adapter.listTabs({active:true,windowId});
@@ -717,10 +717,12 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    }
    const counts=new Map<string,number>();
    return raw.items.flatMap(item=>{
-    const position=(counts.get(item.groupId)??0)+1;
-    counts.set(item.groupId,position);
-    if(publicResearchUrl(item.url)!==item.url)return [];
-    return [{...item,observationId:id,kind:item.card?'card' as const:'link' as const,nodeRef:item.id,position}];
+    const {logicalRank,...entry}=item;
+    const visiblePosition=(counts.get(item.groupId)??0)+1;
+    counts.set(item.groupId,visiblePosition);
+    if(logicalRank===null||publicResearchUrl(item.url)!==item.url)return [];
+    return [{...entry,observationId:id,kind:item.card?'card' as const:'link' as const,nodeRef:item.id,
+     position:logicalRank?.position??visiblePosition,...(logicalRank?{logicalSize:logicalRank.size}:{})}];
    });
   }
   const liveBinding=async(tabId:number,url:string,documentId:string):Promise<LiveResource>=>({
@@ -2024,7 +2026,16 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       // Do not invoke even local generic skills on a private inbox.
       if(!tab.url||!bound||privateMailbox(tab.url))return status('Select a permitted web page.','blocked');
       const target=await adapter.bindDocument(bound);
-      await same();
+      await same();signal.throwIfAborted();
+      const rankedGroup=scoped&&items.find(item=>item.collection==='content'&&item.logicalSize!==undefined)?.groupId;
+      if(rankedGroup&&scoped){
+       const [result]=await adapter.executeScript({target,func:scrollObservedRankedList,args:[tab.url,scoped.observationId,rankedGroup]});
+       if(result?.documentId!==target.documentIds[0]||result.result==='uncertain')
+        return status('The ranked list did not produce verified movement. Nothing was opened.','uncertain');
+       if(result.result!=='verified')return status('The ranked list changed before dispatch. Nothing was scrolled.','blocked');
+       await same();
+       return status('Scroll completed on the verified ranked list.');
+      }
       const [moved]=await adapter.executeScript({target,func:async(direction:string,url:string)=>{
        if(location.href!==url||document.visibilityState!=='visible'||document.querySelector('dialog[open],[aria-modal="true"]'))return false;
        const before=scrollY;scrollBy({top:Math.round(innerHeight*.78)*(direction==='down'?1:-1),behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});

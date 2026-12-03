@@ -67,7 +67,9 @@ export function projectContinuity(context:AgentContext,itemAliases:ReadonlyMap<s
 
 export function projectCloudAgent(context:AgentContext){
  const sourceElements=context.observation.elements.slice(0,32);
- const sourceItems=context.observation.items?.slice(0,24)??[];
+ // The wire accepts ranks 1–32 only. Omit higher logical ranks; never
+ // compress them into positions that could authorize a different item.
+ const sourceItems=context.observation.items?.filter(item=>Number.isInteger(item.position)&&item.position>=1&&item.position<=32).slice(0,24)??[];
  const sourceCandidates=context.candidates.slice(0,16);
  const aliases=(ids:string[],prefix:string)=>new Map([...new Set(ids)].map((id,i)=>[id,prefix+(i+1)]));
  const allIds=aliases([...sourceElements.map(e=>e.id),...sourceItems.map(e=>e.id)],'e');

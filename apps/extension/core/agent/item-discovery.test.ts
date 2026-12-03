@@ -49,3 +49,35 @@ it('expands only one stable rendered public content group',()=>{
  expect(active.inspect(local,[...links,fourth])).toBe('ready');
  expect(active.inspect(local,[...links,{...fourth,groupId:'g2'}])).toBe('ambiguous');
 });
+
+const virtualScope={...scope,url:'https://example.org/catalog',kind:'content_link' as const};
+const ranked=(position:number,changes:Partial<BoundItem>={}):BoundItem=>({
+ ...item(position),kind:'card',url:'https://example.org/catalog/'+position,
+ title:'Catalog item '+position,groupId:'ranked-1',logicalSize:20,...changes,
+});
+
+it('binds the fourth logical rank through a recycled viewport with a surviving anchor',()=>{
+ const discovery=new OrdinalDiscovery();
+ expect(discovery.reserve(virtualScope,[ranked(1),ranked(2),ranked(3)])).toBe(true);
+ expect(discovery.inspect(virtualScope,[ranked(3,{id:'e1'}),ranked(4,{id:'e2'})])).toBe('ready');
+});
+
+it('does not compact or accept a virtual list with missing ranks or lost overlap',()=>{
+ const gap=new OrdinalDiscovery();
+ expect(gap.reserve(virtualScope,[ranked(1),ranked(3)])).toBe(true);
+ expect(gap.inspect(virtualScope,[ranked(3),ranked(4)])).toBe('unavailable');
+ const skip=new OrdinalDiscovery();
+ expect(skip.reserve(virtualScope,[ranked(1),ranked(2)])).toBe(true);
+ expect(skip.inspect(virtualScope,[ranked(3),ranked(4)])).toBe('changed');
+});
+
+it('rejects changed containers, moving identities, and mismatched logical sizes',()=>{
+ for(const next of [[ranked(3),ranked(4,{url:ranked(1).url,title:ranked(1).title})],
+  [ranked(3,{groupId:'ranked-2'}),ranked(4,{groupId:'ranked-2'})],
+  [ranked(3,{logicalSize:21}),ranked(4,{logicalSize:21})]]){
+  const discovery=new OrdinalDiscovery();
+  expect(discovery.reserve(virtualScope,[ranked(1),ranked(2),ranked(3)])).toBe(true);
+  expect(discovery.inspect(virtualScope,next)).toBe('changed');
+ }
+ expect(new OrdinalDiscovery().inspect(virtualScope,[ranked(1),ranked(2,{logicalSize:3})])).toBe('ambiguous');
+});

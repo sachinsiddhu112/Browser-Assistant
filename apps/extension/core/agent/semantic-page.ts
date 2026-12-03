@@ -1,13 +1,15 @@
 import type {AgentElementKind,AgentPurpose} from '@browser-assistant/shared';
 type PageRequest={kind:'observe';id:string;draftText?:string;allowSend?:boolean;preferEditor?:boolean}|
  {kind:'target'|'expand'|'draft'|'send'|'select'|'verify_send'|'verify_existing_draft';id:string;element:string;text?:string;option?:string};
-type Entry={node:HTMLElement;kind:AgentElementKind;purpose:AgentPurpose;label:string;target?:string;container:Element|null;group?:Element;collection?:'content'|'navigation';options?:{id:string;label:string}[]};
+type LogicalRank={position:number;size:number};
+type Entry={node:HTMLElement;kind:AgentElementKind;purpose:AgentPurpose;label:string;target?:string;container:Element|null;group?:Element;logicalRank?:LogicalRank|null;collection?:'content'|'navigation';options?:{id:string;label:string}[]};
 /** Runs in Chrome's isolated world. References never leave the document. */
 export function semanticPage(expectedUrl:string,request:PageRequest){
  if(location.href!==expectedUrl)return null;
  const host=globalThis as typeof globalThis & {
   baAgentObservation?:{id:string;map:Map<string,Entry>};
   baVerifiedEditor?:HTMLElement;
+  baRankedGroups?:{ids:WeakMap<Element,string>;next:number};
   baPendingDraft?:{id:string;element:string;node:HTMLElement};
   baDraftAnchor?:{id:string;element:string;node:HTMLElement};
  };
@@ -43,7 +45,18 @@ export function semanticPage(expectedUrl:string,request:PageRequest){
     const nav=node.closest('nav,header,footer,[role="navigation"],[role="banner"],[role="contentinfo"]');
     const main=node.closest('main,[role="main"]');
     const group=nav??node.closest('ul,ol,[role="list"],[role="grid"],section[aria-label],section[aria-labelledby]')??main??document.body;
-    return {node,kind:'link',purpose:nav?'navigation':'content_item',label,target:u.href,container,group,collection:nav?'navigation':'content'};
+    const row=nav?null:node.closest('li,[role="listitem"]');
+    let logicalRank:LogicalRank|null|undefined;
+    if(row&&group.contains(row)&&row!==group&&row.closest('ul,ol,[role="list"],[role="grid"]')===group&&
+       (row.hasAttribute('aria-posinset')||row.hasAttribute('aria-setsize'))){
+     const bounds=group.getBoundingClientRect(),linkBounds=node.getBoundingClientRect();
+     if(/^(?:auto|scroll|hidden|clip)$/.test(getComputedStyle(group).overflowY)&&
+        (linkBounds.bottom<=bounds.top||linkBounds.top>=bounds.bottom))return;
+     const rank=row.getAttribute('aria-posinset')??'',size=row.getAttribute('aria-setsize')??'';
+     logicalRank=/^[1-9][0-9]{0,4}$/.test(rank)&&/^[1-9][0-9]{0,4}$/.test(size)&&Number(rank)<=Number(size)?
+      {position:Number(rank),size:Number(size)}:null;
+    }
+    return {node,kind:'link',purpose:nav?'navigation':'content_item',label,target:u.href,container,group,logicalRank,collection:nav?'navigation':'content'};
    }catch{return}
   }
   if(node instanceof HTMLDetailsElement&&label&&node.firstElementChild?.tagName==='SUMMARY')return {node,kind:'disclosure',purpose:'section',label,container};
@@ -133,10 +146,25 @@ export function semanticPage(expectedUrl:string,request:PageRequest){
    .map(x=>clean(x.innerText)).filter(Boolean).slice(0,12);
   const page={title:clean(document.title),headings:[...new Set(headings)]};
   const groups=new Map<Element,string>();
+  const ranked=new Set([...map.values()].filter(entry=>entry.group&&entry.logicalRank!==undefined).map(entry=>entry.group!));
+  const rankedGroups=host.baRankedGroups??={ids:new WeakMap(),next:0};
   const items=Array.from(map).flatMap(([id,entry])=>{
    if(entry.kind!=='link'||!entry.target||!entry.group)return [];
-   if(!groups.has(entry.group))groups.set(entry.group,'g'+(groups.size+1));
-   return [{id,title:entry.label,url:entry.target,groupId:groups.get(entry.group)!,collection:entry.collection??'content',card:!!entry.node.querySelector('h2,h3,h4,[role="heading"]')}];
+   const {group,logicalRank}=entry;
+   let groupId=groups.get(group);
+   if(!groupId){
+    if(ranked.has(group)){
+     groupId=rankedGroups.ids.get(group);
+     if(!groupId){
+      if(rankedGroups.next>=512)return [];
+      groupId='ranked-'+(++rankedGroups.next);
+      rankedGroups.ids.set(group,groupId);
+     }
+    }else groupId='g'+(groups.size+1);
+    groups.set(group,groupId);
+   }
+   return [{id,title:entry.label,url:entry.target,groupId,collection:entry.collection??'content',
+    ...(ranked.has(group)?{logicalRank:logicalRank??null}:{}),card:!!entry.node.querySelector('h2,h3,h4,[role="heading"]')}];
   });
   return {kind:'observation' as const,id:request.id,items,elements:Array.from(map,([id,e])=>({id,kind:e.kind,label:e.label,purpose:e.purpose,...(e.options?{options:e.options}:{})})),text,page,canSend:[...map.values()].some(e=>e.purpose==='send')};
  }
@@ -145,7 +173,8 @@ export function semanticPage(expectedUrl:string,request:PageRequest){
  const currentEntry=()=>{
   const fresh=original?.node.isConnected?classify(original.node):undefined;
   if(!fresh||!original||fresh.kind!==original.kind||fresh.target!==original.target||fresh.label!==original.label||
-     fresh.container!==original.container||fresh.purpose!==original.purpose||fresh.group!==original.group)return undefined;
+     fresh.container!==original.container||fresh.purpose!==original.purpose||fresh.group!==original.group||
+     JSON.stringify(fresh.logicalRank)!==JSON.stringify(original.logicalRank))return undefined;
   return fresh;
  };
  const current=currentEntry();
@@ -246,6 +275,7 @@ export async function verifyDraft(expectedUrl:string,id:string,element:string,te
  const host=globalThis as typeof globalThis & {
   baAgentObservation?:{id:string;map:Map<string,Entry>};
   baVerifiedEditor?:HTMLElement;
+  baRankedGroups?:{ids:WeakMap<Element,string>;next:number};
   baPendingDraft?:{id:string;element:string;node:HTMLElement};
  };
  const ticket=host.baPendingDraft;
@@ -270,4 +300,30 @@ export async function verifyDraft(expectedUrl:string,id:string,element:string,te
   }
   return false;
  }finally{if(host.baPendingDraft===ticket)delete host.baPendingDraft}
+}
+
+/** Isolated world: scroll only the container from the exact ranked observation.
+ * No injected selector, parent frame, model-chosen node, or fallback if stale. */
+export async function scrollObservedRankedList(expectedUrl:string,observationId:string,groupId:string){
+ if(location.href!==expectedUrl||document.visibilityState!=='visible'||document.querySelector('dialog[open],[aria-modal="true"]'))return 'not_dispatched' as const;
+ const state=globalThis as typeof globalThis & {
+  baAgentObservation?:{id:string;map:Map<string,Entry>};baRankedGroups?:{ids:WeakMap<Element,string>};
+ };
+ if(state.baAgentObservation?.id!==observationId)return 'not_dispatched' as const;
+ const groups=new Set([...state.baAgentObservation.map.values()].flatMap(entry=>
+  entry.node.isConnected&&entry.group?.isConnected&&entry.group.contains(entry.node)&&entry.logicalRank&&
+   state.baRankedGroups?.ids.get(entry.group)===groupId?[entry.group]:[]));
+ if(groups.size!==1)return 'not_dispatched' as const;
+ const group=[...groups][0];
+ if(group instanceof HTMLElement&&/^(?:auto|scroll)$/.test(getComputedStyle(group).overflowY)&&group.clientHeight>0&&
+    group.scrollHeight>group.clientHeight+1){
+  const before=group.scrollTop;
+  group.scrollBy({top:Math.max(1,Math.round(group.clientHeight*.68)),behavior:'instant'});
+  await new Promise(resolve=>setTimeout(resolve,150));
+  return group.isConnected&&location.href===expectedUrl&&group.scrollTop>before?'verified' as const:'uncertain' as const;
+ }
+ const before=scrollY;
+ scrollBy({top:Math.round(innerHeight*.68),behavior:'instant'});
+ await new Promise(resolve=>setTimeout(resolve,150));
+ return group.isConnected&&location.href===expectedUrl&&scrollY>before?'verified' as const:'uncertain' as const;
 }

@@ -115,3 +115,12 @@ it('reports only bounded response metadata, even on failure, and tolerates old s
  }
  expect(observe).toHaveBeenCalledExactlyOnceWith({backendContractVersion:1});
 });
+
+it('preserves valid logical ranks and omits ranks outside the server contract without compacting',()=>{
+ const high={...continuityContext.observation.items![0],position:41};
+ const input={...continuityContext,observation:{...continuityContext.observation,
+  items:[high,{...high,id:'legal-item',position:12}],resolvedItem:high.id}};
+ const {payload}=projectCloudAgent(input);
+ expect(payload.observation.items?.map(({position})=>position)).toEqual([12]);
+ expect(payload.observation).not.toHaveProperty('resolvedItem');
+});
