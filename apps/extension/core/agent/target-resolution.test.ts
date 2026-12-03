@@ -60,6 +60,9 @@ describe('semantic target binding from local evidence',()=>{
  it('recognizes explicit live vs previously presented ordinal qualifiers without conflating them',()=>{
   expect(contextualOrdinal('Open first one item from current page')).toEqual({action:'open',position:1,scope:'current'});
   expect(contextualOrdinal('Open the second result you showed')).toEqual({action:'open',position:2,scope:'presented'});
+  expect(contextualOrdinal('Open the first result I showed you earlier.')).toEqual({action:'open',position:1,scope:'user_presented'});
+  expect(contextualOrdinal('Open the first result you showed me earlier.')).toEqual({action:'open',position:1,scope:'presented'});
+  expect(contextualOrdinal('Okay now open first one item from current page.')).toEqual({action:'open',position:1,scope:'current'});
   expect(contextualOrdinal('Play the first video')).toEqual({action:'play',position:1});
   expect(contextualOrdinal('Do not open first one item from current page')).toBeUndefined();
  });

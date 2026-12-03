@@ -66,3 +66,12 @@ describe('relationship-scoped follow-up context',()=>{
   expect(resolveReversibleContext([base],crypto.randomUUID(),'Revert previous changes',now)).toEqual({status:'none'});
  });
 });
+
+it('does not choose between two recent search lists after an intervening unrelated turn',()=>{
+ const first=append(freshChat(),'Show NestJS results',{kind:'result',result:'List shown',collection:collection(1,'d1')});
+ const second=append(first,'Show React results',{kind:'result',result:'List shown',collection:collection(2,'d2')});
+ const later=append(second,'Mute this tab.',{kind:'result',result:'Tab muted.'});
+ expect(resolveWorkingContext(later,'Open the first result.',{now}).status).toBe('ambiguous');
+ expect(resolveWorkingContext(later,'Open the first result.',{now:now+6*60_000}).status).toBe('none');
+ expect(resolveWorkingContext(second,'Open the first result.',{now}).status).toBe('selected');
+});

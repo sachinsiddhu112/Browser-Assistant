@@ -3,7 +3,7 @@ import {resolve} from 'node:path';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 
-test('resolves regular page cards by title or position and verifies a reviewed YouTube video',async()=>{
+test('BA-20/25: resolves page items, searches YouTube without autoplay and verifies a reviewed video',async()=>{
  const dir=await mkdtemp(resolve(tmpdir(),'assistant-visible-items-'));
  const extension=resolve('apps/extension/.output/chrome-mv3-test');
  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
@@ -89,7 +89,7 @@ test('resolves regular page cards by title or position and verifies a reviewed Y
     }
     if(goal.startsWith('Search YouTube')){
      return Response.json({decision:body.history.length?{kind:'finish',status:'done',message:'YouTube search results opened'}:
-      {kind:'youtube_search',text:'example music',placement:'current'}});
+      {kind:'youtube_search',text:'JavaScript closures',placement:'current'}});
     }
     const play=goal.startsWith('Play');
     if(play&&items.filter((i:{kind:string})=>i.kind==='video').length!==3)throw Error('Unexpected video catalog');
@@ -140,8 +140,11 @@ test('resolves regular page cards by title or position and verifies a reviewed Y
   await choices.getByRole('button',{name:/^Guide/}).evaluate((button:HTMLButtonElement)=>button.click());
   await expect(site).toHaveURL('https://example.com/alpha');
   await expect(panel.getByRole('status')).toContainText('Opened Guide');
-  await run('Search YouTube for example music');
+  await run('Search YouTube for JavaScript closures.');
   await expect(panel.getByRole('status')).toContainText('YouTube search results opened');
+  await expect(site).toHaveURL('https://www.youtube.com/results?search_query=JavaScript%20closures');
+  expect(loads).toEqual([]);
+  await expect(review).toHaveCount(0);
   for(const badPick of ['skip','resolved']){
    await panel.evaluate(value=>{(globalThis as any).badPick=value},badPick);
    await run('Play the third one');
@@ -152,7 +155,7 @@ test('resolves regular page cards by title or position and verifies a reviewed Y
   await panel.evaluate(()=>{(globalThis as any).badPick=undefined});
   await run('Play the third one');
   await expect(review).toContainText('Third song');
-  await expect(site).toHaveURL('https://www.youtube.com/results?search_query=example%20music');
+  await expect(site).toHaveURL('https://www.youtube.com/results?search_query=JavaScript%20closures');
   await site.getByText('Third song',{exact:true}).evaluate(el=>el.setAttribute('href','/watch?v=hhhhhhhhhhh'));
   await approve();
   await expect(panel.getByRole('status')).toContainText('approved video changed');
@@ -164,7 +167,7 @@ test('resolves regular page cards by title or position and verifies a reviewed Y
   await expect(site).toHaveURL('https://www.youtube.com/watch?v=zyxwvutsrqp');
   await expect(panel.getByRole('status')).toContainText('The video is playing muted',{timeout:12000});
   expect(loads).toEqual(['zyxwvutsrqp']);
-  await site.goto('https://www.youtube.com/results?search_query=example%20music');
+  await site.goto('https://www.youtube.com/results?search_query=JavaScript%20closures');
   await run('Play the second one');
   await expect(review).toContainText('Second song');
   await approve();
@@ -188,6 +191,14 @@ test('resolves regular page cards by title or position and verifies a reviewed Y
   await expect(panel.getByRole('status')).toContainText('The video is playing muted',{timeout:12000});
   await expect(panel.locator('.task-outcome summary')).toContainText('completed (3/3 verified)');
   expect(loads).toEqual(['zyxwvutsrqp','lmnopqrstuv','abcdefghijk']);
+  await site.goto('https://www.youtube.com/results?search_query=JavaScript%20closures');
+  await run('Play the first video.');
+  await expect(review).toContainText('First song');
+  await approve();
+  await expect(site).toHaveURL('https://www.youtube.com/watch?v=abcdefghijk');
+  await expect(panel.getByRole('status')).toContainText('The video is playing muted',{timeout:12000});
+  await expect(panel.locator('.task-outcome summary')).toContainText('completed (1/1 verified)');
+  expect(loads).toEqual(['zyxwvutsrqp','lmnopqrstuv','abcdefghijk','abcdefghijk']);
   const sent=JSON.stringify(await panel.evaluate(()=>(globalThis as any).itemRequests));
   expect(sent).not.toContain('https://example.org/beta');
   expect(sent).not.toContain('Third song');

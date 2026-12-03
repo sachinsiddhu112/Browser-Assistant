@@ -350,9 +350,13 @@ function App(){
    }else chatTurn.current=undefined;
    const scope=past?scopedWorkingContext(past,goal):undefined;
    const ordinalScope=contextualOrdinal(goal)?.scope;
+   if(ordinalScope==='user_presented'){
+    setIntentQuestion('I don’t have a verified list you shared earlier. Open the list or share the exact result again.');
+    return;
+   }
    const targetResource=scope?.resolved.status==='selected'&&scope.resolved.intent==='reference_previous_page'?
     scope.resolved.turn.note?.resourceId:undefined;
-   if(scope?.resolved.status==='ambiguous'&&ordinalScope==='presented'){
+   if(scope?.resolved.status==='ambiguous'&&ordinalScope!=='current'&&contextualOrdinal(goal)){
     setIntentQuestion('Which earlier result list do you mean? Name the search or open the result list again.');
     return;
    }

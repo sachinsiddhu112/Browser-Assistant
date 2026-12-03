@@ -65,6 +65,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
  return navigator.locks.request('browser-assistant-agent-'+windowId,{ifAvailable:true},async lock=>{
   if(!lock)throw new Error('A dynamic task is already running in this window.');
   signal.throwIfAborted();
+  if(contextualOrdinal(goal)?.scope==='user_presented')
+   return {kind:'question',message:'I don’t have a verified list you shared earlier. Open the list or share the exact result again.'};
   const tabCapability=tabObjective(goal);
   const nameReference=contextualItemPhrase(goal);
   const directDestination=nameReference?null:groundedDestination(goal);

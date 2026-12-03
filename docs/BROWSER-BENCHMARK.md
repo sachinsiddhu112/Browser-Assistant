@@ -85,6 +85,8 @@ These fixtures document coverage, not production results. Use the workflow run f
 | BA-27, BA-28 exact wording | `section-summary.spec.ts` | Uses verified named paragraphs and rendered peer-heading order; page excerpts stay on device. |
 | BA-34, BA-35, BA-36 exact wording | `context-journal.spec.ts` | Restores verified prior settings or zoom alone; refuses to undo a non-reversible new tab. BA-36 does not earn completion. |
 | BA-48 exact wording | `named-navigation.spec.ts` | Models a revoked and denied Chrome grant; no navigation or verified receipt is expected. |
+| BA-20, BA-25 exact wording | `visible-items.spec.ts` | Independent search and playback requests; playback requires review and advancing fixture time. |
+| BA-19, BA-21/22/24/37/50 exact wording | `search-followup.spec.ts` | Delayed second result, sparse organic ranks, preserved presented identity, and refusal or clarification without dispatch. |
 | BA-43 subset: delayed, scroll-revealed and reordered results | `search-followup.spec.ts`, context modes | Fixture only. Confirms one search, bounded collection, and an explicit partial result if ranks change; does not certify Google’s current production markup. |
 | Dedicated interruption checks | `context-journal-migration.spec.ts` and `interrupted-history.spec.ts` | Local Chromium storage and test pages. No replay of a historical send is permitted. |
 

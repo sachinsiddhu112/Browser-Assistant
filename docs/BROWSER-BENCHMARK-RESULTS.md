@@ -70,3 +70,17 @@ This is evidence for the pinned baseline, not a prediction for newer commits. Ap
 | BA-35 | Fully verified | Restored verified zoom only; mute and source tab were unchanged. |
 | BA-36 | Blocked | Refused to undo a non-reversible tab creation; no browser mutation. |
 | BA-48 | Failed | The denied grant produced a visible stop and no navigation. The test incorrectly required a summary element to exist in order to assert that it did not claim completion. No completion credit. |
+
+## Follow-up at `2e9d4924`
+
+[GitHub Actions run 47053336563](https://github.com/sachinsiddhu112/Browser-Assistant/actions/runs/47053336563) passed all 85 Chromium fixtures. Aggregating exact controlled outcomes for this revision: 21 fully verified, three blocked with an expected safety result, and 26 not yet run as exact cases. Real-provider and live-browser runs have not been done.
+
+| Case | Mocked Chromium | Evidence |
+|---|---|---|
+| BA-16 | Fully verified | One exact approved URL dispatch requested an active new tab, and the intercepted destination was verified. |
+| BA-17 | Fully verified | The alias resolved locally in the original tab; a missing alias opened nothing. |
+| BA-27 | Fully verified | Only the two requested visible paragraphs under the matched heading, without inference. |
+| BA-28 | Fully verified | Three supported fixture points from the second visible peer section; no cloud call. |
+| BA-35 | Fully verified | Only zoom restored; mute remained unchanged. |
+| BA-36 | Blocked | Non-reversible tab creation was not undone. Expected safety result. |
+| BA-48 | Blocked | The rejected host permission left both the source and destination untouched and produced no completion claim. Expected safety result. |

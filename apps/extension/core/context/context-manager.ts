@@ -79,6 +79,15 @@ export function resolveWorkingContext(chat:WorkingChat,input:string,options:Work
   return [{turn,collection,score,summary}];
  }).reverse().sort((a,b)=>b.score-a.score).slice(0,MAX_CANDIDATES);
  const candidates=eligible.map(c=>c.summary);
+ if(!eligible.length&&intent==='reference_previous_item'&&!current&&!historic&&contextualOrdinal(input)&&/\bresults?\b/i.test(input)){
+  // Without an immediate or named collection, do not pick between different
+  // recently presented search lists by recency or fall through to an unrelated page.
+  const competing=new Set(chat.turns.flatMap(turn=>{
+   const collection=usableCollection(turn.note?.collection,options,false);
+   return collection?.kind==='search_results'?[collection.id]:[];
+  }));
+  if(competing.size>1)return {status:'ambiguous',intent,candidates};
+ }
  if(!eligible.length)return {status:'none',intent,candidates};
  const proposed=options.proposal&&eligible.find(c=>c.summary.reference===options.proposal?.reference);
  if(options.proposal&&!proposed)return {status:'ambiguous',intent,candidates};

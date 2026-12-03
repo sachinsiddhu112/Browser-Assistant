@@ -29,7 +29,7 @@ export function publicSearchAuthority(goal:string,verifiedDestination?:string):P
  const placement=opensBlank?'new':requestedTab(sourcePlacement??'','current');
  const next=clauses.length===index+2?clauses[index+1]:undefined;
  const ordinal=next&&contextualOrdinal(next);
- const result=ordinal&&typeof ordinal.position==='number'&&
+ const result=ordinal&&ordinal.scope!=='user_presented'&&typeof ordinal.position==='number'&&
    (ordinal.action==='play'&&engine==='youtube'&&requestedTab(next,'current')==='current'||ordinal.action==='open'&&engine==='google')?
    {action:ordinal.action,position:ordinal.position,placement:requestedTab(next,'current')}:undefined;
  return {engine,query,placement,hasFollowUp:index<clauses.length-1,...(result?{result}:{})};
