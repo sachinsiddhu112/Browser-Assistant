@@ -1,5 +1,5 @@
 import {afterEach,describe,expect,it,vi} from 'vitest';
-import {captureSectionEvidence} from './section-evidence';
+import {captureSectionEvidence,captureSectionLink} from './section-evidence';
 
 const url='https://example.org/article';
 type Node={tagName:string;innerText:string;private?:boolean;interactive?:boolean;inside?:boolean;onscreen?:boolean;hidden?:boolean;level?:number};
@@ -85,5 +85,37 @@ describe('ordinal section and direct paragraph scope',()=>{
   expect(captureSectionEvidence(url,'Installation',true)).toEqual({
    status:'verified',heading:'Installation',excerpts:['First step','Second step'],
   });
+ });
+});
+
+
+describe('same-origin section link discovery',()=>{
+ function links(rows:{label:string;href:string;hidden?:boolean;download?:boolean}[]){
+  vi.stubGlobal('location',{href:url,origin:'https://example.org',protocol:'https:'});
+  vi.stubGlobal('getComputedStyle',()=>({visibility:'visible',display:'block',opacity:'1'}));
+  vi.stubGlobal('document',{querySelectorAll:()=>rows.map(row=>({
+   href:row.href,innerText:row.label,closest:()=>row.hidden?{}:null,querySelector:()=>null,
+   hasAttribute:(name:string)=>name==='download'&&!!row.download,
+   getBoundingClientRect:()=>({width:80,height:20}),
+  }))});
+ }
+ it('prefers exact labels, accepts one descriptive destination, and rejects competing destinations',()=>{
+  links([{label:'Understanding useEffect',href:'https://example.org/guide'}]);
+  expect(captureSectionLink(url,'useEffect')).toBe('https://example.org/guide');
+  links([{label:'Understanding useEffect',href:'https://example.org/guide'},{label:'useEffect reference',href:'https://example.org/reference'}]);
+  expect(captureSectionLink(url,'useEffect')).toBeNull();
+  links([{label:'Understanding useEffect',href:'https://example.org/guide'},{label:'useEffect',href:'https://example.org/reference'}]);
+  expect(captureSectionLink(url,'useEffect')).toBe('https://example.org/reference');
+ });
+ it('rejects cross-origin, hidden, download, filtered and fragment links',()=>{
+  links([
+   {label:'useEffect',href:'https://other.example.org/guide'},
+   {label:'useEffect',href:'https://example.org/hidden',hidden:true},
+   {label:'useEffect',href:'https://example.org/download',download:true},
+   {label:'useEffect',href:'https://example.org/guide?q=secret'},
+   {label:'useEffect',href:'https://example.org/guide#section'},
+  ]);
+  expect(captureSectionLink(url,'useEffect')).toBeNull();
+  expect(captureSectionLink(url+'/different','useEffect')).toBeNull();
  });
 });
