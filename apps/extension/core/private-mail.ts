@@ -100,7 +100,7 @@ export function requestsTodayApplications(text:string){
   !/\band\b/i.test(read);
 }
 
-export type ApplicationEvidence={companies:string[];scanned:number;ambiguous:number;hasMore:boolean;fingerprint:string;advanced?:true};
+export type ApplicationEvidence={companies:string[];scanned:number;ambiguous:number;missingDate?:number;missingEmployer?:number;hasMore:boolean;fingerprint:string;advanced?:true};
 /** Read rendered Gmail rows only. Match structured dates and conservative
  * receipt language; never guess from the sender when the employer is unclear. */
 export function captureApplicationEvidence(expectedUrl:string,today:string,advanceFrom?:string):ApplicationEvidence|null{
@@ -114,7 +114,7 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
  const day=(date:Date)=>[date.getFullYear(),String(date.getMonth()+1).padStart(2,'0'),String(date.getDate()).padStart(2,'0')].join('-');
  const read=(el:Element|null)=>el?.textContent?.replace(/\s+/g,' ').trim().slice(0,240)??'';
  const named=new Map<string,string>();
- let scanned=0,ambiguous=0;
+ let scanned=0,ambiguous=0,missingDate=0,missingEmployer=0;
  let hash=2166136261;
  const fingerprint=(s:string)=>{for(const c of s)hash=Math.imul(hash^c.charCodeAt(0),16777619)};
  for(const row of main.querySelectorAll('tr.zA,[role="row"]')){
@@ -141,7 +141,7 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
   }
   // A bare clock time or conflicting dates cannot verify the requested day.
   const key=keys.size===1?[...keys][0]:undefined;
-  if(!key){ambiguous++;continue}
+  if(!key){ambiguous++;missingDate++;continue}
   if(key!==today)continue;
   const employers=new Map<string,string>();
   for(const text of [subject,snippet]){
@@ -154,7 +154,7 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
     /^(?:linkedin|indeed|workday|greenhouse|lever|naukri|ashby|smartrecruiters|the company|our company|us)$/i.test(company))continue;
    employers.set(company.normalize('NFKC').toLowerCase(),company);
   }
-  if(employers.size!==1){ambiguous++;continue}
+  if(employers.size!==1){ambiguous++;missingEmployer++;continue}
   for(const [id,company] of employers)named.set(id,company);
  }
  const next=[...document.querySelectorAll<HTMLElement>('[role="button"],button')].filter(el=>visible(el)&&
@@ -165,7 +165,7 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
    ![...main.querySelectorAll('[role="status"]')].some(el=>visible(el)&&/^(?:No conversations|No messages match your search|Your (?:inbox|[a-z ]+ tab) is empty)[.!]?$/i.test(read(el))))return null;
  fingerprint(read(document.querySelector('.Dj')));
  const page=String(hash>>>0);
- const result={companies:[...named.values()].slice(0,30),scanned:Math.min(150,scanned),ambiguous,hasMore:hasMore||named.size>30,fingerprint:page};
+ const result={companies:[...named.values()].slice(0,30),scanned:Math.min(150,scanned),ambiguous,missingDate,missingEmployer,hasMore:hasMore||named.size>30,fingerprint:page};
  if(advanceFrom!==undefined){
   if(advanceFrom!==page||next.length!==1||scanned>150||named.size>30)return null;
   next[0].click();
