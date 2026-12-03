@@ -10,7 +10,8 @@ import {contextualOrdinal,explicitItemOpen,goalContains,itemIdentity,ordinal,pre
 import {groundedTextReference,resolveObservedTarget} from './target-resolution';
 import {sameYouTubeDestination} from '../youtube';
 import {mediaDestination,observeMediaItems,verifyMediaPlayback} from './media-adapter';
-import {privateInferenceIntent} from './data-policy';
+import {objectiveInferenceRoute,privateInferenceIntent,privateInferenceSurface} from './data-policy';
+import {objectiveCloudContext} from './inference-context';
 import {matchesPublicSearch,publicSearchAuthority,type PublicSearchAuthority} from './search-authority';
 import {tabObjective} from './browser-objectives';
 import {nextZoom} from '../tab-operations';
@@ -101,33 +102,35 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   // capability. A direct public destination or tab operation needs no model.
   const protectiveIntent=privateInferenceIntent(goal,options.incognito,resumeMail&&!!options.pendingMail?.mail);
   const protectsInference=protectiveIntent!==undefined;
-  const operationNeedsLocal=(observation:AgentContext['observation'])=>protectsInference||observation.mailbox===true||
-   !!expected?.url&&privateMailbox(expected.url);
+  const privateSurface=(observation?:AgentContext['observation'])=>observation?.mailbox===true||
+   !!expected?.url&&(privateMailbox(expected.url)||privateInferenceSurface(expected.url));
   async function decide(context:AgentContext,signal:AbortSignal){
-   const requiredLocal=operationNeedsLocal(context.observation);
-   const subgoal=focus?.source??context.goal;
+   const routed=(provenPublicLane?:'navigation'|'search_selection')=>objectiveInferenceRoute({
+    wholeGoal:context.goal,source:focus?.source,incognito:options.incognito,mailContinuation:resumeMail&&!!options.pendingMail?.mail,
+    privateSurface:privateSurface(context.observation),provenPublicLane});
+   let route=routed(focus?.authority.kind==='navigate'&&focus.target&&candidates.has(focus.target)?'navigation':undefined);
    if(local){
     try{
      planningProvider='on-device';
-     const raw=await local.prompt(JSON.stringify({...context,goal:subgoal}),{signal,
+     const raw=await local.prompt(JSON.stringify({...context,goal:route.goal,...(focus?{previous:undefined}:{})}),{signal,
       responseConstraint:context.taskState?dynamicAgentDecisionSchema(context.taskState,{snapshot:context}):agentDecisionSchema});
      try{return bindPlannerReply(JSON.parse(raw),context)}
      catch(error){throw new PlannerFailure('INVALID_DECISION',true,'Chrome’s on-device planner returned an invalid next action.',undefined,'validation',error instanceof AgentDecisionError?error.rule:'json_parse',error instanceof AgentDecisionError?error.recoveryCode:undefined)}
     }catch(error){
      signal.throwIfAborted();
-     if(requiredLocal||error instanceof PlannerFailure)throw error;
-     // A local availability/transport failure permits only a separately
-     // approved public projection to fall back, never the whole private task.
+     if(error instanceof PlannerFailure)throw error;
     }
    }
-   if(operationNeedsLocal(context.observation))
+   const publicSearch=privateSurface(context.observation)?undefined:await publicSearchProjection(context);
+   if(route.cloud==='none'&&publicSearch&&focus?.authority.kind==='reviewed_search_item')route=routed('search_selection');
+   if(route.cloud==='none')
     throw new BrowserPreflightFailure('PRIVATE_PROCESSING_UNAVAILABLE','This step needs private processing that isn’t available. Nothing from the private page was sent to the cloud.');
    if(context.recovery&&cloudRecoveries<2)cloudRecoveries++;
    else if(++cloudCalls>8)throw new Error('The task reached its cloud planning limit. No later action ran.');
    correlationId=undefined;
    planningProvider='cloud';
-   const publicSearch=await publicSearchProjection(context);
-   const planned=await decideWithCloud({...context,goal:subgoal,...(publicSearch?{publicSearch}:{})},signal);
+   const scoped=objectiveCloudContext({...context,publicSearch},route.goal,route.cloud,focus?.target);
+   const planned=await decideWithCloud(scoped,signal);
    correlationId=planned.correlationId;
    return planned.decision;
   }
@@ -515,7 +518,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   let reviewedSearchCandidates:{observationId:string;ids:ReadonlySet<string>}|undefined;
   async function publicSearchProjection(context:AgentContext){
    const receipt=publicSearchBinding,doc=bound;
-   if(!receipt||!doc||protectsInference||!context.history.some(row=>row.kind==='search'&&row.status==='verified')||
+   if(!receipt||!doc||options.incognito||privateInferenceIntent(focus?.source??goal)||
+    protectsInference&&focus?.authority.kind!=='reviewed_search_item'||!context.history.some(row=>row.kind==='search'&&row.status==='verified')||
     !context.taskState?.availableActions.some(action=>action==='open_link'||action==='resolve_item')||
     context.observation.id!==observed.id||doc.documentIds[0]!==receipt.documentId||
     /\b(?:my|our)\b/i.test(focus?.source??goal))return;
@@ -739,7 +743,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    const knownScope=new TaskState(goal,navigationTargets,{requiredNavigation:!!directCandidate||!!directDestination?.explicitSite,authorizedSearch:searchScope});
    if(standaloneSummary&&!protectsInference&&!privateMailbox(expected.url??'')){
     inferred=[{id:'o1',requirement:'summarize_page',dependsOn:[],source:goal,authority:standaloneSummary}];
-   }else if(!tabCapability&&!requestedSource&&!mailToday&&!protectsInference&&!privateMailbox(expected.url??'')&&!reference&&(!searchScope||compoundSearchObjectives(goal))&&!navigationTargets.length&&
+   }else if(!tabCapability&&!requestedSource&&!mailToday&&!protectsInference&&!privateSurface()&&!reference&&(!searchScope||compoundSearchObjectives(goal))&&!navigationTargets.length&&
     possibleCompound(goal)&&(!knownScope.required.length||knownScope.required.includes('unverified_follow_up'))){
     try{
      const input=parseObjectivePlanInput({mode:'objectives',version:1,goal:maskCloudText(goal),
