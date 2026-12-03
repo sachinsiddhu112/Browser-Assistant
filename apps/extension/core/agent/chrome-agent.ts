@@ -21,7 +21,7 @@ import {captureResponseEvidence} from './response-evidence';
 import {semanticPage,verifyDraft} from './semantic-page';
 import {explicitDestinationSequence,TaskState} from './task-state';
 import {runBrowserAgent,type AgentRunResult} from './runtime';
-import {bindObjectiveAuthority,possibleCompound,summaryAuthority,type BoundObjective} from './objective-authority';
+import {bindObjectiveAuthority,possibleCompound,compoundSearchObjectives,summaryAuthority,type BoundObjective} from './objective-authority';
 import {captureSectionEvidence} from './section-evidence';
 import {bindPlannerReply,decideWithCloud,proposeCloudObjectives} from './planner';
 import {BrowserPreflightFailure,classifyBrowserPreflight} from './recovery';
@@ -518,7 +518,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    if(!receipt||!doc||protectsInference||!context.history.some(row=>row.kind==='search'&&row.status==='verified')||
     !context.taskState?.availableActions.some(action=>action==='open_link'||action==='resolve_item')||
     context.observation.id!==observed.id||doc.documentIds[0]!==receipt.documentId||
-    /(?:my|our)/i.test(focus?.source??goal))return;
+    /\b(?:my|our)\b/i.test(focus?.source??goal))return;
    const tab=await same();
    if(tab.id!==receipt.id||tab.url!==receipt.url||!googleResultsPage(tab.url))return;
    const verified=await pageTarget(doc);
@@ -739,7 +739,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    const knownScope=new TaskState(goal,navigationTargets,{requiredNavigation:!!directCandidate||!!directDestination?.explicitSite,authorizedSearch:searchScope});
    if(standaloneSummary&&!protectsInference&&!privateMailbox(expected.url??'')){
     inferred=[{id:'o1',requirement:'summarize_page',dependsOn:[],source:goal,authority:standaloneSummary}];
-   }else if(!tabCapability&&!requestedSource&&!mailToday&&!protectsInference&&!privateMailbox(expected.url??'')&&!reference&&!searchScope&&!navigationTargets.length&&
+   }else if(!tabCapability&&!requestedSource&&!mailToday&&!protectsInference&&!privateMailbox(expected.url??'')&&!reference&&(!searchScope||compoundSearchObjectives(goal))&&!navigationTargets.length&&
     possibleCompound(goal)&&(!knownScope.required.length||knownScope.required.includes('unverified_follow_up'))){
     try{
      const input=parseObjectivePlanInput({mode:'objectives',version:1,goal:maskCloudText(goal),
@@ -765,6 +765,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       return id;
      });
      for(const url of candidatesToCheck)await assertSiteAccess(url);
+     if(searchScope&&inferred.every(objective=>objective.authority.kind!=='unsupported'))searchScope=undefined;
     }catch{signal.throwIfAborted();inferred=undefined}
    }
    const plannedList=inferred?.find(o=>o.authority.kind==='list')?.authority;

@@ -2,7 +2,7 @@ import {afterEach,describe,expect,it,vi} from 'vitest';
 import {captureSectionEvidence} from './section-evidence';
 
 const url='https://example.org/article';
-type Node={tagName:string;innerText:string;private?:boolean;interactive?:boolean;inside?:boolean;onscreen?:boolean;hidden?:boolean};
+type Node={tagName:string;innerText:string;private?:boolean;interactive?:boolean;inside?:boolean;onscreen?:boolean;hidden?:boolean;level?:number};
 const heading=(innerText:string,more:Partial<Node>={}):Node=>({tagName:'H2',innerText,...more});
 const para=(innerText:string,more:Partial<Node>={}):Node=>({tagName:'P',innerText,...more});
 function mock(items:Node[],href=url){
@@ -11,12 +11,13 @@ function mock(items:Node[],href=url){
  const nodes=items.map(item=>({
   ...item,closest:(selector:string)=>selector==='main,article,[role="main"]'?(item.inside===false?nested:root):item.private?{}:null,
   querySelector:()=>item.interactive?{}:null,
+  getAttribute:(name:string)=>name==='aria-level'&&item.level?String(item.level):null,
   checkVisibility:()=>!item.hidden,
   getBoundingClientRect:()=>({width:80,height:20,top:item.onscreen===false?800:1,bottom:item.onscreen===false?820:21,left:1,right:81}),
  }));
  vi.stubGlobal('location',{href});vi.stubGlobal('innerHeight',600);vi.stubGlobal('innerWidth',800);
  vi.stubGlobal('getComputedStyle',()=>({visibility:'visible',display:'block',opacity:'1'}));
- vi.stubGlobal('document',{querySelectorAll:()=>nodes.filter(node=>/^H[1-6]$/.test(node.tagName))});
+ vi.stubGlobal('document',{querySelectorAll:()=>nodes.filter(node=>/^H[1-6]$/.test(node.tagName)||node.level)});
 }
 afterEach(()=>vi.unstubAllGlobals());
 
@@ -25,17 +26,32 @@ describe('rendered named section evidence',()=>{
   mock([para('before'),heading('  ARM   support: '),para('  runs  locally '),heading('Subsection',{tagName:'H3'}),
    para('one extra detail'),heading('Peer'),para('not part of the same section')]);
   expect(captureSectionEvidence(url,'arm support')).toEqual({status:'verified',heading:'ARM support:',excerpts:['runs locally','one extra detail']});
-  expect(captureSectionEvidence(url,'support')).toEqual({status:'missing'});
+  expect(captureSectionEvidence(url,'port')).toEqual({status:'missing'});
  });
  it('refuses duplicate rendered headings including off-screen matches',()=>{
   mock([heading('Overview'),para('data'),heading('Overview',{onscreen:false})]);
   expect(captureSectionEvidence(url,'overview')).toEqual({status:'ambiguous'});
  });
- it('rejects private, interactive, nested, hidden and nonvisible content',()=>{
+ it('rejects private, interactive, nested and hidden content',()=>{
   mock([heading('Overview'),heading('Overview',{hidden:true}),para('secret',{private:true}),
    para('form or nested editing control',{interactive:true}),para('separate article',{inside:false}),
-   para('below viewport',{onscreen:false}),para('hidden',{hidden:true}),para('visible fact')]);
+   para('hidden',{hidden:true}),para('visible fact')]);
   expect(captureSectionEvidence(url,'overview')).toEqual({status:'verified',heading:'Overview',excerpts:['visible fact']});
+ });
+ it('reads rendered DOM headings and prose below the viewport without scrolling',()=>{
+  mock([heading('Background'),para('earlier page copy'),
+   heading('Installation & Setup',{onscreen:false,tagName:'DIV',level:2}),
+   para('Install with the package manager.',{onscreen:false}),
+   heading('Examples',{onscreen:false,tagName:'DIV',level:2}),para('not from setup',{onscreen:false})]);
+  expect(captureSectionEvidence(url,'installation and setup')).toEqual({
+   status:'verified',heading:'Installation & Setup',excerpts:['Install with the package manager.']});
+ });
+ it('requires a unique descriptive heading; a literal exact heading takes precedence',()=>{
+  mock([heading('GitHub Installation Guide'),para('first'),heading('Local Installation Guide'),para('second')]);
+  expect(captureSectionEvidence(url,'installation guide')).toEqual({status:'ambiguous'});
+  expect(captureSectionEvidence(url,'github installation')).toMatchObject({status:'verified',excerpts:['first']});
+  mock([heading('Installation'),para('exact'),heading('Local Installation Guide'),para('not exact')]);
+  expect(captureSectionEvidence(url,'installation')).toMatchObject({status:'verified',excerpts:['exact']});
  });
  it('requires the exact HTTPS document and bounds excerpts',()=>{
   mock([heading('Overview'),...Array.from({length:10},(_,i)=>para(String(i).repeat(900)))]);

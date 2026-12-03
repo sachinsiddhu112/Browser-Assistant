@@ -143,6 +143,7 @@ export const objectivePlanPrompt=[
  'Keep each individually requested outcome; represent work the capability list cannot do as unsupported. Do not invent, approve, broaden, or repeat an action.',
  'List dependencies before dependents, use unique o1-style IDs, and copy each objective source verbatim from the supplied goal.',
  'Destination names, search text, draft instructions and unresolved item references must be copied verbatim from that objective source. Do not invent URLs, extra tabs, selectors, quantities or content.',
+ 'If a command opens one new tab to perform a search, use one catalog_search objective with new placement and include both clauses in its exact source. If asked to find a named section and summarize it, use one summarize_page objective with both clauses verbatim.',
  'For requested public page summaries, propose summarize_page with the exact instruction. Do not provide page content or a fabricated summary; local execution must verify the page and evidence.',
  'A send_prompt proposal must depend on draft and be explicitly requested as an action. A verify_response proposal must depend on send_prompt. Runtime verifies and requests approvals independently.',
 ].join(' ');

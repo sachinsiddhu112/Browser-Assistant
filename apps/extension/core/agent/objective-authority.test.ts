@@ -37,3 +37,19 @@ describe('objective authority',()=>{
   expect(bindObjectiveAuthority([{...summary,source:excessive,args:{instruction:excessive}}],excessive,()=>undefined)[0].requirement).toBe('unverified_follow_up');
  });
 });
+
+it('covers a comma-separated search allocation and grounded section summary without granting extra tabs',()=>{
+ const goal='Open a new tab, search for React official documentation, open the official website, find the section about useEffect, and summarize it in five points.';
+ const entries=[
+  {...search,id:'o1',dependsOn:[],source:'Open a new tab, search for React official documentation',args:{query:'React official documentation',placement:'new'}},
+  {id:'o2',capability:'open_link',dependsOn:['o1'],source:'open the official website',args:{reference:'official website',placement:'current'}},
+  {id:'o3',capability:'summarize_page',dependsOn:['o2'],source:'find the section about useEffect, and summarize it in five points',args:{instruction:'summarize it in five points'}},
+ ];
+ expect(possibleCompound(goal)).toBe(true);
+ expect(bindObjectiveAuthority(entries,goal,()=>undefined)).toMatchObject([
+  {requirement:'catalog_search',authority:{placement:'new',query:'React official documentation'}},
+  {requirement:'open_link',authority:{placement:'current'}},
+  {requirement:'summarize_page',authority:{heading:'useEffect',count:5}},
+ ]);
+ expect(bindObjectiveAuthority([entries[0],{...entries[1],args:{...entries[1].args,placement:'new'}},entries[2]],goal,()=>undefined)[1].requirement).toBe('unverified_follow_up');
+});

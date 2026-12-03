@@ -43,3 +43,69 @@ test('a counted on-device summary uses only the requested visible section and ve
    excerpts:['Start by opening a connection.','End by closing the connection.']})));
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
+
+test('benchmark G: one new search tab, reviewed official documentation, and five local useEffect points',async()=>{
+ const dir=await mkdtemp(resolve(tmpdir(),'assistant-react-benchmark-'));
+ const extension=resolve('apps/extension/.output/chrome-mv3-test');
+ const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
+  args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ try{
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  const excerpts=['Connect a component to an external system.','Pass dependencies as an inline list.','React runs setup after a commit.','Cleanup runs before the effect re-runs.','Cleanup also runs after unmount.'];
+  const docs='https://react.dev/reference/react/useEffect';
+  let searches=0,visits=0;
+  await context.route('https://example.com/**',r=>r.fulfill({contentType:'text/html',body:'<main>ORIGIN-PAGE-ONLY</main>'}));
+  await context.route('https://www.google.com/search?**',r=>{searches++;return r.fulfill({contentType:'text/html',body:
+   '<main><div id="search"><a href="https://example.org/blog"><h3>Third-party tutorial</h3></a>'+
+   '<a href="'+docs+'"><h3>useEffect – React</h3></a></div><p>SEARCH-BODY-ONLY</p></main>'})});
+  await context.route(docs,r=>{visits++;return r.fulfill({contentType:'text/html',body:
+   '<main><h1>React API</h1><h2>useEffect</h2>'+excerpts.map(line=>'<p>'+line+'</p>').join('')+
+   '<h2>Another Hook</h2><p>UNRELATED-APPENDIX</p></main>'})});
+  const starter=await context.newPage();await starter.goto('https://example.com/start');
+  const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  const goal='Open a new tab, search for React official documentation, open the official website, find the section about useEffect, and summarize it in five points.';
+  await panel.evaluate(({excerpts})=>{
+   const state={cloud:[] as any[],local:[] as unknown[]};
+   Object.assign(globalThis,{reactBenchmark:state});
+   Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{availability:async()=> 'available',
+    create:async()=>({destroy(){},prompt:async(raw:string)=>{
+     const input=JSON.parse(raw);
+     if(input.instruction!=='Summarize the visible document')throw Error('Fixture: local planner unavailable');
+     state.local.push(input);
+     return JSON.stringify({points:excerpts});
+    }})}});
+   globalThis.fetch=async(_url,init)=>{
+    const req=JSON.parse(String(init?.body));state.cloud.push(req);
+    if(req.mode==='objectives')return Response.json({decision:{version:1,objectives:[
+     {id:'o1',capability:'catalog_search',dependsOn:[],source:'Open a new tab, search for React official documentation',args:{query:'React official documentation',placement:'new'}},
+     {id:'o2',capability:'open_link',dependsOn:['o1'],source:'open the official website',args:{selector:null,reference:'official website',placement:'current'}},
+     {id:'o3',capability:'summarize_page',dependsOn:['o2'],source:'find the section about useEffect, and summarize it in five points',args:{instruction:'find the section about useEffect, and summarize it in five points'}},
+    ]}});
+    const match=req.publicSearch?.items.find((row:{domain:string})=>row.domain==='react.dev');
+    return Response.json({decision:match?{kind:'open_link',element:match.id,placement:'current'}:
+     {kind:'search',text:'React official documentation',placement:'new'}});
+   };
+  },{excerpts});
+  await panel.getByRole('textbox',{name:'Command'}).fill(goal);
+  await starter.bringToFront();
+  const before=context.pages().length, next=context.waitForEvent('page');
+  await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  const resultPage=await next;
+  const review=panel.getByRole('button',{name:'Open and continue'});
+  await expect(review).toBeVisible();
+  await expect(resultPage).toHaveURL(/www\.google\.com\/search/);
+  expect(visits).toBe(0);
+  await review.evaluate((button:HTMLButtonElement)=>button.click());
+  await expect(resultPage).toHaveURL(docs);
+  await expect(panel.locator('.task-outcome summary')).toContainText('completed (3/3 verified)');
+  await expect(panel.locator('.result-message')).toContainText('5. Cleanup also runs after unmount.');
+  await expect(starter).toHaveURL('https://example.com/start');
+  expect(context.pages()).toHaveLength(before+1);
+  expect([searches,visits]).toEqual([1,1]);
+  const {cloud,local}=await panel.evaluate(()=>(globalThis as any).reactBenchmark);
+  expect(cloud.find((r:any)=>r.publicSearch)?.publicSearch.items).toEqual([
+   {id:expect.any(String),title:'Third-party tutorial',domain:'example.org'},{id:expect.any(String),title:'useEffect – React',domain:'react.dev'}]);
+  expect(JSON.stringify(cloud)).not.toMatch(/ORIGIN-PAGE-ONLY|SEARCH-BODY-ONLY|UNRELATED-APPENDIX|react\.dev\/reference|Cleanup also runs/);
+  expect(local).toEqual([{instruction:'Summarize the visible document',count:5,excerpts}]);
+ }finally{await context.close();await rm(dir,{recursive:true,force:true})}
+});

@@ -2,6 +2,7 @@ import type {ObjectiveSpec} from './capabilities';
 
 import {groundedDestination} from './site-resolver';
 import {contextualOrdinal,goalContains,presentedCount} from './item-catalog';
+import {tabObjective} from './browser-objectives';
 import {requestedTab} from '../navigation-intent';
 
 type WireObjective={id:string;capability:string;dependsOn:readonly string[];source:string;args:object};
@@ -19,7 +20,28 @@ export type BoundObjective=ObjectiveSpec & {source:string;authority:SourceAuthor
 
 const forbidden=/\b(?:do not|don't|never|instead|unless|except|password|passcode|otp|secret|token|credit card|api key|cvv)\b/i;
 const markers=/\s*(?:;|,\s*(?:and\s+)?then\b|\b(?:and\s+then|then|followed\s+by|after\s+that|afterwards)\b)\s*/i;
-export const possibleCompound=(goal:string)=>goal.split(markers).filter(s=>s.trim()).length>1;
+const commaAction=/,\s*(?:and\s+)?(?=(?:please\s+)?(?:open|visit|search|find|locate|list|show|play|draft|send|summari[sz]e|scroll|read)\b)/i;
+function objectiveClauses(goal:string){
+ const sections=goal.split(markers).flatMap(part=>part.split(commaAction)).map(trim).filter(Boolean);
+ const clauses:string[]=[];
+ // Keep a tab allocation with the search it authorizes and a section lookup
+ // with the read it supplies, rather than turning either into a second effect.
+ for(const part of sections){
+  const previous=clauses.at(-1);
+  const tab=previous&&tabObjective(previous);
+  if(previous&&(tab&&tab.operation==='new'&&tab.count===1&&/^(?:please\s+)?search\b/i.test(part)||
+   /^(?:please\s+)?(?:find|locate) (?:the )?section\b/i.test(previous)&&/^summari[sz]e it\b/i.test(part))){
+   const from=goal.indexOf(previous),through=goal.indexOf(part,from+previous.length);
+   if(from>=0&&through>=0){clauses[clauses.length-1]=goal.slice(from,through+part.length);continue}
+  }
+  clauses.push(part);
+ }
+ return clauses;
+}
+export const possibleCompound=(goal:string)=>objectiveClauses(goal).length>1;
+export const compoundSearchObjectives=(goal:string)=>objectiveClauses(goal).length>=3&&
+ objectiveClauses(goal).some(source=>summaryAuthority(source)!==undefined);
+
 const trim=(t:string)=>t.trim().replace(/[.!?]+$/,'').trim();
 const normalize=(t:string)=>t.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
 const operations=/\b(?:navigate|visit|open|search|find|list|play|watch|draft|write|type|fill|enter|send|submit|prompt|ask|scroll|summarize|compare|show|read)\b/i;
@@ -42,7 +64,7 @@ export function summaryAuthority(clause:string):Extract<SourceAuthority,{kind:'s
 }
 
 export function bindObjectiveAuthority(entries:readonly WireObjective[],goal:string,bindSite:(destination:NonNullable<ReturnType<typeof groundedDestination>>)=>string|undefined):BoundObjective[]{
- const clauses=goal.split(markers).map(trim).filter(Boolean);
+ const clauses=objectiveClauses(goal);
  const fallback=(source:string,id:string,dependsOn:readonly string[]):BoundObjective=>({id,dependsOn,source,requirement:'unverified_follow_up',authority:{kind:'unsupported'}});
  let last:BoundObjective|undefined;
  let newTabs=0,lastClause=-1;
@@ -71,12 +93,16 @@ export function bindObjectiveAuthority(entries:readonly WireObjective[],goal:str
     if(target){if(destination.tab==='new')newTabs++;return done({...base,requirement:'navigate',target,authority:{kind:'navigate',destination}})}
    }
   }
-  if(capability==='catalog_search'&&/^\s*(?:please\s+)?(?:search|find|look up)\b/i.test(clause)&&typeof args.query==='string'&&
+  const assignedSearch=/^(.+?)(?:,\s*|\s+(?:and then|then|and)\s+)((?:please\s+)?search\b.*)$/i.exec(clause);
+  const tabAllocation=assignedSearch&&tabObjective(assignedSearch[1]);
+  const allocatesTab=tabAllocation&&tabAllocation.operation==='new'&&tabAllocation.count===1;
+  const searchClause=allocatesTab?assignedSearch![2]:clause;
+  if(capability==='catalog_search'&&/^\s*(?:please\s+)?(?:search|find|look up)\b/i.test(searchClause)&&typeof args.query==='string'&&
    args.query.length<=200&&goalContains(clause,args.query)&&!/@|https?:|[\r\n]/i.test(args.query)){
-   const match=/\b(?:search|look up|find)\s+(?:(google|youtube|you tube)\s+)?(?:for\s+)?(.+)$/i.exec(clause);
+   const match=/\b(?:search|look up|find)\s+(?:(google|youtube|you tube)\s+)?(?:for\s+)?(.+)$/i.exec(searchClause);
    const query=match?.[2].replace(/\s+(?:in|on)\s+(?:a |the )?(?:new|another|separate|same|current|this|existing) tab$/i,'').trim();
    if(query&&normalize(query)===normalize(args.query)){
-    const placement=requestedTab(clause,'current'),engine=match?.[1]&&/^you ?tube$/i.test(match[1])?'youtube':'google';
+    const placement=allocatesTab?'new':requestedTab(searchClause,'current'),engine=match?.[1]&&/^you ?tube$/i.test(match[1])?'youtube':'google';
     if((placement==='current'||newTabs<3)&&args.placement===placement){
      if(placement==='new')newTabs++;
      return done({...base,requirement:'catalog_search',authority:{kind:'search',query,placement,engine}});
