@@ -19,7 +19,7 @@ export type Conversation={id:string;mode:'durable';schemaVersion:typeof JOURNAL_
 export type Turn={id:string;conversationId:string;createdAt:number};
 export type TurnTaskRelation='originated'|'continued'|'corrected'|'clarified'|'undo_requested'|'referenced'|'reported';
 export type Link={id:string;turnId:string;taskId:string;relation:TurnTaskRelation};
-export type Task={id:string;conversationId:string;originTurnId:string;activeTurnId:string;revision:number;summaryClaim?:SummaryContinuationCandidate;status:TaskStatus;createdAt:number;updatedAt:number};
+export type Task={id:string;conversationId:string;originTurnId:string;activeTurnId:string;revision:number;summaryClaim?:{objectiveId:string;objectiveRevision:number};readOnlyClaim?:ReadOnlyContinuationCandidate;status:TaskStatus;createdAt:number;updatedAt:number};
 export type Objective={id:string;taskId:string;requirement:string;dependsOn:readonly string[];revision:number;status:'pending'|'verified'|'needs_review'|'retired';sourceTurnId?:string};
 export type Attempt={id:string;objectiveId:string;objectiveRevision?:number;taskId:string;executedInTurnId:string;operation:string;status:AttemptStatus;createdAt:number;dispatchedAt?:number};
 export type PendingAttempt=Attempt&{status:'prepared'|'dispatching'|'uncertain'};
@@ -27,13 +27,15 @@ export type Receipt={id:string;actionAttemptId:string;objectiveId:string;objecti
 
 export type ObjectiveRevision=Objective&{objectiveId:string;taskRevision:number;createdAt:number};
 export type ObjectiveCorrection={expectedRevision:number;objectives:readonly ObjectiveSpec[];changedObjectiveIds?:readonly string[]};
-export type SummaryContinuationCandidate={objectiveId:string;objectiveRevision:number};
-export type SummaryContinuation=SummaryContinuationCandidate&{
+export type ReadOnlyContinuationRequirement='summarize_page'|'list_items';
+export const readOnlyContinuationOperations={summarize_page:'page_summary',list_items:'list_items'} as const;
+export type ReadOnlyContinuationCandidate={objectiveId:string;objectiveRevision:number;requirement:ReadOnlyContinuationRequirement};
+export type ReadOnlyContinuation=ReadOnlyContinuationCandidate&{
  scope:TaskScope;objectives:ObjectiveSpec[];verifiedObjectiveIds:string[];previousActionId:number;
 };
 export type InterruptedTaskSummary={
  taskId:string;conversationId:string;updatedAt:number;status:Extract<TaskStatus,'running'|'uncertain'|'blocked'|'partial'|'awaiting_clarification'>;pendingCount:number;receiptCount:number;
- summaryContinuation?:SummaryContinuationCandidate;
+ readOnlyContinuation?:ReadOnlyContinuationCandidate;
  objectiveSummaries:Pick<Objective,'id'|'requirement'|'status'|'revision'>[];
  receiptSummaries:Pick<Receipt,'operation'|'objectiveId'|'objectiveRevision'|'createdAt'>[];
  pendingAttempts:Pick<PendingAttempt,'operation'|'objectiveId'|'objectiveRevision'|'status'|'createdAt'>[];
@@ -44,8 +46,8 @@ export interface ContextJournal {
  record(scope:TaskScope,event:JournalEvent):Promise<void>;
  /** Persist only structural initial intent, before any dispatch. */
  stageObjectives(scope:TaskScope,specs:readonly ObjectiveSpec[]):Promise<void>;
- /** Explicit caller only. Claims a pending read-only summary; never executes it. */
- beginSummaryContinuation(taskId:string,newTurnId:string):Promise<SummaryContinuation>;
+ /** Explicit caller only. Claims one pending supported read-only requirement; never executes it. */
+ beginReadOnlyContinuation(taskId:string,newTurnId:string,requirement:ReadOnlyContinuationRequirement):Promise<ReadOnlyContinuation>;
  /** Links a known conversation turn; references/reports do not move active execution authority. */
  linkTurn(scope:TaskScope,relation:Exclude<TurnTaskRelation,'originated'>):Promise<void>;
  /** Atomically replace unfinished graph intent; dependent verified evidence requires explicit review. */

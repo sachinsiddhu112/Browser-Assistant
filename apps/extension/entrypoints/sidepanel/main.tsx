@@ -4,7 +4,7 @@ import type {AgentRunResult} from '../../core/agent/runtime';
 import {scopedWorkingContext} from '../../core/context/context-manager';
 import {contextualOrdinal} from '../../core/agent/item-catalog';
 import {runChromeAgent} from '../../core/agent/chrome-agent';
-import {summaryAuthority} from '../../core/agent/objective-authority';
+import {readOnlyContinuationObjective,type ReadOnlySelection} from '../../core/context/read-only-continuation';
 import {approvesNextMailPage,privateMailbox} from '../../core/private-mail';
 import {chatKey,chatSources,cloudConversation,relevantCollections,modelContext,pendingQuestion,taskKey,WorkingChat,type ChatNote} from '../../core/working-chat';
 import React,{useEffect,useRef,useState} from 'react';
@@ -195,7 +195,7 @@ function App(){
  const [intentQuestion,setIntentQuestion]=useState('');
  const [mailAnswer,setMailAnswer]=useState<{id:string;text:string}|null>(null);
  const [chat,setChat]=useState<WorkingChat|null>(null);
- const [continueSummary,setContinueSummary]=useState<string>();
+ const [continueReadOnly,setContinueReadOnly]=useState<ReadOnlySelection>();
  const [resetting,setResetting]=useState(false);
  const windowRef=useRef<number|undefined>(undefined),chatTurn=useRef<string|undefined>(undefined);
  const startingChat=useRef(false);
@@ -315,12 +315,11 @@ function App(){
  async function run(){
   const goal=command.trim();
   if(startingChat.current||resetting||!goal||guidedAbort.current||research.busy||research.review||application.busy||application.review||pending||preparing||listening||session&&!terminal(session))return;
-  const continueSummaryTask=continueSummary;
-  if(continueSummaryTask&&!summaryAuthority(goal)){
-   setError('Enter a fresh read-only summary command, or cancel the unfinished summary to start a different task.');
+  if(continueReadOnly&&!readOnlyContinuationObjective(goal,continueReadOnly.requirement)){
+   setError('Enter a new command for the selected read-only step, or cancel to start an unrelated task.');
    return;
   }
-  if(continueSummaryTask)setContinueSummary(undefined);
+  if(continueReadOnly)setContinueReadOnly(undefined);
   const controller=new AbortController(),signal=controller.signal;
   guidedAbort.current=controller;
   setGuiding(true);setAgentProgress('');setExecutionLog([]);setTaskOutcome(null);clearOutcomeActions();setDiagnosticCopy('');setError('');setIntentQuestion('');setSession(null);setMailAnswer(null);setDraftNotice('');
@@ -363,7 +362,7 @@ function App(){
     setIntentQuestion('I can’t verify which earlier list you mean. Name the search or open the result list again.');
     return;
    }
-   const result=await runChromeAgent({windowId:window.id,goal,signal,incognito:window.incognito,continueSummaryTask,
+   const result=await runChromeAgent({windowId:window.id,goal,signal,incognito:window.incognito,continueReadOnly,
     chatId:past?.id,turnId:chatTurn.current,targetResource,previousTurnId:past?.turns.at(-1)?.id,previous:scope?.local,progress:setAgentProgress,
     diagnostic:event=>setExecutionLog(items=>[...items.slice(-39),event]),
     selectSite:(name,placement)=>withApproval(()=>chooseSiteForPlan(name,placement,signal)),
@@ -479,7 +478,7 @@ function App(){
   try{
    const r=await rawMessage('CHAT_RESET',{},false);
    setChat(WorkingChat.parse(r.chat));setSession(null);research.clear();application.clear();
-   setCommand('');setContinueSummary(undefined);setMailAnswer(null);setIntentQuestion('');setSiteReview(null);setSiteChoices(null);setError('');setDraftNotice('');setExecutionLog([]);setTaskOutcome(null);clearOutcomeActions();setDiagnosticCopy('');
+   setCommand('');setContinueReadOnly(undefined);setMailAnswer(null);setIntentQuestion('');setSiteReview(null);setSiteChoices(null);setError('');setDraftNotice('');setExecutionLog([]);setTaskOutcome(null);clearOutcomeActions();setDiagnosticCopy('');
   }catch(e){setError(e instanceof Error?e.message:'Could not clear the current chat.')}
   finally{setResetting(false)}
  }
@@ -528,9 +527,9 @@ function App(){
 
   <form className="composer card" noValidate onSubmit={e=>{e.preventDefault();if(!siteReview&&!siteChoices)void run()}}>
    <label htmlFor="command">Command</label>
-   {continueSummary&&<div className="tool-stack" role="status">
-    <p>Open the intended page and describe the summary again. Run task confirms the active page. No previous site will reopen or receive data.</p>
-    <button className="quiet" type="button" onClick={()=>setContinueSummary(undefined)}>Cancel summary continuation</button>
+   {continueReadOnly&&<div className="tool-stack" role="status">
+    <p>Open the intended page and {continueReadOnly.requirement==='summarize_page'?'describe the summary again':'say how many current-page results to list'}. Run task confirms the active page. No previous action will be repeated.</p>
+    <button className="quiet" type="button" onClick={()=>setContinueReadOnly(undefined)}>Cancel continuation</button>
    </div>}
    <textarea id="command" maxLength={MAX_DICTATION_CHARS} placeholder="Try Scroll down or Research a topic" value={command} disabled={preparing||listening||guiding||running||research.busy||application.busy} onChange={e=>changeCommand(e.target.value)}/>
    <div className="examples" aria-label="Example commands">
@@ -667,8 +666,8 @@ function App(){
      <button className="secondary" type="button" disabled={pending} onClick={()=>void send('SHOW_OVERLAY')}>Show assistant on page</button>
      <button className="secondary" type="button" disabled={busy||!command.trim()} onClick={()=>void prepare()}>{preparing?'Preparing…':'Suggest a supported command'}</button>
     </div>
-    <ExecutionHistory active={activeTools==='tools'} disabled={busy} conversationId={chat?.id} onContinueSummary={id=>{
-     setContinueSummary(id);setActiveTools(null);changeCommand('');document.getElementById('command')?.focus();
+    <ExecutionHistory active={activeTools==='tools'} disabled={busy} conversationId={chat?.id} onContinueReadOnly={selection=>{
+     setContinueReadOnly(selection);setActiveTools(null);changeCommand('');document.getElementById('command')?.focus();
     }}/>
    </section>
   </div>

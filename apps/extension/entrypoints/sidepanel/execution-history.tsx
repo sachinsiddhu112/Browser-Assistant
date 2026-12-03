@@ -1,8 +1,9 @@
 import {useEffect,useState} from 'react';
 import {HISTORY_KEY,RETENTION_DAYS,type InterruptedTaskSummary} from '../../core/context/contracts';
 import {createIndexedJournal} from '../../core/context/indexeddb';
+import type {ReadOnlySelection} from '../../core/context/read-only-continuation';
 
-export function ExecutionHistory({active,disabled,conversationId,onContinueSummary}:{active:boolean;disabled:boolean;conversationId?:string;onContinueSummary(taskId:string):void}){
+export function ExecutionHistory({active,disabled,conversationId,onContinueReadOnly}:{active:boolean;disabled:boolean;conversationId?:string;onContinueReadOnly(selection:ReadOnlySelection):void}){
  const [enabled,setEnabled]=useState<boolean>(),[working,setWorking]=useState(false);
  const [available,setAvailable]=useState<boolean>();
  const [interrupted,setInterrupted]=useState<InterruptedTaskSummary[]>();
@@ -66,13 +67,15 @@ export function ExecutionHistory({active,disabled,conversationId,onContinueSumma
    <p className="muted">Read-only history. This does not reopen tabs, restore permissions, or repeat actions.</p>
    {!interrupted.length&&<p>No unfinished tasks found.</p>}
    {interrupted.map(row=><details key={row.taskId}>
-    <summary>{new Date(row.updatedAt).toLocaleString()} · {row.status==='running'?'Not finalized':row.status==='uncertain'?'Uncertain':'Unfinished summary'}</summary>
+    <summary>{new Date(row.updatedAt).toLocaleString()} · {row.status==='running'?'Not finalized':row.status==='uncertain'?'Uncertain':'Unfinished read-only step'}</summary>
     <p>{row.receiptCount} recorded {row.receiptCount===1?'receipt':'receipts'}; {row.objectiveSummaries.filter(objective=>objective.status==='verified').length} verified {row.objectiveSummaries.filter(objective=>objective.status==='verified').length===1?'objective':'objectives'}.</p>
     {row.pendingCount>0?<p>One or more operations may have run without a verified receipt. Check the website manually before trying that step again.</p>:
      <p>No unresolved operation is recorded. Open the relevant page and give a fresh command for the unfinished step.</p>}
     {row.pendingAttempts.length>0&&<ul>{row.pendingAttempts.map((attempt,index)=><li key={index}>{attempt.operation.replaceAll('_',' ')}: {attempt.status==='prepared'?'dispatch not recorded':'outcome unverified'}</li>)}</ul>}
-    {row.summaryContinuation&&<button type="button" className="secondary" disabled={disabled||working}
-     onClick={()=>onContinueSummary(row.taskId)}>Continue this read-only summary</button>}
+    {row.readOnlyContinuation&&<button type="button" className="secondary" disabled={disabled||working}
+     onClick={()=>row.readOnlyContinuation&&onContinueReadOnly({taskId:row.taskId,requirement:row.readOnlyContinuation.requirement})}>
+      Continue this read-only {row.readOnlyContinuation.requirement==='summarize_page'?'summary':'list'}
+    </button>}
    </details>)}
   </section>}
   <button type="button" className="secondary" disabled={disabled||working||!conversationId}

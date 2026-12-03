@@ -33,14 +33,15 @@ import {BrowserResourceRegistry,type LiveResource} from '../context/resource-reg
 import {resolveReversibleContext} from '../context/context-manager';
 import {createIndexedJournal} from '../context/indexeddb';
 import {expectedAfter,requestsUndo,resolveUndo,reversibleHistoryKey,reversibleKey,sameValue,TabChange,ReversibleTurn} from '../context/reversible';
-import {HISTORY_KEY,type TaskScope,type TaskStatus} from '../context/contracts';
+import {HISTORY_KEY,readOnlyContinuationOperations,type TaskScope,type TaskStatus} from '../context/contracts';
 import {checkedSite,groundedDestination,trustedDestination,rememberSite,SAVED_DESTINATIONS,verifiedNamedLanding,verifiedMailboxLanding,verifiedSiteRecords} from './site-resolver';
+import {readOnlyContinuationObjective,type ReadOnlySelection} from '../context/read-only-continuation';
 type NavigationOutcome={status:'verified'|'stale'|'uncertain'|'blocked';summary:string;question?:string;
  code?:'NAVIGATION_NOT_DISPATCHED';
  correctNavigation?:(signal:AbortSignal)=>Promise<{status:'verified'|'blocked'|'uncertain';message:string;observationId?:string}>};
 type Options={
  windowId:number;goal:string;signal:AbortSignal;previous?:string;incognito?:boolean;chatId?:string;turnId?:string;previousTurnId?:string;targetResource?:string;
- continueSummaryTask?:string;
+ continueReadOnly?:ReadOnlySelection;
  selectSite(name:string,placement:TabPlacement):Promise<SiteIntent>;
  selectItem(items:{id:string;title:string;url:string;position:number;groupId:string}[]):Promise<string|undefined>;
  reviewSite(site:SiteIntent,needsPermission:boolean,rememberEligible?:boolean,canDiscover?:boolean):Promise<boolean|'search'|void>;
@@ -697,9 +698,11 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   try{
    expected=await active();
    const standaloneSummary=summaryAuthority(goal);
-   if(options.continueSummaryTask&&(!journal||!options.turnId||!standaloneSummary||protectsInference||!expected.url?.startsWith('https:')||privateMailbox(expected.url)))
-    throw Error('A saved summary can only continue on a permitted HTTPS page with a fresh read-only summary command.');
-   if(!options.continueSummaryTask){
+   const restart=options.continueReadOnly;
+   const restartObjective=restart?readOnlyContinuationObjective(goal,restart.requirement):undefined;
+   if(restart&&(!journal||!options.turnId||!restartObjective||protectsInference||!expected.url?.startsWith('https:')||privateMailbox(expected.url)))
+    throw Error('Continue this task on a permitted HTTPS page with a fresh command for the selected read-only step.');
+   if(!restart){
     if(undo)return await undoChanges();
     if(draftFollowup)return await continueDraft();
     if(returnResource)return await resumeResource();
@@ -707,7 +710,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     const current=await pageTarget({tabId:expected.id});await same();
     continuationDocumentId=current.documentIds[0];
    }
-   const resumed=options.continueSummaryTask?await journal!.beginSummaryContinuation(options.continueSummaryTask,options.turnId!):undefined;
+   const resumed=restart?await journal!.beginReadOnlyContinuation(restart.taskId,options.turnId!,restart.requirement):undefined;
    if(resumed){journalScope=resumed.scope;taskId=resumed.scope.taskId;journalStarted=true}
    else if(journal&&journalScope){await journal.begin(journalScope);journalStarted=true}
    const durableScope=journalScope;
@@ -741,7 +744,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    let inferred:BoundObjective[]|undefined;
    let currentPresented:PresentedCollection|undefined;
    const knownScope=new TaskState(goal,navigationTargets,{requiredNavigation:!!directCandidate||!!directDestination?.explicitSite,authorizedSearch:searchScope});
-   if(standaloneSummary&&!protectsInference&&!privateMailbox(expected.url??'')){
+   if(restartObjective){inferred=[restartObjective]}
+   else if(standaloneSummary&&!protectsInference&&!privateMailbox(expected.url??'')){
     inferred=[{id:'o1',requirement:'summarize_page',dependsOn:[],source:goal,authority:standaloneSummary}];
    }else if(!tabCapability&&!requestedSource&&!mailToday&&!protectsInference&&!privateSurface()&&!reference&&(!searchScope||compoundSearchObjectives(goal))&&!navigationTargets.length&&
     possibleCompound(goal)&&(!knownScope.required.length||knownScope.required.includes('unverified_follow_up'))){
@@ -785,8 +789,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     stageObjectives:journal&&durableScope&&!resumed?specs=>journal.stageObjectives(durableScope,specs):undefined,
     journal:journal&&durableScope?event=>{
      if(!resumed)return journal.record(durableScope,event);
-     if(event.operation!=='page_summary'||event.objectiveId!=='o1')
-      throw Error('No other action is authorized during a saved-summary continuation.');
+     if(event.operation!==readOnlyContinuationOperations[resumed.requirement]||event.objectiveId!=='o1')
+      throw Error('No other action is authorized during a saved read-only continuation.');
      return journal.record(durableScope,{...event,objectiveId:resumed.objectiveId,objectiveRevision:resumed.objectiveRevision,objectives:resumed.objectives});
     }:undefined,
     journalCorrection:journal&&durableScope&&!resumed?async(event,taskStatus)=>{
@@ -887,7 +891,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     candidates:()=>[...candidates].map(([id,{label}])=>({id,label})),
     contextualAction:reference&&collectionChoices.length?(reference.action==='play'?'play_media':'open_link'):undefined,
     contextualFailure:()=>contextFailure,
-    listOutcome:listCount&&!protectsInference?{expectedCount:listCount,requiresSearch:needsSearch,
+    listOutcome:listCount&&!protectsInference?{expectedCount:listCount,requiresSearch:!resumed&&needsSearch,
      verify:async(observation,checkSignal)=>{
       checkSignal.throwIfAborted();
       const tab=await same();
@@ -897,7 +901,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       const collected=collectBoundResults(observation,items,listCount);
       const publicList=search&&search.id===tab.id&&search.url===tab.url&&search.documentId===checkedDocument.documentIds[0];
       if(listExpansion&&(listExpansion.documentId!==checkedDocument.documentIds[0]||!publicList))return;
-      if(publicList&&collected.status!=='ambiguous'){
+      if(!resumed&&publicList&&collected.status!=='ambiguous'){
        const ranks=new Map(items.filter(item=>item.kind==='search_result').map(item=>[item.position,item.url]));
        listExpansion??={documentId:search.documentId,ranks,scrolls:0,stopped:false,drifted:false};
        const expansion=listExpansion;
@@ -1495,7 +1499,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     return {...result,continuedCollection:saved,resourceId:verifiedResource};
    return verifiedResource?{...result,resourceId:verifiedResource}:result;
   }catch(error){
-   if(journalStarted&&journal&&journalScope)await journal.finish(journalScope,signal.aborted&&!options.continueSummaryTask?'cancelled':'blocked').catch(()=>{});
+   if(journalStarted&&journal&&journalScope)await journal.finish(journalScope,signal.aborted&&!options.continueReadOnly?'cancelled':'blocked').catch(()=>{});
    if(verifiedPrompt)return {kind:'result' as const,message:'Prompt submission verified. Check the AI tab for its response.'};
    throw error;
   }finally{local?.destroy()}
