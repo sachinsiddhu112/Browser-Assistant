@@ -39,8 +39,10 @@ function objectiveClauses(goal:string){
  return clauses;
 }
 export const possibleCompound=(goal:string)=>objectiveClauses(goal).length>1;
-export const compoundSearchObjectives=(goal:string)=>objectiveClauses(goal).length>=3&&
- objectiveClauses(goal).some(source=>summaryAuthority(source)!==undefined);
+export function compoundSearchObjectives(goal:string){
+ const clauses=objectiveClauses(goal);
+ return clauses.length>=3&&clauses.some(source=>summaryAuthority(source)!==undefined||presentedCount(source)!==undefined);
+}
 
 const trim=(t:string)=>t.trim().replace(/[.!?]+$/,'').trim();
 const normalize=(t:string)=>t.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();

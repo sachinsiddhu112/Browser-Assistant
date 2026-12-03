@@ -53,3 +53,20 @@ it('covers a comma-separated search allocation and grounded section summary with
  ]);
  expect(bindObjectiveAuthority([entries[0],{...entries[1],args:{...entries[1].args,placement:'new'}},entries[2]],goal,()=>undefined)[1].requirement).toBe('unverified_follow_up');
 });
+
+it('preserves the search → presented list → exact ordinal operation dependencies',()=>{
+ const line='Open Google in a new tab, search for NestJS documentation, list the first three results, and open the second result.';
+ const entries=[
+  {...nav,source:'Open Google in a new tab',args:{destination:'Google',placement:'new'}},
+  {...search,source:'search for NestJS documentation',args:{query:'NestJS documentation',placement:'current'}},
+  {id:'o3',capability:'list_items',source:'list the first three results',dependsOn:['o2'],args:{count:3}},
+  {id:'o4',capability:'open_link',source:'open the second result',dependsOn:['o3'],args:{reference:'second result',placement:'current',selector:null}},
+ ];
+ expect(bindObjectiveAuthority(entries,line,()=> 'google-home')).toMatchObject([
+  {id:'o1',requirement:'navigate',target:'google-home'},
+  {id:'o2',requirement:'catalog_search',dependsOn:['o1'],authority:{query:'NestJS documentation',placement:'current'}},
+  {id:'o3',requirement:'list_items',dependsOn:['o2']},
+  {id:'o4',requirement:'open_link',dependsOn:['o3'],authority:{position:2,placement:'current'}},
+ ]);
+ expect(bindObjectiveAuthority(entries.filter(e=>e.id!=='o3'),line,()=> 'google-home')[0].requirement).toBe('unverified_follow_up');
+});
