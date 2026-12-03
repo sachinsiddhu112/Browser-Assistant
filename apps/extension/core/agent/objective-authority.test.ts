@@ -135,3 +135,13 @@ it('locally compiles supported compound commands and declines unknown effects',(
  expect(localObjectiveProposal('Open GitHub in this tab; then delete all repositories')).toBeUndefined();
  expect(localObjectiveProposal('Open GitHub in this tab; then do not mute this tab')).toBeUndefined();
 });
+
+it('compiles public search and local discovery without mixing their scopes',()=>{
+ const goal='Search Google for React documentation; then find useEffect on this page';
+ const proposal=localObjectiveProposal(goal);
+ expect(proposal).toBeDefined();
+ expect(bindObjectiveAuthority(proposal!,goal,()=>undefined)).toMatchObject([
+  {requirement:'catalog_search',authority:{kind:'search',engine:'google',query:'React documentation'}},
+  {requirement:'summarize_page',authority:{kind:'page_discovery',query:'useEffect'}},
+ ]);
+});
