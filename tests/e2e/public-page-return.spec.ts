@@ -10,13 +10,15 @@ test('returns to the retained ordinary public source tab and selects the request
   args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
  try{
   const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
-  const visits:string[]=[];
   await context.route('https://example.com/**',r=>{
-   const path=new URL(r.request().url()).pathname;visits.push(path);
+   const path=new URL(r.request().url()).pathname;
    return r.fulfill({contentType:'text/html',body:path==='/catalog'?
     '<main><a href="/first">First article</a><a href="/second">Second article</a><a href="/third">Third article</a></main>':'<main>Article reached</main>'});
   });
-  const source=await context.newPage();await source.goto('https://example.com/catalog');
+  const source=await context.newPage();
+  const sourceNavigations:string[]=[];
+  source.on('framenavigated',frame=>{if(frame===source.mainFrame())sourceNavigations.push(frame.url())});
+  await source.goto('https://example.com/catalog');
   const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
   await panel.evaluate(()=>{
    Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{availability:async()=> 'unavailable'}});
@@ -36,6 +38,8 @@ test('returns to the retained ordinary public source tab and selects the request
   await expect(source).toHaveURL('https://example.com/second');
   await expect(panel.locator('.result-message')).toContainText('Opened Second article');
   await expect(item).toHaveURL('https://example.com/first');
-  expect(visits).toEqual(['/catalog','/first','/second']);
+  // Count committed document navigations on the original tab, not requests:
+  // asset requests and a popup's first request do not belong to this check.
+  expect(sourceNavigations).toEqual(['https://example.com/catalog','https://example.com/second']);
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });

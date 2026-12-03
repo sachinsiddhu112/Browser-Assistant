@@ -265,3 +265,6 @@ Validation boundaries:
 See [Context journal and bounded undo](CONTEXT-JOURNAL.md) for the implemented first slice, setup and remaining acceptance work. Do not treat the full architecture plan as complete.
 
 The next PR #28 revision integrates relationship-scoped context, versioned objective proposals, scoped provider routing, local result binding, session-only draft continuation and IndexedDB v2 interrupted-attempt handling. See the coverage and deployment boundaries in [Context journal](CONTEXT-JOURNAL.md).
+
+### PR #29: structured intent and verified composition
+See [the PR #29 acceptance register](PR29-ACCEPTANCE.md) for current implementation coverage, fixture regressions, and remaining verification. The draft is not deployed.

@@ -164,3 +164,20 @@ The explicit “Review one unread Gmail application confirmation” path now ask
 Cross-tab return-and-select now supports an eligible ordinary public catalog when the original source tab is still open. The provenance record stores only its route fingerprint and document binding (not a URL that can be replayed). Resolution rechecks the same window, exact route, document, permission and expiry before switching back and validating the requested ordinal. General same-tab reload/replay is deliberately unavailable.
 
 Explicit “open this permitted website, then search this site” requests now keep navigation and site search as separately journaled dependent actions. The approved initial destination must verify first; only then can the exact rendered same-origin GET route receive the query. A blocked, changed, or uncertain first step prevents any search, and no Google fallback or additional tab is allowed.
+
+### Latest implementation status against the A–I plan
+
+| Plan | Integrated and under test | Still open |
+| --- | --- | --- |
+| A. Semantic intent | Scoped structured turns, bounded local compound compilation, validated provider proposals and ordinal repair | General semantic normalization across effects and open-ended compositions |
+| B. Typed composition | Exact producer/revision/key binding for tab, page and collection outputs; verified prerequisites and transitive invalidation | Additional typed outputs and general independent scheduling |
+| C. Continuation | Explicit pending read/draft continuation and a fresh read proof after a verified navigation correction | General dependency rebinding and safe continuation across other effects |
+| D. Item discovery | Bounded ranked discovery for public result and rendered link groups; overlap proof for supported recycled lists | Broader exact-title/descriptive discovery beyond the initial catalog and more adapters |
+| E. Site/document discovery | Distinct public, page-local and validated same-origin GET flows; named-site navigation gates native search | Broader authorized multi-page discovery and verified semantic summary shapes |
+| F. Gmail evidence | Local dated previews, bounded paging, evidence classes, and explicitly reviewed single unread receipt | Progressive evidence review across a shortlist, broader local extraction and complete scan coverage accounting |
+| G. Provenance | Canonical public search restoration and exact document-bound reuse of still-live public source tabs | General same-tab restoration and ambiguous historical resource selection |
+| H. Dispatch | Dependency and receipt gates, terminal uncertainty in reviewed paths, additional Gmail/search accounting | Complete audit and unification of remaining legacy and nested effects |
+| I. Diagnostics | Build/contract identity, structural counts and selected terminal/revision events | Complete provider/recovery and terminal-event coverage |
+| Acceptance | Existing Chromium fixture suite and added regressions | Latest-head Actions verification, plan matrix/novel-command coverage and deferred live acceptance |
+
+CI on `971b2fe` identified two distinct failures: the destination parser left “then” in the follow-up after a comma, and the return fixture counted unrelated asset requests while expecting the new tab's initial request to be intercepted. The parser now consumes the transition and keeps the actual follow-up verbatim. The return fixture counts committed navigations on the original tab and still verifies the URL of both tabs. Neither change removes an authorization or runtime assertion.
