@@ -584,7 +584,8 @@ it('executes composed tab tools only after verified navigation',async()=>{
   {id:'o2',capability:'tab',dependsOn:['o1'],source:'mute this tab',args:{operation:'mute',count:1}},
   {id:'o3',capability:'tab',dependsOn:['o2'],source:'zoom in once',args:{operation:'zoom_in',count:1}},
  ],goal,()=> 'site-1');
- const result=await runBrowserAgent({...input,goal,modelObjectives});
+ const result=await runBrowserAgent({...input,goal,modelObjectives,
+  captureResourceOutput:async()=>({outputKey:'page',page:{tabId:1,windowId:1,documentId:'doc',sourceKey:'a'.repeat(64)}}),validateResourceOutput:async()=>true});
  expect(input.tools.navigate).toHaveBeenCalledTimes(1);
  expect(input.tools.tab.mock.calls).toHaveLength(2);
  expect(result.kind==='result'&&result.outcome?.status).toBe('completed');

@@ -13,6 +13,7 @@ import {groundedTextReference,resolveObservedTarget} from './target-resolution';
 import {sameYouTubeDestination} from '../youtube';
 import {mediaDestination,observeMediaItems,verifyMediaPlayback} from './media-adapter';
 import {OrdinalDiscovery} from './item-discovery';
+import {ordinalClarificationAnchor,validateOrdinalSuggestion} from './ordinal-language';
 import {objectiveInferenceRoute,privateInferenceIntent,privateInferenceSurface} from './data-policy';
 import {objectiveCloudContext} from './inference-context';
 import {matchesPublicSearch,publicSearchAuthority,type PublicSearchAuthority} from './search-authority';
@@ -97,6 +98,22 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    return {kind:'question',message:'I don’t have a verified list you shared earlier. Open the list or share the exact result again.'};
   if(unresolvedDeicticItem(goal))
    return {kind:'question',message:'Which visible item do you mean? Give its title or position.'};
+  // If the original sentence cannot be authorized, a local model may propose
+  // an explicit rephrasing. The proposal never enters this run's tool graph.
+  const clarifyOrdinal=!contextualOrdinal(goal)&&!returnAndSelect(goal)&&ordinalClarificationAnchor(goal);
+  if(clarifyOrdinal){
+   let suggested:string|undefined;
+   let interpreter:Awaited<ReturnType<typeof createLocalTaskModel>>|undefined;
+   try{
+    if(await checkGuidedModel()==='available'){
+     const check=AbortSignal.any([signal,AbortSignal.timeout(5000)]);
+     interpreter=await createLocalTaskModel('Interpret only the explicit ordinal request. Return JSON with a single command string: Play video N on this page, or Open item N on this page. N must be the stated rank. No other effects. If uncertain return an empty command.',check);
+     const raw=await interpreter.prompt(JSON.stringify({goal}),{signal:check,responseConstraint:{type:'object',properties:{command:{type:'string'}},required:['command'],additionalProperties:false}});
+     suggested=validateOrdinalSuggestion(raw,clarifyOrdinal);
+    }
+   }catch{signal.throwIfAborted()}finally{interpreter?.destroy()}
+   return {kind:'result',message:suggested?'Did you mean: '+suggested+'? Enter that command explicitly to proceed. No browser action ran.':'I couldn’t safely interpret the item request. Specify the action and position on the current page. No browser action ran.'};
+  }
   const sessionResources=!options.incognito&&options.chatId?new SessionResources(browser.storage.session):undefined;
   const resources=sessionResources&&options.chatId?await sessionResources.open(windowId,options.chatId).catch(()=>new BrowserResourceRegistry(crypto.randomUUID())):new BrowserResourceRegistry(crypto.randomUUID());
   resourceRegistries.set(windowId,resources);
@@ -1862,7 +1879,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       if(outcome.status!=='verified')return outcome;
       await rememberItemNavigation(source);
       const message='Opened '+(item.kind==='search_result'?'Visible search result '+item.position+': ':'')+item.title+' '+(place==='new'?'in a new tab.':'in this tab.');
-      return /\b(?:then|after that|and)\b/i.test(goal)&&!searchScope?.result&&!focus?status(message):{...status(message),finalResult:message,contextualTargetVerified:contextualItem===item.id?true:undefined};
+      return /\b(?:then|after that|and)\b/i.test(goal)&&!searchScope?.result&&!focus&&!liveOrdinal?status(message):{...status(message),finalResult:message,contextualTargetVerified:contextualItem===item.id?true:undefined};
      },
      play_media:async d=>{
       const tab=await same(),item=items.find(x=>x.id===d.element);

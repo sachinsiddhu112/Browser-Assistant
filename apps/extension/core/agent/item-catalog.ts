@@ -1,3 +1,4 @@
+import {repairOrdinalGrammar} from './ordinal-language';
 import type {AgentContext,PageItem} from '@browser-assistant/shared';
 import type {PresentedCollection} from '../working-chat';
 import {clearNavigationReference} from '../navigation-intent';
@@ -47,7 +48,7 @@ export function explicitItemOpen(goal:string,item:BoundItem,items:readonly Bound
 
 
 // These are authorization checks for a generic reference, not a website or task route.
-export function contextualOrdinal(goal:string){
+function parseContextualOrdinal(goal:string){
  const g0=norm(goal).replace(/^(?:(?:ok now|okay now|okay|please|can you|could you|would you) )+/,'').replace(/ please$/,'');
  const currentPrefix=/^(?:check|look at|inspect) (?:the )?(?:current|this) (?:tab|page) (?:and|then) /;
  const explicitCurrent=currentPrefix.test(g0);
@@ -63,6 +64,15 @@ export function contextualOrdinal(goal:string){
  const scope=match[3]?(match[3].endsWith(' page')?'current' as const:
   match[3].startsWith('i showed you')?'user_presented' as const:'presented' as const):explicitCurrent?'current' as const:undefined;
  return {action,position,...(scope?{scope}:{})};
+}
+
+export function contextualOrdinal(goal:string){
+ const exact=parseContextualOrdinal(goal);
+ if(exact)return exact;
+ const repaired=repairOrdinalGrammar(goal);
+ if(!repaired)return;
+ const parsed=parseContextualOrdinal(repaired);
+ return parsed?.scope==='current'&&typeof parsed.position==='number'&&parsed.position<=12?parsed:undefined;
 }
 
 export function presentedCount(goal:string){
