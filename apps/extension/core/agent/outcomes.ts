@@ -55,12 +55,20 @@ function isVerified(row:ObjectiveOutcome){
   (row.evidence.kind==='action'||row.evidence.revision===row.revision);
 }
 export function outcomeReport(objectives:readonly ObjectiveOutcome[],accepted=false):TaskOutcomeReport{
- const required=objectives.filter(row=>row.mandatory),verified=required.filter(isVerified).length;
+ const byId=new Map(objectives.map(row=>[row.id,row]));
+ const unique=byId.size===objectives.length;
+ const valid=(row:ObjectiveOutcome,seen=new Set<string>()):boolean=>{
+  if(!unique||seen.has(row.id)||!isVerified(row))return false;
+  const next=new Set(seen).add(row.id);
+  return row.dependsOn.every(id=>{const parent=byId.get(id);return !!parent&&valid(parent,next)});
+ };
+ const normalized=objectives.map(row=>isVerified(row)&&!valid(row)?{...row,status:'invalidated' as const,code:'DEPENDENCY_INVALIDATED' as const}:row);
+ const required=normalized.filter(row=>row.mandatory),verified=required.filter(isVerified).length;
  const status=accepted&&verified<required.length?'accepted_by_user':verified===required.length?'completed':
   required.some(row=>row.status==='cancelled')?'cancelled':
   required.some(row=>row.status==='uncertain')?'uncertain':
   required.some(row=>row.status==='review')?'awaiting_user_review':verified||required.some(row=>row.status==='partial')?'partially_completed':'failed';
- return {status,verified,required:required.length,objectives};
+ return {status,verified,required:required.length,objectives:normalized};
 }
 
 /** Change only read-derived evidence. Historical action receipts are never erased
