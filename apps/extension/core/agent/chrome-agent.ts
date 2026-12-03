@@ -21,7 +21,7 @@ import {matchesPublicSearch,publicSearchAuthority,type PublicSearchAuthority} fr
 import {tabObjective} from './browser-objectives';
 import {nextZoom} from '../tab-operations';
 import {assertTabOriginAllowed,BLOCKED_ORIGINS_KEY} from '../blocked-origins';
-import {approvesNextMailPage,captureMailPreviews,captureApplicationEvidence,type ApplicationEvidence,requestsTodayApplications,mailboxPage,privateMailbox} from '../private-mail';
+import {approvesNextMailPage,captureMailPreviews,captureApplicationEvidence,type ApplicationEvidence,requestsTodayApplications,requestsOpenApplicationMessage,mailboxPage,privateMailbox} from '../private-mail';
 import {parseNamedSite,parseSiteIntent,type SiteIntent,type TabPlacement} from '../site-intent';
 import {captureResponseEvidence} from './response-evidence';
 import {semanticPage,verifyDraft,scrollObservedRankedList} from './semantic-page';
@@ -131,6 +131,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   const repositoryPair=/^(?:please )?which of these two (?:observed )?repositories has more stars[.!?]*$/i.test(goal.trim());
   const pageDiscovery=pageDiscoveryAuthority(goal);
   const nativeScope=hasNativeSearchScope(goal)&&!pageDiscovery;
+  const openedMailEvidence=requestsOpenApplicationMessage(goal);
   const standaloneSummary=summaryAuthority(goal);
   const undo=requestsUndo(goal),draftFollowup=classifyDraftFollowup(goal);
   // An exact browser Back command is not a request to switch to a saved resource.
@@ -141,7 +142,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   const draftStore=draftScope?new DraftContinuations(browser.storage.session):undefined;
   let retainedDraft:DraftRecord|undefined;
   let local:Awaited<ReturnType<typeof createLocalTaskModel>>|undefined;
-  if(!nativeScope&&!pageDiscovery&&!undo&&!draftFollowup&&!restoreSelection&&!returnResource&&!tabCapability&&!closeTab&&!repositoryPair&&!standaloneSummary?.paragraphsOnly&&!ownedGuide&&(!directDestination?.savedOnly||!!directDestination.follow)&&await checkGuidedModel()==='available'){
+  if(!openedMailEvidence&&!nativeScope&&!pageDiscovery&&!undo&&!draftFollowup&&!restoreSelection&&!returnResource&&!tabCapability&&!closeTab&&!repositoryPair&&!standaloneSummary?.paragraphsOnly&&!ownedGuide&&(!directDestination?.savedOnly||!!directDestination.follow)&&await checkGuidedModel()==='available'){
    try{local=await createLocalTaskModel(agentPrompt+' '+dynamicAgentTaskPrompt,signal)}catch{signal.throwIfAborted()}
   }
   let cloudCalls=0,cloudRecoveries=0;
@@ -1167,6 +1168,23 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    if(restart&&(!journal||!options.turnId||!restartObjective||protectsInference||!expected.url?.startsWith('https:')||privateMailbox(expected.url)))
     throw Error('Continue this task on a permitted HTTPS page with a fresh command for the selected read-only step.');
    if(!restart){
+    if(openedMailEvidence){
+     const localOnly={kind:'result' as const,private:true as const};
+     const tab=await same();
+     if(!tab.url||!privateMailbox(tab.url))return {...localOnly,message:'Open a Gmail message before running this check. No message was opened.'};
+     const doc=await adapter.bindDocument({tabId:tab.id});await same();
+     const day=new Date(),today=[day.getFullYear(),String(day.getMonth()+1).padStart(2,'0'),String(day.getDate()).padStart(2,'0')].join('-');
+     const [captured]=await adapter.executeScript({target:doc,func:captureApplicationEvidence,args:[tab.url,today,null,true]});
+     await same();signal.throwIfAborted();
+     const checked=await adapter.bindDocument(doc);await same();
+     const data=checked.documentIds[0]===doc.documentIds[0]&&captured?.documentId===doc.documentIds[0]?captured.result:undefined;
+     if(!data)return {...localOnly,message:'Could not verify one already open Gmail message. No message was opened or changed.'};
+     options.diagnostic?.({provider:'deterministic',action:'mail_applications',stage:'completion',verification:'verified',
+      terminalReason:'verified',recovery:0,taskId,sideEffect:'none',verifiedCount:data.scanned});
+     return {...localOnly,message:data.companies.length===1?
+      'This open Gmail message confirms receipt by '+data.companies[0]+' on '+today+' (local time). The email date does not verify the submission date.' :
+      'I checked the already open Gmail message locally. It did not provide a verified employer confirmation dated today. No other messages were checked.'};
+    }
     if(nativeScope)return await runNativeSiteSearch();
     if(closeTab){
      const tab=await same();

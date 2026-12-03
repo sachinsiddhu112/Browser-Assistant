@@ -100,11 +100,16 @@ export function requestsTodayApplications(text:string){
   !/\band\b/i.test(read);
 }
 
+export function requestsOpenApplicationMessage(raw:string){
+ return /^(?:(?:please|could you|can you) )*(?:check|read|inspect) (?:this|the open|the current) gmail (?:message|email) for (?:a |an |today[’']s )?(?:job )?application (?:receipt|confirmation)[.!?]*$/i.test(raw.trim());
+}
+
 export type ApplicationEvidence={companies:string[];scanned:number;ambiguous:number;missingDate?:number;missingEmployer?:number;excluded?:{declined:number;recruiting:number;other:number};hasMore:boolean;fingerprint:string;advanced?:true};
-/** Read rendered Gmail rows only. Match structured dates and conservative
+/** Read rendered Gmail rows or an explicitly requested already opened message. Match structured dates and conservative
  * receipt language; never guess from the sender when the employer is unclear. */
-export function captureApplicationEvidence(expectedUrl:string,today:string,advanceFrom?:string):ApplicationEvidence|null{
+export function captureApplicationEvidence(expectedUrl:string,today:string,advanceFrom?:string|null,openedMessage=false):ApplicationEvidence|null{
  if(location.origin!=='https://mail.google.com'||location.href!==expectedUrl||!/^\d{4}-\d{2}-\d{2}$/.test(today))return null;
+ if(openedMessage&&(advanceFrom!=null||!/^https:\/\/mail\.google\.com\/mail\/u\/\d+\/#(?:inbox|all)\/[a-z0-9_-]{8,120}$/i.test(expectedUrl)))return null;
  const main=document.querySelector('main,[role="main"]');
  if(!main)return null;
  const visible=(el:Element)=>{
@@ -118,18 +123,44 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
  const excluded={declined:0,recruiting:0,other:0};
  let hash=2166136261;
  const fingerprint=(s:string)=>{for(const c of s)hash=Math.imul(hash^c.charCodeAt(0),16777619)};
- for(const row of main.querySelectorAll('tr.zA,[role="row"]')){
+ let bodySource:{row:Element;node:Element;subject:string;body:string}|undefined;
+ if(openedMessage){
+  const headings=[...main.querySelectorAll('h2.hP,.hP[role="heading"]')].filter(visible);
+  const bodies=[...main.querySelectorAll('.a3s.aiL')].filter(node=>visible(node)&&!node.closest('blockquote,.gmail_quote,[data-private],[data-sensitive]'));
+  if(headings.length!==1||bodies.length!==1)return null;
+  const node=bodies[0],row=node.closest('[data-message-id]');
+  const subject=read(headings[0]);
+  if(!row||!main.contains(row)||!subject)return null;
+  // Read only the already expanded message. Exclude quoted history, hidden
+  // sections, links, attachments and interactive controls before looking for evidence.
+  const exclusion='blockquote,.gmail_quote,.gmail_signature,[hidden],[aria-hidden="true"],[data-private],[data-sensitive],a[href],form,input,textarea,script,style,iframe';
+  const walker=document.createTreeWalker(node,NodeFilter.SHOW_TEXT);
+  const parts:string[]=[];
+  let chars=0,visited=0,next:Node|null;
+  while((next=walker.nextNode())){
+   if(++visited>500||parts.length>=140||chars>=2400)return null;
+   const parent=next.parentElement;
+   if(!parent||parent.closest(exclusion)||!visible(parent))continue;
+   const text=(next.textContent??'').replace(/\s+/g,' ').trim();
+   if(text.length+chars>2400)return null;
+   if(text){parts.push(text);chars+=text.length;}
+  }
+  if(!parts.length)return null;
+  bodySource={row,node,subject,body:parts.join(' ')};
+ }
+ for(const row of bodySource?[bodySource.row]:main.querySelectorAll('tr.zA,[role="row"]')){
   if(!visible(row))continue;
-  const subject=read(row.querySelector('.bog,.y6 span,[data-legacy-thread-id]'));
+  const subject=bodySource?.subject??read(row.querySelector('.bog,.y6 span,[data-legacy-thread-id]'));
   if(!subject)continue;
   if(++scanned>150)break;
-  const snippet=read(row.querySelector('.y2'));
+  const snippet=bodySource?.body??read(row.querySelector('.y2'));
   const thread=row.querySelector('[data-legacy-thread-id]');
   const threadId=thread?.getAttribute?.('data-legacy-thread-id')?.slice(0,100)??'';
   // Stay local: only the volatile fingerprint binds the pagination click.
   fingerprint(threadId+'\u001f'+subject+'\u001f'+snippet+'\u001e');
   const keys=new Set<string>();
-  for(const node of Array.from(row.querySelectorAll('time[datetime],.xW [title],.xW[title],.xW [aria-label],.xW[aria-label]')).slice(0,12)){
+  for(const node of Array.from(row.querySelectorAll(openedMessage?'time[datetime],.g3[title],.g3[aria-label]':'time[datetime],.xW [title],.xW[title],.xW [aria-label],.xW[aria-label]')).slice(0,12)){
+   if(bodySource&&(bodySource.node.contains(node)||!visible(node)))continue;
    for(const attr of ['datetime','title','aria-label']){
     const raw=(node.getAttribute(attr)??'').trim().slice(0,130);
     if(raw)fingerprint(attr+':'+raw+'\u001d');
@@ -152,7 +183,7 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
      /\b(?:schedule an interview|invite you to (?:an|a) (?:interview|assessment)|complete your application|your application is incomplete|are you interested in (?:this|a) (?:job|role|position))\b/i.test(snippet)){
    excluded.recruiting++;continue;
   }
-  if(/\bjobs? alert\b/i.test(subject)||!/\b(?:thanks? for applying|thank you for (?:applying|your application)|application (?:received|submitted|confirmation)|we (?:have )?received your application)\b/i.test(preview)){
+  if(/\bjobs? alert\b/i.test(subject)||!/\b(?:thanks? for applying|thank you for (?:applying|your application)|application (?:received|submitted|confirmation)|we (?:have )?received your application)\b/i.test(bodySource?snippet:preview)){
    excluded.other++;continue;
   }
   // A bare clock time or conflicting dates cannot verify the requested day.
@@ -160,7 +191,7 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
   if(!key){ambiguous++;missingDate++;continue}
   if(key!==today)continue;
   const employers=new Map<string,string>();
-  for(const text of [subject,snippet]){
+  for(const text of bodySource?[snippet]:[subject,snippet]){
    const explicit=text.match(/\b(?:thanks? for applying|thank you for (?:applying|your application)|we (?:have )?received your application) (?:to|at|with) (.{2,80}?)(?=[.!?](?:\s|$)|\s+for\s+(?:the|a|an)\b|$)/i)?.[1]
     ??text.match(/^(?:application (?:received|submitted|confirmation))\s*[:|–-]\s*(.{2,80})$/i)?.[1]
     ??text.match(/\byour application (?:to|at|with) (.{2,80}?) (?:has been|was|is) (?:received|submitted)\b/i)?.[1];
@@ -173,7 +204,7 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
   if(employers.size!==1){ambiguous++;missingEmployer++;continue}
   for(const [id,company] of employers)named.set(id,company);
  }
- const next=[...document.querySelectorAll<HTMLElement>('[role="button"],button')].filter(el=>visible(el)&&
+ const next=openedMessage?[]:[...document.querySelectorAll<HTMLElement>('[role="button"],button')].filter(el=>visible(el)&&
   !el.matches('[disabled],[aria-disabled="true"]')&&[el.getAttribute('aria-label'),el.getAttribute('data-tooltip'),el.getAttribute('title')].some(label=>!!label&&/^(?:older|next page|older messages)$/i.test(label.trim())));
  const hasMore=scanned>150||next.length>0;
  if(main.closest('[aria-busy="true"]')||[...main.querySelectorAll('[aria-busy="true"]')].some(visible))return null;
@@ -182,7 +213,7 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
  fingerprint(read(document.querySelector('.Dj')));
  const page=String(hash>>>0);
  const result={companies:[...named.values()].slice(0,30),scanned:Math.min(150,scanned),ambiguous,missingDate,missingEmployer,excluded,hasMore:hasMore||named.size>30,fingerprint:page};
- if(advanceFrom!==undefined){
+ if(advanceFrom!=null){
   if(advanceFrom!==page||next.length!==1||scanned>150||named.size>30)return null;
   next[0].click();
   return {...result,advanced:true};

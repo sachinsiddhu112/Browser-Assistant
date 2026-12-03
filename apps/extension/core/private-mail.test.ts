@@ -1,5 +1,5 @@
 import {describe,expect,it,vi} from 'vitest';
-import {captureApplicationEvidence,mailboxPage,mailPreviewCount,privateMailbox,requestsTodayApplications} from './private-mail';
+import {captureApplicationEvidence,mailboxPage,mailPreviewCount,privateMailbox,requestsTodayApplications,requestsOpenApplicationMessage} from './private-mail';
 describe('local inbox preview',()=>{
  it('recognizes common count and preview requests without interpreting mutations',()=>{
   expect(mailPreviewCount('read first five mails')).toBe(5);
@@ -95,5 +95,49 @@ it('separates rejections and recruiter follow-ups from receipts, and detects cha
   expect(second.companies).toEqual([]);
   expect(captureApplicationEvidence(url,day,second.fingerprint)).toMatchObject({advanced:true});
   expect(click).toHaveBeenCalledExactlyOnceWith();
+ }finally{vi.unstubAllGlobals()}
+});
+
+it('requires an explicit open Gmail confirmation request without unrelated effects',()=>{
+ expect(requestsOpenApplicationMessage('Check this Gmail message for an application confirmation')).toBe(true);
+ expect(requestsOpenApplicationMessage("Read the open Gmail email for today's job application receipt.")).toBe(true);
+ for(const request of ['Check Gmail for confirmations','Check this Gmail email for a job application receipt and forward it',
+  'Read the open email for a job application receipt','Do not check this Gmail message for a job application confirmation']){
+  expect(requestsOpenApplicationMessage(request)).toBe(false);
+ }
+});
+
+it('only accepts body evidence from one open message with an independent visible header date',()=>{
+ const day='2026-12-03',url='https://mail.google.com/mail/u/0/#inbox/threadFixture01';
+ const render={getBoundingClientRect:()=>({width:80,height:20}),closest:()=>null};
+ let headerDate=true,bodyReceipt=true,extraBody=false;
+ const quotedParent={...render,closest:(s:string)=>s.includes('.gmail_quote')?{}:null};
+ const bodyDate={...render,getAttribute:(a:string)=>a==='datetime'?day:null};
+ const date={...render,getAttribute:(a:string)=>a==='datetime'?day:null};
+ const row={...render,querySelector:()=>null,querySelectorAll:()=>headerDate?[date,bodyDate]:[bodyDate]};
+ const body={...render,closest:(s:string)=>s==='[data-message-id]'?row:null,contains:(n:unknown)=>n===bodyDate};
+ const main={...render,contains:(n:unknown)=>n===row,querySelectorAll:(s:string)=>s.startsWith('h2')?
+  [{...render,textContent:'Application received: Obsolete Corp'}]:s==='.a3s.aiL'?(extraBody?[body,body]:[body]):[]};
+ vi.stubGlobal('location',{origin:'https://mail.google.com',href:url});
+ vi.stubGlobal('NodeFilter',{SHOW_TEXT:4});
+ vi.stubGlobal('document',{querySelector:(s:string)=>s.startsWith('main')?main:null,querySelectorAll:()=>[],
+  createTreeWalker:()=>{
+   const nodes=[
+    {parentElement:render,textContent:bodyReceipt?'Thank you for applying to Current Corp for the developer role.':'General company update'},
+    {parentElement:quotedParent,textContent:'Thank you for applying to Quoted Corp for the developer role.'},
+   ];return {nextNode:()=>nodes.shift()??null};
+  },
+ });
+ vi.stubGlobal('getComputedStyle',()=>({visibility:'visible'}));
+ try{
+  const result=captureApplicationEvidence(url,day,null,true);
+  expect(result).toMatchObject({companies:['Current Corp'],scanned:1});
+  expect(JSON.stringify(result)).not.toMatch(/Obsolete Corp|Quoted Corp|developer role/);
+  headerDate=false;
+  expect(captureApplicationEvidence(url,day,null,true)).toMatchObject({companies:[],missingDate:1});
+  headerDate=true;bodyReceipt=false;
+  expect(captureApplicationEvidence(url,day,null,true)).toMatchObject({companies:[]});
+  extraBody=true;
+  expect(captureApplicationEvidence(url,day,null,true)).toBeNull();
  }finally{vi.unstubAllGlobals()}
 });
