@@ -64,7 +64,7 @@ type Input={
  tabObjective?:TabObjective;
  standaloneNavigation?:boolean;
  modelObjectives?:readonly BoundObjective[];
- captureResourceOutput?(kind:BrowserResourceOutput['outputKey'],browserTabId?:number):Promise<BrowserResourceOutput|undefined>;
+ captureResourceOutput?(kind:BrowserResourceOutput['outputKey'],browserTabId?:number,readObservationId?:string):Promise<BrowserResourceOutput|undefined>;
  validateResourceOutput?(output:Exclude<VerifiedObjectiveOutput,{outputKey:'collection'}>):Promise<boolean>;
  focus?(objective:BoundObjective|undefined,active?:{id:string;requirement:string},dependencyOutput?:VerifiedObjectiveOutput):void|Promise<void>;
  actualProvider?():PlannerProvider;
@@ -573,6 +573,14 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    if(sequence!==readSequence)sequence++;
    await journalRead('page_summary',objective.id);
    const receipt=state.verify('page_summary',observation.id,sequence,undefined,false,true);
+   if(input.modelObjectives?.some(o=>objectiveInputs(o).some(ref=>ref.objectiveId===objective.id&&ref.outputKey==='read_page'))){
+    const captured=BrowserResourceOutput.safeParse(await input.captureResourceOutput?.('read_page',undefined,observation.id));
+    if(!captured.success||captured.data.outputKey!=='read_page'){
+     await input.checkpoint({history,inFlight:false,receipt:{actionId:sequence,kind:'page_summary',objectiveId:receipt.objectiveId,read:true}});
+     return result(summary+'\n\nThe read could not be bound to the same document. No later action ran.','BROWSER_CONTEXT_CHANGED');
+    }
+    outputs.publish({...captured.data,taskId:outputTaskId,objectiveId:objective.id,revision:1,actionId:sequence,observationId:observation.id},verifiedIds());
+   }
    await input.checkpoint({history,inFlight:false,receipt:{actionId:sequence,kind:'page_summary',objectiveId:receipt.objectiveId,read:true}});
    if(!state.current)return result(summary);
    if(state.current.id===objective.id)return result(summary,'OUTCOME_UNVERIFIED');

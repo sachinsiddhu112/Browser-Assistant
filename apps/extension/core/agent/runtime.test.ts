@@ -848,3 +848,29 @@ it.each(['verified','replaced','uncertain'] as const)('binds the later read to %
   expect(result).not.toMatchObject({outcome:{status:'completed'}});
  }
 });
+
+it.each(['verified','replaced','unbound','not_found'] as const)('requires a verified and %s document read before changing the tab',async mode=>{
+ const {input}=fixture([]);
+ const page={tabId:9,windowId:1,documentId:'docs',sourceKey:'a'.repeat(64)};
+ const read={kind:'page_match' as const,count:2};
+ const capture=vi.fn(async()=>mode==='unbound'?undefined:{outputKey:'read_page' as const,page,read});
+ const validate=vi.fn(async()=>mode!=='replaced');
+ const summarizePage=vi.fn(async()=>mode==='not_found'?undefined:'Two verified page matches');
+ const result=await runBrowserAgent({...input,goal:'Find caches on this page; then mute this tab',
+  modelObjectives:[
+   {id:'o1',requirement:'summarize_page',dependsOn:[],source:'Find caches on this page',authority:{kind:'page_discovery',query:'caches'}},
+   {id:'o2',requirement:'tab',dependsOn:['o1'],source:'mute this tab',authority:{kind:'tab',operation:'mute'},
+    input:{type:'objective_output',outputKey:'read_page',objectiveId:'o1',revision:1}},
+  ],captureResourceOutput:capture,validateResourceOutput:validate,summarizePage});
+ if(mode==='not_found')expect(capture).not.toHaveBeenCalled();
+ else expect(capture).toHaveBeenCalledWith('read_page',undefined,'o');
+ if(mode==='verified'||mode==='replaced')expect(validate).toHaveBeenCalledWith(expect.objectContaining({page,read,objectiveId:'o1',observationId:'o'}));
+ else expect(validate).not.toHaveBeenCalled();
+ if(mode==='verified'){
+  expect(input.tools.tab).toHaveBeenCalledOnce();
+  expect(result).toMatchObject({outcome:{status:'completed',verified:2}});
+ }else{
+  expect(input.tools.tab).not.toHaveBeenCalled();
+  expect(result).not.toMatchObject({outcome:{status:'completed'}});
+ }
+});

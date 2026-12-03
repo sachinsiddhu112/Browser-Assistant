@@ -1,3 +1,4 @@
+import type {BrowserResourceOutput} from '@browser-assistant/shared';
 import {captureNativeSearchResult,captureNativeSearchRoute,hasNativeSearchScope,nativeSearchAuthority} from './native-search';
 import {AgentDecisionError,agentDecisionSchema,agentPrompt,dynamicAgentDecisionSchema,dynamicAgentTaskPrompt,objectRecord,objectivePlanFormat,objectivePlanPrompt,parseObjectivePlanInput,parseObjectivePlanReply,projectPublicSearchCandidates,type ObjectivePlan,type AgentContext,type AgentContinuity,type AgentDecision} from '@browser-assistant/shared';
 import {createLocalTaskModel,checkGuidedModel} from '../guided-model';
@@ -982,8 +983,18 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     return move.result??'uncertain';
    });
   }
+  type ReadEvidence=Extract<BrowserResourceOutput,{outputKey:'read_page'}>['read'];
+  let lastRead:{observationId:string;proof:PageProof;read:ReadEvidence}|undefined;
   const summarizeObserved=async(observation:AgentContext['observation'],checkSignal:AbortSignal,scroll?:DiscoveryScroll)=>{
      cloudSummaryNotice=undefined;
+     lastRead=undefined;
+     const read=async(message:string,tabId:number,url:string,doc:BoundDocument,evidence:ReadEvidence)=>{
+      const proof=await bindLanding(tabId,{tabId,url,documentId:doc.documentIds[0]});
+      checkSignal.throwIfAborted();
+      if(!proof)return;
+      lastRead={observationId:observation.id,proof,read:evidence};
+      return message;
+     };
      if(focus?.authority.kind==='page_discovery'){
       cloudSummaryNotice='I couldn’t verify matching content in the current document. No web search was sent.';
       if(!bound||protectsInference||privateSurface())return;
@@ -994,7 +1005,9 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       await same();checkSignal.throwIfAborted();
       await adapter.bindDocument(doc);await same();
       if(entry?.documentId!==doc.documentIds[0]||entry.result?.status!=='verified')return;
-      return 'Matching rendered content on the current page (no web search or navigation):\n\n'+entry.result.matches.map(m=>'- '+m.label+' ['+m.kind+'; matched: '+m.terms.join(', ')+']').join('\n');
+      const matches=entry.result.matches;
+      return read('Matching rendered content on the current page (no web search or navigation):\n\n'+matches.map(m=>'- '+m.label+' ['+m.kind+'; matched: '+m.terms.join(', ')+']').join('\n'),
+       tab.id,tab.url,doc,{kind:'page_match',count:matches.length});
      }
      if(focus?.authority.kind==='repository_compare'){
       const evidence=await readRepositoryComparison(checkSignal);
@@ -1040,7 +1053,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
         const fresh=await captureNamed();
         if(fresh?.status!=='verified'||fresh.heading!==section.heading||
            fresh.excerpts.slice(0,count).join('\n')!==section.excerpts.slice(0,count).join('\n'))return;
-        return 'Visible paragraphs under “'+section.heading+'”:\n\n'+section.excerpts.slice(0,count).join('\n\n');
+        return read('Visible paragraphs under “'+section.heading+'”:\n\n'+section.excerpts.slice(0,count).join('\n\n'),
+         tab.id,url,boundDocument,{kind:'paragraphs',count});
        }
       const excerpts=(section?.excerpts??observation.text??[]).slice(0,16).map(t=>t.slice(0,450));
       if(!excerpts.length)return undefined;
@@ -1086,14 +1100,15 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        if(fresh?.documentId!==boundDocument.documentIds[0]||fresh.result?.kind!=='observation'||
           fresh.result.text.slice(0,16).map(t=>t.slice(0,450)).join('\n')!==excerpts.join('\n'))return undefined;
       }
+      const kind=section?'section_summary':'page_summary';
       if(count){
        const value:unknown=JSON.parse(result);
        if(!objectRecord(value)||Object.keys(value).length!==1||!Array.isArray(value.points)||value.points.length!==count||
         !value.points.every((point:unknown)=>typeof point==='string'&&point.trim().length>0&&point.length<=220&&!/[\r\n]/.test(point))||
         new Set(value.points.map((point:string)=>point.trim().toLowerCase())).size!==count)return undefined;
-       return prefix+value.points.map((point:string,index:number)=>(index+1)+'. '+point.trim()).join('\n');
+       return read(prefix+value.points.map((point:string,index:number)=>(index+1)+'. '+point.trim()).join('\n'),tab.id,url,checked,{kind,count});
       }
-      return result.trim()?prefix+result.trim().slice(0,1800):undefined;
+      return result.trim()?read(prefix+result.trim().slice(0,1800),tab.id,url,checked,{kind,count:excerpts.length}):undefined;
      }catch{checkSignal.throwIfAborted();return undefined}finally{summarizer?.destroy()}
     }
   async function resumeResource():Promise<AgentRunResult & {resourceId?:string}>{
@@ -1579,18 +1594,20 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    let verifiedPlaybackPage:{tabId:number;url:string;documentId:string}|undefined;
    const result=await runBrowserAgent({
     signal,goal,taskId,navigationTargets,tabObjective:tabCapability,modelObjectives:inferred,initialSequence:resumed?.previousActionId,
-    captureResourceOutput:async(kind,browserTabId)=>{
+    captureResourceOutput:async(kind,browserTabId,readObservationId)=>{
      try{
       const tab=await same();
       if(kind==='tab')return browserTabId===tab.id?{outputKey:'tab',tab:{tabId:tab.id,windowId}}:undefined;
       if(!tab.url?.startsWith('https:')||protectsInference||privateSurface())return;
-      const proof=kind==='playback_page'?verifiedPlaybackPage:landing.proof;
-      if(!proof||browserTabId!==tab.id)return;
+      const read=kind==='read_page'?lastRead:undefined;
+      if(kind==='read_page'&&(!read||read.observationId!==readObservationId))return;
+      const proof=read?.proof??(kind==='playback_page'?verifiedPlaybackPage:landing.proof);
+      if(!proof||!read&&browserTabId!==tab.id)return;
       const live=await bindLanding(tab.id,proof);
       if(!live)return;
       const sourceKey=await referenceKey(live.url);
       const page={tabId:live.tabId,windowId,documentId:live.documentId,sourceKey};
-      return kind==='playback_page'?{outputKey:'playback_page',page}:{outputKey:'page',page};
+      return read?{outputKey:'read_page',page,read:read.read}:kind==='playback_page'?{outputKey:'playback_page',page}:{outputKey:'page',page};
      }catch{signal.throwIfAborted();return undefined}
     },
     validateResourceOutput:async(output)=>{

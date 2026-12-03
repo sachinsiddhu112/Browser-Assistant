@@ -196,3 +196,6 @@ Legacy document scrolls distinguish a proven pre-dispatch stop (no space, inacti
 
 ### Exact landing evidence
 Dependent objectives now consume a page document pinned when the authorized navigation or public search was verified, rather than capturing whichever document exists later in the same tab. An identical-URL replacement, unavailable original document or changed active tab blocks dependent work. Retained-source restoration and public search projection use the same pinned proof. A failed Chrome call or verification after dispatch leaves navigation/search uncertain without a replay.
+
+### Typed current-document reads
+Verified rendered matches, paragraph excerpts, and local or explicitly approved summaries can publish a local `read_page` output for a dependent tab setting. It carries the exact read observation, document and route fingerprint, evidence kind and count, never matched text. A missing match, missing proof or same-URL document replacement blocks the setting. This evidence does not authorize navigation, sends or transferring page text to a planner.

@@ -200,12 +200,16 @@ test('BA-20/25: resolves page items, searches YouTube without autoplay and verif
   await expect(panel.locator('.task-outcome summary')).toContainText('completed (1/1 verified)');
   expect(loads).toEqual(['zyxwvutsrqp','lmnopqrstuv','abcdefghijk','abcdefghijk']);
   const plannerBefore=await panel.evaluate(()=>(globalThis as any).itemRequests.length);
-  await run('Search YouTube for JavaScript closures; then play the first video; then find Playback details on this page');
+  await run('Search YouTube for JavaScript closures; then play the first video; then find Playback details on this page; then zoom in on this tab');
   await expect(review).toContainText('First song');
   expect(loads).toHaveLength(4);
   await approve();
   await expect(site).toHaveURL('https://www.youtube.com/watch?v=abcdefghijk');
-  await expect(panel.locator('.task-outcome summary')).toContainText('completed (3/3 verified)');
+  await expect(panel.locator('.task-outcome summary')).toContainText('completed (4/4 verified)');
+  await expect.poll(()=>panel.evaluate(async()=>{
+   const tab=(await chrome.tabs.query({url:'https://www.youtube.com/watch?v=abcdefghijk'})).find(t=>t.active);
+   return tab?.id===undefined?0:chrome.tabs.getZoom(tab.id);
+  })).toBeGreaterThan(1);
   await expect(panel.locator('.result-message')).toContainText('Matching rendered content on the current page');
   await expect(panel.locator('.result-message')).toContainText('Playback details');
   expect(loads).toEqual(['zyxwvutsrqp','lmnopqrstuv','abcdefghijk','abcdefghijk','abcdefghijk']);
