@@ -109,7 +109,8 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
  const invalidateCorrection=(id:string)=>{
   if(!input.modelObjectives?.some(o=>o.id===id))return;
   for(const affected of outputs.invalidate(id,2)){
-   if(affected!==id)outcomeOverrides.set(affected,{status:'invalidated',revision:2,checks:0,code:'DEPENDENCY_INVALIDATED',evidence:undefined,retryEligible:undefined});
+   if(affected===id)outcomeOverrides.set(id,{...outcomeOverrides.get(id),revision:2});
+   else outcomeOverrides.set(affected,{status:'invalidated',revision:2,checks:0,code:'DEPENDENCY_INVALIDATED',evidence:undefined,retryEligible:undefined});
   }
  };
  const budget=new RecoveryBudget();
@@ -119,8 +120,12 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
  let correlationId:string|undefined,listReadAttempts=0;
  let lastListObservationId:string|undefined;
  const outcomeOverrides=new Map<string,Partial<ObjectiveOutcome>>();
- const emit=(event:Omit<Diagnostic,'provider'|'recovery'>)=>input.diagnostic?.({provider:deterministic?'deterministic':input.actualProvider?.()??input.provider??'on-device',
-  recovery:budget.total,taskId:input.taskId,actionId:sequence,objective:state.active??state.objective,objectiveId:state.current?.id,...(state.current?{objectiveRevision:1}:{}),providerDecisions,...event});
+ const emit=(event:Omit<Diagnostic,'provider'|'recovery'>)=>{
+  const id=event.objectiveId??state.current?.id;
+  input.diagnostic?.({provider:deterministic?'deterministic':input.actualProvider?.()??input.provider??'on-device',
+   recovery:budget.total,taskId:input.taskId,actionId:sequence,objective:state.active??state.objective,objectiveId:id,
+   ...(id?{objectiveRevision:outcomeOverrides.get(id)?.revision??1}:{}),providerDecisions,...event});
+ };
  const actionObjectives=(code?:Diagnostic['code']):Array<OutcomeDefinition & {action:NonNullable<OutcomeDefinition['action']>}>=>{
   return state.objectives.map(o=>{
    const {label,requirement}=capabilityRegistry[o.requirement];
@@ -682,7 +687,11 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   let outcome:Outcome;
   try{outcome=await invocation.execute()}
   catch(error){
-   input.signal.throwIfAborted();
+   if(input.signal.aborted){
+    await journalPhase(error instanceof BrowserPreflightFailure?'not_dispatched':'uncertain');
+    await input.checkpoint({history,inFlight:!(error instanceof BrowserPreflightFailure)});
+    input.signal.throwIfAborted();
+   }
    if(error instanceof BrowserPreflightFailure){
     await journalPhase('not_dispatched');
     await input.checkpoint({history,inFlight:false});
