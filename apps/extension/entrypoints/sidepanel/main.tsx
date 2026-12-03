@@ -1,9 +1,15 @@
 import {outcomeReport,type TaskOutcomeReport} from '../../core/agent/outcomes';
 import type {Diagnostic} from '../../core/agent/diagnostics';
 import type {AgentRunResult} from '../../core/agent/runtime';
+import {classifyWorkingTurn,resolveRunTaskContext} from '../../core/context/context-manager';
+import {createIndexedJournal} from '../../core/context/indexeddb';
+import {sessionRelationshipReader} from '../../core/context/session-relationships';
+import {HISTORY_KEY} from '../../core/context/contracts';
+import {contextualOrdinal} from '../../core/agent/item-catalog';
 import {runChromeAgent} from '../../core/agent/chrome-agent';
+import {readOnlyContinuationObjective,type ReadOnlySelection} from '../../core/context/read-only-continuation';
 import {approvesNextMailPage,privateMailbox} from '../../core/private-mail';
-import {chatKey,chatSources,cloudConversation,relevantCollections,modelContext,pendingQuestion,taskKey,WorkingChat,type ChatNote} from '../../core/working-chat';
+import {chatKey,chatSources,modelContext,pendingQuestion,taskKey,WorkingChat,type ChatNote} from '../../core/working-chat';
 import React,{useEffect,useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {Session,terminal} from '../../core/session';
@@ -12,6 +18,7 @@ import {parseSiteIntent,type SiteIntent,type TabPlacement} from '../../core/site
 import {assertTabOriginAllowed} from '../../core/blocked-origins';
 import {assertSiteAccess,pageTarget} from '../../core/page-access';
 import {SavedWebsites} from './saved-websites';
+import {ExecutionHistory} from './execution-history';
 import {WebsiteAccess} from './website-access';
 import {BUNDLED_VOICES,createResultSpeech,installedResultVoices,readVoicePreference} from '../../core/result-speech';
 import {createBundledVoice} from '../../core/bundled-voice';
@@ -164,6 +171,21 @@ function App(){
    itemGate.current=finish;setItemChoices(items);signal.addEventListener('abort',abort,{once:true});
   });
  }
+ const [referenceChoices,setReferenceChoices]=useState<{id:string;label:string;current:boolean}[]|null>(null);
+ const referenceGate=useRef<((id?:string)=>void)|null>(null);
+ function pickReference(choices:NonNullable<typeof referenceChoices>,signal:AbortSignal){
+  signal.throwIfAborted();
+  return new Promise<string|undefined>(resolve=>{
+   const abort=()=>finish();
+   function finish(id?:string){
+    signal.removeEventListener('abort',abort);
+    referenceGate.current=null;setReferenceChoices(null);
+    resolve(choices.some(choice=>choice.id===id)?id:undefined);
+   }
+   referenceGate.current=finish;setReferenceChoices(choices);
+   signal.addEventListener('abort',abort,{once:true});
+  });
+ }
  const [agentProgress,setAgentProgress]=useState('');
  const [taskOutcome,setTaskOutcome]=useState<TaskOutcomeReport|null>(null);
  type Result=Extract<AgentRunResult,{kind:'result'}>;
@@ -173,10 +195,10 @@ function App(){
  const clearOutcomeActions=()=>{responseRecheck.current=undefined;submissionRecheck.current=undefined;objectiveCorrection.current=undefined};
  const [executionLog,setExecutionLog]=useState<Diagnostic[]>([]);
  const [diagnosticCopy,setDiagnosticCopy]=useState('');
- const [composerReview,setComposerReview]=useState<{origin:string;label:string;text:string;operation:'draft'|'send'|'select'|'expand'|'play'}|null>(null);
+ const [composerReview,setComposerReview]=useState<{origin:string;label:string;text:string;operation:'draft'|'send'|'select'|'expand'|'play'|'close_tab'|'cloud_summary'}|null>(null);
  const [composerText,setComposerText]=useState('');
  const composerGate=useRef<((allow:boolean|string)=>void)|null>(null);
- function approveComposer(draft:{origin:string;label:string;text:string;operation:'draft'|'send'|'select'|'expand'|'play'},signal:AbortSignal){
+ function approveComposer(draft:{origin:string;label:string;text:string;operation:'draft'|'send'|'select'|'expand'|'play'|'close_tab'|'cloud_summary'},signal:AbortSignal){
   signal.throwIfAborted();
   return new Promise<boolean|string>(resolve=>{
    const abort=()=>complete(false);
@@ -191,6 +213,7 @@ function App(){
  const [intentQuestion,setIntentQuestion]=useState('');
  const [mailAnswer,setMailAnswer]=useState<{id:string;text:string}|null>(null);
  const [chat,setChat]=useState<WorkingChat|null>(null);
+ const [continueReadOnly,setContinueReadOnly]=useState<ReadOnlySelection>();
  const [resetting,setResetting]=useState(false);
  const windowRef=useRef<number|undefined>(undefined),chatTurn=useRef<string|undefined>(undefined);
  const startingChat=useRef(false);
@@ -310,6 +333,23 @@ function App(){
  async function run(){
   const goal=command.trim();
   if(startingChat.current||resetting||!goal||guidedAbort.current||research.busy||research.review||application.busy||application.review||pending||preparing||listening||session&&!terminal(session))return;
+  if(!continueReadOnly&&/^(?:please\s+)?(?:try|retry) the failed step(?: again)?[.!?]*$/i.test(goal)){
+   const retryable=taskOutcome?.objectives.filter(row=>row.retryEligible&&row.status!=='verified')??[];
+   if(taskOutcome?.status==='uncertain'){
+    setIntentQuestion('');
+    setMailAnswer({id:crypto.randomUUID(),text:'The original action may already have run. Check its outcome; nothing was repeated.'});
+    return;
+   }
+   if(objectiveCorrection.current&&retryable.length===1){await checkOutcome('correction',retryable[0].id);return}
+   setIntentQuestion(retryable.length>1?'Which failed objective should I retry? Select its retry button.':
+    'There’s no verified-safe failed step to retry. Nothing was repeated.');
+   return;
+  }
+  if(continueReadOnly&&!readOnlyContinuationObjective(goal,continueReadOnly.requirement)){
+   setError('Enter a new command for the selected read-only step, or cancel to start an unrelated task.');
+   return;
+  }
+  if(continueReadOnly)setContinueReadOnly(undefined);
   const controller=new AbortController(),signal=controller.signal;
   guidedAbort.current=controller;
   setGuiding(true);setAgentProgress('');setExecutionLog([]);setTaskOutcome(null);clearOutcomeActions();setDiagnosticCopy('');setError('');setIntentQuestion('');setSession(null);setMailAnswer(null);setDraftNotice('');
@@ -338,17 +378,69 @@ function App(){
     chatTurn.current=started.turn?.id;past=WorkingChat.parse(started.past);
     setChat(WorkingChat.parse(started.chat));
    }else chatTurn.current=undefined;
-   const collections=past?relevantCollections(past):[];
-   const result=await runChromeAgent({windowId:window.id,goal,signal,incognito:window.incognito,
-    chatId:past?.id,previous:past?.turns.length?modelContext(past):undefined,progress:setAgentProgress,
+   const ordinalScope=contextualOrdinal(goal)?.scope;
+   const referenceIntent=past?classifyWorkingTurn(past,goal):undefined;
+   let liveReference:{tabId:number;documentId:string}|undefined;
+   if(referenceIntent==='reference_previous_page'||referenceIntent==='reference_previous_item'){
+    const [tab]=await browser.tabs.query({active:true,windowId:window.id});
+    if(tab?.id!==undefined&&tab.url?.startsWith('https:')&&!privateMailbox(tab.url)){
+     try{
+      const target=await pageTarget({tabId:tab.id});
+      const current=await browser.tabs.get(tab.id);
+      if(current.active&&current.windowId===window.id&&current.url===tab.url)
+       liveReference={tabId:tab.id,documentId:target.documentIds[0]};
+     }catch{/* Missing permission or active document is never evidence. */}
+    }
+   }
+   const history=async()=>{
+    const settings=await browser.storage.local.get(HISTORY_KEY);
+    return settings[HISTORY_KEY]===true?createIndexedJournal(indexedDB):past&&window.id!==undefined?sessionRelationshipReader(browser.storage.session,window.id,past.id):undefined;
+   };
+   let scope=past?await resolveRunTaskContext(past,goal,liveReference,history):undefined;
+   signal.throwIfAborted();
+   if(ordinalScope==='user_presented'){
+    setIntentQuestion('I don’t have a verified list you shared earlier. Open the list or share the exact result again.');
+    return;
+   }
+   if(past&&scope?.resolved.status==='ambiguous'&&ordinalScope!=='current'&&
+     scope.resolved.intent==='reference_previous_item'){
+    const choices=scope.resolved.candidates.flatMap((candidate,index)=>{
+     const turn=past?.turns.find(turn=>turn.id===candidate.reference);
+     const list=turn?.note?.collection;
+     return turn&&list?[{id:turn.id,label:'List '+(index+1)+': '+turn.input,
+      current:list.tabId===liveReference?.tabId&&list.documentId===liveReference.documentId}]:[];
+    });
+    if(choices.length<2){
+     setIntentQuestion('Which earlier result list do you mean? Name the search or open the result list again.');
+     return;
+    }
+    const selection=await withApproval(()=>pickReference(choices,signal));
+    signal.throwIfAborted();
+    if(!selection){setIntentQuestion('No earlier list was chosen. No action ran.');return;}
+    scope=await resolveRunTaskContext(past,goal,{...liveReference,selectedByUser:selection},history);
+    signal.throwIfAborted();
+    if(scope.resolved.status!=='selected'||scope.resolved.turn.id!==selection||!scope.collections.length){
+     setIntentQuestion('That earlier list is no longer verified. No action ran.');return;
+    }
+   }
+   const targetResource=scope?.resolved.status==='selected'&&scope.resolved.intent==='reference_previous_page'?
+    scope.resolved.turn.note?.resourceId:undefined;
+   const collections=ordinalScope==='current'?[]:scope?.collections??[];
+   if(ordinalScope==='presented'&&!collections.length){
+    setIntentQuestion('I can’t verify which earlier list you mean. Name the search or open the result list again.');
+    return;
+   }
+   const result=await runChromeAgent({windowId:window.id,goal,signal,incognito:window.incognito,continueReadOnly,
+    chatId:past?.id,turnId:chatTurn.current,targetResource,previousTurnId:past?.turns.at(-1)?.id,previous:scope?.local,progress:setAgentProgress,
     diagnostic:event=>setExecutionLog(items=>[...items.slice(-39),event]),
     selectSite:(name,placement)=>withApproval(()=>chooseSiteForPlan(name,placement,signal)),
     selectItem:items=>withApproval(()=>pickItem(items,signal)),
     reviewSite:(site,permission,remember,discover)=>withApproval(()=>reviewPlanSite(site,permission,signal,remember,discover)),
     reviewDraft:draft=>withApproval(()=>approveComposer(draft,signal)),
-    pendingMail:past?pendingQuestion(past):undefined,
-    previousSources:past?chatSources(past):[],
-    presented:collections,continuity:past?cloudConversation(past,collections):undefined,
+     reviewCloudSummary:(preview,checkSignal)=>withApproval(async()=>await approveComposer({...preview,label:'Exact excerpt to be sent to the cloud AI provider',operation:'cloud_summary'},checkSignal)===true),
+    pendingMail:scope?.question??(past&&approvesNextMailPage(goal)?pendingQuestion(past):undefined),
+    previousSources:scope?.sources.length?scope.sources:past&&/\b(?:first|second|third) (?:verified )?source\b/i.test(goal)?chatSources(past):[],
+    presented:collections,continuity:scope?.continuity,
     startResearch:async plan=>{
      const cancel=()=>research.stop();
      signal.addEventListener('abort',cancel,{once:true});
@@ -372,7 +464,9 @@ function App(){
    const pending=past?pendingQuestion(past):undefined;
    const mailQuestion=result.kind==='question'&&result.mail&&result.page?{mail:result.mail,page:result.page}:undefined;
    const privateResult=result.kind==='result'&&result.private;
-   const resumes=pending?.mail&&approvesNextMailPage(goal)&&(privateResult||mailQuestion)?pending.id:undefined;
+   const linkedResult=scope?.resolved.status==='selected'&&result.kind==='result'&&
+    result.continuedCollection&&scope.collections.some(list=>list.id===result.continuedCollection?.id)?scope.resolved.turn.id:undefined;
+   const resumes=pending?.mail&&approvesNextMailPage(goal)&&(privateResult||mailQuestion)?pending.id:linkedResult;
    const presented=result.kind==='result'?result.collection:undefined;
    const collection=presented??result.continuedCollection;
    const rows=result.kind==='result'?result.outcome?.objectives:undefined;
@@ -387,7 +481,7 @@ function App(){
    await noteChat({kind:result.kind,result:privateResult?'A private inbox result was shown locally.':
     presented?'A verified list of '+presented.items.length+' items was shown locally.':
     collection?'A reference to the earlier list was resolved locally.':result.message.slice(0,600),
-    ...(collection?{collection}:{}),...(objectiveKinds.length?{objectiveKinds}:{}),...(outcomeKinds?.length?{outcomeKinds}:{}),...mailQuestion},resumes);
+    ...(result.resourceId?{resourceId:result.resourceId}:{}),...(collection?{collection}:{}),...(objectiveKinds.length?{objectiveKinds}:{}),...(outcomeKinds?.length?{outcomeKinds}:{}),...mailQuestion},resumes);
 
   }catch(e){
    if(signal.reason==='timeout'){await rawMessage('STOP').catch(()=>{});setError('The browser task timed out. No later steps ran.');}
@@ -455,7 +549,7 @@ function App(){
   try{
    const r=await rawMessage('CHAT_RESET',{},false);
    setChat(WorkingChat.parse(r.chat));setSession(null);research.clear();application.clear();
-   setCommand('');setMailAnswer(null);setIntentQuestion('');setSiteReview(null);setSiteChoices(null);setError('');setDraftNotice('');setExecutionLog([]);setTaskOutcome(null);clearOutcomeActions();setDiagnosticCopy('');
+   setCommand('');setContinueReadOnly(undefined);setMailAnswer(null);setIntentQuestion('');setSiteReview(null);setSiteChoices(null);setError('');setDraftNotice('');setExecutionLog([]);setTaskOutcome(null);clearOutcomeActions();setDiagnosticCopy('');
   }catch(e){setError(e instanceof Error?e.message:'Could not clear the current chat.')}
   finally{setResetting(false)}
  }
@@ -485,7 +579,7 @@ function App(){
  const changeCommand=(value:string)=>{setMailAnswer(null);setIntentQuestion('');setCommand(value);research.clear();application.clear();setSiteReview(null);setSiteChoices(null);setDraftNotice('');setError('')};
  const savedQuestion=chat?.turns.at(-1)?.note;
  const question=intentQuestion||(!session&&savedQuestion?.kind==='question'?savedQuestion.result:'');
- const phase=(siteReview||siteChoices||itemChoices||composerReview)?'waiting-confirmation':guiding&&!running?'thinking':question?'needs-input':mailAnswer?'answered':session?.phase??'idle';
+ const phase=(siteReview||siteChoices||itemChoices||referenceChoices||composerReview)?'waiting-confirmation':guiding&&!running?'thinking':question?'needs-input':mailAnswer?'answered':session?.phase??'idle';
  const savedResult=(!session&&savedQuestion?.kind==='result'&&savedQuestion.result!=='A private inbox result was shown locally.')?savedQuestion.result:undefined;
  const result=(siteReview||siteChoices)?'Review the destination below.':guiding&&!running?(agentProgress||'Planning or verifying browser steps…'):question||(mailAnswer?.text??session?.message??savedResult??'Your result will appear here.');
  return <main className="panel">
@@ -504,6 +598,10 @@ function App(){
 
   <form className="composer card" noValidate onSubmit={e=>{e.preventDefault();if(!siteReview&&!siteChoices)void run()}}>
    <label htmlFor="command">Command</label>
+   {continueReadOnly&&<div className="tool-stack" role="status">
+    <p>Open the intended page and {continueReadOnly.requirement==='summarize_page'?'describe the summary again':'say how many current-page results to list'}. Run task confirms the active page. No previous action will be repeated.</p>
+    <button className="quiet" type="button" onClick={()=>setContinueReadOnly(undefined)}>Cancel continuation</button>
+   </div>}
    <textarea id="command" maxLength={MAX_DICTATION_CHARS} placeholder="Try Scroll down or Research a topic" value={command} disabled={preparing||listening||guiding||running||research.busy||application.busy} onChange={e=>changeCommand(e.target.value)}/>
    <div className="examples" aria-label="Example commands">
     {QUICK_COMMANDS.map(label=><button className="chip" key={label} type="button" disabled={busy} onClick={()=>changeCommand(label==='YouTube in new tab'?'Open YouTube in a new tab':label)}>{label}</button>)}
@@ -519,11 +617,12 @@ function App(){
    {draftNotice&&<p className="muted helper">{draftNotice}</p>}
   </form>
 
-  {composerReview&&<section className="card review" aria-label={composerReview.operation==='expand'?'Disclosure review':composerReview.operation==='play'?'Media review':'Review browser draft'}>
-   <h2>{composerReview.operation==='send'?'Send this prompt to the AI site?':composerReview.operation==='select'?'Select this option?':composerReview.operation==='expand'?'Expand this section?':composerReview.operation==='play'?'Play the selected video?':'Enter this draft without sending?'}</h2>
+  {composerReview&&<section className="card review" aria-label={composerReview.operation==='cloud_summary'?'Cloud excerpt review':composerReview.operation==='expand'?'Disclosure review':composerReview.operation==='play'?'Media review':composerReview.operation==='close_tab'?'Tab closure review':'Review browser draft'}>
+   <h2>{composerReview.operation==='cloud_summary'?'Send this excerpt for cloud summarization?':composerReview.operation==='send'?'Send this prompt to the AI site?':composerReview.operation==='select'?'Select this option?':composerReview.operation==='expand'?'Expand this section?':composerReview.operation==='play'?'Play the selected video?':composerReview.operation==='close_tab'?'Close this tab?':'Enter this draft without sending?'}</h2>
    <p>{composerReview.label} on {composerReview.origin}</p>
+    {composerReview.operation==='cloud_summary'&&<p className="muted">On-device summarization is unavailable. Only the text below will be sent to the configured cloud service and its AI provider. Do not approve private or sensitive content.</p>}
    {composerReview.operation==='draft'?<label>Draft text<textarea aria-label="Draft text" value={composerText} maxLength={800} onChange={e=>setComposerText(e.currentTarget.value)}/></label>:<p>{composerReview.text}</p>}
-   <button type="button" className="primary" disabled={composerReview.operation==='draft'&&!composerText.trim()} onClick={()=>composerGate.current?.(composerReview.operation==='draft'?composerText:true)}>{composerReview.operation==='send'?'Send prompt':composerReview.operation==='select'?'Select option':composerReview.operation==='expand'?'Expand and continue':composerReview.operation==='play'?'Play this video':'Enter draft'}</button>
+   <button type="button" className="primary" disabled={composerReview.operation==='draft'&&!composerText.trim()} onClick={()=>composerGate.current?.(composerReview.operation==='draft'?composerText:true)}>{composerReview.operation==='cloud_summary'?'Send excerpt once':composerReview.operation==='send'?'Send prompt':composerReview.operation==='select'?'Select option':composerReview.operation==='expand'?'Expand and continue':composerReview.operation==='play'?'Play this video':composerReview.operation==='close_tab'?'Close this tab':'Enter draft'}</button>
    <button type="button" className="quiet" onClick={()=>composerGate.current?.(false)}>Cancel</button>
   </section>}
   {siteReview&&<section className="card review" aria-label="Website access review">
@@ -535,6 +634,15 @@ function App(){
    <button className="primary full" type="button" disabled={pending} onClick={confirmPlanSite}>Open and continue <Icon name="arrow"/></button>
    {reviewGate.current?.canDiscover&&<button className="secondary full" type="button" disabled={pending} onClick={()=>reviewGate.current?.resolve('search')}>Search for a different address</button>}
    <button className="quiet full" type="button" onClick={()=>reviewGate.current?.resolve(false)}>Cancel</button>
+  </section>}
+  {referenceChoices&&<section className="card review" aria-label="Choose an earlier result list">
+   <h2>Which earlier result list do you mean?</h2>
+   <p>The selected list must still match its original open page.</p>
+   <ul className="choice-list">{referenceChoices.map(choice=><li key={choice.id}>
+    <button type="button" className="secondary full" onClick={()=>referenceGate.current?.(choice.id)}>
+     {choice.label}{choice.current?' (current tab)':''}
+    </button></li>)}</ul>
+   <button type="button" className="quiet" onClick={()=>referenceGate.current?.()}>Cancel</button>
   </section>}
   {itemChoices&&<section className="card review" aria-label="Choose a visible item">
    <h2>Which title or section did you mean?</h2>
@@ -639,6 +747,9 @@ function App(){
      <button className="secondary" type="button" disabled={pending} onClick={()=>void send('SHOW_OVERLAY')}>Show assistant on page</button>
      <button className="secondary" type="button" disabled={busy||!command.trim()} onClick={()=>void prepare()}>{preparing?'Preparing…':'Suggest a supported command'}</button>
     </div>
+    <ExecutionHistory active={activeTools==='tools'} disabled={busy} conversationId={chat?.id} onContinueReadOnly={selection=>{
+     setContinueReadOnly(selection);setActiveTools(null);changeCommand('');document.getElementById('command')?.focus();
+    }}/>
    </section>
   </div>
   <footer><Icon name="shield"/><span>You review links and form changes before they happen.</span></footer>

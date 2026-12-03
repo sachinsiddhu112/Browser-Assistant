@@ -3,30 +3,40 @@ import {resolve} from 'node:path';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 
-for(const {provider,terminal} of [
- {provider:'local',terminal:'no-response'},{provider:'cloud',terminal:'no-response'},
+for(const {provider,terminal,benchmark,followup} of [
+ {provider:'local',terminal:'no-response',benchmark:false,followup:null},{provider:'cloud',terminal:'no-response',benchmark:false,followup:null},
+ {provider:'local',terminal:'complete',benchmark:true,followup:null},
+ {provider:'local',terminal:'complete',benchmark:true,followup:'send'},
+ {provider:'local',terminal:'complete',benchmark:true,followup:'drift'},
+ {provider:'local',terminal:'late-submission',benchmark:false,followup:'reconcile'},
  ...(['complete','interrupted','cancelled','error','unverifiable','late-submission'] as const)
-  .map(terminal=>({provider:'local',terminal})),
+  .map(terminal=>({provider:'local',terminal,benchmark:false,followup:null})),
 ] as const){
 const streaming=terminal!=='no-response';
 const lateSubmission=terminal==='late-submission';
-test('the '+provider+' planner waits for a delayed editor and recovers on the verified destination'+(streaming?' with response evidence: '+terminal:''),async()=>{
- const goal='Open ChatGPT in new tab and ask for writing a morning post for X';
- const prompt='Write a short morning greeting post for X.';
+test(followup==='send'?'BA-32: resumes and approves a verified draft once':
+ followup==='drift'?'BA-33: a changed draft is not sent or overwritten':
+ followup==='reconcile'?'BA-40/42: rechecks a possible submission without dispatching again':
+ benchmark?'BA-07: benchmark ChatGPT draft, one approved send, and independently verified response':'the '+provider+' planner waits for a delayed editor and recovers on the verified destination'+(streaming?' with response evidence: '+terminal:''),async()=>{
+ const goal=benchmark?'Open ChatGPT in a new tab, type a prompt asking it to write a morning post for X under 280 characters, submit it, and verify that a response is generated.':
+  'Open ChatGPT in new tab and ask for writing a morning post for X';
+ const prompt=benchmark?'Write a morning post for X under 280 characters.':'Write a short morning greeting post for X.';
  const pageOnly='fixture page headline must not appear in execution diagnostics';
- const responseOnly='fixture response must not appear in execution diagnostics';
+ const responseOnly=benchmark?'Good morning, builders! What will you ship today?':'fixture response must not appear in execution diagnostics';
  const dir=await mkdtemp(resolve(tmpdir(),'assistant-destination-'));
  const extension=resolve('apps/extension/.output/chrome-mv3-test');
  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
   args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
  try{
+  if(benchmark)await context.route(/^https?:\/\//,route=>route.abort());
   const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  if(followup==='send')await worker.evaluate(()=>chrome.storage.local.set({'assistant.context.durableHistory':true}));
   const source=await context.newPage();
   await source.route('https://example.org/**',route=>route.fulfill({contentType:'text/html; charset=utf-8',body:'<main><h1>Starting page</h1></main>'}));
   await source.goto('https://example.org/');
   const panel=await context.newPage();
   await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
-  await panel.evaluate(({prompt,provider,pageOnly})=>{
+  await panel.evaluate(({prompt,provider,pageOnly,benchmark})=>{
    const fixture={creates:0,postNavigation:[] as {id:string;action:string;recovery?:number;hasComposer:boolean}[]};
    Object.assign(window,{continuityFixture:fixture});
    const create=chrome.tabs.create.bind(chrome.tabs);
@@ -37,7 +47,7 @@ test('the '+provider+' planner waits for a delayed editor and recovers on the ve
     return new Promise(resolve=>Object.assign(window,{releaseContinuityNavigation:()=>resolve(tab)}));
    };
    let candidate='site-1';
-   let sentInvalid=false,sentRepeat=false;
+   let sentInvalid=benchmark,sentRepeat=benchmark;
    const decide=(state:any)=>{
     const {observation,history,candidates}=state;
     // Local planning receives taskState after negotiation. Existing protocol
@@ -88,7 +98,7 @@ test('the '+provider+' planner waits for a delayed editor and recovers on the ve
     const decision=decide(state);
     return Response.json({decision,correlationId:'278544b2-39d1-4f38-b122-6bdd46ccde58'});
    };
-  },{prompt,provider,pageOnly});
+  },{prompt,provider,pageOnly,benchmark});
   await panel.getByRole('textbox',{name:'Command'}).fill(goal);
   await source.bringToFront();
   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
@@ -159,11 +169,13 @@ test('the '+provider+' planner waits for a delayed editor and recovers on the ve
   await expect(review.getByRole('textbox',{name:'Draft text'})).toHaveValue(prompt,{timeout:15000});
   const evidence=await panel.evaluate(()=>(window as any).continuityFixture as {creates:number;postNavigation:{id:string;action:string;recovery?:number;hasComposer:boolean}[]});
   expect(evidence.creates).toBe(1);
-  expect(evidence.postNavigation.slice(0,2).map(x=>x.action)).toEqual(['draft','navigate']);
+  if(!benchmark){
+   expect(evidence.postNavigation.slice(0,2).map(x=>x.action)).toEqual(['draft','navigate']);
+   expect(evidence.postNavigation.slice(0,3).map(x=>x.recovery)).toEqual([undefined,1,2]);
+  }
   expect(evidence.postNavigation[0].hasComposer).toBe(true);
-  expect(evidence.postNavigation.slice(0,3).map(x=>x.recovery)).toEqual([undefined,1,2]);
   expect(new Set(evidence.postNavigation.map(x=>x.id)).size).toBe(evidence.postNavigation.length);
-  expect(evidence.postNavigation.filter(x=>x.action==='draft')).toHaveLength(2);
+  expect(evidence.postNavigation.filter(x=>x.action==='draft')).toHaveLength(benchmark?1:2);
   await expect(source).toHaveURL('https://example.org/');
   await expect(destination).toHaveURL('https://chatgpt.com/');
   await expect(destination.locator('#prompt-editor')).toHaveValue('');
@@ -173,6 +185,62 @@ test('the '+provider+' planner waits for a delayed editor and recovers on the ve
   if(streaming)await expect(destination.locator('#transcript p')).toHaveCount(2);
   else await expect(destination.locator('#transcript')).toBeEmpty();
   await expect(review.getByRole('button',{name:'Send prompt'})).toBeVisible();
+  if(benchmark){
+   await expect(destination.locator('body')).not.toHaveAttribute('data-sends');
+   await expect(destination.locator('[data-message-id="new-user"]')).toHaveCount(0);
+   await expect(review.getByText(prompt,{exact:true})).toBeVisible();
+  }
+  const submitFollowup=async(input:string)=>{
+   await panel.getByRole('textbox',{name:'Command'}).fill(input);
+   await destination.bringToFront();
+   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  };
+  if(followup==='send'||followup==='drift'){
+   await review.getByRole('button',{name:'Cancel',exact:true}).evaluate((button:HTMLButtonElement)=>button.click());
+   await expect(panel.locator('.result-message')).toContainText(/not sent/i);
+   if(followup==='drift'){
+    await destination.locator('#prompt-editor').fill('Different user-authored text.');
+    await submitFollowup('Please submit it now.');
+    await expect(panel.locator('.result-message')).toContainText('The exact approved draft is not verified');
+    await expect(destination.locator('#prompt-editor')).toHaveValue('Different user-authored text.');
+    await expect(destination.locator('body')).not.toHaveAttribute('data-sends');
+    await expect(review).toHaveCount(0);
+    return;
+   }
+   await submitFollowup('Okay now hit the button to generate the post.');
+   await expect(review).toContainText('Previously approved AI prompt');
+   await expect(destination.locator('body')).not.toHaveAttribute('data-sends');
+   await review.getByRole('button',{name:'Send prompt'}).evaluate((button:HTMLButtonElement)=>button.click());
+   await expect(destination.getByRole('button',{name:'Stop generating'})).toBeVisible();
+   await expect(destination.locator('[data-message-id="new-answer"]')).toHaveText('Streaming…');
+   await destination.waitForFunction(() => typeof (window as any).finishFixtureResponse === 'function');
+   await destination.evaluate(()=>(window as any).finishFixtureResponse());
+   await expect(destination.locator('[data-message-id="new-answer"]')).toHaveAttribute('data-message-status','complete');
+   await expect(panel.locator('.result-message')).toContainText('approved prompt submission was verified');
+   await expect(panel.locator('.result-message')).toContainText('A new response finished in the AI tab.');
+   await expect(destination.locator('body')).toHaveAttribute('data-sends','1');
+   await expect(destination.locator('body')).toHaveAttribute('data-writes','1');
+   const history=await panel.evaluate(async()=>{
+    const open=indexedDB.open('browser-assistant-context-v1');
+    const db=await new Promise<IDBDatabase>((resolve,reject)=>{open.onsuccess=()=>resolve(open.result);open.onerror=()=>reject(open.error)});
+    try{
+     const tx=db.transaction(['turnTaskLinks','actionReceipts']);
+     const all=(name:string)=>new Promise<any[]>((resolve,reject)=>{
+      const rows=tx.objectStore(name).getAll();rows.onsuccess=()=>resolve(rows.result);rows.onerror=()=>reject(rows.error);
+     });
+     const [links,receipts]=await Promise.all([all('turnTaskLinks'),all('actionReceipts')]);
+     return {links,receipts};
+    }finally{db.close()}
+   });
+   const original=history.links.find(link=>link.relation==='originated');
+   const continued=history.links.find(link=>link.relation==='continued');
+   expect(continued?.taskId).toBe(original?.taskId);
+   expect(continued?.turnId).not.toBe(original?.turnId);
+   expect(history.receipts.filter(row=>row.operation==='send_prompt')).toMatchObject([
+    {taskId:original?.taskId,executedInTurnId:continued?.turnId},
+   ]);
+   return;
+  }
   await review.getByRole('button',{name:'Send prompt'}).evaluate((button:HTMLButtonElement)=>button.click());
   const submitted=streaming?'#transcript [data-message-id="new-user"]':'#transcript p';
   await expect(destination.locator('body')).toHaveAttribute('data-sends','1');
@@ -181,6 +249,12 @@ test('the '+provider+' planner waits for a delayed editor and recovers on the ve
    await expect(check).toBeVisible({timeout:15000});
    await expect(panel.locator('.task-outcome summary')).toContainText('uncertain (2/5 verified)');
    await expect(destination.locator(submitted)).toHaveCount(0);
+   if(followup==='reconcile'){
+    await submitFollowup('Try the failed step again.');
+    await expect(panel.locator('.result-message')).toContainText('The original action may already have run');
+    await expect(destination.locator('body')).toHaveAttribute('data-sends','1');
+    await expect(check).toBeVisible();
+   }
    await check.evaluate((button:HTMLButtonElement)=>button.click());
    await expect(panel.locator('.result-message')).toContainText('The original submission is still unverified.');
    await expect(check).toBeEnabled();
@@ -188,6 +262,13 @@ test('the '+provider+' planner waits for a delayed editor and recovers on the ve
    await destination.evaluate(()=>(window as any).releaseFixtureReceipt());
    await expect(destination.locator('[data-message-id="new-answer"]')).toBeVisible();
    await destination.evaluate(()=>(window as any).finishFixtureResponse());
+   if(followup==='reconcile'){
+    await submitFollowup('Check whether my prompt was sent.');
+    await expect(panel.locator('.result-message')).toContainText('The original prompt submission was verified. Nothing was sent again.');
+    await expect(destination.locator('body')).toHaveAttribute('data-sends','1');
+    await expect(review).toHaveCount(0);
+    return;
+   }
    await check.evaluate((button:HTMLButtonElement)=>button.click());
   }
   await expect(destination.locator(submitted)).toHaveText(prompt);
@@ -202,6 +283,14 @@ test('the '+provider+' planner waits for a delayed editor and recovers on the ve
    await expect(outcome).toContainText('awaiting user review (4/5 verified)',{timeout:15000});
    await expect(panel.locator('.result-message')).toContainText('A new response finished');
    if(lateSubmission)await expect(panel.getByRole('button',{name:'Check submission',exact:true})).toHaveCount(0);
+   if(benchmark){
+    const fresh=destination.locator('[data-message-id="new-user"] + [data-message-id="new-answer"]');
+    await expect(fresh).toHaveText(responseOnly);
+    await expect(fresh).toHaveAttribute('data-message-status','complete');
+    expect((await fresh.innerText()).length).toBeLessThan(280); // ASCII fixture, not a claim of automatic X counting.
+    await expect(outcome.getByText('Verify that a new response finished')).toBeVisible();
+    await expect(outcome.getByText('Check the response against your request')).toBeVisible();
+   }
   }else{
    await expect(outcome).toBeVisible({timeout:15000});
    await expect(outcome.locator('summary')).toContainText('(3/5 verified)');
@@ -236,8 +325,10 @@ test('the '+provider+' planner waits for a delayed editor and recovers on the ve
   expect(await panel.evaluate(()=>(window as any).continuityFixture.creates)).toBe(1);
   await panel.getByText('Execution log',{exact:true}).evaluate((summary:HTMLElement)=>summary.click());
   const logs=panel.locator('.execution-log');
-  await expect(logs).toContainText('INVALID_ELEMENT_REFERENCE');
-  await expect(logs).toContainText('OBJECTIVE_ALREADY_COMPLETE');
+  if(!benchmark){
+   await expect(logs).toContainText('INVALID_ELEMENT_REFERENCE');
+   await expect(logs).toContainText('OBJECTIVE_ALREADY_COMPLETE');
+  }
   if(provider==='cloud')await expect(logs).toContainText('278544b2-39d1-4f38-b122-6bdd46ccde58');
   await expect(logs).not.toContainText(prompt);
   await expect(logs).not.toContainText(pageOnly);

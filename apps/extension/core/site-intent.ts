@@ -4,11 +4,13 @@ export type SiteIntent={url:string;origin:string;goal?:string;tab?:TabPlacement}
 // Only these known official origins, a literal user URL, or a reviewed
 // search candidate may become an executable destination.
 const knownSites:Record<string,string>={
+ 'google':'https://www.google.com/',
  'gmail':'https://mail.google.com/',
  'chatgpt':'https://chatgpt.com/',
  'youtube':'https://www.youtube.com/',
  'google mail':'https://mail.google.com/',
  'github':'https://github.com/',
+ 'official react documentation':'https://react.dev/',
  'google drive':'https://drive.google.com/',
  'google calendar':'https://calendar.google.com/',
  'google maps':'https://maps.google.com/',

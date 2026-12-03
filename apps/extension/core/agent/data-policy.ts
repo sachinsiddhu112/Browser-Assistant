@@ -11,3 +11,28 @@ export function privateInferenceIntent(goal:string,incognito=false,mailContinuat
     /\b(?:gmail|inbox|mailbox)\b[^.;]{0,160}\b(?:appl(?:ied|ications?)|messages?|e-?mails?|replies)\b/i.test(goal))
   return 'private_mail' as const;
 }
+
+/** A known sensitive surface stays local, even when an adjacent objective is public. */
+export function privateInferenceSurface(url?:string){
+ if(!url)return false;
+ try{
+  const page=new URL(url);
+  return /^(?:mail|outlook|webmail|accounts|account|login|auth|checkout|payments|billing|banking)\./i.test(page.hostname)||
+   /(?:^|\/)(?:inbox|mailbox|private|settings|account|checkout|billing|login|sign-in|oauth)(?:\/|$)/i.test(page.pathname);
+ }catch{return true}
+}
+
+export function objectiveInferenceRoute(input:{
+ wholeGoal:string;source?:string;incognito?:boolean;mailContinuation?:boolean;
+ privateSurface?:boolean;provenPublicLane?:'navigation'|'search_selection';
+}){
+ const goal=input.source??input.wholeGoal;
+ if(input.privateSurface||privateInferenceIntent(goal,input.incognito,input.mailContinuation))return {goal,cloud:'none'} as const;
+ if(!privateInferenceIntent(input.wholeGoal,input.incognito,input.mailContinuation))return {goal,cloud:input.source?'scoped':'legacy'} as const;
+ // Positive local provenance is required to carve a public subgoal out of a
+ // private task; a model's classification or omission of private words is not.
+ if(!input.source||!input.provenPublicLane||!input.wholeGoal.includes(input.source)||
+    /https?:\/\/|[@<>\r\n]|\b(?:my|our|above|previous|same as|from it)\b/i.test(goal))
+  return {goal,cloud:'none'} as const;
+ return {goal,cloud:input.provenPublicLane} as const;
+}

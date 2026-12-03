@@ -153,3 +153,197 @@ test('saved aliases resolve locally; blocked and deleted aliases never silently 
   await expect(panel.locator('.result-message')).toContainText('in this tab');
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
+
+for(const [id,goal] of [
+ ['BA-02','Open GitHub in the current tab.'],
+ ['BA-44','Open GitHub in this tab.'],
+ ['BA-48','Open GitHub in the current tab.'],
+] as const)test(id+(id==='BA-48'?' denies navigation if Chrome access is revoked':' opens the trusted GitHub address in the original tab'),async()=>{
+ const dir=await mkdtemp(resolve(tmpdir(),'assistant-ba02-'));
+ const extension=resolve('apps/extension/.output/chrome-mv3-test');
+ const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
+  args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ try{
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  await context.route('https://example.org/**',r=>r.fulfill({contentType:'text/html',body:'<main>Original fixture</main>'}));
+  let visits=0;
+  await context.route('https://github.com/**',r=>{
+   if(r.request().isNavigationRequest())visits++;
+   return r.fulfill({contentType:'text/html',body:'<main><h1>GitHub destination fixture</h1></main>'});
+  });
+  const source=await context.newPage();await source.goto('https://example.org/');
+  const originalTab=await worker.evaluate(async()=>(await chrome.tabs.query({url:'https://example.org/'}))[0].id);
+  const panel=await context.newPage();
+  await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  const baseline=context.pages().length;
+  await panel.evaluate(()=>{
+   globalThis.fetch=async()=>{throw Error('Known destinations should not use cloud inference')};
+   Object.defineProperty(window,'LanguageModel',{configurable:true,value:{availability:async()=> 'unavailable'}});
+  });
+  if(id==='BA-48')await panel.evaluate(()=>{
+   const contains=chrome.permissions.contains.bind(chrome.permissions);
+   chrome.permissions.contains=async scope=>scope.origins?.includes('https://github.com/*')?false:contains(scope);
+   chrome.permissions.request=async scope=>{
+    Object.assign(window,{fixtureDeniedOrigins:scope.origins});
+    return false;
+   };
+  });
+  await panel.getByRole('textbox',{name:'Command'}).fill(goal);
+  await source.bringToFront();
+  await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  const review=panel.getByRole('region',{name:'Website access review'});
+  await expect(review).toContainText('https://github.com/');
+  await expect(source).toHaveURL('https://example.org/');
+  if(id==='BA-48')await expect(review).toContainText('Chrome needs access');
+  await review.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
+  if(id==='BA-48'){
+   await expect(review).toHaveCount(0);
+   await expect(panel.getByText(/destination was not approved/i).first()).toBeVisible();
+   expect(await panel.evaluate(()=>(window as any).fixtureDeniedOrigins)).toEqual(['https://github.com/*']);
+   await expect(source).toHaveURL('https://example.org/');
+   await expect(panel.locator('.task-outcome summary').filter({hasText:/^completed \(1\/1 verified\)/i})).toHaveCount(0);
+   expect(context.pages()).toHaveLength(baseline);
+   expect(visits).toBe(0);
+   return;
+  }
+  await expect(source).toHaveURL('https://github.com/');
+  await expect(source.getByRole('heading',{name:'GitHub destination fixture'})).toBeVisible();
+  await expect(panel.locator('.task-outcome summary')).toContainText('completed (1/1 verified)');
+  expect((await worker.evaluate(async()=>(await chrome.tabs.query({url:'https://github.com/'}))[0].id))).toBe(originalTab);
+  expect(context.pages()).toHaveLength(baseline);
+  expect(visits).toBe(1);
+ }finally{await context.close();await rm(dir,{recursive:true,force:true})}
+});
+
+for(const kind of ['literal','saved','official'] as const)test(kind==='literal'
+ ? 'BA-16: opens the exact reviewed HTTPS address in one new tab'
+ : kind==='official'?'BA-26: verifies the official documentation origin, not a lookalike'
+ : 'BA-17: opens a uniquely saved alias in this tab and does not discover a missing alias',async()=>{
+ const dir=await mkdtemp(resolve(tmpdir(),'assistant-benchmark-destination-'));
+ const extension=resolve('apps/extension/.output/chrome-mv3-test');
+ const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
+  args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ try{
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  await context.route('https://example.com/**',r=>r.fulfill({contentType:'text/html',body:
+   '<main><h1>Original fixture</h1><a href="https://react.dev.example.org/">React docs lookalike</a>'+
+   '<a href="https://example.org/article">Related article</a><a href="https://react.dev/">React docs</a></main>'}));
+  let visits=0;
+  await context.route('https://example.org/**',r=>{
+   if(r.request().isNavigationRequest())visits++;
+   return r.fulfill({contentType:'text/html',body:'<h1>Guide fixture</h1>'});
+  });
+  const source=await context.newPage();
+  await source.goto('https://example.com/');
+  const panel=await context.newPage();
+  await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  await panel.evaluate(()=>{
+   Object.defineProperty(window,'LanguageModel',{configurable:true,value:{availability:async()=> 'unavailable'}});
+   globalThis.fetch=async()=>{throw Error('Known destinations should not use cloud inference')};
+  });
+  const count=context.pages().length;
+  const url=kind==='official'?'https://react.dev/':'https://example.org/guide';
+  const submit=async(goal:string)=>{
+   await panel.getByRole('textbox',{name:'Command'}).fill(goal);
+   await source.bringToFront();
+   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  };
+  const review=panel.getByRole('region',{name:'Website access review'});
+  if(kind!=='saved'){
+   // The first navigation of a Chrome extension-created tab can predate context routing.
+   // Capture the exact dispatch and attach the deterministic page route before loading.
+   await panel.evaluate(()=>{
+    const create=chrome.tabs.create.bind(chrome.tabs);
+    chrome.tabs.create=async options=>{
+     if(!options.url)return create(options);
+     const fixture={requested:options.url,active:options.active,windowId:options.windowId};
+     const tab=await create({...options,url:'about:blank'});
+     return new Promise(resolve=>Object.assign(window,{literalFixture:{...fixture,release:()=>resolve(tab)}}));
+    };
+   });
+   await submit(kind==='official'?'Open the official React documentation.':'Open https://example.org/guide in a new tab.');
+   await expect(review).toContainText(url);
+   expect(context.pages()).toHaveLength(count);
+   const created=context.waitForEvent('page');
+   await review.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
+   const tab=await created;
+   await expect.poll(()=>panel.evaluate(()=>(window as any).literalFixture?.requested)).toBe(url);
+   expect(await panel.evaluate(()=>(window as any).literalFixture?.active)).toBe(true);
+   await tab.route(url,r=>{
+    visits++;
+    return r.fulfill({contentType:'text/html',body:'<h1>Guide fixture</h1>'});
+   });
+   await tab.goto(url);
+   await panel.evaluate(()=>(window as any).literalFixture.release());
+   await expect(tab).toHaveURL(url);
+   await expect(tab.getByRole('heading',{name:'Guide fixture'})).toBeVisible();
+   await expect(source).toHaveURL('https://example.com/');
+   expect(context.pages()).toHaveLength(count+1);
+  }else{
+   const goal='Open my saved Docs website in this tab.';
+   const key='assistant.approvedDestinations';
+   await submit(goal);
+   await expect(panel.getByText('I couldn’t match that name to one saved website.',{exact:false})).toBeVisible();
+   expect(context.pages()).toHaveLength(count);
+   expect(visits).toBe(0);
+   await expect(source).toHaveURL('https://example.com/');
+   await worker.evaluate(({key,url})=>chrome.storage.local.set({[key]:[
+    {key:'team handbook',name:'Team Handbook',aliases:['docs'],url,at:Date.now(),source:'user_saved'},
+   ]}),{key,url});
+   await submit(goal);
+   await expect(source).toHaveURL(url);
+   await expect(source.getByRole('heading',{name:'Guide fixture'})).toBeVisible();
+   expect(context.pages()).toHaveLength(count);
+  }
+  await expect(panel.locator('.task-outcome summary')).toContainText('completed (1/1 verified)');
+  expect(visits).toBe(1);
+ }finally{await context.close();await rm(dir,{recursive:true,force:true})}
+});
+
+test('BA-31 and BA-39: follows a verified site’s visible guide and asks before an unbound item',async()=>{
+ const dir=await mkdtemp(resolve(tmpdir(),'assistant-owned-guide-'));
+ const extension=resolve('apps/extension/.output/chrome-mv3-test');
+ const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
+  args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ try{
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  await context.route('https://example.com/**',r=>r.fulfill({contentType:'text/html',body:'<main>Original page</main>'}));
+  const docs='https://example.org/docs',guide='https://example.org/guide';
+  await context.route(docs,r=>r.fulfill({contentType:'text/html',body:'<main><h1>Docs</h1><a href="/guide">Installation Guide</a></main>'}));
+  let visits=0;
+  await context.route(guide,r=>{visits++;return r.fulfill({contentType:'text/html',body:'<h1>Installation fixture</h1>'});});
+  const page=await context.newPage();await page.goto('https://example.com/');
+  const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  await panel.evaluate(()=>{
+   globalThis.fetch=async()=>{throw Error('This exact fixture does not require cloud inference')};
+   Object.defineProperty(window,'LanguageModel',{configurable:true,value:{availability:async()=> 'unavailable'}});
+  });
+  const submission=async(goal:string)=>{
+   await panel.getByRole('textbox',{name:'Command'}).fill(goal);
+   await page.bringToFront();
+   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  };
+  const count=context.pages().length;
+  await submission('Open that one.');
+  await expect(panel.getByText('Which visible item do you mean?',{exact:false})).toBeVisible();
+  await expect(page).toHaveURL('https://example.com/');
+  expect(visits).toBe(0);
+  await submission('Open https://example.org/docs in this tab.');
+  await panel.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
+  await expect(page).toHaveURL(docs);
+  await expect(panel.locator('.task-outcome summary')).toContainText('completed (1/1 verified)');
+  await expect.poll(()=>panel.evaluate(async()=>{const [w]=await chrome.windows.getAll();const key='assistant.chat.'+w.id;
+   return (await chrome.storage.session.get(key))[key]?.turns.at(-1)?.note?.resourceId??'';
+  })).not.toBe('');
+  await submission('Open its installation guide.');
+  await expect(page).toHaveURL(guide);
+  await expect(panel.locator('.task-outcome summary')).toContainText('completed (1/1 verified)');
+  expect(visits).toBe(1);
+  await page.goto('https://example.com/replaced');
+  await submission('Open its installation guide.');
+  await expect(panel.getByText('Which site’s guide do you mean?',{exact:false})).toBeVisible();
+  await expect(page).toHaveURL('https://example.com/replaced');
+  expect(context.pages()).toHaveLength(count);
+  expect(visits).toBe(1);
+ }finally{await context.close();await rm(dir,{recursive:true,force:true})}
+});

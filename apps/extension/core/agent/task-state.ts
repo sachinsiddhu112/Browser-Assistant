@@ -1,19 +1,31 @@
 import type {AgentContext,AgentDecision,AgentTaskState} from '@browser-assistant/shared';
 import {validateObjectivePlan,verifiesCapability,type CapabilityRequirement} from './capabilities';
 import type {TabObjective} from './browser-objectives';
+import type {BoundObjective} from './objective-authority';
+import type {PublicSearchAuthority} from './search-authority';
 import {destinationFollowUp,groundedDestination} from './site-resolver';
 import {parseNamedSite,parseSiteIntent,type SiteIntent} from '../site-intent';
 
 type Action=AgentDecision['kind'];
 type Requirement=CapabilityRequirement;
-type EvidenceAction=Action|'list_items'|'mail_applications';
-export type TaskScope={tabPlan?:readonly TabObjective[];standaloneNavigation?:boolean;requiredNavigation?:boolean;mailApplications?:boolean;list?:{expectedCount:number;requiresSearch:boolean};contextualAction?:'open_link'|'play_media'};
+type EvidenceAction=Action|'list_items'|'mail_applications'|'page_summary';
+export type TaskScope={modelObjectives?:readonly BoundObjective[];tabPlan?:readonly TabObjective[];standaloneNavigation?:boolean;authorizedSearch?:PublicSearchAuthority;requiredNavigation?:boolean;mailApplications?:boolean;list?:{expectedCount:number;requiresSearch:boolean};contextualAction?:'open_link'|'play_media'};
 type Objective={id:string;dependsOn:readonly string[];requirement:Requirement;target?:string;
  status:'pending'|'in_progress'|'verified'|'partial'|'blocked'};
 type Receipt={actionId:number;kind:EvidenceAction;observationId:string;objectiveId?:string;read?:true;browserTabId?:number};
 type Status='running'|'waiting_approval'|'recovering'|'verified'|'partial'|'blocked'|'cancelled';
 const navigation=/^(?:(?:please|could you|can you|would you)\s+)*(?:open(?: up)?|go to|launch|visit|navigate to|(?:pull|bring) up|take me to)\s+/i;
 const follow=/\b(?:and(?: then)?|then|after that)\s+(?:please\s+)?(ask|prompt|send|submit|draft|type|enter)\b/i;
+// Verification here is a read of the response to the newly approved send,
+// not a second browser action or permission to infer a send from draft prose.
+function explicitDraftSendChain(tail:string|undefined){
+ if(!tail)return false;
+ const clauses=tail.trim().replace(/[.!?]+$/,'').split(/[,;]\s*(?:(?:and\s+)?then\s+|and\s+)?|\s+(?:and(?: then)?|then|after that)\s+(?=(?:please\s+)?(?:send|submit|verify|check|confirm)\b)/i);
+ return (clauses.length===2||clauses.length===3)&&
+  /^(?:please\s+)?(?:draft|type|enter|write)\s+(?:a|the|this)\s+prompt\b/i.test(clauses[0])&&
+  /^(?:please\s+)?(?:send|submit)\s+(?:it|(?:the|this)\s+prompt)$/i.test(clauses[1])&&
+  (clauses.length===2||/^(?:please\s+)?(?:verify|check|confirm)\s+(?:that\s+)?(?:a|the|an)\s+(?:new\s+)?response\s+(?:(?:is|was|has been)\s+generated|(?:has\s+)?finished)$/i.test(clauses[2]));
+}
 const directDraft=/^(?:(?:please|could you|can you|would you)\s+)*(?:draft|type|enter|fill)\b/i;
 
 /** A narrow explicit multi-site case. Each clause must independently authorize
@@ -33,16 +45,30 @@ export class TaskState {
  readonly objectives:Objective[];
  status:Status='running';
  private verifiedCandidates=new Set<string>();
+ private modelDriven=false;
  constructor(goal:string,targets:readonly string[]=[],scope:TaskScope={}){
+  if(scope.modelObjectives?.length){
+   this.modelDriven=true;
+   this.objectives=validateObjectivePlan(scope.modelObjectives).map((o,i)=>({...o,status:i?'pending':'in_progress'}));
+   return;
+  }
+  const followUp=groundedDestination(goal)?.follow;
+  const approvedPromptChain=explicitDraftSendChain(followUp);
   const next=navigation.test(goal)?follow.exec(goal):null;
   const site=parseSiteIntent(goal);
   const required:Requirement[]=scope.tabPlan?.length?scope.tabPlan.flatMap(({count})=>Array<Requirement>(count).fill('tab')):scope.mailApplications?(scope.standaloneNavigation?['navigate','mail_applications']:['mail_applications']):scope.standaloneNavigation?['navigate']:scope.list?(scope.list.requiresSearch?['catalog_search','list_items']:['list_items']):
    scope.contextualAction?[scope.contextualAction]:targets.length?targets.map(()=> 'navigate' as const):
+   approvedPromptChain?['navigate','draft','send_prompt']:
    next?['navigate','draft',...(/^(?:ask|prompt|send|submit)$/i.test(next[1])?['send_prompt' as const]:[])]:
    directDraft.test(goal)?['draft']:site&&!site.goal||parseNamedSite(goal)?['navigate']:[];
   if(!scope.tabPlan?.length&&scope.requiredNavigation&&!required.includes('navigate'))required.unshift('navigate');
-  const followUp=groundedDestination(goal)?.follow;
-  if(required.includes('navigate')&&followUp&&!(targets.length>1)&&
+  if(scope.authorizedSearch&&!required.includes('catalog_search')){
+   const after=required.lastIndexOf('navigate')+1;
+   required.splice(after,0,'catalog_search');
+  }
+  if(scope.authorizedSearch?.result)required.push(scope.authorizedSearch.result.action==='play'?'play_media':'open_link');
+  if(scope.authorizedSearch&&!scope.authorizedSearch.result&&!scope.list&&scope.authorizedSearch.hasFollowUp||
+   !scope.authorizedSearch&&!scope.mailApplications&&!approvedPromptChain&&required.includes('navigate')&&followUp&&!(targets.length>1)&&
    (destinationFollowUp(followUp)||!scope.mailApplications&&!scope.list&&!scope.contextualAction&&!(next&&required.includes('draft'))))
    required.push('unverified_follow_up');
   this.objectives=validateObjectivePlan(required.map((requirement,i)=>({id:'o'+(i+1),dependsOn:i?['o'+i]:[],requirement,
@@ -99,14 +125,23 @@ export class TaskState {
    if(observation.mailbox)actions.push('mail_preview','mail_find');
    if(observation.mailContinuation)actions.push('mail_next');
   }
+  if(this.modelDriven&&this.active){
+   const allowed:Record<Requirement,readonly Action[]>={
+    navigate:['resolve','resolve_site','navigate'],tab:['tab'],draft:['draft'],send_prompt:['send_prompt'],
+    catalog_search:['search','youtube_search'],list_items:[],summarize_page:[],compare_repositories:[],open_link:['resolve_item','open_link'],
+    play_media:['resolve_item','play_media'],unverified_follow_up:[],mail_applications:[],
+   };
+   return actions.filter(kind=>kind==='ask'||kind==='finish'||kind==='wait'||allowed[this.active!].includes(kind));
+  }
   if(this.active==='navigate')return actions.filter(kind=>kind==='resolve'||kind==='resolve_site'||kind==='navigate'||kind==='wait'||kind==='ask'||kind==='finish');
+  if(this.active==='catalog_search')return actions.filter(kind=>['search','youtube_search','ask','finish','wait'].includes(kind));
+  if(this.active==='open_link'||this.active==='play_media')return actions.filter(kind=>kind===this.active||kind==='resolve_item'||kind==='ask'||kind==='finish'||kind==='wait');
   if(this.required.includes('list_items')){
-   const allowed:Action[]=this.active==='catalog_search'?['search','youtube_search','ask','finish','wait']:['ask','finish','wait'];
+   const allowed:Action[]=['ask','finish','wait'];
    return actions.filter(kind=>allowed.includes(kind));
   }
   if(this.required.includes('open_link')||this.required.includes('play_media')){
    const allowed:Action[]=['resolve_item','ask','finish','wait'];
-   if(this.active==='open_link'||this.active==='play_media')allowed.push(this.active);
    return actions.filter(kind=>allowed.includes(kind));
   }
   if(this.active==='tab')return actions.filter(kind=>kind==='tab'||kind==='ask'||kind==='finish');
@@ -122,15 +157,17 @@ export class TaskState {
   const availableActions=this.available(observation,candidates,cloud);
   const readiness=this.active==='draft'&&!availableActions.includes('draft')||this.active==='send_prompt'&&!availableActions.includes('send_prompt')?'waiting' as const:'ready' as const;
   return {objective:this.objective,phase:this.phase,readiness,availableActions,
-   completedActions:[...new Set(this.receipts.flatMap(r=>r.kind==='list_items'||r.kind==='mail_applications'?[]:[r.kind]))].slice(-10)};
+   completedActions:[...new Set(this.receipts.flatMap(r=>r.kind==='list_items'||r.kind==='mail_applications'||r.kind==='page_summary'?[]:[r.kind]))].slice(-10)};
  }
  partial(){
   if(this.active==='tab')return 'Not all requested tab operations could be verified.';
-  if(this.active==='unverified_follow_up')return 'The website opened, but I couldn’t verify the remaining requested work.';
+  if(this.active==='unverified_follow_up'&&this.modelDriven)return 'I couldn’t validate the remaining requested operation. No unsupported action was run.';
+  if(this.active==='unverified_follow_up')return (this.has('search')||this.has('youtube_search')?'The search results opened':'The website opened')+', but I couldn’t verify the remaining requested work.';
   if(this.active==='navigate')return this.has('navigate')?'A requested site opened, but a later destination was not verified.':'The requested website was not verified. No later action ran.';
   if(this.active==='draft')return (this.has('navigate')?'The site opened, but ':'')+'the requested draft was not verified.';
   if(this.active==='send_prompt')return 'Draft verified, not sent.';
   if(this.active==='catalog_search')return 'I couldn’t verify that the requested search results opened.';
+  if(this.active==='summarize_page')return 'A summary could not be verified against the requested page.';
   if(this.active==='list_items')return 'I couldn’t verify the requested items in the visible list.';
   if(this.active==='open_link')return 'I couldn’t verify that the previously listed item opened.';
   if(this.active==='play_media')return 'I couldn’t verify playback of the previously listed item.';

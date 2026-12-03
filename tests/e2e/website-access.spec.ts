@@ -141,6 +141,11 @@ test('blocked origins override broad site access and prevent local and guided op
   await run('Open https://example.org/secret');
   await expect(panel.getByRole('alert')).toContainText('website is blocked');
   expect(blockedVisits).toBe(0);
+  await run('Open the link to my payment settings.');
+  await expect(panel.locator('.result-message')).toContainText('does not read or operate payment');
+  await expect(source).toHaveURL('https://example.com/');
+  expect(blockedVisits).toBe(0);
+
   await run('Open YouTube in a new tab');
   await expect(panel.getByRole('alert')).toContainText('website is blocked');
   expect(context.pages().every(p=>!p.url().startsWith('https://www.youtube.com'))).toBe(true);

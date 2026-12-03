@@ -15,6 +15,8 @@ jobs:
       - run: pnpm install --no-frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm test
+      - name: Staging smoke contract fixtures (no external provider)
+        run: pnpm --filter @browser-assistant/backend exec node --import tsx --test ../../tools/staging-provider-smoke.test.ts
       - run: pnpm build
       - run: pnpm exec playwright install --with-deps chromium
       - run: node tests/e2e/prepare-extension.mjs

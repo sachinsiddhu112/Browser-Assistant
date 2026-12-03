@@ -3,7 +3,7 @@ import {resolve} from 'node:path';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 
-test('resolves regular page cards by title or position and verifies a reviewed YouTube video',async()=>{
+test('BA-20/25: resolves page items, searches YouTube without autoplay and verifies a reviewed video',async()=>{
  const dir=await mkdtemp(resolve(tmpdir(),'assistant-visible-items-'));
  const extension=resolve('apps/extension/.output/chrome-mv3-test');
  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
@@ -70,6 +70,10 @@ test('resolves regular page cards by title or position and verifies a reviewed Y
    }) as typeof chrome.scripting.executeScript;
    const create=chrome.tabs.create.bind(chrome.tabs);
    chrome.tabs.create=async options=>{
+    if(options.url==='https://www.youtube.com/'){
+     const tab=await create({...options,url:'about:blank'});
+     return new Promise(resolve=>{g.releaseYouTube=()=>resolve(tab)});
+    }
     if(options.url!=='https://example.com/gamma')return create(options);
     const tab=await create({...options,url:'about:blank'});
     return new Promise(resolve=>{g.releaseGamma=()=>resolve(tab)});
@@ -80,9 +84,12 @@ test('resolves regular page cards by title or position and verifies a reviewed Y
      throw Error('Page content reached the cloud');
     const {id,resolvedItem,items=[]}=body.observation;
     const goal=body.goal;
+    if(goal.startsWith('Open YouTube')){
+     return Response.json({decision:{kind:'youtube_search',text:'JavaScript event loop',placement:'new'}});
+    }
     if(goal.startsWith('Search YouTube')){
      return Response.json({decision:body.history.length?{kind:'finish',status:'done',message:'YouTube search results opened'}:
-      {kind:'youtube_search',text:'example music',placement:'current'}});
+      {kind:'youtube_search',text:'JavaScript closures',placement:'current'}});
     }
     const play=goal.startsWith('Play');
     if(play&&items.filter((i:{kind:string})=>i.kind==='video').length!==3)throw Error('Unexpected video catalog');
@@ -133,8 +140,11 @@ test('resolves regular page cards by title or position and verifies a reviewed Y
   await choices.getByRole('button',{name:/^Guide/}).evaluate((button:HTMLButtonElement)=>button.click());
   await expect(site).toHaveURL('https://example.com/alpha');
   await expect(panel.getByRole('status')).toContainText('Opened Guide');
-  await run('Search YouTube for example music');
+  await run('Search YouTube for JavaScript closures.');
   await expect(panel.getByRole('status')).toContainText('YouTube search results opened');
+  await expect(site).toHaveURL('https://www.youtube.com/results?search_query=JavaScript%20closures');
+  expect(loads).toEqual([]);
+  await expect(review).toHaveCount(0);
   for(const badPick of ['skip','resolved']){
    await panel.evaluate(value=>{(globalThis as any).badPick=value},badPick);
    await run('Play the third one');
@@ -145,7 +155,7 @@ test('resolves regular page cards by title or position and verifies a reviewed Y
   await panel.evaluate(()=>{(globalThis as any).badPick=undefined});
   await run('Play the third one');
   await expect(review).toContainText('Third song');
-  await expect(site).toHaveURL('https://www.youtube.com/results?search_query=example%20music');
+  await expect(site).toHaveURL('https://www.youtube.com/results?search_query=JavaScript%20closures');
   await site.getByText('Third song',{exact:true}).evaluate(el=>el.setAttribute('href','/watch?v=hhhhhhhhhhh'));
   await approve();
   await expect(panel.getByRole('status')).toContainText('approved video changed');
@@ -157,7 +167,7 @@ test('resolves regular page cards by title or position and verifies a reviewed Y
   await expect(site).toHaveURL('https://www.youtube.com/watch?v=zyxwvutsrqp');
   await expect(panel.getByRole('status')).toContainText('The video is playing muted',{timeout:12000});
   expect(loads).toEqual(['zyxwvutsrqp']);
-  await site.goto('https://www.youtube.com/results?search_query=example%20music');
+  await site.goto('https://www.youtube.com/results?search_query=JavaScript%20closures');
   await run('Play the second one');
   await expect(review).toContainText('Second song');
   await approve();
@@ -165,6 +175,30 @@ test('resolves regular page cards by title or position and verifies a reviewed Y
   expect(loads).toEqual(['zyxwvutsrqp','lmnopqrstuv']);
   expect(await panel.evaluate(()=>(globalThis as any).autoplayDenials)).toBe(1);
   expect(await site.locator('video').evaluate(el=>({paused:(el as HTMLVideoElement).paused,muted:(el as HTMLVideoElement).muted}))).toEqual({paused:true,muted:false});
+  const before=context.pages().length;
+  const pendingTab=context.waitForEvent('page');
+  await run('Open YouTube in a new tab, search for JavaScript event loop, and play the first video.');
+  await panel.getByRole('region',{name:'Website access review'}).getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
+  const compound=await pendingTab;
+  await expect.poll(()=>panel.evaluate(()=>typeof (globalThis as any).releaseYouTube)).toBe('function');
+  await compound.goto('https://www.youtube.com/');
+  await panel.evaluate(()=>(globalThis as any).releaseYouTube());
+  await expect(review).toContainText('First song');
+  await expect(compound).toHaveURL('https://www.youtube.com/results?search_query=JavaScript%20event%20loop');
+  expect(context.pages()).toHaveLength(before+1);
+  await approve();
+  await expect(compound).toHaveURL('https://www.youtube.com/watch?v=abcdefghijk');
+  await expect(panel.getByRole('status')).toContainText('The video is playing muted',{timeout:12000});
+  await expect(panel.locator('.task-outcome summary')).toContainText('completed (3/3 verified)');
+  expect(loads).toEqual(['zyxwvutsrqp','lmnopqrstuv','abcdefghijk']);
+  await site.goto('https://www.youtube.com/results?search_query=JavaScript%20closures');
+  await run('Play the first video.');
+  await expect(review).toContainText('First song');
+  await approve();
+  await expect(site).toHaveURL('https://www.youtube.com/watch?v=abcdefghijk');
+  await expect(panel.getByRole('status')).toContainText('The video is playing muted',{timeout:12000});
+  await expect(panel.locator('.task-outcome summary')).toContainText('completed (1/1 verified)');
+  expect(loads).toEqual(['zyxwvutsrqp','lmnopqrstuv','abcdefghijk','abcdefghijk']);
   const sent=JSON.stringify(await panel.evaluate(()=>(globalThis as any).itemRequests));
   expect(sent).not.toContain('https://example.org/beta');
   expect(sent).not.toContain('Third song');
@@ -175,3 +209,30 @@ test('resolves regular page cards by title or position and verifies a reviewed Y
 
 // A five-second 32×32 VP8 test clip generated from a solid color.
 const TEST_VIDEO='GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAWCEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHWTbuMU6uEElTDZ1OsggEjTbuMU6uEHFO7a1OsggVs7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmsCrXsYMPQkBNgIxMYXZmNjEuNy4xMDNXQYxMYXZmNjEuNy4xMDNEiYhAs4gAAAAAABZUrmvIrgEAAAAAAAA/14EBc8WIhZtkF/OMOEicgQAitZyDdW5kiIEAhoVWX1ZQOIOBASPjg4QHc1lA4JCwgSC6gSCagQJVsIRVuYEBElTDZ/tzc59jwIBnyJlFo4dFTkNPREVSRIeMTGF2ZjYxLjcuMTAzc3PWY8CLY8WIhZtkF/OMOEhnyKFFo4dFTkNPREVSRIeUTGF2YzYxLjE5LjEwMSBsaWJ2cHhnyKFFo4hEVVJBVElPTkSHkzAwOjAwOjA1LjAwMDAwMDAwMAAfQ7Z1Q8PngQCjvYEAAIDQAgCdASogACAAAEcIhYWIhYSIAgICdaoD+AIIIQg9AP7/TRL//FhX8WFfxYV/8WFf/PzO7cX85gCjlYEAfQCxAQAFEKwAGAAYWC/0AAhwAKOVgQD6ALEBAAUQrAAYABhYL/QACHAAo5WBAXcAsQEABRCsABgAGFgv9AAIcACjlYEB9ACxAQAFEKwAGAAYWC/0AAhwAKOVgQJxALEBAAUQrAAYABhYL/QACHAAo5WBAu4AsQEABRCsABgAGFgv9AAIcACjlYEDawCxAQAFEBAUYABhYL/QACHAAKOVgQPoALEBAAUQrAAYABhYL/QACHAAo5WBBGUAsQEABRCsABgAGFgv9AAIcACjlYEE4gCxAQAFEKwAGAAYWC/0AAhwAKOVgQVfALEBAAUQrAAYABhYL/QACHAAo5WBBdwAsQEABRCsABgAGFgv9AAIcACjlYEGWQCxAQAFEKwAGAAYWC/0AAhwAKOVgQbWALEBAAUQrAAYABhYL/QACHAAo5WBB1MAsQEABRCsABgAGFgv9AAIcACjlYEH0ACxAQAFEKwAGAAYWC/0AAhwAKOVgQhNALEBAAUQrAAYABhYL/QACHAAo5WBCMoAsQEABRAQFGAAYWC/0AAhwACjlYEJRwCxAQAFEKwAGAAYWC/0AAhwAKOVgQnEALEBAAUQrAAYABhYL/QACHAAo5WBCkEAsQEABRCsABgAGFgv9AAIcACjlYEKvgCxAQAFEKwAGAAYWC/0AAhwAKOVgQs7ALEBAAUQrAAYABhYL/QACHAAo5WBC7gAsQEABRCsABgAGFgv9AAIcACjlYEMNQCxAQAFEKwAGAAYWC/0AAhwAKOVgQyyALEBAAUQrAAYABhYL/QACHAAo5WBDS8AsQEABRCsABgAGFgv9AAIcACjlYENrACxAQAFEKwAGAAYWC/0AAhwAKOVgQ4pALEBAAUQEBRgAGFgv9AAIcAAo5WBDqYAsQEABRCsABgAGFgv9AAIcACjlYEPIwCxAQAFEKwAGAAYWC/0AAhwAKOVgQ+gALEBAAUQrAAYABhYL/QACHAAo5WBEB0AsQEABRCsABgAGFgv9AAIcACjlYEQmgCxAQAFEKwAGAAYWC/0AAhwAKOVgREXALEBAAUQrAAYABhYL/QACHAAo5WBEZQAsQEABRCsABgAGFgv9AAIcACjlYESEQCxAQAFEKwAGAAYWC/0AAhwAKOVgRKOALEBAAUQrAAYABhYL/QACHAAo5WBEwsAsQEABRCsABgAGFgv9AAIcAAcU7trkbuPs4EAt4r3gQHxggGj8IED';
+
+test('BA-38: identical visible titles require a choice without opening either guide',async()=>{
+ const dir=await mkdtemp(resolve(tmpdir(),'assistant-duplicate-title-'));
+ const extension=resolve('apps/extension/.output/chrome-mv3-test');
+ const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
+  args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ try{
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  const url='https://example.com/catalog';
+  await context.route(url,r=>r.fulfill({contentType:'text/html',body:'<main><article>'+
+   '<a href="/alpha-one"><h3>Alpha Guide</h3></a><a href="/alpha-two"><h3>Alpha Guide</h3></a></article></main>'}));
+  const page=await context.newPage();await page.goto(url);
+  const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  await panel.evaluate(()=>{globalThis.fetch=async()=>{throw Error('Duplicate titles require local choice, not inference')}});
+  const count=context.pages().length;
+  await panel.getByRole('textbox',{name:'Command'}).fill('Open the Alpha guide.');
+  await page.bringToFront();await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  const choices=panel.getByRole('region',{name:'Choose a visible item'});
+  await expect(choices.getByRole('button',{name:/Alpha Guide/i})).toHaveCount(2);
+  await expect(choices).toContainText('/alpha-one');
+  await expect(choices).toContainText('/alpha-two');
+  await expect(page).toHaveURL(url);
+  expect(context.pages()).toHaveLength(count);
+  await choices.getByRole('button',{name:'Cancel'}).evaluate((button:HTMLButtonElement)=>button.click());
+  await expect(page).toHaveURL(url);
+ }finally{await context.close();await rm(dir,{recursive:true,force:true})}
+});

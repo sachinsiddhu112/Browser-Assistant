@@ -38,9 +38,17 @@ test('the extension stops after the verified tab count and checks dated Gmail re
    await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
   };
   const baseline=context.pages().length;
-  await run('Open new tab');
+  const originalTabs=await worker.evaluate(async()=>(await chrome.tabs.query({currentWindow:true})).map(tab=>tab.id));
+  const openedBlank=context.waitForEvent('page');
+  await run('Open a new tab.');
+  const blank=await openedBlank;
   await expect(panel.locator('.result-message')).toContainText('Opened a blank new tab');
   expect(context.pages()).toHaveLength(baseline+1);
+  expect(blank).not.toBe(source);
+  await expect(source).toHaveURL('https://example.org/');
+  const activeBlank=await worker.evaluate(async()=>(await chrome.tabs.query({active:true,lastFocusedWindow:true}))[0]?.id);
+  expect(activeBlank).toBeDefined();
+  expect(originalTabs).not.toContain(activeBlank);
   await run('Open three new tabs');
   await expect(panel.locator('.result-message')).toContainText('Opened 3 new tabs');
   expect(context.pages()).toHaveLength(baseline+4);
@@ -62,7 +70,7 @@ test('the extension stops after the verified tab count and checks dated Gmail re
   await openMailbox('Open Gmail in new tab','<main aria-label="Inbox">Gmail fixture</main>');
   await expect(panel.locator('.result-message')).toContainText('Opened the verified website in a new tab');
   const row=(subject:string,date:string)=>'<tr class="zA"><td><span class="bog">'+subject+'</span><time datetime="'+date+'">Date</time></td></tr>';
-  const gmailTask='Open Gmail in new tab and check in which companies I applied today for job';
+  const gmailTask="Open Gmail in a new tab, check today's job application confirmation emails, and list the company names.";
   const mail=await openMailbox(gmailTask,
    '<main aria-label="Inbox"><table>'+row('Thanks for applying to Acme',dates.today)+row('Application received: Acme',dates.today)+
    row('Thank you for applying to Zenith',dates.today)+row('Thanks for applying to YesterdayCo',dates.yesterday)+
@@ -78,6 +86,9 @@ test('the extension stops after the verified tab count and checks dated Gmail re
   await expect(result).toContainText('8 rendered email rows across 2 pages');
   await expect(result).toContainText('weren’t checked');
   await expect(result).not.toContainText('YesterdayCo');
+  await expect(result).not.toContainText('ExampleCo');
+  await expect(source).toHaveURL('https://example.org/');
+  expect(context.pages()).toHaveLength(baseline+6);
   await expect(result).toContainText('Email dates do not verify when you submitted');
   await openMailbox(gmailTask,'<main aria-label="Inbox"></main><script>'+
    'setTimeout(()=>document.querySelector("main").innerHTML='+JSON.stringify('<table>'+row('Application received: DelayedCo',dates.today)+'</table>')+',850);</script>');

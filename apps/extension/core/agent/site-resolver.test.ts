@@ -54,6 +54,11 @@ describe('model-independent resolution',()=>{
   const gmail=groundedDestination('Open Gmail in new tab')!;
   expect(trustedDestination(gmail,[],[])).toMatchObject({source:'known_origin',site:{url:'https://mail.google.com/',tab:'new'}});
  });
+ it('recognizes a punctuated current-tab command without changing a literal URL path',()=>{
+  const github=groundedDestination('Open GitHub in the current tab.')!;
+  expect(trustedDestination(github,[],[])).toMatchObject({source:'known_origin',site:{url:'https://github.com/',tab:'current'}});
+  expect(groundedDestination('Open https://example.org/path.')).toMatchObject({literal:'https://example.org/path.'});
+ });
  it('prefers a deliberate local mapping over context, but never replaces a literal',()=>{
   const request=groundedDestination('Open ChatGPT in a new tab')!;
   const at=Date.now();
@@ -75,4 +80,23 @@ it('accepts a Gmail home redirect to the account inbox but not a thread or an un
  expect(verifiedMailboxLanding('https://mail.google.com/','https://mail.google.com/mail/u/0/#inbox')).toBe(true);
  expect(verifiedMailboxLanding('https://mail.google.com/','https://mail.google.com/mail/u/0/#inbox/opaque-thread')).toBe(false);
  expect(verifiedMailboxLanding('https://mail.google.com/','https://accounts.google.com/')).toBe(false);
+});
+
+it('binds an explicitly saved alias to the local mapping and never substitutes a known site or old visit',()=>{
+ const now=Date.now();
+ const request=groundedDestination('Open my saved Docs website in this tab.')!;
+ const stored={key:'team docs',aliases:['docs'],url:'https://example.org/guide',at:now};
+ expect(request).toMatchObject({key:'docs',savedOnly:true,tab:'current'});
+ expect(trustedDestination(request,[stored],[])).toMatchObject({source:'saved',site:{url:'https://example.org/guide',tab:'current'}});
+ expect(trustedDestination(request,[],[stored])).toBeUndefined();
+ expect(trustedDestination(request,[stored,{...stored,key:'other docs'}],[])).toBeUndefined();
+ expect(trustedDestination(groundedDestination('Open my saved GitHub website in this tab.')!,[],[])).toBeUndefined();
+});
+
+it('uses the exact official origin for a named official documentation request',()=>{
+ const wanted=groundedDestination('Open the official React documentation.')!;
+ const spoof={key:wanted.key,url:'https://react.dev.example.org/',at:Date.now()};
+ expect(trustedDestination(wanted,[spoof],[spoof])).toMatchObject({
+  source:'known_origin',site:{url:'https://react.dev/',tab:'new'},
+ });
 });

@@ -16,3 +16,5 @@ export type AvatarState = z.infer<typeof AvatarState>;
 export type Action = z.infer<typeof Action>;
 export const OverlayMessage = z.object({type:z.literal('SHOW_OVERLAY')}).strict();
 export * from './agent';
+
+export * from './objective-plan';

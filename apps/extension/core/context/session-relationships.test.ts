@@ -1,0 +1,45 @@
+import {expect,it} from 'vitest';
+import {rememberSessionRelationship,sessionRelationshipReader,sessionSubmissionClaim} from './session-relationships';
+import {chatKey} from '../working-chat';
+import type {JournalEvent} from './contracts';
+it('keeps temporary task relationships and only verified objective receipts',async()=>{
+ const scope={conversationId:crypto.randomUUID(),turnId:crypto.randomUUID(),taskId:crypto.randomUUID()};
+ const data:Record<string,unknown>={[chatKey(1)]:{id:scope.conversationId}};
+ const storage={get:async(key:string|string[])=>Object.fromEntries((Array.isArray(key)?key:[key]).map(k=>[k,data[k]])),
+  set:async(values:Record<string,unknown>)=>{Object.assign(data,structuredClone(values))}};
+ const event:JournalEvent={taskId:scope.taskId,actionId:1,objectiveId:'o1',operation:'draft',phase:'dispatching',
+  objectives:[{id:'o1',requirement:'draft',dependsOn:[]},{id:'o2',requirement:'send_prompt',dependsOn:['o1']}]};
+ await rememberSessionRelationship(storage,1,scope,event);
+ let reader=await sessionRelationshipReader(storage,1,scope.conversationId);
+ expect(await reader.receipts(scope.taskId)).toEqual([]);
+ expect((await reader.listObjectives(scope)).map(o=>o.status)).toEqual(['needs_review','pending']);
+ await rememberSessionRelationship(storage,1,scope,{...event,phase:'verified',objectiveVerified:true});
+ reader=await sessionRelationshipReader(storage,1,scope.conversationId);
+ expect(await reader.linksByTurn(scope.conversationId,scope.turnId)).toMatchObject([{taskId:scope.taskId}]);
+ expect((await reader.listObjectives(scope)).map(o=>o.status)).toEqual(['verified','pending']);
+ expect(await reader.receipts(scope.taskId)).toHaveLength(1);
+ expect(await (await sessionRelationshipReader(storage,1,crypto.randomUUID())).receipts(scope.taskId)).toEqual([]);
+});
+
+it('links a verified draft to a pending send in a new turn without copying original receipts',async()=>{
+ const scope={conversationId:crypto.randomUUID(),turnId:crypto.randomUUID(),taskId:crypto.randomUUID()};
+ const data:Record<string,unknown>={[chatKey(1)]:{id:scope.conversationId}};
+ const storage={get:async(key:string|string[])=>Object.fromEntries((Array.isArray(key)?key:[key]).map(k=>[k,data[k]])),
+  set:async(values:Record<string,unknown>)=>{Object.assign(data,structuredClone(values))}};
+ const event:JournalEvent={taskId:scope.taskId,actionId:1,objectiveId:'o1',operation:'draft',phase:'dispatching',
+  objectives:[{id:'o1',requirement:'draft',dependsOn:[]},{id:'o2',requirement:'send_prompt',dependsOn:['o1']}]};
+ await rememberSessionRelationship(storage,1,scope,event);
+ expect(await sessionSubmissionClaim(storage,1,scope.conversationId,scope.taskId,scope.turnId,'o1')).toBeUndefined();
+ await rememberSessionRelationship(storage,1,scope,{...event,phase:'verified',objectiveVerified:true});
+ const pending=(await sessionSubmissionClaim(storage,1,scope.conversationId,scope.taskId,scope.turnId,'o1'))!;
+ expect(pending.claim).toEqual({actionId:2,objectiveId:'o2',objectiveRevision:1});
+ const next={...scope,turnId:crypto.randomUUID()};
+ const send:JournalEvent={...event,...pending.claim,operation:'send_prompt'};
+ await rememberSessionRelationship(storage,1,next,send,scope.turnId);
+ expect(await sessionSubmissionClaim(storage,1,scope.conversationId,scope.taskId,scope.turnId,'o1')).toBeUndefined();
+ await rememberSessionRelationship(storage,1,next,{...send,phase:'verified',objectiveVerified:true},scope.turnId);
+ const reader=await sessionRelationshipReader(storage,1,scope.conversationId);
+ expect((await reader.listObjectives(next)).map(o=>o.status)).toEqual(['verified','verified']);
+ expect(await reader.linksByTask(next)).toMatchObject([{turnId:scope.turnId,relation:'originated'},{turnId:next.turnId,relation:'continued'}]);
+ expect((await reader.receipts(scope.taskId)).map(r=>r.executedInTurnId)).toEqual([scope.turnId,next.turnId]);
+});

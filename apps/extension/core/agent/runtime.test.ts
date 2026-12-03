@@ -470,3 +470,122 @@ it.each(['Open Gmail and check my inbox','Open example.org then count the charts
   expect(result).toMatchObject({message:expect.stringContaining('couldn’t verify the remaining'),outcome:{
    status:'partially_completed',required:2,verified:1,objectives:[{status:'verified'},{status:'blocked',requirement:'requested_criteria_satisfied'}]}});
  });
+
+it('persists dispatch before the browser call and persists verification after it',async()=>{
+ const {input}=fixture([]);
+ const events:string[]=[];
+ const journal=vi.fn(async(event:{phase:string})=>{events.push(event.phase)});
+ const tab=vi.fn(async()=>{events.push('browser');return {status:'verified' as const,summary:'Opened a blank new tab',browserTabId:2}});
+ await runBrowserAgent({...input,goal:'Open a new tab',taskId:'fixture-task',tabObjective:{operation:'new',count:1},
+  journal,tools:{...input.tools,tab}});
+ expect(events).toEqual(['dispatching','browser','verified']);
+ expect(journal.mock.calls[1][0]).toMatchObject({objectiveId:'o1',objectiveVerified:true,operation:'tab'});
+});
+
+it('stops before any browser side effect when durable dispatch storage fails',async()=>{
+ const {input}=fixture([]);
+ await expect(runBrowserAgent({...input,goal:'Open a new tab',taskId:'fixture-task',tabObjective:{operation:'new',count:1},
+  journal:async()=>{throw new Error('IndexedDB unavailable')}})).rejects.toThrow('IndexedDB unavailable');
+ expect(input.tools.tab).not.toHaveBeenCalled();
+});
+
+it.each(['grows','drifts','cancelled'] as const)('selectively rechecks only the short list when it %s',async mode=>{
+ const {input}=fixture([{kind:'search',text:'Agents-Kart',placement:'new'}]);
+ const controller=new AbortController();
+ let sample=0;
+ const verify=vi.fn<NonNullable<Parameters<typeof runBrowserAgent>[0]['listOutcome']>['verify']>()
+  .mockImplementation(async obs=>({observationId:obs.id,titles:['Original first'],positions:[1]}));
+ const recheck=vi.fn(async()=>{
+  if(mode==='cancelled')controller.abort();
+  return {observationId:'rechecked-'+(++sample),titles:[mode==='drifts'?'Changed first':'Original first','Second','Third']};
+ });
+ const journalCorrection=vi.fn(async()=>{});
+ const initial=await runBrowserAgent({...input,goal:'Search Agents-Kart and show the first three items',pause:async()=>{},
+  observe:async()=>({...observation,id:'fresh-'+(++sample)}),journalCorrection,
+  listOutcome:{expectedCount:3,requiresSearch:true,verify,recheck}});
+ if(initial.kind!=='result'||!initial.correctOutcome)throw Error('Correction should be eligible');
+ expect(initial.outcome).toMatchObject({status:'partially_completed',verified:1,required:2,
+  objectives:[{id:'o1',status:'verified'},{id:'o2',status:'partial',retryEligible:true}]});
+ const rejected=await initial.correctOutcome(['o1'],controller.signal);
+ expect(rejected.message).toContain('not eligible');
+ expect(recheck).not.toHaveBeenCalled();
+ const corrected=await initial.correctOutcome(['o2'],controller.signal);
+ expect(corrected.outcome.objectives[0]).toEqual(initial.outcome?.objectives[0]);
+ expect(corrected.outcome.objectives[1].retryEligible).toBeUndefined();
+ expect(corrected.outcome.status).toBe(mode==='grows'?'completed':'partially_completed');
+ if(mode==='grows'){
+  expect(corrected.message).toContain('3. Third');
+  expect(journalCorrection).toHaveBeenLastCalledWith(expect.objectContaining({phase:'verified',operation:'list_items',objectiveId:'o2'}),'completed');
+ }else expect(journalCorrection).not.toHaveBeenCalled();
+ await initial.correctOutcome(['o2'],new AbortController().signal);
+ expect(recheck).toHaveBeenCalledTimes(1);
+ expect(input.tools.search).toHaveBeenCalledTimes(1);
+ expect(input.decide).toHaveBeenCalledTimes(1);
+ expect(verify).toHaveBeenCalledTimes(3);
+});
+
+it('retries only a failed page summary and preserves earlier navigation without running later writes',async()=>{
+ const {input}=fixture([{kind:'navigate',candidate:'site-1'}]);
+ const retrySummary=vi.fn(async()=>({summary:'One grounded result.',observationId:'fresh-summary'}));
+ const journalCorrection=vi.fn(async()=>{});
+ const navigate=vi.fn(async()=>({status:'verified' as const,summary:'Opened the approved page.'}));
+ const result=await runBrowserAgent({...input,goal:'Open the site, summarize the page, then draft a message',taskId:'fixture',
+  modelObjectives:[
+   {id:'o1',requirement:'navigate',dependsOn:[],source:'Open the site',target:'site-1',
+    authority:{kind:'navigate',destination:{reference:'example.org',key:'example org',tab:'current',literal:undefined,follow:undefined,explicitSite:true}}},
+   {id:'o2',requirement:'summarize_page',dependsOn:['o1'],source:'summarize the page',authority:{kind:'summary'}},
+   {id:'o3',requirement:'unverified_follow_up',dependsOn:['o2'],source:'draft a message',authority:{kind:'unsupported'}},
+  ],
+  summarizePage:async()=>undefined,retrySummary,journalCorrection,tools:{...input.tools,navigate}});
+ if(result.kind!=='result'||!result.correctOutcome)throw Error('Summary retry was not offered');
+ expect(result.outcome?.objectives[1]).toMatchObject({id:'o2',retryEligible:true});
+ await result.correctOutcome(['o1'],new AbortController().signal);
+ expect(retrySummary).not.toHaveBeenCalled();
+ const retried=await result.correctOutcome(['o2'],new AbortController().signal);
+ expect(retried).toMatchObject({message:'One grounded result.\n\nNo other objective was retried.',
+  outcome:{status:'partially_completed',verified:2,required:3}});
+ expect(retried.outcome.objectives[0]).toEqual(result.outcome?.objectives[0]);
+ expect(retried.outcome.objectives[1]).toMatchObject({status:'verified',evidence:{kind:'read',observationId:'fresh-summary'}});
+ expect(journalCorrection).toHaveBeenCalledTimes(2);
+ await result.correctOutcome(['o2'],new AbortController().signal);
+ expect(retrySummary).toHaveBeenCalledTimes(1);
+ expect(navigate).toHaveBeenCalledTimes(1);
+ expect(input.tools.draft).not.toHaveBeenCalled();
+});
+
+describe('registered tool execution',()=>{
+ it('rejects malformed tool arguments before checkpoint or dispatch',async()=>{
+  const malformed={kind:'draft',observation:'o',element:'e1',text:'Hello',submit:true} as AgentDecision;
+  const {input}=fixture([malformed,{kind:'draft',observation:'o',element:'e1',text:'Hello'},{kind:'finish',status:'done',message:'Done'}]);
+  await runBrowserAgent(input);
+  expect(input.tools.draft).toHaveBeenCalledTimes(1);
+  expect(input.tools.draft).toHaveBeenCalledWith({kind:'draft',observation:'o',element:'e1',text:'Hello'});
+  expect(input.checkpoint).toHaveBeenCalledTimes(2);
+ });
+ it('rejects ineligible tools and repeated invocation',async()=>{
+  const {ExecutableToolRegistry}=await import('./tool-registry');
+  const {input}=fixture([]);
+  const registry=new ExecutableToolRegistry(input.tools);
+  expect(registry.describe(['tab']).map(row=>row.kind)).toEqual(['tab']);
+  expect(()=>registry.prepare({kind:'tab',operation:'new'},['wait'])).toThrow();
+  const invocation=registry.prepare({kind:'tab',operation:'new'},['tab']);
+  await invocation.execute();
+  await expect(invocation.execute()).rejects.toThrow(/already dispatched/);
+  expect(input.tools.tab).toHaveBeenCalledTimes(1);
+ });
+});
+
+it('executes composed tab tools only after verified navigation',async()=>{
+ const {input}=fixture([{kind:'navigate',candidate:'site-1'}]);
+ const {bindObjectiveAuthority}=await import('./objective-authority');
+ const goal='Open GitHub in this tab; then mute this tab; then zoom in once';
+ const modelObjectives=bindObjectiveAuthority([
+  {id:'o1',capability:'navigate',dependsOn:[],source:'Open GitHub in this tab',args:{destination:'GitHub',placement:'current'}},
+  {id:'o2',capability:'tab',dependsOn:['o1'],source:'mute this tab',args:{operation:'mute',count:1}},
+  {id:'o3',capability:'tab',dependsOn:['o2'],source:'zoom in once',args:{operation:'zoom_in',count:1}},
+ ],goal,()=> 'site-1');
+ const result=await runBrowserAgent({...input,goal,modelObjectives});
+ expect(input.tools.navigate).toHaveBeenCalledTimes(1);
+ expect(input.tools.tab.mock.calls).toHaveLength(2);
+ expect(result.kind==='result'&&result.outcome?.status).toBe('completed');
+});

@@ -260,3 +260,8 @@ Validation boundaries:
 - A verified destination is not proof of a completed compound request. A follow-up without an independently supported verification requirement remains visibly unverified, even if the planner says the run finished. Read-only page summaries may still be shown as unverified.
 - Dated Gmail results refer to confirmation email dates in local time, not confirmed application submission dates. An unpopulated Inbox container is not an empty-list observation; a rendered list or explicit empty state is required.
 - Generic initial objective decomposition, arbitrary mixed-action plans, and fully independent provider selection per objective remain future work. Browser fixtures are not live-provider or live-website results.
+
+### Context-aware architecture integration
+See [Context journal and bounded undo](CONTEXT-JOURNAL.md) for the implemented first slice, setup and remaining acceptance work. Do not treat the full architecture plan as complete.
+
+The next PR #28 revision integrates relationship-scoped context, versioned objective proposals, scoped provider routing, local result binding, session-only draft continuation and IndexedDB v2 interrupted-attempt handling. See the coverage and deployment boundaries in [Context journal](CONTEXT-JOURNAL.md).

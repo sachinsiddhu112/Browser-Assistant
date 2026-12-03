@@ -75,13 +75,21 @@ export function projectCloudAgent(context:AgentContext){
  const candidates=aliases(sourceCandidates.map(c=>c.id),'site-');
  const itemAliases=new Map(items.filter(item=>sourceElements.some(e=>e.id===item.id)).map(item=>[item.id,allIds.get(item.id)!]));
  const continuity=projectContinuity(context,itemAliases);
+ const publicItems=context.taskState?.objective==='page_task'&&context.history.some(row=>row.kind==='search'&&row.status==='verified')&&
+  context.publicSearch?.provider==='google'?context.publicSearch.items.flatMap(item=>{
+   const id=itemAliases.get(item.id);
+   return id&&sourceElements.some(element=>element.id===item.id&&element.kind==='link'&&element.purpose==='search_result')&&
+    items.some(row=>row.id===item.id&&row.observationId===context.observation.id&&row.kind==='search_result'&&row.collection==='content')?
+    [{id,title:item.title,domain:item.domain}]:[];
+  }):[];
+ const publicSearch=publicItems.length?{provider:'google' as const,items:publicItems}:undefined;
  const cloudId=crypto.randomUUID();
  const resolved=context.observation.resolvedItem;
  const payload={mode:'agent',siteResolution:1,diagnostics:1,...(context.taskState?{taskState:{
    objective:context.taskState.objective,phase:context.taskState.phase,readiness:context.taskState.readiness,
    availableActions:context.taskState.availableActions.filter(kind=>kind!=='resolve'),
    completedActions:[...new Set((context.taskState.completedActions??[]).map(kind=>kind==='resolve'?'resolve_site':kind))],
-  }}:{}),goal:maskCloudText(context.goal),...(continuity?{continuity}:{}),
+  }}:{}),goal:maskCloudText(context.goal),...(continuity?{continuity}:{}),...(publicSearch?{publicSearch}:{}),
   observation:{id:cloudId,canSend:context.observation.canSend===true,elements:sourceElements.map(({id,kind,purpose})=>({id:allIds.get(id)!,kind,purpose:purpose??null})),
    ...(items.length?{items:items.map(({id,kind,position,groupId,collection})=>({id:allIds.get(id)!,kind,position,groupId:groups.get(groupId)!,collection}))}:{}),
    ...(resolved&&items.some(item=>item.id===resolved)?{resolvedItem:allIds.get(resolved)!}:{})},
@@ -116,10 +124,10 @@ export async function decideWithCloud(context:AgentContext,signal:AbortSignal){
  let response:Response;
  try{
   response=await request(payload);
-  if(response.status===400&&payload.continuity){
-   // A pre-continuity backend rejects the optional field before inference.
+  if(response.status===400&&(payload.continuity||payload.publicSearch)){
+   // An older backend rejects optional metadata before inference.
    // Retry once within the same timeout, never on quota or provider errors.
-   const {continuity:_optional,...legacy}=payload;
+   const {continuity:_optional,publicSearch:_publicSearch,...legacy}=payload;
    signal.throwIfAborted();
    response=await request(legacy);
   }
@@ -143,4 +151,20 @@ export async function decideWithCloud(context:AgentContext,signal:AbortSignal){
   if(Object.keys(record).some(k=>k!=='decision'&&k!=='correlationId'))throw new Error();
   return {decision:bind({decision:record.decision}),correlationId};
  }catch(error){throw new PlannerFailure('INVALID_DECISION',true,failureMessages.INVALID_DECISION,correlationId,'validation',error instanceof AgentDecisionError?error.rule:undefined,error instanceof AgentDecisionError?error.recoveryCode:undefined)}
+}
+
+/** The versioned graph call has no page text, URLs, history, or persisted ids. */
+export async function proposeCloudObjectives(input:import('@browser-assistant/shared').ObjectivePlanInput,signal:AbortSignal){
+ const {parseObjectivePlanInput,parseObjectivePlanReply}=await import('@browser-assistant/shared');
+ await assertOriginAllowed(PLANNER_ORIGIN);
+ signal.throwIfAborted();
+ const response=await fetch(PLANNER_ORIGIN+'/planner/next',{
+  method:'POST',headers:{'Content-Type':'application/json'},cache:'no-store',
+  credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',
+  body:JSON.stringify(parseObjectivePlanInput(input)),signal:AbortSignal.any([signal,AbortSignal.timeout(12_000)]),
+ });
+ if(!response.ok)throw parsePlannerFailure(response.status,null);
+ const body:unknown=await response.json();
+ if(!objectRecord(body)||Object.keys(body).some(k=>k!=='decision'&&k!=='correlationId'))throw Error('Invalid objective reply.');
+ return parseObjectivePlanReply({decision:body.decision},input);
 }

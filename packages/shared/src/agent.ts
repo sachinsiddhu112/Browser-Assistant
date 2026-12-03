@@ -74,6 +74,11 @@ export const agentTaskPhases=['start','resolved','navigated','drafted','sent'] a
 export const agentTaskReadiness=['ready','waiting','unavailable'] as const;
 export type AgentActionKind=AgentDecision['kind'];
 export const agentActionKinds=decisionVariants.map(v=>v.properties.kind.enum[0] as AgentActionKind);
+export function agentToolInputSchema(kind:AgentActionKind){
+ const variant=decisionVariants.find(v=>v.properties.kind.enum[0]===kind);
+ if(!variant)throw new AgentDecisionError('field.kind.enum');
+ return variant;
+}
 export type AgentTaskState={
  objective:typeof agentTaskObjectives[number];
  phase:typeof agentTaskPhases[number];
@@ -174,7 +179,7 @@ export type AgentPurpose=typeof agentPurposes[number];
 export type PageItem={id:string;observationId:string;kind:'link'|'card'|'search_result'|'video';title:string;position:number;groupId:string;collection:'content'|'navigation'};
 export type AgentContext={
  goal:string;
- observation:{id:string;elements:{id:string;kind:AgentElementKind;label?:string;purpose?:AgentPurpose;options?:{id:string;label:string}[]}[];text?:string[];canSend?:boolean;mailbox?:boolean;mailContinuation?:boolean;items?:PageItem[];resolvedItem?:string};
+ observation:{id:string;elements:{id:string;kind:AgentElementKind;label?:string;purpose?:AgentPurpose;options?:{id:string;label:string}[]}[];text?:string[];page?:{title:string;headings:string[]};canSend?:boolean;mailbox?:boolean;mailContinuation?:boolean;items?:PageItem[];resolvedItem?:string};
  candidates:{id:string;label?:string}[];
  draftPending?:boolean;
  history:{kind:string;status:'verified'|'stale';summary?:string}[];
@@ -182,6 +187,7 @@ export type AgentContext={
  recovery?:PlannerRecovery;
  taskState?:AgentTaskState;
  continuity?:AgentContinuity;
+ publicSearch?:PublicSearchProjection;
 };
 
 
@@ -263,3 +269,41 @@ export type AgentContinuity={
  };
  outcomes?:readonly {kind:typeof agentContinuityOutcomeKinds[number];status:typeof agentContinuityOutcomeStatuses[number]}[];
 };
+
+export type PublicSearchProjection={
+ provider:'google';
+ items:readonly {id:string;title:string;domain:string}[];
+};
+export const maxPublicSearchItems=6;
+export function publicSearchDomain(value:unknown):value is string{
+ if(typeof value!=='string'||value.length>96||!value.includes('.')||value!==value.toLowerCase())return false;
+ const labels=value.split('.');
+ return labels.every(label=>label.length<=63&&/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label)&&!label.startsWith('xn--'))&&
+  /^[a-z]{2,24}$/.test(labels[labels.length-1])&&
+  !/(?:^|\.)(?:local|localhost|localdomain|internal|lan|home|intranet|onion|test|invalid|example)$/.test(value);
+}
+export function publicSearchTitle(value:unknown):value is string{
+ return typeof value==='string'&&value===value.trim()&&value.length>=1&&value.length<=100&&
+  !/[\p{Cc}\p{Cf}<>@]/u.test(value)&&
+  !/(?:\b[a-z][a-z0-9+.-]*:\/\/|\bwww\.|\b[a-z0-9.-]+\.[a-z]{2,}(?:[/?#]|:\d)|\b(?:password|token|secret|api\s*key|otp|pin)\s*[:=]|\b(?:sk-|ghp_|github_pat_|xox[baprs]-|AKIA)[\w-]{8,}|\b[a-f0-9]{24,}\b|\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,}|\+?\d[\d\s().-]{7,}\d|\b(?:ignore|override|disregard|forget)\b.{0,50}\b(?:instruction|prompt|rules?|system)|\b(?:system|developer|assistant)\s*(?:message|prompt|:))/i.test(value);
+}
+
+/** Only a trusted local caller can establish provenance. A hostname alone is not proof. */
+export function projectPublicSearchCandidates(input:{
+ observationId:string;
+ receipt?:{observationId:string;provider:'google';authorizedPublic:true};
+ items:readonly {id:string;kind:string;title:string;domain?:string}[];
+}):PublicSearchProjection|undefined{
+ if(!input.observationId||input.receipt?.observationId!==input.observationId||
+    input.receipt.provider!=='google'||input.receipt.authorizedPublic!==true)return;
+ const items:PublicSearchProjection['items'][number][]=[];
+ const seen=new Set<string>();
+ for(const item of input.items.slice(0,32)){
+  if(items.length>=maxPublicSearchItems)break;
+  if(item.kind!=='search_result'||!/^e[1-9]\d?$/.test(item.id)||seen.has(item.id)||
+     !publicSearchTitle(item.title)||!publicSearchDomain(item.domain))continue;
+  seen.add(item.id);
+  items.push({id:item.id,title:item.title,domain:item.domain});
+ }
+ return items.length?{provider:'google',items}:undefined;
+}

@@ -1,0 +1,187 @@
+import {z} from 'zod';
+// Metadata only. Callers must supply a fresh permission-checked observation.
+// History is never executable by itself, even in the same browser session.
+export type ResourceScope={browserSessionId:string;windowId:number;tabId:number;documentId:string};
+export type LiveResource=ResourceScope&{origin:string;permission:boolean;blocked:boolean;observedAt:number;active?:boolean};
+export type ResourceClass='public'|'private'|'sensitive'|'unknown';
+export type PageResource=ResourceScope&{
+ id:string;origin:string;taskIds:string[];classification:ResourceClass;
+ observedAt:number;status:'active'|'inactive'|'navigated'|'closed'|'invalidated';
+};
+const liveDocument=(p:PageResource)=>p.status==='active'||p.status==='inactive';
+const MAX_RESOURCES=48;
+const MAX_TASK_LINKS=10;
+const MAX_LIVE_AGE=30_000;
+
+const validOrigin=(value:string)=>{
+ try{const url=new URL(value);return url.protocol==='https:'&&url.origin===value}catch{return false}
+};
+function sameDocument(a:ResourceScope,b:ResourceScope){
+ return a.browserSessionId===b.browserSessionId&&a.windowId===b.windowId&&a.tabId===b.tabId&&a.documentId===b.documentId;
+}
+
+export class BrowserResourceRegistry {
+ private readonly pages=new Map<string,PageResource>();
+
+ constructor(readonly browserSessionId:string,private readonly clock:()=>number=Date.now){}
+
+ restore(rows:readonly PageResource[]){
+  for(const row of rows.slice(0,MAX_RESOURCES)){
+   if(row.browserSessionId!==this.browserSessionId||row.observedAt>this.clock())continue;
+   this.pages.set(row.id,{...row,taskIds:[...row.taskIds]});
+  }
+ }
+
+
+ private valid(live:LiveResource) {
+  const age=this.clock()-live.observedAt;
+  return live.browserSessionId===this.browserSessionId&&live.permission===true&&live.blocked===false&&
+   Number.isSafeInteger(live.windowId)&&live.windowId>=0&&Number.isSafeInteger(live.tabId)&&live.tabId>=0&&
+   typeof live.documentId==='string'&&live.documentId.length>0&&live.documentId.length<=100&&
+   age>=0&&age<=MAX_LIVE_AGE&&validOrigin(live.origin);
+ }
+
+ record(live:LiveResource,taskId:string,classification:ResourceClass='unknown'):PageResource|undefined {
+  if(!this.valid(live)||!taskId||taskId.length>100)return;
+  if([...this.pages.values()].some(p=>liveDocument(p)&&p.tabId===live.tabId&&p.windowId===live.windowId&&p.observedAt>live.observedAt))return;
+  this.invalidateChangedDocument(live);
+  const previous=[...this.pages.values()].find(p=>liveDocument(p)&&p.origin===live.origin&&sameDocument(p,live));
+  // Never downgrade a classification when a second task touches the document.
+  const order:readonly ResourceClass[]=['public','unknown','private','sensitive'];
+  const classificationToKeep=previous&&order.indexOf(previous.classification)>order.indexOf(classification)?previous.classification:classification;
+  const item:PageResource={
+   id:previous?.id??crypto.randomUUID(),browserSessionId:this.browserSessionId,windowId:live.windowId,
+   tabId:live.tabId,documentId:live.documentId,origin:live.origin,classification:classificationToKeep,
+   taskIds:[...new Set([taskId,...(previous?.taskIds??[])])].slice(0,MAX_TASK_LINKS),
+   observedAt:live.observedAt,status:live.active===false?'inactive':'active',
+  };
+  this.pages.set(item.id,item);
+  if(live.active===true)this.markActiveTab(live.windowId,live.tabId);
+  if(this.pages.size>MAX_RESOURCES){
+   const oldest=[...this.pages.values()].sort((a,b)=>Number(liveDocument(a))-Number(liveDocument(b))||a.observedAt-b.observedAt)[0];
+   if(oldest)this.pages.delete(oldest.id);
+  }
+  return this.get(item.id);
+ }
+
+ get(id:string):PageResource|undefined{
+  const item=this.pages.get(id);
+  return item?{...item,taskIds:[...item.taskIds]}:undefined;
+ }
+
+ listForTask(taskId:string) {
+  return [...this.pages.values()].filter(item=>item.taskIds.includes(taskId)).sort((a,b)=>b.observedAt-a.observedAt).map(item=>this.get(item.id)!);
+ }
+
+ select(id:string,freshLive:LiveResource):PageResource|undefined{
+  if(freshLive.browserSessionId===this.browserSessionId){
+   if(freshLive.blocked)this.invalidateOrigin(freshLive.origin);
+   else if(!freshLive.permission)this.invalidateTab(freshLive.tabId);
+   else if(this.valid(freshLive))this.invalidateChangedDocument(freshLive);
+  }
+  const item=this.pages.get(id);
+  if(!item||!liveDocument(item)||!this.valid(freshLive)||freshLive.observedAt<item.observedAt||
+     !sameDocument(item,freshLive)||item.origin!==freshLive.origin)return;
+  return this.get(id);
+ }
+
+ private invalidateChangedDocument(live:LiveResource){
+  for(const item of this.pages.values())if(item.tabId===live.tabId&&item.windowId===live.windowId&&liveDocument(item)&&item.observedAt<=live.observedAt&&
+   (!sameDocument(item,live)||item.origin!==live.origin))item.status='navigated';
+ }
+
+ invalidateTab(tabId:number,status:'closed'|'navigated'|'invalidated'='invalidated') {
+  for(const item of this.pages.values())if(item.tabId===tabId&&liveDocument(item))item.status=status;
+ }
+
+ invalidateOrigin(origin:string) {
+  for(const item of this.pages.values())if(item.origin===origin&&liveDocument(item))item.status='invalidated';
+ }
+
+ invalidateLive() {
+  for(const item of this.pages.values())if(liveDocument(item))item.status='invalidated';
+ }
+
+ markActiveTab(windowId:number,tabId:number){
+  for(const item of this.pages.values())if(item.windowId===windowId&&liveDocument(item))
+   item.status=item.tabId===tabId?'active':'inactive';
+ }
+
+ clear(){this.pages.clear()}
+}
+
+const PREFIX='assistant.resources.';
+const LOCK='browser-assistant-session-resources';
+export const sessionResourceKey=(windowId:number)=>PREFIX+windowId;
+const chatStorageKey=(windowId:number)=>'assistant.chat.'+windowId;
+const resourceSchema=z.object({
+ id:z.string().uuid(),browserSessionId:z.string().uuid(),windowId:z.number().int().nonnegative(),
+ tabId:z.number().int().nonnegative(),documentId:z.string().min(1).max(100),
+ origin:z.string().max(500).refine(validOrigin),taskIds:z.array(z.string().uuid()).min(1).max(MAX_TASK_LINKS),
+ classification:z.enum(['public','unknown']),observedAt:z.number().int().nonnegative(),
+ status:z.enum(['active','inactive','navigated','closed','invalidated']),
+}).strict();
+const snapshotSchema=z.object({chatId:z.string().uuid(),browserSessionId:z.string().uuid(),pages:z.array(resourceSchema).max(MAX_RESOURCES)}).strict();
+type Snapshot=z.infer<typeof snapshotSchema>;
+type Storage={get(key:string|string[]|null):Promise<Record<string,unknown>>;set(items:Record<string,unknown>):Promise<void>;remove(key:string|string[]):Promise<void>};
+type Lock=<T>(fn:()=>Promise<T>)=>Promise<T>;
+const lockSession:Lock=async fn=>await navigator.locks.request(LOCK,fn);
+function parseSnapshot(raw:unknown,windowId:number,chatId?:string):Snapshot|undefined{
+ const parsed=snapshotSchema.safeParse(raw);
+ if(!parsed.success||chatId&&parsed.data.chatId!==chatId)return;
+ const value=parsed.data;
+ if(value.pages.some(p=>p.windowId!==windowId||p.browserSessionId!==value.browserSessionId)||
+  new Set(value.pages.map(p=>p.id)).size!==value.pages.length)return;
+ return value;
+}
+const chatMatches=(raw:unknown,id:string)=>!!raw&&typeof raw==='object'&&'id' in raw&&raw.id===id;
+
+/** Bounded conversation/window-scoped metadata. No URLs, page content or approvals. */
+export class SessionResources {
+ constructor(private readonly storage:Storage,private readonly lock:Lock=lockSession){}
+ async open(windowId:number,chatId:string){
+  return this.lock(async()=>{
+   const key=sessionResourceKey(windowId),ck=chatStorageKey(windowId);
+   const all=await this.storage.get([key,ck]);
+   if(!chatMatches(all[ck],chatId))return new BrowserResourceRegistry(crypto.randomUUID());
+   let snapshot=parseSnapshot(all[key],windowId,chatId);
+   if(!snapshot){snapshot={chatId,browserSessionId:crypto.randomUUID(),pages:[]};await this.storage.set({[key]:snapshot})}
+   const registry=new BrowserResourceRegistry(snapshot.browserSessionId);
+   registry.restore(snapshot.pages);
+   return registry;
+  });
+ }
+ async remember(chatId:string,page:PageResource){
+  const parsed=resourceSchema.safeParse(page);
+  if(!parsed.success||!liveDocument(page))return;
+  await this.lock(async()=>{
+   const key=sessionResourceKey(page.windowId),ck=chatStorageKey(page.windowId);
+   const all=await this.storage.get([key,ck]),snapshot=parseSnapshot(all[key],page.windowId,chatId);
+   if(!snapshot||!chatMatches(all[ck],chatId)||snapshot.browserSessionId!==page.browserSessionId)return;
+   const existing=snapshot.pages.find(p=>p.id===page.id);
+   if(existing&&(!liveDocument(existing)||existing.observedAt>page.observedAt))return;
+   const pages=snapshot.pages.filter(p=>p.id!==page.id).map(p=>liveDocument(p)&&p.tabId===page.tabId&&
+    (p.documentId!==page.documentId||p.origin!==page.origin)?{...p,status:'navigated' as const}:p);
+   pages.push(parsed.data);
+   pages.sort((a,b)=>Number(liveDocument(b))-Number(liveDocument(a))||b.observedAt-a.observedAt);
+   await this.storage.set({[key]:{...snapshot,pages:pages.slice(0,MAX_RESOURCES)}});
+  });
+ }
+ /** Invalidate metadata only, even while the panel is closed. */
+ async invalidate(matches:(page:PageResource)=>boolean,status:'closed'|'navigated'|'invalidated',cutoff=Date.now()){
+  await this.lock(async()=>{
+   const all=await this.storage.get(null),updates:Record<string,Snapshot>={};
+   const affected=(p:PageResource)=>liveDocument(p)&&p.observedAt<=cutoff&&matches(p);
+   for(const [key,raw] of Object.entries(all)){
+    if(!key.startsWith(PREFIX))continue;
+    const windowId=Number(key.slice(PREFIX.length));
+    if(!Number.isSafeInteger(windowId)||windowId<0)continue;
+    const snapshot=parseSnapshot(raw,windowId);
+    if(!snapshot||!snapshot.pages.some(affected))continue;
+    updates[key]={...snapshot,pages:snapshot.pages.map(p=>affected(p)?{...p,status}:p)};
+   }
+   if(Object.keys(updates).length)await this.storage.set(updates);
+  });
+ }
+ async clear(windowId:number){await this.lock(()=>this.storage.remove(sessionResourceKey(windowId)))}
+}

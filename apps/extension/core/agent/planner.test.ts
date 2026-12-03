@@ -70,6 +70,19 @@ it('projects bounded continuity and binds only aliases from this cloud request',
  expect(()=>bind({decision:{...decision,observation:correlationId}})).toThrow(expect.objectContaining({recoveryCode:'OBSERVATION_MISMATCH'}));
 });
 
+it('aliases only the public search metadata tied to the same observed page and a verified search',()=>{
+ const input:AgentContext={...continuityContext,history:[{kind:'search',status:'verified',summary:'Never transmit history'}],
+  publicSearch:{provider:'google',items:[
+   {id:'live-element',title:'React Documentation',domain:'react.dev'},
+   {id:'stale-element',title:'Never transmit stale text',domain:'example.com'},
+  ]}};
+ expect(projectCloudAgent(input).payload.publicSearch).toEqual({provider:'google',items:[
+  {id:'e1',title:'React Documentation',domain:'react.dev'},
+ ]});
+ expect(projectCloudAgent({...input,history:[]}).payload.publicSearch).toBeUndefined();
+ expect(projectCloudAgent({...input,observation:{...input.observation,id:'different-observation'}}).payload.publicSearch).toBeUndefined();
+});
+
 it('retries a pre-continuity backend rejection once without the optional facts',async()=>{
  vi.stubGlobal('browser',{storage:{local:{get:async()=>({})}}});
  const send=vi.fn(async (_url:string,init:RequestInit)=>{

@@ -1,0 +1,96 @@
+import {describe,expect,it} from 'vitest';
+import {bindObjectiveAuthority,possibleCompound,summaryAuthority} from './objective-authority';
+
+const goal='Open GitHub in this tab; then search Google for JavaScript';
+const nav={id:'o1',capability:'navigate',dependsOn:[],source:'Open GitHub in this tab',args:{destination:'GitHub',placement:'current'}};
+const search={id:'o2',capability:'catalog_search',dependsOn:['o1'],source:'search Google for JavaScript',args:{query:'JavaScript',placement:'current'}};
+describe('objective authority',()=>{
+ it('binds model proposals to local authority and preserves user order',()=>{
+  expect(possibleCompound(goal)).toBe(true);
+  expect(bindObjectiveAuthority([nav,search],goal,()=> 'site-1')).toMatchObject([
+   {id:'o1',requirement:'navigate',target:'site-1'},
+   {id:'o2',requirement:'catalog_search',dependsOn:['o1'],authority:{query:'JavaScript',placement:'current'}},
+  ]);
+  expect(()=>bindObjectiveAuthority([search,nav],goal,()=> 'site-1')).toThrow(/order/);
+ });
+ it('does not turn omissions, an invented query or a new tab into authority',()=>{
+  expect(bindObjectiveAuthority([nav],goal,()=> 'site-1')).toEqual([
+   expect.objectContaining({requirement:'unverified_follow_up'}),
+  ]);
+  for(const args of [{query:'private data',placement:'current'},{query:'JavaScript',placement:'new'}]){
+   expect(bindObjectiveAuthority([nav,{...search,args}],goal,()=> 'site-1')[1]).toMatchObject({requirement:'unverified_follow_up'});
+  }
+ });
+ it('grounds a reviewed named-type result in an immediately preceding authorized Google search',()=>{
+  const how='Search Google for React documentation; then open the official website';
+  const first={...search,id:'o1',source:'Search Google for React documentation',dependsOn:[],args:{query:'React documentation',placement:'current'}};
+  const second={id:'o2',capability:'open_link',source:'open the official website',dependsOn:['o1'],args:{reference:'official website',placement:'current'}};
+  expect(bindObjectiveAuthority([first,second],how,()=>undefined)[1]).toMatchObject({requirement:'open_link',authority:{kind:'reviewed_search_item',placement:'current'}});
+  expect(bindObjectiveAuthority([first,{...second,dependsOn:[]}],how,()=>undefined)[1].requirement).toBe('unverified_follow_up');
+  expect(bindObjectiveAuthority([first,{...second,args:{...second.args,placement:'new'}}],how,()=>undefined)[1].requirement).toBe('unverified_follow_up');
+ });
+ it('binds only the explicitly requested visible summary count',()=>{
+  const goal='summarize it in five points';
+  const summary={id:'o1',capability:'summarize_page',source:goal,dependsOn:[],args:{instruction:goal}};
+  expect(bindObjectiveAuthority([summary],goal,()=>undefined)[0].authority).toEqual({kind:'summary',count:5});
+  const excessive='summarize it in nine points';
+  expect(bindObjectiveAuthority([{...summary,source:excessive,args:{instruction:excessive}}],excessive,()=>undefined)[0].requirement).toBe('unverified_follow_up');
+ });
+});
+
+it('covers a comma-separated search allocation and grounded section summary without granting extra tabs',()=>{
+ const goal='Open a new tab, search for React official documentation, open the official website, find the section about useEffect, and summarize it in five points.';
+ const entries=[
+  {...search,id:'o1',dependsOn:[],source:'Open a new tab, search for React official documentation',args:{query:'React official documentation',placement:'new'}},
+  {id:'o2',capability:'open_link',dependsOn:['o1'],source:'open the official website',args:{reference:'official website',placement:'current'}},
+  {id:'o3',capability:'summarize_page',dependsOn:['o2'],source:'find the section about useEffect, and summarize it in five points',args:{instruction:'summarize it in five points'}},
+ ];
+ expect(possibleCompound(goal)).toBe(true);
+ expect(bindObjectiveAuthority(entries,goal,()=>undefined)).toMatchObject([
+  {requirement:'catalog_search',authority:{placement:'new',query:'React official documentation'}},
+  {requirement:'open_link',authority:{placement:'current'}},
+  {requirement:'summarize_page',authority:{heading:'useEffect',count:5}},
+ ]);
+ expect(bindObjectiveAuthority([entries[0],{...entries[1],args:{...entries[1].args,placement:'new'}},entries[2]],goal,()=>undefined)[1].requirement).toBe('unverified_follow_up');
+});
+
+it('preserves the search → presented list → exact ordinal operation dependencies',()=>{
+ const line='Open Google in a new tab, search for NestJS documentation, list the first three results, and open the second result.';
+ const entries=[
+  {...nav,source:'Open Google in a new tab',args:{destination:'Google',placement:'new'}},
+  {...search,source:'search for NestJS documentation',args:{query:'NestJS documentation',placement:'current'}},
+  {id:'o3',capability:'list_items',source:'list the first three results',dependsOn:['o2'],args:{count:3}},
+  {id:'o4',capability:'open_link',source:'open the second result',dependsOn:['o3'],args:{reference:'second result',placement:'current',selector:null}},
+ ];
+ expect(bindObjectiveAuthority(entries,line,()=> 'google-home')).toMatchObject([
+  {id:'o1',requirement:'navigate',target:'google-home'},
+  {id:'o2',requirement:'catalog_search',dependsOn:['o1'],authority:{query:'NestJS documentation',placement:'current'}},
+  {id:'o3',requirement:'list_items',dependsOn:['o2']},
+  {id:'o4',requirement:'open_link',dependsOn:['o3'],authority:{position:2,placement:'current'}},
+ ]);
+ expect(bindObjectiveAuthority(entries.filter(e=>e.id!=='o3'),line,()=> 'google-home')[0].requirement).toBe('unverified_follow_up');
+});
+
+it('recognizes only bounded explicit section requests without extra actions',()=>{
+ expect(summaryAuthority('Find the Installation heading and show the next two paragraphs.')).toEqual({
+  kind:'summary',heading:'Installation',count:2,paragraphsOnly:true,
+ });
+ expect(summaryAuthority('Summarize the second section in three points.')).toEqual({
+  kind:'summary',sectionPosition:2,count:3,
+ });
+ expect(summaryAuthority('Find the Installation heading and show the next 20 paragraphs.')).toBeUndefined();
+ expect(summaryAuthority('Summarize the second section in three points and submit it')).toBeUndefined();
+});
+
+it('composes a verified navigation with independent browser setting tools',()=>{
+ const goal='Open GitHub in this tab; then mute this tab; then zoom in once';
+ const entries=[
+  nav,
+  {id:'o2',capability:'tab',dependsOn:['o1'],source:'mute this tab',args:{operation:'mute',count:1}},
+  {id:'o3',capability:'tab',dependsOn:['o2'],source:'zoom in once',args:{operation:'zoom_in',count:1}},
+ ];
+ expect(bindObjectiveAuthority(entries,goal,()=> 'site-1')).toMatchObject([
+  {requirement:'navigate'},{requirement:'tab',authority:{operation:'mute'}},{requirement:'tab',authority:{operation:'zoom_in'}},
+ ]);
+ expect(bindObjectiveAuthority([entries[0],{...entries[1],args:{operation:'new',count:1}},entries[2]],goal,()=> 'site-1')[1].requirement).toBe('unverified_follow_up');
+});

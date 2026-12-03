@@ -88,11 +88,16 @@ export function mailboxPage(expectedUrl:string,search:MailSearch,advance=false,e
 
 /** Recognize the bounded read-only capability, not a Gmail navigation command. */
 export function requestsTodayApplications(text:string){
- const s=text.trim().replace(/[.!?]+$/,'');
- return /^(?:(?:please|could you|can you)\s+)*(?:check|find|show|list|tell me|look up)\b/i.test(s)&&
-  /\b(?:today|today's)\b/i.test(s)&&/\b(?:companies|employers)\b/i.test(s)&&
-  /\b(?:i applied|i have applied|application confirmations|job applications)\b/i.test(s)&&
-  !/\b(?:not|don't|never|send|delete|archive|forward|mark|then|and)\b/i.test(s);
+ const s=text.trim().replace(/[.!?]+$/,'').replace(/[’]/g,"'");
+ if(/\b(?:not|don't|never|send|delete|archive|forward|mark|then)\b/i.test(s))return false;
+ // "List the company names" is an output request for the read-only scan, not
+ // another mailbox action. Other clauses need their own authorized capability.
+ const output=/(?:,\s*)?\band\s+(?:list|show|give me|tell me)\s+(?:the\s+)?(?:company|employer) names$/i.exec(s);
+ const read=output?s.slice(0,output.index).trim():s;
+ return /^(?:(?:please|could you|can you)\s+)*(?:check|find|show|list|tell me|look up)\b/i.test(read)&&
+  /\b(?:today|today's)\b/i.test(read)&&!!(output||/\b(?:companies|employers)\b/i.test(read))&&
+  /\b(?:i applied|i have applied|(?:job )?application confirmation(?:s| e-?mails?)|job applications)\b/i.test(read)&&
+  !/\band\b/i.test(read);
 }
 
 export type ApplicationEvidence={companies:string[];scanned:number;ambiguous:number;hasMore:boolean;fingerprint:string;advanced?:true};
