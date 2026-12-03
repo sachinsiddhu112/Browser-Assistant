@@ -47,3 +47,39 @@ it('binds new tab output only to an eligible dependent operation',()=>{
  expect(store.resolve('o2',{...ref,outputKey:'page'},verified)).toBeUndefined();
  expect(store.resolve('o2',ref,new Set())).toBeUndefined();
 });
+
+
+describe('multiple prerequisites and revision invalidation',()=>{
+ const pageRef={type:'objective_output' as const,objectiveId:'o1',revision:1,outputKey:'page' as const};
+ const listRef={type:'objective_output' as const,objectiveId:'o2',revision:1,outputKey:'collection' as const};
+ const chain:BoundObjective[]=[
+  {id:'o1',requirement:'catalog_search',dependsOn:[],source:'Search Google for React',authority:{kind:'search',engine:'google',query:'React',placement:'current'}},
+  {id:'o2',requirement:'list_items',dependsOn:['o1'],source:'List two results',authority:{kind:'list',count:2},input:pageRef},
+  {id:'o3',requirement:'open_link',dependsOn:['o2','o1'],source:'Open the second result',authority:{kind:'item',action:'open',position:2,placement:'current'},input:listRef,additionalInputs:[pageRef]},
+  {id:'o4',requirement:'summarize_page',dependsOn:[],source:'Summarize separately',authority:{kind:'summary'}},
+ ];
+ const page={taskId,objectiveId:'o1',revision:1,actionId:1,observationId:'page-observation',outputKey:'page' as const,page:{tabId:1,windowId:1,documentId:'doc',sourceKey:'a'.repeat(64)}};
+ const list={...output,objectiveId:'o2',actionId:2};
+ it('requires both outputs and refuses a collection without its verified ancestor',()=>{
+  const store=new ObjectiveOutputStore(taskId,chain);
+  const verified=new Set(['o1','o2']);
+  expect(()=>store.publish(list,new Set(['o2']))).toThrow();
+  store.publish(page,verified);
+  expect(store.resolve('o3',pageRef,verified)).toEqual(page);
+  expect(store.resolve('o3',listRef,verified)).toBeUndefined();
+  store.publish(list,verified);
+  expect(store.resolve('o3',listRef,verified)).toEqual(list);
+  expect(store.resolve('o3',listRef,new Set(['o2']))).toBeUndefined();
+ });
+ it('invalidates a producer and its transitive dependents, without touching independent objectives',()=>{
+  const store=new ObjectiveOutputStore(taskId,chain),verified=new Set(['o1','o2']);
+  store.publish(page,verified);store.publish(list,verified);
+  expect(store.invalidate('o1',2)).toEqual(['o1','o2','o3']);
+  expect(store.resolve('o3',pageRef,verified)).toBeUndefined();
+  expect(store.resolve('o3',listRef,verified)).toBeUndefined();
+  expect(()=>store.publish(page,verified)).toThrow();
+  expect(()=>store.publish(list,verified)).toThrow();
+  expect(()=>store.invalidate('o1',2)).toThrow();
+  expect(store.invalidate('o4',2)).toEqual(['o4']);
+ });
+});
