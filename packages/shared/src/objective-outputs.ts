@@ -12,10 +12,20 @@ export const CollectionEvidence=z.object({
 }).strict().refine(({items})=>new Set(items.map(i=>i.id)).size===items.length&&
  (items.every(i=>i.position===undefined)||items.every((i,index)=>i.position!==undefined&&
   (index===0||i.position>(items[index-1].position??Infinity)))),{message:'Collection positions must be stable and unique'});
-export const ObjectiveOutputReference=z.object({type:z.literal('objective_output'),objectiveId,revision:z.number().int().positive(),outputKey:z.literal('collection')}).strict();
+export const TabEvidence=z.object({tabId:z.number().int().nonnegative(),windowId:z.number().int().nonnegative()}).strict();
+export const PageEvidence=TabEvidence.extend({documentId:z.string().min(1).max(100),sourceKey:hash}).strict();
+export const ObjectiveOutputReference=z.object({type:z.literal('objective_output'),objectiveId,revision:z.number().int().positive(),outputKey:z.enum(['collection','tab','page'])}).strict();
 export type ObjectiveOutputReference=z.infer<typeof ObjectiveOutputReference>;
-export const VerifiedObjectiveOutput=z.object({
- taskId:uuid,objectiveId,revision:z.number().int().positive(),actionId:z.number().int().positive(),
- observationId:z.string().min(1).max(200),outputKey:z.literal('collection'),collection:CollectionEvidence,
-}).strict();
+const base=z.object({taskId:uuid,objectiveId,revision:z.number().int().positive(),actionId:z.number().int().positive(),
+ observationId:z.string().min(1).max(200)});
+export const BrowserResourceOutput=z.discriminatedUnion('outputKey',[
+ z.object({outputKey:z.literal('tab'),tab:TabEvidence}).strict(),
+ z.object({outputKey:z.literal('page'),page:PageEvidence}).strict(),
+]);
+export type BrowserResourceOutput=z.infer<typeof BrowserResourceOutput>;
+export const VerifiedObjectiveOutput=z.discriminatedUnion('outputKey',[
+ base.extend({outputKey:z.literal('collection'),collection:CollectionEvidence}).strict(),
+ base.extend({outputKey:z.literal('tab'),tab:TabEvidence}).strict(),
+ base.extend({outputKey:z.literal('page'),page:PageEvidence}).strict(),
+]);
 export type VerifiedObjectiveOutput=z.infer<typeof VerifiedObjectiveOutput>;

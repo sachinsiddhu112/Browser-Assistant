@@ -643,7 +643,8 @@ describe('deterministic grounded search',()=>{
    {id:'o1',capability:'navigate',dependsOn:[],source:'Open Google in this tab',args:{destination:'Google',placement:'current'}},
    {id:'o2',capability:'catalog_search',dependsOn:['o1'],source:'search for React official documentation',args:{query:'React official documentation',placement:'current'}},
   ],goal,()=> 'site-1');
-  const result=await runBrowserAgent({...input,goal,modelObjectives});
+  const result=await runBrowserAgent({...input,goal,modelObjectives,
+   captureResourceOutput:async()=>({outputKey:'page',page:{tabId:1,windowId:1,documentId:'doc',sourceKey:'a'.repeat(64)}}),validateResourceOutput:async()=>true});
   expect(input.tools.navigate).toHaveBeenCalledTimes(1);
   expect(input.tools.search).toHaveBeenCalledWith({kind:'search',text:'React official documentation',placement:'current'});
   expect(input.decide).toHaveBeenCalledTimes(1);
@@ -686,4 +687,19 @@ describe('section navigation prerequisite',()=>{
   expect(navigate).toHaveBeenCalledOnce();
   expect(result).toMatchObject({outcome:{status:'completed',verified:1}});
  });
+});
+
+it('blocks a dependent tab operation when the verified page has changed',async()=>{
+ const {input}=fixture([{kind:'navigate',candidate:'site-1'}]);
+ const {bindObjectiveAuthority}=await import('./objective-authority');
+ const goal='Open GitHub in this tab; then mute this tab';
+ const modelObjectives=bindObjectiveAuthority([
+  {id:'o1',capability:'navigate',dependsOn:[],source:'Open GitHub in this tab',args:{destination:'GitHub',placement:'current'}},
+  {id:'o2',capability:'tab',dependsOn:['o1'],source:'mute this tab',args:{operation:'mute',count:1}},
+ ],goal,()=> 'site-1');
+ const result=await runBrowserAgent({...input,goal,modelObjectives,
+  captureResourceOutput:async()=>({outputKey:'page',page:{tabId:1,windowId:1,documentId:'doc',sourceKey:'a'.repeat(64)}}),validateResourceOutput:async()=>false});
+ expect(input.tools.navigate).toHaveBeenCalledOnce();
+ expect(input.tools.tab).not.toHaveBeenCalled();
+ expect(result).toMatchObject({outcome:{status:'partially_completed',verified:1}});
 });

@@ -25,6 +25,18 @@ type SourceAuthority=
  | {kind:'send'}
  | {kind:'unsupported'};
 export type BoundObjective=ObjectiveSpec & {source:string;authority:SourceAuthority;input?:ObjectiveOutputReference};
+export function resourceOutputKind(o:BoundObjective):'tab'|'page'|undefined{
+ const a=o.authority;
+ return a.kind==='tab'&&a.operation==='new'?'tab':
+  a.kind==='navigate'||a.kind==='restore_search'||a.kind==='search'||a.kind==='reviewed_search_item'||a.kind==='item'&&a.action==='open'?'page':undefined;
+}
+export function acceptsResourceOutput(o:BoundObjective,key:'tab'|'page'){
+ const a=o.authority;
+ if(a.kind==='navigate')return key==='tab'&&a.destination.tab==='current';
+ if(a.kind==='tab')return ['mute','unmute','zoom_in','zoom_out','zoom_reset','reset_zoom'].includes(a.operation);
+ if(a.kind==='search')return a.placement==='current';
+ return key==='page'&&['item','reviewed_search_item','list','summary','page_discovery'].includes(a.kind);
+}
 
 const forbidden=/\b(?:do not|don't|never|instead|unless|except|password|passcode|otp|secret|token|credit card|api key|cvv)\b/i;
 const markers=/\s*(?:;|,\s*(?:and\s+)?then\b|\b(?:and\s+then|then|followed\s+by|after\s+that|afterwards)\b)\s*/i;
@@ -189,6 +201,8 @@ export function bindObjectiveAuthority(entries:readonly WireObjective[],goal:str
   const prior=bindings[index-1];
   const input=item.authority.kind==='item'&&prior?.authority.kind==='list'?
    {type:'objective_output' as const,objectiveId:prior.id,revision:1,outputKey:'collection' as const}:undefined;
-  return {...item,dependsOn,...(input?{input}:{})};
+  const key=prior&&resourceOutputKind(prior);
+  const resource=key&&acceptsResourceOutput(item,key)?{type:'objective_output' as const,objectiveId:prior.id,revision:1,outputKey:key}:undefined;
+  return {...item,dependsOn,...(input||resource?{input:input??resource}:{})};
  });
 }
