@@ -8,6 +8,8 @@ describe('bounded tab requests',()=>{
   expect(tabObjective('Open three new tabs')).toEqual({operation:'new',count:3});
   expect(tabObjective('Switch to the next tab')).toEqual({operation:'next',count:1});
   expect(tabObjective('Zoom in once')).toEqual({operation:'zoom_in',count:1});
+  expect(tabObjective('Zoom out twice.')).toEqual({operation:'zoom_out',count:2});
+  expect(tabObjective('Go back to the previous page.')).toEqual({operation:'back',count:1});
   expect(tabObjective('Mute this tab')).toEqual({operation:'mute',count:1});
  });
  it('does not silently split a compound request or act on a negation',()=>{

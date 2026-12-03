@@ -13,8 +13,9 @@ export function tabObjective(goal:string):TabObjective|undefined{
  }
  const switchTab=/^(?:switch to |go to )?(?:the )?(next|previous) tab$/.exec(command);
  if(switchTab)return {operation:switchTab[1]==='next'?'next':'previous',count:1};
- const zoom=/^zoom (in|out)(?: once)?(?: on (?:this|the) (?:tab|page))?$/.exec(command);
- if(zoom)return {operation:zoom[1]==='in'?'zoom_in':'zoom_out',count:1};
+ const zoom=/^zoom (in|out)(?: (once|twice))?(?: on (?:this|the) (?:tab|page))?$/.exec(command);
+ if(zoom)return {operation:zoom[1]==='in'?'zoom_in':'zoom_out',count:zoom[2]==='twice'?2:1};
+ if(/^(?:go|get|take me) back(?: to the previous page)?$/.test(command))return {operation:'back',count:1};
  if(/^(?:reset (?:the )?(?:(?:tab|page) )?zoom|zoom back to normal)$/.test(command))return {operation:'zoom_reset',count:1};
  const audio=/^(mute|unmute|silence) (?:(?:this|the current|current|the) )?tab$/.exec(command);
  if(audio)return {operation:audio[1]==='unmute'?'unmute':'mute',count:1};

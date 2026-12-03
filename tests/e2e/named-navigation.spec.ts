@@ -154,7 +154,10 @@ test('saved aliases resolve locally; blocked and deleted aliases never silently 
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
 
-test('BA-02 opens the trusted GitHub address in the original tab',async()=>{
+for(const [id,goal] of [
+ ['BA-02','Open GitHub in the current tab.'],
+ ['BA-44','Open GitHub in this tab.'],
+] as const)test(id+' opens the trusted GitHub address in the original tab',async()=>{
  const dir=await mkdtemp(resolve(tmpdir(),'assistant-ba02-'));
  const extension=resolve('apps/extension/.output/chrome-mv3-test');
  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
@@ -176,7 +179,7 @@ test('BA-02 opens the trusted GitHub address in the original tab',async()=>{
    globalThis.fetch=async()=>{throw Error('Known destinations should not use cloud inference')};
    Object.defineProperty(window,'LanguageModel',{configurable:true,value:{availability:async()=> 'unavailable'}});
   });
-  await panel.getByRole('textbox',{name:'Command'}).fill('Open GitHub in the current tab.');
+  await panel.getByRole('textbox',{name:'Command'}).fill(goal);
   await source.bringToFront();
   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
   const review=panel.getByRole('region',{name:'Website access review'});
