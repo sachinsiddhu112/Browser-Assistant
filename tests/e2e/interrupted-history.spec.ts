@@ -105,7 +105,7 @@ test('an unfinished local summary can explicitly continue after Chrome restarts'
   await restored.getByRole('button',{name:'More tools'}).click();
   await restored.getByRole('button',{name:'Review unfinished tasks'}).click();
   const history=restored.getByRole('region',{name:'Unfinished execution history'});
-  await history.locator('summary').filter({hasText:'Unfinished summary'}).click();
+  await history.locator('details').filter({has:restored.getByRole('button',{name:'Continue this read-only summary',includeHidden:true})}).locator('summary').click({timeout:5_000});
   await restored.getByRole('button',{name:'Continue this read-only summary'}).click();
   await expect(restored.getByText('Open the intended page and describe the summary again.',{exact:false})).toBeVisible();
   expect(await restored.evaluate(()=>(globalThis as any).resumeSummaryFixture)).toEqual({calls:[],fetches:0});

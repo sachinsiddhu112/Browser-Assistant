@@ -67,6 +67,14 @@ test('benchmark G: one new search tab, reviewed official documentation, and five
   await panel.evaluate(({excerpts})=>{
    const state={cloud:[] as any[],local:[] as unknown[]};
    Object.assign(globalThis,{reactBenchmark:state});
+   // Attach Playwright routing to the new tab before its first navigation.
+   // Verify the requested URL before releasing the original create call.
+   const create=chrome.tabs.create.bind(chrome.tabs);
+   chrome.tabs.create=async options=>{
+    if(!options.url?.startsWith('https://www.google.com/search?'))return create(options);
+    const tab=await create({...options,url:'about:blank'});
+    return new Promise(resolve=>Object.assign(state,{searchUrl:options.url,releaseSearch:()=>resolve(tab)}));
+   };
    Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{availability:async()=> 'available',
     create:async()=>({destroy(){},prompt:async(raw:string)=>{
      const input=JSON.parse(raw);
@@ -91,6 +99,11 @@ test('benchmark G: one new search tab, reviewed official documentation, and five
   const before=context.pages().length, next=context.waitForEvent('page');
   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
   const resultPage=await next;
+  await expect.poll(()=>panel.evaluate(()=>typeof (globalThis as any).reactBenchmark.releaseSearch)).toBe('function');
+  const searchUrl=await panel.evaluate(()=>(globalThis as any).reactBenchmark.searchUrl);
+  expect(new URL(searchUrl).searchParams.get('q')).toBe('React official documentation');
+  await resultPage.goto(searchUrl);
+  await panel.evaluate(()=>(globalThis as any).reactBenchmark.releaseSearch());
   const review=panel.getByRole('button',{name:'Open and continue'});
   await expect(review).toBeVisible();
   await expect(resultPage).toHaveURL(/www\.google\.com\/search/);
