@@ -31,7 +31,7 @@ export function returnAndSelect(goal:string){
  return {source:match[1],action:item.action,position:item.position,placement};
 }
 const schema=z.object({chatId:z.string().uuid(),taskId:z.string().uuid(),objectiveId:z.string().regex(/^o[1-9]\d?$/),
- actionId:z.number().int().positive(),tabId:z.number().int().nonnegative(),
+ actionId:z.number().int().positive(),tabId:z.number().int().nonnegative(),sourceTabId:z.number().int().nonnegative().optional(),
  sourceUrl:z.string().max(1500),sourceDocumentId:z.string().min(1).max(100),
  destinationKey:z.string().regex(/^[0-9a-f]{64}$/),destinationDocumentId:z.string().min(1).max(100),
  createdAt:z.number().int().nonnegative()}).strict();
@@ -41,11 +41,11 @@ function matchesChat(raw:unknown,id:string){return !!raw&&typeof raw==='object'&
 type Page={tabId:number;url:string;documentId:string};
 export async function rememberNavigation(storage:Storage,windowId:number,identity:Pick<Row,'chatId'|'taskId'|'objectiveId'|'actionId'>,source:Page,destination:Page){
  const safe=restorableSearch(source.url);
- if(!safe||source.tabId!==destination.tabId||source.documentId===destination.documentId)return;
+ if(!safe||source.documentId===destination.documentId)return;
  const key=navigationProvenanceKey(windowId),ck=chatKey(windowId);
  const stored=await storage.get([key,ck]);
  if(!matchesChat(stored[ck],identity.chatId))return;
- const row=schema.parse({...identity,tabId:source.tabId,sourceUrl:safe.url,sourceDocumentId:source.documentId,
+ const row=schema.parse({...identity,tabId:destination.tabId,...(source.tabId!==destination.tabId?{sourceTabId:source.tabId}:{}),sourceUrl:safe.url,sourceDocumentId:source.documentId,
   destinationKey:await referenceKey(destination.url),destinationDocumentId:destination.documentId,createdAt:Date.now()});
  const parsed=z.array(schema).max(16).safeParse(stored[key]);
  const previous=parsed.success?parsed.data.filter(r=>r.chatId===identity.chatId&&r.tabId!==row.tabId):[];
@@ -60,7 +60,9 @@ export async function resolveNavigationSource(storage:Storage,windowId:number,ch
  const rows=parsed.data.filter(r=>r.chatId===chatId&&r.tabId===current.tabId&&r.destinationDocumentId===current.documentId&&
   r.destinationKey===hash&&now>=r.createdAt&&now-r.createdAt<=ttl);
  if(rows.length!==1)return;
- return restorableSearch(rows[0].sourceUrl);
+ const row=rows[0],source=restorableSearch(row.sourceUrl);
+ if(!source)return;
+ return row.sourceTabId===undefined?source:{...source,sourceTabId:row.sourceTabId,sourceDocumentId:row.sourceDocumentId};
 }
 
 /** Only an already resolved search source may enter this narrow navigation
