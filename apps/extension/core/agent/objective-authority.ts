@@ -219,3 +219,31 @@ export function bindObjectiveAuthority(entries:readonly WireObjective[],goal:str
   return {...item,dependsOn,...(input?{input}:{})};
  });
 }
+
+
+/** Compile wholly understood clauses without a provider. This is only a
+ * proposal: the same local authority binder validates every source and argument.
+ * Unknown or mixed-effect clauses fall back to semantic interpretation. */
+export function localObjectiveProposal(goal:string):WireObjective[]|undefined{
+ const clauses=objectiveClauses(goal);
+ if(clauses.length<2||clauses.length>10)return;
+ const entries:WireObjective[]=[];
+ for(const [index,source] of clauses.entries()){
+  if(forbidden.test(source))return;
+  const id='o'+(index+1),dependsOn=index?['o'+index]:[];
+  const base={id,dependsOn,source};
+  const tab=tabObjective(source);
+  const destination=groundedDestination(source);
+  const ordinal=contextualOrdinal(source);
+  const count=presentedCount(source);
+  const summary=summaryAuthority(source);
+  if(tab&&tab.count===1&&tab.operation!=='back')entries.push({...base,capability:'tab',args:{operation:tab.operation,count:1}});
+  else if(destination&&!destination.follow)entries.push({...base,capability:'navigate',args:{destination:destination.reference,placement:destination.tab}});
+  else if(ordinal&&typeof ordinal.position==='number')entries.push({...base,capability:ordinal.action==='play'?'play_media':'open_link',args:{reference:source,placement:requestedTab(source,'current')}});
+  else if(count)entries.push({...base,capability:'list_items',args:{count}});
+  else if(summary)entries.push({...base,capability:'summarize_page',args:{instruction:source}});
+  else return;
+ }
+ const bound=bindObjectiveAuthority(entries,goal,()=> 'site-1');
+ return bound.length===entries.length&&bound.every(o=>o.authority.kind!=='unsupported')?entries:undefined;
+}
