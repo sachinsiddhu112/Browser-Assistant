@@ -34,3 +34,22 @@ export function createChromeBrowserAdapter():BrowserAdapter{
   get executeScript(){return browser.scripting.executeScript.bind(browser.scripting)},
  };
 }
+
+export type PageProof={tabId:number;url:string;documentId:string};
+/** Pin a newly verified landing, or recheck that same proof. Never substitute a
+ * new document at the same URL when consuming evidence from a prior action. */
+export async function bindPageProof(adapter:Pick<BrowserAdapter,'bindDocument'>,
+ current:()=>Promise<{id:number;url?:string}>,id:number,signal:AbortSignal,known?:PageProof):Promise<PageProof|undefined>{
+ if(known&&known.tabId!==id)return;
+ try{
+  signal.throwIfAborted();
+  const tab=await current();
+  if(tab.id!==id||!tab.url?.startsWith('https:')||known&&tab.url!==known.url)return;
+  const doc=await adapter.bindDocument({tabId:id,...(known?{documentIds:[known.documentId]}:{})});
+  const reached=await current();
+  signal.throwIfAborted();
+  const documentId=doc.documentIds[0];
+  if(doc.tabId===id&&reached.id===id&&reached.url===tab.url&&documentId&&(!known||known.documentId===documentId))
+   return {tabId:id,url:tab.url,documentId};
+ }catch{signal.throwIfAborted()}
+}
