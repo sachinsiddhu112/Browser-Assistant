@@ -186,3 +186,5 @@ Native search now requires the rendered results to echo the bound query, or an u
 
 ### Journaled discovery scrolls
 The list-expansion and semantic-section adapters now reserve each nested scroll under its active objective before issuing it, and verify movement on the same tab and document. The scroll has a distinct action ID and cannot satisfy the read. An uncertain scroll is recorded as such and blocks the next read or scroll; corrections and saved read-only continuations do not use this path. The bound is two attempts per objective, with no model dispatch. Existing lazy list and section browser fixtures now assert these receipts; other legacy effects still require separate accounting.
+
+For approved unread review, the body read now binds to the reviewed, untruncated subject as well as the exact thread route. An already expanded preview pane is not eligible, and a stale message body on a just-changed route cannot supply the employer. The opened-message-only command remains separately authorized and local.

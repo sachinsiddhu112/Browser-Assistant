@@ -1292,7 +1292,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       let data:ApplicationEvidence|null|undefined;
       for(let attempt=0;attempt<7&&!data;attempt++){
        await same();signal.throwIfAborted();
-       const [capture]=await adapter.executeScript({target:thread,func:captureApplicationEvidence,args:[review.url,today,null,true]});
+       const [capture]=await adapter.executeScript({target:thread,func:captureApplicationEvidence,args:[review.url,today,null,true,review.subject]});
        await same();signal.throwIfAborted();
        if(capture?.documentId===thread.documentIds[0])data=capture.result;
        if(!data)await new Promise(resolve=>setTimeout(resolve,150));

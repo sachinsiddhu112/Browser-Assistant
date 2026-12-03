@@ -65,7 +65,9 @@ test('reviewed unread Gmail flow cancels safely, rejects a changed row, and open
    window.opens=0;
    document.querySelector('#unread').addEventListener('click',event=>{event.preventDefault();location.hash='#inbox/threadFixture01';
     window.opens++;
-    document.querySelector('main').innerHTML='<h2 class="hP">Application received</h2><article data-message-id="message-fixture"> <time datetime="${today}">Today</time><div class="a3s aiL"><p>Thank you for applying to Example Labs for the developer role.</p></div></article>';
+    const main=document.querySelector('main');
+    main.innerHTML='<h2 class="hP">Earlier receipt</h2><article data-message-id="stale-fixture"><time datetime="${today}">Today</time><div class="a3s aiL"><p>Thank you for applying to Stale Corp for the developer role.</p></div></article>';
+    setTimeout(()=>{main.innerHTML='<h2 class="hP">Application confirmation changed</h2><article data-message-id="message-fixture"><time datetime="${today}">Today</time><div class="a3s aiL"><p>Thank you for applying to Example Labs for the developer role.</p></div></article>'},450);
    });
   </script>`}));
   const inbox='https://mail.google.com/mail/u/0/#inbox';
@@ -91,6 +93,7 @@ test('reviewed unread Gmail flow cancels safely, rejects a changed row, and open
   expect(await mail.evaluate(()=>(window as any).opens)).toBe(0);
   await run();await approve();
   await expect(result).toContainText('confirms receipt by Example Labs');
+  await expect(result).not.toContainText('Stale Corp');
   await expect(mail).toHaveURL(inbox+'/threadFixture01');
   expect(await mail.evaluate(()=>(window as any).opens)).toBe(1);
   const logged=await panel.evaluate(async()=>{
@@ -100,6 +103,6 @@ test('reviewed unread Gmail flow cancels safely, rejects a changed row, and open
   });
   expect(logged.calls).toBe(0);
   expect(logged.attempts).toMatchObject([{operation:'mail_thread_open',phase:'verified'}]);
-  expect(JSON.stringify(logged)).not.toMatch(/threadFixture01|Example Labs|Application confirmation changed/);
+  expect(JSON.stringify(logged)).not.toMatch(/threadFixture01|Example Labs|Stale Corp|Application confirmation changed/);
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });

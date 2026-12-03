@@ -132,6 +132,8 @@ it('only accepts body evidence from one open message with an independent visible
  try{
   const result=captureApplicationEvidence(url,day,null,true);
   expect(result).toMatchObject({companies:['Current Corp'],scanned:1});
+  expect(captureApplicationEvidence(url,day,null,true,'Application confirmation for another thread')).toBeNull();
+  expect(captureApplicationEvidence(url,day,null,true,'Application received: Obsolete Corp')).toMatchObject({companies:['Current Corp']});
   expect(JSON.stringify(result)).not.toMatch(/Obsolete Corp|Quoted Corp|developer role/);
   headerDate=false;
   expect(captureApplicationEvidence(url,day,null,true)).toMatchObject({companies:[],missingDate:1});

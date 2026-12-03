@@ -107,8 +107,9 @@ export function requestsOpenApplicationMessage(raw:string){
 export type ApplicationEvidence={companies:string[];scanned:number;ambiguous:number;missingDate?:number;missingEmployer?:number;excluded?:{declined:number;recruiting:number;other:number};hasMore:boolean;fingerprint:string;advanced?:true};
 /** Read rendered Gmail rows or an explicitly requested already opened message. Match structured dates and conservative
  * receipt language; never guess from the sender when the employer is unclear. */
-export function captureApplicationEvidence(expectedUrl:string,today:string,advanceFrom?:string|null,openedMessage=false):ApplicationEvidence|null{
+export function captureApplicationEvidence(expectedUrl:string,today:string,advanceFrom?:string|null,openedMessage=false,reviewedSubject?:string):ApplicationEvidence|null{
  if(location.origin!=='https://mail.google.com'||location.href!==expectedUrl||!/^\d{4}-\d{2}-\d{2}$/.test(today))return null;
+ if(reviewedSubject!==undefined&&(!openedMessage||!reviewedSubject||reviewedSubject.length>160))return null;
  if(openedMessage&&(advanceFrom!=null||!/^https:\/\/mail\.google\.com\/mail\/u\/\d+\/#(?:inbox|all)\/[a-z0-9_-]{8,120}$/i.test(expectedUrl)))return null;
  const main=document.querySelector('main,[role="main"]');
  if(!main)return null;
@@ -130,7 +131,7 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
   if(headings.length!==1||bodies.length!==1)return null;
   const node=bodies[0],row=node.closest('[data-message-id]');
   const subject=read(headings[0]);
-  if(!row||!main.contains(row)||!subject)return null;
+  if(!row||!main.contains(row)||!subject||reviewedSubject!==undefined&&subject!==reviewedSubject)return null;
   // Read only the already expanded message. Exclude quoted history, hidden
   // sections, links, attachments and interactive controls before looking for evidence.
   const exclusion='blockquote,.gmail_quote,.gmail_signature,[hidden],[aria-hidden="true"],[data-private],[data-sensitive],a[href],form,input,textarea,script,style,iframe';
@@ -239,6 +240,9 @@ export function captureUnreadApplicationReview(expectedUrl:string,approved?:Unre
   return box.width>0&&box.height>0&&getComputedStyle(node).visibility==='visible'&&
    !node.closest('[hidden],[inert],[aria-hidden="true"],[aria-busy="true"]');
  };
+ // A preview pane can retain another expanded body while the route changes.
+ // Only the ordinary inbox without an already open message can open this lane.
+ if([...main.querySelectorAll('.a3s.aiL')].some(visible))return null;
  const rows=main.querySelectorAll('tr.zA.zE,[role="row"].zE,[role="row"][data-unread="true"]');
  if(rows.length>150)return null;
  const candidates:{node:HTMLAnchorElement;review:UnreadReview}[]=[];
@@ -246,9 +250,10 @@ export function captureUnreadApplicationReview(expectedUrl:string,approved?:Unre
  for(const row of rows){
   if(!visible(row))continue;
   const subjectNode=row.querySelector('.bog,[data-thread-subject]');
-  const subject=subjectNode?.textContent?.replace(/\s+/g,' ').trim().slice(0,160);
+  const subject=subjectNode?.textContent?.replace(/\s+/g,' ').trim();
   if(!subject||!/\b(?:thanks? for applying|thank you for (?:applying|your application)|application (?:received|submitted|confirmation)|we (?:have )?received your application)\b/i.test(subject)||
      /\b(?:rejection|not selected|moving forward|interview|assessment invitation|application update|complete your application)\b/i.test(subject))continue;
+  if(subject.length>160){unsupportedReceipts++;continue}
   const anchor=subjectNode?.closest('a[href]');
   if(!(anchor instanceof HTMLAnchorElement)||!row.contains(anchor)||!visible(anchor)||
      anchor.hasAttribute('download')||anchor.target&&anchor.target!=='_self'){
