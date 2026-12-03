@@ -57,6 +57,7 @@ type Input={
  verifyPromptResponse?(signal:AbortSignal):Promise<OutcomeCheck>;
  reconcileSubmission?(signal:AbortSignal):Promise<OutcomeCheck & {observationId?:string}>;
  listOutcome?:ListVerification;
+ summaryFailureMessage?():string|undefined;
  summarizePage?(observation:AgentContext['observation'],signal:AbortSignal):Promise<string|undefined>;
  tabObjective?:TabObjective;
  standaloneNavigation?:boolean;
@@ -438,17 +439,17 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    if(!code&&input.modelObjectives&&state.current)continue;
    return code?offerListCorrection(objective.id,read,expectedCount,message):result(message);
   }
-  if(state.active==='summarize_page'){
+  if(state.active==='summarize_page'||state.active==='compare_repositories'){
    if(!input.summarizePage)return result(state.partial()!,'OUTCOME_UNVERIFIED');
    const objective=state.current!;
    const summary=await input.summarizePage(observation,input.signal);
    input.signal.throwIfAborted();
-   if(!summary)return result('I couldn’t summarize the verified page with an available private model. No page text was sent to the cloud.','OUTCOME_UNVERIFIED');
+   if(!summary)return result(input.summaryFailureMessage?.()??'I couldn’t summarize the verified page with an available private model. No page text was sent to the cloud.','OUTCOME_UNVERIFIED');
    await journalRead('page_summary',objective.id);
    const receipt=state.verify('page_summary',observation.id,sequence,undefined,false,true);
    await input.checkpoint({history,inFlight:false,receipt:{actionId:sequence,kind:'page_summary',objectiveId:receipt.objectiveId,read:true}});
    if(!state.current)return result(summary);
-   if(state.active==='summarize_page')return result(summary,'OUTCOME_UNVERIFIED');
+   if(state.current.id===objective.id)return result(summary,'OUTCOME_UNVERIFIED');
    // A summary is an observable output; do not lose it if more actions follow.
    displayList={message:displayList?displayList.message+'\n\n'+summary:summary,collection:displayList?.collection};
    continue;

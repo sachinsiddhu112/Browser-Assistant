@@ -153,3 +153,41 @@ test('saved aliases resolve locally; blocked and deleted aliases never silently 
   await expect(panel.locator('.result-message')).toContainText('in this tab');
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
+
+test('BA-02 opens the trusted GitHub address in the original tab',async()=>{
+ const dir=await mkdtemp(resolve(tmpdir(),'assistant-ba02-'));
+ const extension=resolve('apps/extension/.output/chrome-mv3-test');
+ const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
+  args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ try{
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  await context.route('https://example.org/**',r=>r.fulfill({contentType:'text/html',body:'<main>Original fixture</main>'}));
+  let visits=0;
+  await context.route('https://github.com/**',r=>{
+   if(r.request().isNavigationRequest())visits++;
+   return r.fulfill({contentType:'text/html',body:'<main><h1>GitHub destination fixture</h1></main>'});
+  });
+  const source=await context.newPage();await source.goto('https://example.org/');
+  const originalTab=await worker.evaluate(async()=>(await chrome.tabs.query({url:'https://example.org/'}))[0].id);
+  const panel=await context.newPage();
+  await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  const baseline=context.pages().length;
+  await panel.evaluate(()=>{
+   globalThis.fetch=async()=>{throw Error('Known destinations should not use cloud inference')};
+   Object.defineProperty(window,'LanguageModel',{configurable:true,value:{availability:async()=> 'unavailable'}});
+  });
+  await panel.getByRole('textbox',{name:'Command'}).fill('Open GitHub in the current tab.');
+  await source.bringToFront();
+  await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  const review=panel.getByRole('region',{name:'Website access review'});
+  await expect(review).toContainText('https://github.com/');
+  await expect(source).toHaveURL('https://example.org/');
+  await review.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
+  await expect(source).toHaveURL('https://github.com/');
+  await expect(source.getByRole('heading',{name:'GitHub destination fixture'})).toBeVisible();
+  await expect(panel.locator('.task-outcome summary')).toContainText('completed (1/1 verified)');
+  expect((await worker.evaluate(async()=>(await chrome.tabs.query({url:'https://github.com/'}))[0].id))).toBe(originalTab);
+  expect(context.pages()).toHaveLength(baseline);
+  expect(visits).toBe(1);
+ }finally{await context.close();await rm(dir,{recursive:true,force:true})}
+});

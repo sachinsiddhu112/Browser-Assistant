@@ -1,11 +1,12 @@
 import 'reflect-metadata';
-import {Controller,Get,Module} from '@nestjs/common';
+import {Controller,Get,Header,Module} from '@nestjs/common';
 import {NestFactory} from '@nestjs/core';
 import type {NestExpressApplication} from '@nestjs/platform-express';
 import {CloudPlannerController} from './cloud-planner';
+import {browserAssistantHealth} from './health';
 @Controller()
 class HealthController {
- @Get('health') health(){return {status:'ok',service:'browser-assistant'};}
+ @Get('health') @Header('Cache-Control','no-store') health(){return browserAssistantHealth(process.env.RAILWAY_GIT_COMMIT_SHA);}
 }
 @Module({controllers:[HealthController,CloudPlannerController]})
 class AppModule {}

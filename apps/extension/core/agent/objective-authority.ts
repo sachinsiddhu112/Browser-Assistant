@@ -11,6 +11,9 @@ type SourceAuthority=
  | {kind:'search';query:string;placement:'new'|'current';engine:'google'|'youtube'}
  | {kind:'item';action:'open'|'play';position:number;placement:'new'|'current'}
  | {kind:'reviewed_search_item';placement:'new'|'current'}
+ | {kind:'repository_search';query:string}
+ | {kind:'repository_compare'}
+ | {kind:'repository_open'}
  | {kind:'draft'}
  | {kind:'summary';count?:number;heading?:string}
  | {kind:'list';count:number}

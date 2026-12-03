@@ -177,3 +177,26 @@ export function rankedSearchResultItems(raw:unknown,observationId:string):BoundI
  }
  return items;
 }
+
+export function contextualItemPhrase(goal:string){
+ const input=goal.trim().replace(/[.!?]+$/,'');
+ if(/\b(?:not|never|unless|except|instead)\b/i.test(input))return;
+ const match=/^(?:(?:please|could you|can you|would you)\s+)*(open|visit|view|play|watch)\s+(.{3,120}?)\s+from\s+(?:the|that|my)\s+(?:earlier|previous|last)\s+(?:list|results)(?:\s+in\s+(?:a|the|this)\s+(?:new|another|same|current)\s+tab)?$/iu.exec(input);
+ if(!match)return;
+ const phrase=norm(match[2]).replace(/^the /,'');
+ if(!phrase||/^(?:first|second|third|last|it|that one|one|result)(?: (?:one|item|result|link|video))?$/.test(phrase))return;
+ return {action:/^(?:play|watch)$/i.test(match[1])?'play' as const:'open' as const,phrase};
+}
+
+export async function reconcilePresentedPhrase(collection:PresentedCollection,phrase:string,
+ source:{tabId:number;url:string;documentId:string},fresh:readonly BoundItem[]){
+ if(Date.now()-collection.createdAt>15*60_000||collection.tabId!==source.tabId||collection.documentId!==source.documentId||
+    collection.sourceKey!==await referenceKey(source.url))return {error:'REFERENCE_CONTEXT_UNAVAILABLE'} as const;
+ const saved=new Set(collection.items.map(item=>item.identity));
+ const identities=await Promise.all(fresh.map(itemIdentity));
+ const eligible=fresh.filter((_,index)=>saved.has(identities[index]));
+ const exact=eligible.filter(item=>norm(item.title)===phrase);
+ const matches=exact.length?exact:eligible.filter(item=>(' '+norm(item.title)+' ').includes(' '+phrase+' '));
+ if(matches.length!==1)return {error:matches.length?'REFERENCE_AMBIGUOUS':'REFERENCE_TARGET_CHANGED'} as const;
+ return {item:matches[0]};
+}

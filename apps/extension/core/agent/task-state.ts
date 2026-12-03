@@ -128,7 +128,7 @@ export class TaskState {
   if(this.modelDriven&&this.active){
    const allowed:Record<Requirement,readonly Action[]>={
     navigate:['resolve','resolve_site','navigate'],tab:['tab'],draft:['draft'],send_prompt:['send_prompt'],
-    catalog_search:['search','youtube_search'],list_items:[],summarize_page:[],open_link:['resolve_item','open_link'],
+    catalog_search:['search','youtube_search'],list_items:[],summarize_page:[],compare_repositories:[],open_link:['resolve_item','open_link'],
     play_media:['resolve_item','play_media'],unverified_follow_up:[],mail_applications:[],
    };
    return actions.filter(kind=>kind==='ask'||kind==='finish'||kind==='wait'||allowed[this.active!].includes(kind));

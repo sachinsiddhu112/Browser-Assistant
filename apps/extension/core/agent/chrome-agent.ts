@@ -6,7 +6,7 @@ import {googleResultsPage} from '../page-links';
 import {discoverResearchSources,parseResearch,publicResearchUrl,type ResearchSource} from '../research';
 import {applicationIntent} from '../application-intent';
 import type {pendingQuestion,PresentedCollection} from '../working-chat';
-import {contextualOrdinal,explicitItemOpen,goalContains,itemIdentity,ordinal,presentedCount,rankedSearchResultItems,collectBoundResults,reconcilePresented,referenceKey,resolveItem,type BoundItem} from './item-catalog';
+import {contextualOrdinal,contextualItemPhrase,reconcilePresentedPhrase,explicitItemOpen,goalContains,itemIdentity,ordinal,presentedCount,rankedSearchResultItems,collectBoundResults,reconcilePresented,referenceKey,resolveItem,type BoundItem} from './item-catalog';
 import {groundedTextReference,resolveObservedTarget} from './target-resolution';
 import {sameYouTubeDestination} from '../youtube';
 import {mediaDestination,observeMediaItems,verifyMediaPlayback} from './media-adapter';
@@ -24,6 +24,8 @@ import {explicitDestinationSequence,TaskState} from './task-state';
 import {runBrowserAgent,type AgentRunResult} from './runtime';
 import {bindObjectiveAuthority,possibleCompound,compoundSearchObjectives,summaryAuthority,type BoundObjective} from './objective-authority';
 import {captureSectionEvidence} from './section-evidence';
+import {repositoryComparisonScope} from './repository-intent';
+import {captureRepositoryEvidence} from './repository-evidence';
 import {bindPlannerReply,decideWithCloud,proposeCloudObjectives} from './planner';
 import {BrowserPreflightFailure,classifyBrowserPreflight} from './recovery';
 import {PlannerFailure,type Diagnostic} from './diagnostics';
@@ -64,7 +66,9 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   if(!lock)throw new Error('A dynamic task is already running in this window.');
   signal.throwIfAborted();
   const tabCapability=tabObjective(goal);
-  const directDestination=groundedDestination(goal);
+  const nameReference=contextualItemPhrase(goal);
+  const directDestination=nameReference?null:groundedDestination(goal);
+  const repositoryScope=repositoryComparisonScope(goal);
   const undo=requestsUndo(goal),draftFollowup=classifyDraftFollowup(goal);
   const returnResource=/^(?:(?:please|can you|could you)\s+)*(?:go back|return|switch back) to\b/i.test(goal)&&
    !/\b(?:not|never|instead|unless|except|delete|subscribe|purchase|send|submit|forward|download|upload)\b/i.test(goal);
@@ -90,7 +94,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   const reference=contextualOrdinal(goal);
   const requestedCount=presentedCount(goal);
   const collectionChoices=options.incognito?[]:options.presented??[];
-  const actionChoices=collectionChoices.filter(c=>reference?.action==='play'?c.kind==='video_results':
+  const actionChoices=collectionChoices.filter(c=>(reference??nameReference)?.action==='play'?c.kind==='video_results':
    /\b(?:result|search)\b/i.test(goal)?c.kind==='search_results':/\blink\b/i.test(goal)?c.kind==='visible_items':true);
   const saved=actionChoices.length===1?actionChoices[0]:undefined;
   const needsSearch=/\b(?:search|google|find|look up)\b/i.test(goal);
@@ -565,6 +569,43 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    }
    return status(engine==='youtube'?'YouTube search results opened.':'Opened verified public search results.');
   }
+  let repoQuery:string|undefined;
+  let repoDocument:string|undefined;
+  let comparedRepository:Extract<ReturnType<typeof captureRepositoryEvidence>,{status:'verified'}>|undefined;
+  async function readRepositoryComparison(checkSignal:AbortSignal){
+   checkSignal.throwIfAborted();
+   const tab=await same();
+   if(!bound||!tab.url||!repoQuery||privateSurface()||protectsInference)return;
+   const doc=await pageTarget(bound);
+   if(repoDocument&&repoDocument!==doc.documentIds[0])return;
+   const [capture]=await browser.scripting.executeScript({target:doc,func:captureRepositoryEvidence,args:[tab.url,repoQuery]});
+   await same();checkSignal.throwIfAborted();
+   if(capture?.documentId!==doc.documentIds[0]||capture.result?.status!=='verified')return;
+   repoDocument=doc.documentIds[0];
+   return capture.result;
+  }
+  async function runRepositorySearch(query:string){
+   const tab=await same();
+   if(!repositoryScope||query!==repositoryScope.query||repoQuery||protectsInference||
+    !tab.url||new URL(tab.url).origin!=='https://github.com'||new URL(tab.url).pathname!=='/')
+    return status('The repository search was not authorized on the current page.','blocked');
+   const searchQuery=query+' is:public';
+   const destination='https://github.com/search?type=repositories&q='+encodeURIComponent(searchQuery);
+   await assertSiteAccess(destination);
+   signal.throwIfAborted();
+   repoQuery=searchQuery;
+   const opened=await browser.tabs.update(tab.id,{url:destination});
+   if(opened?.id!==tab.id||!await waitForTab(tab.id,raw=>{
+    const parsed=new URL(raw);
+    return parsed.origin==='https://github.com'&&parsed.pathname==='/search'&&
+     parsed.searchParams.getAll('q').length===1&&parsed.searchParams.get('q')===searchQuery&&parsed.searchParams.get('type')==='repositories';
+   }))return status('The repository search destination could not be verified.','uncertain');
+   try{
+    repoDocument=(await pageTarget({tabId:tab.id})).documentIds[0];
+    await same();
+   }catch{signal.throwIfAborted();return status('The repository search document could not be verified.','uncertain')}
+   return status('Opened verified public GitHub repository results.');
+  }
   const preferEditor=new TaskState(goal).required.includes('draft');
   let directCandidate:string|undefined;
   let navigationFinished=false;
@@ -607,9 +648,23 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       if(!(error instanceof Error)||!/(?:cannot access (?:contents of )?(?:the )?(?:page|url|frame)|missing host permission|extensions gallery cannot be scripted)/i.test(error.message))throw error;
       await same();
      }
+     if(comparedRepository&&repoDocument===bound?.documentIds[0]){
+      const candidate:BoundItem={id:'e80',observationId:observed.id,kind:'link',title:comparedRepository.winner.name,position:1,
+       groupId:'g1',collection:'content',url:comparedRepository.winner.url};
+      items=[candidate];
+      observed={id:observed.id,text:[],elements:[{id:candidate.id,kind:'link',label:candidate.title}],items:[
+       {id:candidate.id,observationId:observed.id,kind:candidate.kind,title:candidate.title,position:1,groupId:'g1',collection:'content'}]};
+     }
      return observed;
     };
   const summarizeObserved=async(observation:AgentContext['observation'],checkSignal:AbortSignal)=>{
+     if(focus?.authority.kind==='repository_compare'){
+      const evidence=await readRepositoryComparison(checkSignal);
+      if(!evidence)return;
+      comparedRepository=evidence;
+      return 'Top three among the rendered public repositories:\n\n'+evidence.top.map((row,index)=>
+       (index+1)+'. '+row.name+' ('+row.stars+' stars): '+row.description).join('\n');
+     }
      if(!bound||protectsInference)return undefined;
      const tab=await same(),document=bound;
      if(!tab.url||privateMailbox(tab.url))return undefined;
@@ -744,10 +799,19 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    let inferred:BoundObjective[]|undefined;
    let currentPresented:PresentedCollection|undefined;
    const knownScope=new TaskState(goal,navigationTargets,{requiredNavigation:!!directCandidate||!!directDestination?.explicitSite,authorizedSearch:searchScope});
-   if(restartObjective){inferred=[restartObjective]}
+   if(repositoryScope&&directCandidate&&!resumeMail&&!resumed&&!protectsInference&&!privateSurface()&&
+      candidates.get(directCandidate)?.site.origin==='https://github.com'){
+    inferred=[
+     {id:'o1',requirement:'navigate',dependsOn:[],target:directCandidate,source:goal,authority:{kind:'navigate',destination:directDestination!}},
+     {id:'o2',requirement:'catalog_search',dependsOn:['o1'],source:goal,authority:{kind:'repository_search',query:repositoryScope.query}},
+     {id:'o3',requirement:'compare_repositories',dependsOn:['o2'],source:goal,authority:{kind:'repository_compare'}},
+     {id:'o4',requirement:'open_link',dependsOn:['o3'],source:goal,authority:{kind:'repository_open'}},
+    ];
+    searchScope=undefined;
+   }else if(restartObjective){inferred=[restartObjective]}
    else if(standaloneSummary&&!protectsInference&&!privateMailbox(expected.url??'')){
     inferred=[{id:'o1',requirement:'summarize_page',dependsOn:[],source:goal,authority:standaloneSummary}];
-   }else if(!tabCapability&&!requestedSource&&!mailToday&&!protectsInference&&!privateSurface()&&!reference&&(!searchScope||compoundSearchObjectives(goal))&&!navigationTargets.length&&
+   }else if(!tabCapability&&!requestedSource&&!mailToday&&!protectsInference&&!privateSurface()&&!reference&&!nameReference&&(!searchScope||compoundSearchObjectives(goal))&&!navigationTargets.length&&
     possibleCompound(goal)&&(!knownScope.required.length||knownScope.required.includes('unverified_follow_up'))){
     try{
      const input=parseObjectivePlanInput({mode:'objectives',version:1,goal:maskCloudText(goal),
@@ -912,6 +976,10 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     }:undefined,
     navigationPlacement:directDestination?.tab,
     deterministicPlan:context=>{
+     if(focus?.authority.kind==='repository_search')return {kind:'search',text:focus.authority.query,placement:'current'};
+     if(focus?.authority.kind==='repository_open')
+      return context.observation.elements.some(element=>element.id==='e80')?{kind:'open_link',observation:context.observation.id,element:'e80',placement:'current'}:
+       {kind:'finish',status:'partial',message:'The ranked repository results changed. No repository opened.'};
      const candidate=focus?.authority.kind==='navigate'?focus.target:!inferred&&!navigationFinished?directCandidate:undefined;
      return candidate&&context.candidates.some(c=>c.id===candidate)&&context.taskState?.availableActions.includes('navigate')?
       {kind:'navigate',candidate}:undefined;
@@ -940,7 +1008,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      return snapshot;
     },
     candidates:()=>[...candidates].map(([id,{label}])=>({id,label})),
-    contextualAction:reference&&collectionChoices.length?(reference.action==='play'?'play_media':'open_link'):undefined,
+    contextualAction:(nameReference||reference&&collectionChoices.length)?((reference??nameReference)?.action==='play'?'play_media':'open_link'):undefined,
     contextualFailure:()=>contextFailure,
     listOutcome:listCount&&!protectsInference?{expectedCount:listCount,requiresSearch:!resumed&&needsSearch,
      verify:(observation,signal)=>verifyList(observation,signal,true),
@@ -985,7 +1053,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       return {kind:'resolve_item',observation:context.observation.id,referenceType:'position',value:String(item.position),group:item.groupId};
      }
 
-     if(reference&&collectionChoices.length){
+     if(nameReference||reference&&collectionChoices.length){
+      if(nameReference&&!collectionChoices.length)return {kind:'ask',message:'I don’t have a verified earlier list for that title. Return to the results or list them again.'};
       if(!saved)return {kind:'ask',message:'Which earlier list do you mean? Try “Open first search result”, “Open first link”, or “Play first video”.'};
       const fail=(message:string):AgentDecision=>{
        contextFailure={message,code:'INVALID_TARGET'};
@@ -994,14 +1063,19 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       const tab=await same();
       if(!tab.url||!bound)return fail('The earlier list is not available on this tab. Return to the results or list them again.');
       const fresh=items.filter(i=>context.observation.elements.some(e=>e.id===i.id));
-      const matched=await reconcilePresented(saved,reference.position,{tabId:tab.id,url:tab.url,documentId:bound.documentIds[0]},fresh);
+      const scope={tabId:tab.id,url:tab.url,documentId:bound.documentIds[0]};
+      const matched=reference?await reconcilePresented(saved,reference.position,scope,fresh):
+       await reconcilePresentedPhrase(saved,nameReference!.phrase,scope,fresh);
+      if('error' in matched&&matched.error==='REFERENCE_AMBIGUOUS')
+       return {kind:'ask',message:'More than one item in the earlier list matches that phrase. Give a unique title or position.'};
+      const action=(reference??nameReference)!.action;
       if(!('item' in matched)||!matched.item)return fail(matched.error==='REFERENCE_ITEM_MISSING'?
        'That position was not in the list I showed. Ask me to list more results.':
        'The item from the earlier list could not be verified on this page. Nothing was opened; list the results again.');
       const item=matched.item;
-      if(reference.action==='play'&&item.kind!=='video'||reference.action==='open'&&item.kind==='video')
+      if(action==='play'&&item.kind!=='video'||action==='open'&&item.kind==='video')
        return fail('The item does not support that operation. Nothing was opened or played.');
-      if(selected?.id===item.id&&!selectionInvalid)return reference.action==='play'?
+      if(selected?.id===item.id&&!selectionInvalid)return action==='play'?
        {kind:'play_media',observation:context.observation.id,element:item.id}:
        {kind:'open_link',observation:context.observation.id,element:item.id,placement:requestedTab(goal,'current')};
       contextualItem=item.id;
@@ -1036,6 +1110,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      }
      return decision;
     },
+    summaryFailureMessage:()=>focus?.authority.kind==='repository_compare'?
+     'I couldn’t verify three comparable rendered repositories and a unique highest star count. No repository was opened.':undefined,
     summarizePage:summarizeObserved,
     verifyPromptResponse:async(checkSignal)=>{
      checkSignal.throwIfAborted();
@@ -1160,6 +1236,20 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      open_link:async d=>{
       const tab=await same(),item=items.find(x=>x.id===d.element);
       if(!tab.url||!bound||!item||item.kind==='video')return status('The public link is no longer available.','blocked');
+      if(focus?.authority.kind==='repository_open'){
+       const chosen=comparedRepository;
+       const stable=async()=>{const latest=await readRepositoryComparison(signal);return !!latest&&JSON.stringify(latest.top)===JSON.stringify(chosen?.top)};
+       if(!chosen||d.element!=='e80'||d.observation!==observed.id||item.url!==chosen.winner.url||!await stable())
+        return status('The ranked repository results changed. No repository opened.','blocked');
+       const site=checkedSite(item.url,'current');
+       if(!site||site.origin!=='https://github.com')return status('The selected repository is not an allowed destination.','blocked');
+       const permission=await browser.permissions.contains({origins:[site.origin+'/*']});
+       await options.reviewSite(site,!permission);
+       if(!await stable())return status('The approved repository ranking changed. No repository opened.','blocked');
+       const outcome=await navigate(site,true);
+       return outcome.status==='verified'?{...outcome,contextualTargetVerified:true,
+        finalResult:'Opened the highest-star repository among the verified rendered results: '+chosen.winner.name+'.'}:outcome;
+      }
       if(focus?.authority.kind==='reviewed_search_item'){
        const receipt=publicSearchBinding,document=bound.documentIds[0];
        if(item.kind!=='search_result'||!receipt||receipt.id!==tab.id||receipt.url!==tab.url||receipt.documentId!==document||
@@ -1334,7 +1424,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       await new Promise(resolve=>setTimeout(resolve,650));signal.throwIfAborted();
       return status('Waited briefly. Recheck the page.');
      },
-     search:d=>searchDestination(d.text,d.placement,'google'),
+     search:d=>focus?.authority.kind==='repository_search'?runRepositorySearch(d.text):searchDestination(d.text,d.placement,'google'),
      youtube_search:d=>searchDestination(d.text,d.placement,'youtube'),
      tab:async d=>{
       const tab=await same();

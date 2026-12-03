@@ -96,9 +96,10 @@ test('undo follows only the previous turn and restores the verified nondefault t
    await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
   };
   const read=()=>worker.evaluate(async id=>({muted:(await chrome.tabs.get(id)).mutedInfo?.muted,zoom:await chrome.tabs.getZoom(id)}),id);
-  await run('Mute this tab and zoom in once');
+  await run('Mute this tab and zoom in once.');
   await expect(result).toHaveText('Page zoom is 150%');
   expect(await read()).toEqual({muted:true,zoom:1.5});
+  await expect(panel.locator('.task-outcome summary')).toContainText('completed (2/2 verified)');
   await run('Revert previous changes');
   await expect(result).toHaveText('Restored the previous task’s 2 changes.');
   expect(await read()).toEqual({muted:false,zoom:1.25});
@@ -106,7 +107,7 @@ test('undo follows only the previous turn and restores the verified nondefault t
   await expect(result).toContainText('no eligible change');
   expect(await read()).toEqual({muted:false,zoom:1.25});
 
-  await run('Mute this tab and zoom in once');
+  await run('Mute this tab and zoom in once.');
   await expect(result).toHaveText('Page zoom is 150%');
   await worker.evaluate(id=>chrome.tabs.setZoom(id,1.75),id);
   const manuallyChanged=await read();

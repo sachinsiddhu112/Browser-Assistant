@@ -72,9 +72,14 @@ These fixtures document coverage, not production results. Use the workflow run f
 
 | Benchmark scope | Chromium fixture | Evidence limits |
 |---|---|---|
+| BA-01, BA-03, BA-04 | `context-journal.spec.ts` | Blank one-tab creation, real browser mute/zoom plus undo, and one scoped search; intercepted pages. |
+| BA-02 | `named-navigation.spec.ts`, “BA-02” | One reviewed GitHub landing in the existing tab; intercepted origin. |
+| BA-05 | `visible-items.spec.ts` | One YouTube search and approved playback, observed media clock evidence on fixture content. |
+| BA-06 | `intent-reliability.spec.ts` | Private seeded email rows and date evidence; no actual inbox access or model exposure. |
 | BA-07 exact wording | `destination-continuity.spec.ts`, “BA-07” | Intercepted AI site and deterministic model. Separate draft/send approvals and independent response evidence; the character constraint is left for review, not automatic verification. |
 | BA-08 exact wording | `reviewed-search-objective.spec.ts`, “benchmark BA-08” | Intercepted homepage, search results and destination; model responses mocked. Checks all four outcomes in one run, with no extra tab or search. |
 | BA-09 exact wording | `section-summary.spec.ts`, “benchmark G” | Intercepted search and documentation pages, deterministic cloud/local responses. Verifies one new search tab, two bounded public candidates, fresh destination approval, verified navigation, and five points from the specific section without exporting its text. |
+| BA-10 exact wording | `repository-benchmark.spec.ts`, positive and tied-winner cases | Intercepted public search. Verifies exactly ranked, rendered cards and descriptions; no live GitHub markup or global ranking claim. |
 | BA-43 subset: delayed, scroll-revealed and reordered results | `search-followup.spec.ts`, context modes | Fixture only. Confirms one search, bounded collection, and an explicit partial result if ranks change; does not certify Google’s current production markup. |
 | Dedicated interruption checks | `context-journal-migration.spec.ts` and `interrupted-history.spec.ts` | Local Chromium storage and test pages. No replay of a historical send is permitted. |
 

@@ -682,3 +682,12 @@ test('public Google semantics require optional v1 structural aliases and a verif
   {...seed,publicSearch:{...publicSearch,items:Array(7).fill(publicSearch.items[0])}},
  ])assert.throws(()=>parseAgentPreview(invalid),{status:400});
 });
+
+test('health attests the exact platform revision only when a full lowercase commit is available',async()=>{
+ const {browserAssistantHealth}=await import('./health');
+ const revision='be925f7000000000000000000000000000000000';
+ for(const untrusted of [undefined,'be925f7','token=do-not-echo','DEADBEE123456789012345678901234567890123']){
+  assert.deepEqual(browserAssistantHealth(untrusted),{status:'ok',service:'browser-assistant'});
+ }
+ assert.deepEqual(browserAssistantHealth(revision),{status:'ok',service:'browser-assistant',revision});
+});

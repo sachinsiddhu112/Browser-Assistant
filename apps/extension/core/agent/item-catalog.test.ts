@@ -1,5 +1,5 @@
 import {describe,expect,it} from 'vitest';
-import {explicitItemOpen,goalContains,resolveItem,type BoundItem} from './item-catalog';
+import {contextualItemPhrase,itemIdentity,referenceKey,reconcilePresentedPhrase,explicitItemOpen,goalContains,resolveItem,type BoundItem} from './item-catalog';
 
 const item=(id:string,title:string,position:number,groupId:string,collection:BoundItem['collection']='content'):BoundItem=>
  ({id,observationId:'observation',kind:'card',title,position,groupId,collection,url:'https://example.org/'+id});
@@ -28,4 +28,19 @@ describe('bound item resolution',()=>{
   expect(explicitItemOpen('Do not open Beta guide.',beta,[home,alpha,beta])).toBe(false);
   expect(explicitItemOpen('Open Beta guide.',beta,[home,alpha,beta,duplicate])).toBe(false);
  });
+});
+
+it('rechecks a named item only within the earlier presented identities and current document',async()=>{
+ const source={tabId:4,documentId:'fixture-document',url:'https://example.org/results'};
+ const collection={id:'test-fixture',kind:'visible_items' as const,tabId:source.tabId,documentId:source.documentId,
+  sourceKey:await referenceKey(source.url),createdAt:Date.now(),items:[
+   {id:'one',identity:await itemIdentity(alpha),position:1},
+   {id:'two',identity:await itemIdentity(beta),position:2},
+  ]};
+ expect(contextualItemPhrase('Open Beta Guide from the earlier list.')).toEqual({action:'open',phrase:'beta guide'});
+ expect(contextualItemPhrase('Do not open Beta Guide from the earlier list.')).toBeUndefined();
+ expect(await reconcilePresentedPhrase(collection,'beta guide',source,[beta,duplicate,alpha])).toEqual({item:beta});
+ expect(await reconcilePresentedPhrase(collection,'beta',source,[duplicate,alpha])).toMatchObject({error:'REFERENCE_TARGET_CHANGED'});
+ expect(await reconcilePresentedPhrase(collection,'guide',source,[beta,alpha])).toMatchObject({error:'REFERENCE_AMBIGUOUS'});
+ expect(await reconcilePresentedPhrase(collection,'beta',{...source,documentId:'new-document'},[beta])).toMatchObject({error:'REFERENCE_CONTEXT_UNAVAILABLE'});
 });
