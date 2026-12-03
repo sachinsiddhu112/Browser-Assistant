@@ -439,7 +439,7 @@ export function createIndexedJournal(factory:IDBFactory,name='browser-assistant-
      await db.add('objectiveRevisions',revisionSnapshot(current,task.revision,t));
     }
     if(current.status!=='pending'||current.revision!==(event.objectiveRevision??1))throw error();
-    if(claim||sendClaim||task.revision>1)for(const dependency of current.dependsOn)
+    for(const dependency of current.dependsOn)
      if((await db.get('objectives',dependency))?.status!=='verified')throw error();
     const attempt:Attempt={id,objectiveId:objective,objectiveRevision:current.revision,taskId:scope.taskId,
      executedInTurnId:scope.turnId,operation:event.operation,status:'prepared',createdAt:t};

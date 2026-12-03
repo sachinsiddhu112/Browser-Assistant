@@ -1,6 +1,7 @@
 import {chatSources,cloudConversation,modelContext,pendingQuestion,type PresentedCollection,type WorkingChat} from '../working-chat';
 import {contextualOrdinal,contextualItemPhrase,ownedGuideReference} from '../agent/item-catalog';
 import {readyChanges,type ReversibleTurn} from './reversible';
+import type {ContextJournal,TurnTaskRelation} from './contracts';
 
 type WorkingTurn=WorkingChat['turns'][number];
 export type TurnIntent='new_task'|'continue_task'|'clarification_answer'|'correct_task'|'undo_action'|
@@ -112,13 +113,53 @@ export function projectWorkingContext(resolution:WorkingContextResolution,provid
  return provider==='cloud'?cloudConversation(resolution.chat,resolution.collections):modelContext(resolution.chat);
 }
 
-export function scopedWorkingContext(chat:WorkingChat,input:string,options:WorkingContextOptions={}){
- const resolved=resolveWorkingContext(chat,input,options);
+function workingProjection(resolved:WorkingContextResolution){
  const selected=resolved.status==='selected'?resolved:undefined;
  return {resolved,local:selected?modelContext(selected.chat):undefined,
   continuity:selected?cloudConversation(selected.chat,selected.collections):undefined,
   collections:selected?.collections??[],question:selected?pendingQuestion(selected.chat):undefined,
   sources:selected?chatSources(selected.chat):[]};
+}
+export function scopedWorkingContext(chat:WorkingChat,input:string,options:WorkingContextOptions={}){
+ return workingProjection(resolveWorkingContext(chat,input,options));
+}
+
+export type ContextRelationshipReader=Pick<ContextJournal,'linksByTurn'|'linksByTask'|'listObjectives'|'receipts'>;
+const executionRelation=new Set<TurnTaskRelation>(['originated','continued','corrected','clarified']);
+
+/** Resolve a candidate first. Fetch only the selected task’s relationship rows,
+ * then join active objective revisions and verified receipts locally. Never
+ * pass task IDs, attempts, or receipts to a planner. */
+export async function resolveRunTaskContext(chat:WorkingChat,input:string,options:WorkingContextOptions={},
+ history?:()=>Promise<ContextRelationshipReader|undefined>){
+ const initial=resolveWorkingContext(chat,input,options);
+ if(initial.status!=='selected'||!history)return workingProjection(initial);
+ try{
+  const repository=await history();
+  if(!repository)return workingProjection(initial);
+  const selectedLinks=(await repository.linksByTurn(chat.id,initial.turn.id)).filter(link=>
+   link.turnId===initial.turn.id&&executionRelation.has(link.relation));
+  const taskIds=[...new Set(selectedLinks.map(link=>link.taskId))];
+  if(taskIds.length!==1)return workingProjection(initial);
+  const scope={taskId:taskIds[0],conversationId:chat.id,turnId:initial.turn.id};
+  const [links,objectives,receipts]=await Promise.all([
+   repository.linksByTask(scope),repository.listObjectives(scope),repository.receipts(scope.taskId),
+  ]);
+  const verified=new Map(objectives.filter(row=>row.taskId===scope.taskId&&row.status==='verified').map(row=>[row.id,row.revision]));
+  const evidencedTurns=new Set(receipts.filter(row=>row.taskId===scope.taskId&&
+   verified.get(row.objectiveId)===(row.objectiveRevision??1)).map(row=>row.executedInTurnId));
+  const linked=new Set(links.filter(link=>link.taskId===scope.taskId&&executionRelation.has(link.relation)&&
+   (link.relation==='originated'||evidencedTurns.has(link.turnId))).map(link=>link.turnId));
+  // The selected reference retains priority. Do not import turns from
+  // another task merely because they were referenced or reported there.
+  linked.add(initial.turn.id);
+  const matching=chat.turns.filter(turn=>linked.has(turn.id)&&turn.id!==initial.turn.id).slice(1-MAX_LINKED_TURNS);
+  const allowed=new Set([...matching.map(t=>t.id),initial.turn.id]);
+  return workingProjection({...initial,chat:{id:chat.id,turns:chat.turns.filter(turn=>allowed.has(turn.id))}});
+ }catch{
+  // Disabled/corrupt durable history cannot grant authority or broaden the selection.
+  return workingProjection(initial);
+ }
 }
 
 export function resolveReversibleContext(records:readonly ReversibleTurn[],conversationId:string,goal:string,now=Date.now()){

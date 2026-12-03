@@ -82,19 +82,28 @@ for(const legacyVersion of [1,2])test('upgrades an interrupted v'+legacyVersion+
   receipts:[],preserved:[{status:'uncertain'}],version:3,schema:{schemaVersion:3},index:['taskId','status'],after:[]});
 });
 
-test('rolls back a failed receipt transaction and serializes competing attempt IDs',async({page})=>{
+test('blocks dispatch before dependencies, rolls back a mismatched receipt, and serializes attempt IDs',async({page})=>{
  const result=await page.evaluate(async moduleUrl=>{
   const {createIndexedJournal}=await import(moduleUrl);
   const journal:ContextJournal=createIndexedJournal(indexedDB,'rollback-fixture');
   const scope={conversationId:crypto.randomUUID(),taskId:crypto.randomUUID(),turnId:crypto.randomUUID()};
   await journal.begin(scope);
-  const dispatch={taskId:scope.taskId,actionId:1,objectiveId:'o2',operation:'navigate',phase:'dispatching' as const,
-   objectives:[{id:'o1',requirement:'tab',dependsOn:[]},{id:'o2',requirement:'navigate',dependsOn:['o1']}]};
+  const objectives=[{id:'o1',requirement:'tab',dependsOn:[]},{id:'o2',requirement:'navigate',dependsOn:['o1']}];
+  const dispatch={taskId:scope.taskId,actionId:2,objectiveId:'o2',operation:'navigate',phase:'dispatching' as const,objectives};
+  const premature=await journal.record(scope,dispatch).then(()=>false,()=>true);
+  const clean=!(await journal.pendingAttempts(scope)).length;
+  const dependency={...dispatch,actionId:1,objectiveId:'o1',operation:'tab'};
+  await journal.record(scope,dependency);
+  await journal.record(scope,{...dependency,phase:'verified',objectiveVerified:true});
   const race=await Promise.allSettled([journal.record(scope,dispatch),journal.record(scope,dispatch)]);
-  const badReceipt=await journal.record(scope,{...dispatch,phase:'verified',objectiveVerified:true}).then(()=>false,()=>true);
-  return {race:race.map(x=>x.status).sort(),badReceipt,stillPending:await journal.pendingAttempts(scope),receipts:await journal.receipts(scope.taskId)};
+  const badReceipt=await journal.record(scope,{...dispatch,operation:'tab',phase:'verified',objectiveVerified:true}).then(()=>false,()=>true);
+  const pending=await journal.pendingAttempts(scope),before=await journal.receipts(scope.taskId);
+  await journal.record(scope,{...dispatch,phase:'verified',objectiveVerified:true});
+  return {premature,clean,race:race.map(x=>x.status).sort(),badReceipt,pending:pending.map(row=>row.status),
+   before:before.map(row=>row.operation),after:(await journal.receipts(scope.taskId)).map(row=>row.operation)};
  },journalModule);
- expect(result).toMatchObject({race:['fulfilled','rejected'],badReceipt:true,stillPending:[{status:'dispatching'}],receipts:[]});
+ expect(result).toEqual({premature:true,clean:true,race:['fulfilled','rejected'],badReceipt:true,pending:['dispatching'],
+  before:['tab'],after:['tab','navigate']});
 });
 
 test('prunes only safe completed history; partial and uncertain evidence survive retention',async({page})=>{

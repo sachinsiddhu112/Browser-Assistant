@@ -1,7 +1,9 @@
 import {outcomeReport,type TaskOutcomeReport} from '../../core/agent/outcomes';
 import type {Diagnostic} from '../../core/agent/diagnostics';
 import type {AgentRunResult} from '../../core/agent/runtime';
-import {classifyWorkingTurn,scopedWorkingContext} from '../../core/context/context-manager';
+import {classifyWorkingTurn,resolveRunTaskContext} from '../../core/context/context-manager';
+import {createIndexedJournal} from '../../core/context/indexeddb';
+import {HISTORY_KEY} from '../../core/context/contracts';
 import {contextualOrdinal} from '../../core/agent/item-catalog';
 import {runChromeAgent} from '../../core/agent/chrome-agent';
 import {readOnlyContinuationObjective,type ReadOnlySelection} from '../../core/context/read-only-continuation';
@@ -374,7 +376,11 @@ function App(){
      }catch{/* Missing permission or active document is never evidence. */}
     }
    }
-   const scope=past?scopedWorkingContext(past,goal,liveReference):undefined;
+   const scope=past?await resolveRunTaskContext(past,goal,liveReference,async()=>{
+    const settings=await browser.storage.local.get(HISTORY_KEY);
+    return settings[HISTORY_KEY]===true?createIndexedJournal(indexedDB):undefined;
+   }):undefined;
+   signal.throwIfAborted();
    if(ordinalScope==='user_presented'){
     setIntentQuestion('I don’t have a verified list you shared earlier. Open the list or share the exact result again.');
     return;
@@ -423,7 +429,9 @@ function App(){
    const pending=past?pendingQuestion(past):undefined;
    const mailQuestion=result.kind==='question'&&result.mail&&result.page?{mail:result.mail,page:result.page}:undefined;
    const privateResult=result.kind==='result'&&result.private;
-   const resumes=pending?.mail&&approvesNextMailPage(goal)&&(privateResult||mailQuestion)?pending.id:undefined;
+   const linkedResult=scope?.resolved.status==='selected'&&result.kind==='result'&&
+    result.continuedCollection&&scope.collections.some(list=>list.id===result.continuedCollection?.id)?scope.resolved.turn.id:undefined;
+   const resumes=pending?.mail&&approvesNextMailPage(goal)&&(privateResult||mailQuestion)?pending.id:linkedResult;
    const presented=result.kind==='result'?result.collection:undefined;
    const collection=presented??result.continuedCollection;
    const rows=result.kind==='result'?result.outcome?.objectives:undefined;

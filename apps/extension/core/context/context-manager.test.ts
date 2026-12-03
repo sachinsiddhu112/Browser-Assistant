@@ -1,6 +1,6 @@
 import {describe,expect,it} from 'vitest';
 import {addChatNote,beginChatTurn,freshChat,type ChatNote,type PresentedCollection,type WorkingChat} from '../working-chat';
-import {resolveWorkingContext,scopedWorkingContext,resolveReversibleContext} from './context-manager';
+import {resolveWorkingContext,scopedWorkingContext,resolveReversibleContext,resolveRunTaskContext} from './context-manager';
 import type {ReversibleTurn} from './reversible';
 
 const now=5_000_000;
@@ -74,4 +74,52 @@ it('does not choose between two recent search lists after an intervening unrelat
  expect(resolveWorkingContext(later,'Open the first result.',{now}).status).toBe('ambiguous');
  expect(resolveWorkingContext(later,'Open the first result.',{now:now+6*60_000}).status).toBe('none');
  expect(resolveWorkingContext(second,'Open the first result.',{now}).status).toBe('selected');
+});
+
+describe('Run task relationship reader',()=>{
+ it('fetches only the selected task, joins same-revision evidence, and excludes unrelated turns from its projection',async()=>{
+  const source=append(freshChat(),'Find NestJS documentation',{kind:'result',result:'source marker'});
+  const partial=append(source,'List NestJS documentation results',{kind:'result',result:'selected marker',collection:collection(7,'doc')});
+  const stale=append(partial,'Earlier follow-up',{kind:'result',result:'stale evidence marker'});
+  const unrelated=append(stale,'Open a different topic',{kind:'result',result:'unrelated marker'});
+  const [origin,selected,old,other]=unrelated.turns;
+  const taskId=crypto.randomUUID(),fakeTaskId=crypto.randomUUID(),objectiveId=taskId+':o1';
+  const calls:string[]=[];
+  const scope={taskId,conversationId:unrelated.id,turnId:selected.id};
+  const r=await resolveRunTaskContext(unrelated,'Open the second result you showed earlier for NestJS',{now},async()=>({
+   linksByTurn:async(chatId,turnId)=>{
+    calls.push('turn');expect(chatId).toBe(unrelated.id);expect(turnId).toBe(selected.id);
+    return [{id:'continue',taskId,turnId,relation:'continued'},{id:'reference',taskId:fakeTaskId,turnId,relation:'referenced'}];
+   },
+   linksByTask:async(value)=>{
+    calls.push('links');expect(value).toEqual(scope);
+    return [{id:'root',taskId,turnId:origin.id,relation:'originated'},
+     {id:'continue',taskId,turnId:selected.id,relation:'continued'},
+     {id:'stale',taskId,turnId:old.id,relation:'continued'},
+     {id:'report',taskId,turnId:other.id,relation:'reported'}];
+   },
+   listObjectives:async(value)=>{
+    calls.push('objectives');expect(value).toEqual(scope);
+    return [{id:objectiveId,taskId,revision:2,requirement:'list_items',dependsOn:[],status:'verified'}];
+   },
+   receipts:async(id)=>{
+    calls.push('receipts');expect(id).toBe(taskId);
+    return [{id:'old',taskId,objectiveId,objectiveRevision:1,actionAttemptId:'old',
+     executedInTurnId:old.id,operation:'list_items',createdAt:now}];
+   },
+  }));
+  expect(calls).toEqual(['turn','links','objectives','receipts']);
+  expect(r.local).toContain('source marker');
+  expect(r.local).toContain('selected marker');
+  expect(r.local).not.toMatch(/stale evidence marker|unrelated marker/);
+  expect(JSON.stringify(r.continuity)).not.toContain(taskId);
+ });
+ it('does not load history for a fresh task',async()=>{
+  const chat=append(freshChat(),'Find NestJS',{kind:'result',result:'public docs'});
+  let access=0;
+  const r=await resolveRunTaskContext(chat,'Open a new tab',{now},async()=>{access++;return undefined});
+  expect(access).toBe(0);
+  expect(r.local).toBeUndefined();
+  expect(r.resolved.status).toBe('none');
+ });
 });

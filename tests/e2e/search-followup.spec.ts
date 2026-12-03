@@ -12,6 +12,7 @@ test((contextual?'a presented search list survives DOM reordering and resolves v
   args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
  try{
   const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  if(byTitle)await worker.evaluate(()=>chrome.storage.local.set({'assistant.context.durableHistory':true}));
   let searchRequests=0;
   await context.route('https://www.google.com/search?**',route=>{searchRequests++;return route.fulfill({contentType:'text/html',body:
    '<main><div id="tads"><a href="https://example.org/ad"><h3>Sponsored</h3></a></div>'+
@@ -114,6 +115,14 @@ test((contextual?'a presented search list survives DOM reordering and resolves v
    await results.evaluate(()=>{const group=document.querySelector('#search')!;group.prepend(group.lastElementChild!)});
    await expect.poll(()=>panel.evaluate(async()=>{const [w]=await chrome.windows.getAll();const key='assistant.chat.'+w.id;const state=(await chrome.storage.session.get(key))[key];return state?.turns.at(-1)?.note?.collection?.items.length})).toBe(3);
   }
+  if(byTitle)await panel.evaluate(()=>{
+   const calls:string[]=[];Object.assign(globalThis,{relationshipReads:calls});
+   const getAll=IDBIndex.prototype.getAll;
+   IDBIndex.prototype.getAll=function(...args:Parameters<typeof getAll>){
+    if(this.objectStore.transaction.mode==='readonly')calls.push(this.objectStore.name+':'+this.name);
+    return getAll.apply(this,args);
+   };
+  });
   await command.fill(byTitle?'Open Agents Kart from the earlier list.':chain?'Open very first item in a new tab':contextual?'Open very first item.':'Open first one result came in agents-kart search result in a new tab');
   if(contextual&&!chain){
    const tabCount=context.pages().length;
@@ -122,6 +131,9 @@ test((contextual?'a presented search list survives DOM reordering and resolves v
    expect(context.pages()).toHaveLength(tabCount);
    await expect(panel.getByRole('status')).toContainText('Agents Kart in this tab');
    await expect(panel.locator('.task-outcome summary')).toContainText('completed (1/1 verified)');
+   if(byTitle)expect(await panel.evaluate(()=>(globalThis as any).relationshipReads)).toEqual(expect.arrayContaining([
+    'turnTaskLinks:turnId','turnTaskLinks:taskId','objectives:taskId','actionReceipts:taskId',
+   ]));
   }else{
    const opened=context.waitForEvent('page');
    await submit();
