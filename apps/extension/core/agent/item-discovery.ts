@@ -19,9 +19,13 @@ export class OrdinalDiscovery{
   const rows=items.filter(i=>i.kind===scope.kind&&i.collection==='content');
   if(new Set(rows.map(i=>i.groupId)).size>1)return 'ambiguous';
   const fresh=new Map<number,string>();
+  const identities=new Set<string>();
   for(const row of rows){
-   if(fresh.has(row.position))return 'ambiguous';
-   fresh.set(row.position,JSON.stringify([row.url,row.title]));
+   if(!Number.isSafeInteger(row.position)||row.position<1||fresh.has(row.position))return 'ambiguous';
+   const key=JSON.stringify([row.url,row.title.normalize('NFKC').trim()]);
+   if(identities.has(key))return 'ambiguous';
+   identities.add(key);
+   fresh.set(row.position,key);
   }
   if([...this.ranks].some(([rank,key])=>fresh.get(rank)!==key)){this.stopped=true;return 'changed'}
   this.ranks=fresh;
