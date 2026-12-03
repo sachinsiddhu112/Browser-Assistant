@@ -1338,7 +1338,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       currentPresented=collection;
       return {observationId:observation.id,titles:subset.map(i=>i.title),positions:subset.map(i=>i.position),collection};
    }
-   const discovery=new OrdinalDiscovery();
+   let discovery=new OrdinalDiscovery();
+   let discoveryObjective:string|undefined;
    let pendingDiscovery:{scope:{tabId:number;documentId:string;url:string;position:number;kind:'video'|'search_result'};observationId:string}|undefined;
    let sectionNavigation:{candidate:string;url:string;sourceUrl:string;documentId:string;tabId:number;heading:string}|undefined;
    let sectionNavigationAttempted=false;
@@ -1364,6 +1365,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      }catch{signal.throwIfAborted();return false}
     },
     focus:async(o,activeObjective,dependencyOutput)=>{
+     if(discoveryObjective!==activeObjective?.id){discovery=new OrdinalDiscovery();discoveryObjective=activeObjective?.id;pendingDiscovery=undefined;}
      focus=o;
      dependencyCollection=dependencyOutput?.outputKey==='collection'?dependencyOutput.collection:undefined;
      if(!journal||!durableScope||resumed||!bound||protectsInference||
@@ -1468,7 +1470,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     ordinalDiscovery:!!(restoreSelection||liveOrdinal||searchScope?.result||inferred?.some(o=>o.authority.kind==='item')),
     deterministicPlan:context=>{
      pendingDiscovery=undefined;
-     const request=focus?focus.authority.kind==='item'&&!focus.input?focus.authority:undefined:
+     const request=focus?focus.authority.kind==='item'&&focus.input?.outputKey!=='collection'?focus.authority:undefined:
       searchScope?.result&&scopedSearchTab?searchScope.result:liveOrdinal;
      if(request&&typeof request.position==='number'&&expected?.url&&bound&&!protectsInference&&!privateSurface()&&
        (request.action==='play'?!!youtubeResultsQuery(expected.url):googleResultsPage(expected.url))){
@@ -1553,7 +1555,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        context.observation.elements.some(e=>e.id===i.id));
       const related=itemFocus&&dependencyCollection&&expected.url?
        await reconcilePresented(dependencyCollection,resultScope.position,{tabId:expected.id,url:expected.url,documentId:bound.documentIds[0]},items):undefined;
-      const item=related?('item' in related?related.item:undefined):focus?.input?undefined:eligible.length===1?eligible[0]:undefined;
+      const item=related?('item' in related?related.item:undefined):focus?.input?.outputKey==='collection'?undefined:eligible.length===1?eligible[0]:undefined;
       if(!item)return {kind:'wait'};
       if(selected?.id===item.id&&!selectionInvalid)return resultScope.action==='play'?
        {kind:'play_media',observation:context.observation.id,element:item.id}:
@@ -1924,7 +1926,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       if(!await waitForTab(tab.id,media.accept))return status('Could not verify that the approved video opened.','uncertain');
       const playback=await verifyMediaPlayback(item,tab.id,same,signal);
       if(playback==='uncertain')return status('Video opened, but playback was not verified. Press Play on the video.','uncertain');
-      if(playback==='autoplay-blocked')return status('Chrome blocked autoplay. Press Play on the video.','blocked');
+      if(playback==='autoplay-blocked')return status('The video page opened, but Chrome blocked autoplay. Press Play on the video.','uncertain');
       await rememberItemNavigation(source);
       const message=playback==='muted'?'The video is playing muted. Unmute it on YouTube to listen.':'Selected video is playing.';
       return {...status(message),finalResult:message,contextualTargetVerified:contextualItem===item.id?true:undefined};
