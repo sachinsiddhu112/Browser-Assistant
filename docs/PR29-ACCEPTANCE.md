@@ -59,3 +59,8 @@ The unified YouTube catalog now observes up to 24 rendered, eligible video ident
 ## Sixth batch: local page discovery
 
 Explicit current-document discovery has separate authority and bounded isolated-world capture of matching rendered headings, links and text with matched terms. It uses the existing verified read objective (currently summary requirement); no web query, click, scroll or model invocation. Public search authority and the actual search handler reject that scope. General website search, cross-page section navigation and dedicated typed receipts remain pending. Fixed missing youtubeResultsQuery import from the preceding batch. Exact-head CI pending.
+
+
+## Seventh batch: local Gmail preview evidence
+
+Expanded dated receipt extraction to full title/datetime/aria-label stamps, including weekday-prefixed and day-month-year labels, with conflicting dates and bare times treated as ambiguous. Employer evidence can come from explicit confirmation wording in subject or snippet; conflicting names and generic ATS names are rejected. Pagination recognizes additional English labels. Synthetic row regression added. No mail bodies opened, no private cloud inference, no Gmail search or unread-state change. Body inspection and local semantic extraction remain pending. CI/live verification pending.

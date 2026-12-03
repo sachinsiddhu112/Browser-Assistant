@@ -1,5 +1,5 @@
 import {describe,expect,it,vi} from 'vitest';
-import {mailboxPage,mailPreviewCount,privateMailbox,requestsTodayApplications} from './private-mail';
+import {captureApplicationEvidence,mailboxPage,mailPreviewCount,privateMailbox,requestsTodayApplications} from './private-mail';
 describe('local inbox preview',()=>{
  it('recognizes common count and preview requests without interpreting mutations',()=>{
   expect(mailPreviewCount('read first five mails')).toBe(5);
@@ -44,4 +44,23 @@ it('treats a company-name output request as part of a read-only dated scan',()=>
  expect(requestsTodayApplications('check in which companies I applied today for job')).toBe(true);
  expect(requestsTodayApplications("check today's job application confirmation emails and forward them")).toBe(false);
  expect(requestsTodayApplications("check today's job application confirmation emails and list the company names and email them")).toBe(false);
+});
+
+it('uses full date attributes and explicit preview employer evidence, without guessing bare times or ATS names',()=>{
+ const url='https://mail.google.com/mail/u/0/#inbox';
+ const el=(textContent='')=>({textContent,getBoundingClientRect:()=>({width:80,height:20}),closest:()=>null});
+ const rows=[
+ ['Application received','Thank you for applying to Example Labs for the developer position.','Thu, Dec 3, 2026, 9:10 AM'],
+ ['Application confirmation','We have received your application with Acme Systems.','3 Dec 2026'],
+ ['Thank you for applying to Older Corp','Receipt','Dec 2, 2026'],
+ ['Thank you for applying to Unknown Corp','Receipt','9:30 AM'],
+ ['Application received: Workday','Thank you for your application.','Dec 3, 2026'],
+ ].map(([subject,snippet,date])=>({...el(),querySelector:(q:string)=>el(q.startsWith('.bog')?subject:q==='.y2'?snippet:''),
+ querySelectorAll:()=>[{getAttribute:(attr:string)=>attr==='aria-label'?date:null}]}));
+ const main={closest:()=>null,querySelectorAll:(q:string)=>q.startsWith('tr.')?rows:[]};
+ vi.stubGlobal('location',{origin:'https://mail.google.com',href:url});
+ vi.stubGlobal('document',{querySelector:(q:string)=>q.startsWith('main')?main:null,querySelectorAll:()=>[]});
+ vi.stubGlobal('getComputedStyle',()=>({visibility:'visible'}));
+ try{expect(captureApplicationEvidence(url,'2026-12-03')).toMatchObject({companies:['Example Labs','Acme Systems'],scanned:5,ambiguous:2,hasMore:false})}
+ finally{vi.unstubAllGlobals()}
 });

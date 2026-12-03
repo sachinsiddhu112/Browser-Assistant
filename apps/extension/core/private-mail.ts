@@ -126,21 +126,39 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
   const snippet=read(row.querySelector('.y2'));
   if(!/\b(?:thanks? for applying|thank you for (?:applying|your application)|application (?:received|submitted|confirmation)|we (?:have )?received your application)\b/i.test(subject+' '+snippet))continue;
   if(/\b(?:interview|application update|rejection|not selected|complete your application|jobs? alert)\b/i.test(subject))continue;
-  const time=row.querySelector('time[datetime],.xW [title],.xW[title]');
-  const raw=time?.getAttribute('datetime')??time?.getAttribute('title')??'';
-  const english=raw.match(/^([A-Za-z]{3,9}) (\d{1,2}),? (\d{4})(?:,| |$)/);
-  // Use a full dated stamp only. Bare times and relative labels are unverified.
-  const date=/^\d{4}-\d{2}-\d{2}T/.test(raw)?new Date(raw):english?new Date(english[1]+' '+english[2]+', '+english[3]):null;
-  const key=/^\d{4}-\d{2}-\d{2}$/.test(raw)?raw:date&&Number.isFinite(date.getTime())?day(date):undefined;
+  const keys=new Set<string>();
+  for(const node of Array.from(row.querySelectorAll('time[datetime],.xW [title],.xW[title],.xW [aria-label],.xW[aria-label]')).slice(0,12)){
+   for(const attr of ['datetime','title','aria-label']){
+    const raw=(node.getAttribute(attr)??'').trim();
+    const stamp=raw.replace(/^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*,?\s+/i,'');
+    const english=stamp.match(/^([A-Za-z]{3,9}) (\d{1,2}),? (\d{4})(?:,| |$)/);
+    const reversed=stamp.match(/^(\d{1,2}) ([A-Za-z]{3,9}) (\d{4})(?:,| |$)/);
+    const date=/^\d{4}-\d{2}-\d{2}T/.test(raw)?new Date(raw):english?new Date(english[1]+' '+english[2]+', '+english[3]):
+     reversed?new Date(reversed[2]+' '+reversed[1]+', '+reversed[3]):null;
+    const key=/^\d{4}-\d{2}-\d{2}$/.test(raw)?raw:date&&Number.isFinite(date.getTime())?day(date):undefined;
+    if(key)keys.add(key);
+   }
+  }
+  // A bare clock time or conflicting dates cannot verify the requested day.
+  const key=keys.size===1?[...keys][0]:undefined;
   if(!key){ambiguous++;continue}
   if(key!==today)continue;
-  const company=(subject.match(/^(?:thanks? for applying|thank you for (?:applying|your application)) (?:to|at|with) (.{2,80})$/i)?.
-    [1]??subject.match(/^(?:application (?:received|submitted|confirmation))\s*[:|–-]\s*(.{2,80})$/i)?.[1])?.replace(/[!.]+$/,'').trim();
-  if(!company||!/^\p{L}[\p{L}\p{N} &.'-]{1,79}$/u.test(company)||/\b(?:role|position|job|team|application|interview|http)\b/i.test(company)){ambiguous++;continue}
-  named.set(company.normalize('NFKC').toLowerCase(),company);
+  const employers=new Map<string,string>();
+  for(const text of [subject,snippet]){
+   const explicit=text.match(/\b(?:thanks? for applying|thank you for (?:applying|your application)|we (?:have )?received your application) (?:to|at|with) (.{2,80}?)(?=[.!?](?:\s|$)|\s+for\s+(?:the|a|an)\b|$)/i)?.[1]
+    ??text.match(/^(?:application (?:received|submitted|confirmation))\s*[:|–-]\s*(.{2,80})$/i)?.[1]
+    ??text.match(/\byour application (?:to|at|with) (.{2,80}?) (?:has been|was|is) (?:received|submitted)\b/i)?.[1];
+   const company=explicit?.replace(/[!.]+$/,'').trim();
+   if(!company||!/^\p{L}[\p{L}\p{N} &.'-]{1,79}$/u.test(company)||
+    /\b(?:role|position|job|team|application|interview|http|received|submitted)\b/i.test(company)||
+    /^(?:linkedin|indeed|workday|greenhouse|lever|naukri|ashby|smartrecruiters|the company|our company|us)$/i.test(company))continue;
+   employers.set(company.normalize('NFKC').toLowerCase(),company);
+  }
+  if(employers.size!==1){ambiguous++;continue}
+  for(const [id,company] of employers)named.set(id,company);
  }
  const next=[...document.querySelectorAll<HTMLElement>('[role="button"],button')].filter(el=>visible(el)&&
-  !el.matches('[disabled],[aria-disabled="true"]')&&[el.getAttribute('aria-label'),el.getAttribute('data-tooltip')].includes('Older'));
+  !el.matches('[disabled],[aria-disabled="true"]')&&[el.getAttribute('aria-label'),el.getAttribute('data-tooltip'),el.getAttribute('title')].some(label=>!!label&&/^(?:older|next page|older messages)$/i.test(label.trim())));
  const hasMore=scanned>150||next.length>0;
  if(main.closest('[aria-busy="true"]')||[...main.querySelectorAll('[aria-busy="true"]')].some(visible))return null;
  if(!scanned&&
