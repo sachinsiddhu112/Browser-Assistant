@@ -711,9 +711,9 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    }
    const counts=new Map<string,number>();
    return raw.items.flatMap(item=>{
-    if(publicResearchUrl(item.url)!==item.url)return [];
     const position=(counts.get(item.groupId)??0)+1;
     counts.set(item.groupId,position);
+    if(publicResearchUrl(item.url)!==item.url)return [];
     return [{...item,observationId:id,kind:item.card?'card' as const:'link' as const,nodeRef:item.id,position}];
    });
   }
@@ -1340,7 +1340,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    }
    let discovery=new OrdinalDiscovery();
    let discoveryObjective:string|undefined;
-   let pendingDiscovery:{scope:{tabId:number;documentId:string;url:string;position:number;kind:'video'|'search_result'};observationId:string}|undefined;
+   let pendingDiscovery:{scope:{tabId:number;documentId:string;url:string;position:number;kind:'video'|'search_result'|'content_link'};observationId:string}|undefined;
    let sectionNavigation:{candidate:string;url:string;sourceUrl:string;documentId:string;tabId:number;heading:string}|undefined;
    let sectionNavigationAttempted=false;
    const sectionSearchRequested=()=>focus?.authority.kind==='summary'&&!!focus.authority.heading&&!focus.authority.paragraphsOnly&&/^\s*(?:please\s+)?(?:find|locate)\s/i.test(focus.source);
@@ -1473,9 +1473,9 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      const request=focus?focus.authority.kind==='item'&&focus.input?.outputKey!=='collection'?focus.authority:undefined:
       searchScope?.result&&scopedSearchTab?searchScope.result:liveOrdinal;
      if(request&&typeof request.position==='number'&&expected?.url&&bound&&!protectsInference&&!privateSurface()&&
-       (request.action==='play'?!!youtubeResultsQuery(expected.url):googleResultsPage(expected.url))){
+       (request.action==='play'?!!youtubeResultsQuery(expected.url):googleResultsPage(expected.url)||items.some(i=>i.collection==='content'&&(i.kind==='link'||i.kind==='card')))){ 
       const scope={tabId:expected.id,documentId:bound.documentIds[0],url:expected.url,position:request.position,
-       kind:request.action==='play'?'video' as const:'search_result' as const};
+       kind:request.action==='play'?'video' as const:googleResultsPage(expected.url)?'search_result' as const:'content_link' as const};
       const decision=discovery.inspect(scope,items);
       if(decision==='expand'){
        pendingDiscovery={scope,observationId:context.observation.id};
@@ -1551,7 +1551,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      if(resultScope&&(itemFocus||scopedSearchTab)){
       if(!expected||!bound||!itemFocus&&(expected.id!==scopedSearchTab?.id||expected.url!==scopedSearchTab?.url))
        return {kind:'finish',status:'partial',message:'The verified search results are no longer active.'};
-      const eligible=items.filter(i=>(resultScope.action==='play'?i.kind==='video':itemFocus?i.kind!=='video':i.kind==='search_result')&&i.position===resultScope.position&&
+      const eligible=items.filter(i=>(resultScope.action==='play'?i.kind==='video':itemFocus?i.kind!=='video'&&i.collection==='content':i.kind==='search_result')&&i.position===resultScope.position&&
        context.observation.elements.some(e=>e.id===i.id));
       const related=itemFocus&&dependencyCollection&&expected.url?
        await reconcilePresented(dependencyCollection,resultScope.position,{tabId:expected.id,url:expected.url,documentId:bound.documentIds[0]},items):undefined;
