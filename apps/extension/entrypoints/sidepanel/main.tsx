@@ -5,7 +5,7 @@ import {resolveStructuredTurnIntent,resolveRunTaskContext} from '../../core/cont
 import {createIndexedJournal} from '../../core/context/indexeddb';
 import {sessionRelationshipReader} from '../../core/context/session-relationships';
 import {HISTORY_KEY} from '../../core/context/contracts';
-import {contextualOrdinal} from '../../core/agent/item-catalog';
+import {contextualOrdinal,referenceKey} from '../../core/agent/item-catalog';
 import {runChromeAgent} from '../../core/agent/chrome-agent';
 import {readOnlyContinuationObjective,type ReadOnlySelection} from '../../core/context/read-only-continuation';
 import {approvesNextMailPage,privateMailbox} from '../../core/private-mail';
@@ -421,7 +421,9 @@ function App(){
       const tab=await browser.tabs.get(list.tabId);
       if(tab.windowId===window.id&&tab.url?.startsWith('https:')&&!privateMailbox(tab.url)){
        const target=await pageTarget({tabId:list.tabId});
-       available=target.documentIds[0]===list.documentId;
+       await assertTabOriginAllowed(tab,true);
+       await assertSiteAccess(tab.url);
+       available=target.documentIds[0]===list.documentId&&await referenceKey(tab.url)===list.sourceKey;
       }
      }catch{/* Closed or inaccessible source is not selectable. */}
      const kind=list.kind==='search_results'?'Search results':list.kind==='video_results'?'Video results':'Page items';
@@ -445,7 +447,12 @@ function App(){
     if(!chosen){setIntentQuestion('That earlier list is no longer available. No action ran.');return;}
     try{
      const tab=await browser.tabs.get(chosen.tabId),doc=await pageTarget({tabId:chosen.tabId});
-     if(tab.windowId!==window.id||doc.documentIds[0]!==chosen.documentId)throw Error('Stale collection');
+     if(tab.windowId!==window.id||!tab.url?.startsWith('https:')||tab.pendingUrl||privateMailbox(tab.url)||doc.documentIds[0]!==chosen.documentId||await referenceKey(tab.url)!==chosen.sourceKey)throw Error('Stale collection');
+     await assertTabOriginAllowed(tab,true);
+     await assertSiteAccess(tab.url);
+     const fresh=await browser.tabs.get(chosen.tabId);
+     if(fresh.windowId!==window.id||fresh.url!==tab.url||fresh.pendingUrl)throw Error('Stale collection');
+     await pageTarget({tabId:chosen.tabId,documentIds:[chosen.documentId]});
     }catch{setIntentQuestion('The selected source page changed or closed. No action ran.');return;}
     scope=await resolveRunTaskContext(past,goal,{...liveReference,selectedByUser:selection},history);
     signal.throwIfAborted();
