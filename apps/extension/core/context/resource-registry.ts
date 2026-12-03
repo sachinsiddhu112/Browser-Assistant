@@ -125,7 +125,7 @@ const snapshotSchema=z.object({chatId:z.string().uuid(),browserSessionId:z.strin
 type Snapshot=z.infer<typeof snapshotSchema>;
 type Storage={get(key:string|string[]|null):Promise<Record<string,unknown>>;set(items:Record<string,unknown>):Promise<void>;remove(key:string|string[]):Promise<void>};
 type Lock=<T>(fn:()=>Promise<T>)=>Promise<T>;
-const lockSession:Lock=fn=>navigator.locks.request(LOCK,fn);
+const lockSession:Lock=async fn=>await navigator.locks.request(LOCK,fn);
 function parseSnapshot(raw:unknown,windowId:number,chatId?:string):Snapshot|undefined{
  const parsed=snapshotSchema.safeParse(raw);
  if(!parsed.success||chatId&&parsed.data.chatId!==chatId)return;
