@@ -1,6 +1,6 @@
 import type {BoundItem} from './item-catalog';
 
-type Scope={tabId:number;documentId:string;url:string;position:number;kind:'video'|'search_result'};
+type Scope={tabId:number;documentId:string;url:string;position:number;kind:'video'|'search_result'|'content_link'};
 export type DiscoveryDecision='ready'|'expand'|'unavailable'|'changed'|'ambiguous';
 /** A bounded local catalog expansion. The same document and existing rank
  * identities must survive each observation. Never renumber a viewport. */
@@ -16,7 +16,9 @@ export class OrdinalDiscovery{
   if(!Number.isSafeInteger(scope.position)||scope.position<1||scope.position>12)return 'unavailable';
   if(this.scope&&JSON.stringify(this.scope)!==JSON.stringify(scope)){this.stopped=true;return 'changed'}
   if(!this.scope){this.scope={...scope};this.started=this.clock()}
-  const rows=items.filter(i=>i.kind===scope.kind&&i.collection==='content');
+  const rows=items.filter(i=>i.collection==='content'&&(scope.kind==='content_link'?i.kind==='link'||i.kind==='card':i.kind===scope.kind));
+  // A generic document must expose a real content group before scrolling.
+  if(scope.kind==='content_link'&&!rows.length)return this.ranks.size?'changed':'unavailable';
   if(new Set(rows.map(i=>i.groupId)).size>1)return 'ambiguous';
   const fresh=new Map<number,string>();
   const identities=new Set<string>();
