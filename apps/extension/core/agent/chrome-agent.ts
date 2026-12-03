@@ -26,7 +26,7 @@ import {captureResponseEvidence} from './response-evidence';
 import {semanticPage,verifyDraft} from './semantic-page';
 import {explicitDestinationSequence,TaskState} from './task-state';
 import {runBrowserAgent,type AgentRunResult} from './runtime';
-import {bindObjectiveAuthority,possibleCompound,compoundSearchObjectives,summaryAuthority,type BoundObjective} from './objective-authority';
+import {bindObjectiveAuthority,localObjectiveProposal,possibleCompound,compoundSearchObjectives,summaryAuthority,type BoundObjective} from './objective-authority';
 import {captureSectionEvidence,captureSectionLink} from './section-evidence';
 import {prepareCloudSummary,summarizeApprovedCloud} from './cloud-summary';
 import {repositoryComparisonScope} from './repository-intent';
@@ -1256,8 +1256,9 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      const input=parseObjectivePlanInput({mode:'objectives',version:1,goal:maskCloudText(goal),
       snapshot:{surface:expected.url?.startsWith('https:')?'public':'blank',
        capabilities:['navigate','catalog_search','list_items','open_link','play_media','tab','draft','send_prompt','summarize_page','unsupported'],selectors:[]}});
+     const localProposal=localObjectiveProposal(goal);
      let proposal:ObjectivePlan|undefined;
-     if(local){
+     if(!localProposal&&local){
       let session:Awaited<ReturnType<typeof createLocalTaskModel>>|undefined;
       try{
        session=await createLocalTaskModel(objectivePlanPrompt,signal);
@@ -1266,9 +1267,9 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        proposal=parseObjectivePlanReply(JSON.parse(raw),input);
       }catch{signal.throwIfAborted()}finally{session?.destroy()}
      }
-     if(!proposal)proposal=await proposeCloudObjectives(input,signal);
+     if(!localProposal&&!proposal)proposal=await proposeCloudObjectives(input,signal);
      const candidatesToCheck:string[]=[];
-     inferred=bindObjectiveAuthority(proposal.objectives,goal,destination=>{
+     inferred=bindObjectiveAuthority(localProposal??proposal!.objectives,goal,destination=>{
       const trusted=trustedDestination(destination,localSaved,verifiedInChat);
       if(!trusted||privateMailbox(trusted.site.url))return;
       const id=add(trusted.site,destination.reference,trusted.source==='saved'||trusted.source==='conversation');
