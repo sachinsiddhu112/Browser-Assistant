@@ -37,3 +37,15 @@ it('rejects duplicated identities and invalid ranks rather than compacting resul
  expect(new OrdinalDiscovery().inspect(scope,[...prefix,{...item(4),position:0}])).toBe('ambiguous');
  expect(new OrdinalDiscovery().inspect(scope,[...prefix,{...item(4),position:4.5}])).toBe('ambiguous');
 });
+
+it('expands only one stable rendered public content group',()=>{
+ const local={...scope,url:'https://example.org/docs',kind:'content_link' as const};
+ const links=prefix.map((row,i)=>({...row,kind:'link' as const,title:'Article '+i,url:'https://example.org/'+i}));
+ const fourth={...links[0],id:'e4',position:4,title:'Fourth article',url:'https://example.org/4',kind:'card' as const};
+ const discovery=new OrdinalDiscovery();
+ expect(discovery.inspect(local,[])).toBe('unavailable');
+ const active=new OrdinalDiscovery();
+ expect(active.reserve(local,links)).toBe(true);
+ expect(active.inspect(local,[...links,fourth])).toBe('ready');
+ expect(active.inspect(local,[...links,{...fourth,groupId:'g2'}])).toBe('ambiguous');
+});
