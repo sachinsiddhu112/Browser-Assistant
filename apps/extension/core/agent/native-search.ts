@@ -45,12 +45,32 @@ export function captureNativeSearchRoute(expectedUrl:string,query:string):Native
  return routes.length===1?routes[0]:undefined;
 }
 
-/** Only an explicit rendered search-results signal confirms result content. */
+/** Confirm an exact query, not a stale result header left by a SPA.
+ * A generic result/count header needs a rendered search field echo. */
 export function captureNativeSearchResult(expectedUrl:string){
  if(location.href!==expectedUrl)return false;
+ const params=[...new URL(expectedUrl).searchParams];
+ if(params.length!==1||!['q','query','search','keyword','term'].includes(params[0][0]))return false;
+ const [name,query]=params[0];
+ const normalize=(value:string)=>value.normalize('NFKC').replace(/\s+/gu,' ').trim();
+ const wanted=normalize(query);
+ if(!wanted)return false;
+ const visible=(node:HTMLElement)=>node.checkVisibility({checkOpacity:true,checkVisibilityCSS:true})&&
+  !node.closest('[hidden],[inert],[aria-hidden="true"],[role="dialog"],[data-private],[data-sensitive]');
  const markers=document.querySelectorAll<HTMLElement>('main h1,main h2,[role="main"] h1,[role="main"] h2,main [role="status"]');
  if(markers.length>80)return false;
- return Array.from(markers).some(node=>node.checkVisibility({checkOpacity:true,checkVisibilityCSS:true})&&
-  !node.closest('[hidden],[inert],[aria-hidden="true"],[role="dialog"],[data-private],[data-sensitive]')&&
-  /^(?:search results\b|results for\b|no (?:search )?results\b|\d+ (?:search )?results\b)/i.test(node.innerText.trim().slice(0,160)));
+ const labels=Array.from(markers).filter(visible).map(node=>normalize(node.innerText.slice(0,240)));
+ const echoed=labels.flatMap(label=>{
+  const match=/^(?:(?:search results|results|no (?:search )?results|[0-9]+ (?:search )?results) for)\s+(.+)$/i.exec(label);
+  if(!match)return [];
+  const value=match[1].trim();
+  return [value.replace(/^(?:"(.+)"|“(.+)”|'(.+)')$/,(_all,a,b,c)=>a??b??c)];
+ });
+ // A conflicting explicit query is never rescued by a matching field.
+ if(echoed.length)return echoed.every(value=>value===wanted);
+ if(!labels.some(label=>/^(?:search results|results|no (?:search )?results|[0-9]+ (?:search )?results)[.!:]?$/i.test(label)))return false;
+ const fields=document.querySelectorAll<HTMLInputElement>('input[type="search"]');
+ if(fields.length>20)return false;
+ const matching=Array.from(fields).filter(field=>field.name===name&&visible(field));
+ return matching.length===1&&normalize(matching[0].value)===wanted;
 }

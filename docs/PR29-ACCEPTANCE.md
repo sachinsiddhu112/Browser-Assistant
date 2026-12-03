@@ -181,3 +181,5 @@ Explicit “open this permitted website, then search this site” requests now k
 | Acceptance | Existing Chromium fixture suite and added regressions | Latest-head Actions verification, plan matrix/novel-command coverage and deferred live acceptance |
 
 CI on `971b2fe` identified two distinct failures: the destination parser left “then” in the follow-up after a comma, and the return fixture counted unrelated asset requests while expecting the new tab's initial request to be intercepted. The parser now consumes the transition and keeps the actual follow-up verbatim. The return fixture counts committed navigations on the original tab and still verifies the URL of both tabs. Neither change removes an authorization or runtime assertion.
+
+Native search now requires the rendered results to echo the bound query, or an unambiguous rendered search field to reflect it alongside a generic results marker. A stale result header for a different query does not count as success, even at the expected URL; the dispatch is retained as uncertain and never repeated. Added unit and Chromium fixture coverage.

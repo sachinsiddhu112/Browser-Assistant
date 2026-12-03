@@ -60,5 +60,23 @@ test('website-native search uses one exact same-site GET and does not submit pag
   ]);
   expect(JSON.stringify(chain)).not.toContain('C++');
   expect(await panel.evaluate(()=>(globalThis as any).nativePlannerCalls)).toBe(0);
+  // A matching URL alone is not proof that the new query rendered.
+  await context.route('https://example.org/docs/search?**',r=>{
+   attempts.push(r.request().method()+':'+new URL(r.request().url()).searchParams.get('q'));
+   return r.fulfill({contentType:'text/html',body:'<main><h1>Search results for C++ &amp; React</h1></main>'});
+  });
+  await page.goto('https://example.org/docs/start');
+  await panel.getByRole('textbox',{name:'Command'}).fill('Search this site for TypeScript');
+  await page.bringToFront();
+  await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  await expect(page).toHaveURL('https://example.org/docs/search?q=TypeScript');
+  await expect(panel.locator('.result-message')).toContainText('couldn’t verify its results. It was not repeated.');
+  expect(attempts).toEqual(['GET:C++ & React','GET:C++ & React','GET:TypeScript']);
+  const stale=await panel.evaluate(async()=>{
+   const key='assistant.dispatch.attempts.'+(await chrome.windows.getCurrent()).id;
+   return (await chrome.storage.session.get(key))[key];
+  });
+  expect(stale.attempts).toMatchObject([{operation:'search',phase:'uncertain'}]);
+  expect(await panel.evaluate(()=>(globalThis as any).nativePlannerCalls)).toBe(0);
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
