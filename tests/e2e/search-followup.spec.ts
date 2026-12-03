@@ -81,7 +81,7 @@ test((contextual?'a presented search list survives DOM reordering and resolves v
   await expect(results).toHaveURL('https://www.google.com/search?q=agents-kart');
   if(reordered){
    await expect(panel.getByRole('status')).toContainText('The visible list could not be checked safely');
-   await expect(panel.locator('.task-outcome summary')).not.toContainText('completed');
+   await expect(panel.locator('.task-outcome summary')).toHaveText('Outcome: partially completed (1/2 verified)');
    expect(searchRequests).toBe(1);
    return;
   }
