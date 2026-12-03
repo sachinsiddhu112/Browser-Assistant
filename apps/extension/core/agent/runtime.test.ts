@@ -589,3 +589,36 @@ it('executes composed tab tools only after verified navigation',async()=>{
  expect(input.tools.tab.mock.calls).toHaveLength(2);
  expect(result.kind==='result'&&result.outcome?.status).toBe('completed');
 });
+
+describe('live failure regressions: deterministic tab progression',()=>{
+ it('executes the exact authorized mute/zoom sequence with no model calls',async()=>{
+  const {input}=fixture([]);
+  const diagnostic=vi.fn();
+  const result=await runBrowserAgent({...input,goal:'Mute this tab and zoom in once.',diagnostic});
+  expect(input.decide).not.toHaveBeenCalled();
+  expect(input.tools.tab.mock.calls).toEqual([[{kind:'tab',operation:'mute'}],[{kind:'tab',operation:'zoom_in'}]]);
+  expect(result).toMatchObject({outcome:{status:'completed',verified:2}});
+  expect(diagnostic.mock.calls.filter(([d])=>d.stage==='planning').every(([d])=>d.provider==='deterministic')).toBe(true);
+ });
+ it('does not advance past an unverified first tab effect',async()=>{
+  const {input}=fixture([]);
+  const tab=vi.fn(async()=>({status:'uncertain' as const,summary:'Unable to verify mute'}));
+  const result=await runBrowserAgent({...input,goal:'Mute this tab and zoom in once.',tools:{...input.tools,tab}});
+  expect(input.decide).not.toHaveBeenCalled();
+  expect(tab).toHaveBeenCalledTimes(1);
+  expect(result).not.toMatchObject({outcome:{status:'completed'}});
+ });
+ it('does not verify completion on a missing catalog item',async()=>{
+  const {input}=fixture([{kind:'resolve_item',observation:'o',referenceType:'position',value:'4'}]);
+  const resolve_item=vi.fn(async()=>({status:'blocked' as const,code:'INVALID_TARGET' as const,summary:'No eligible visible item matched.'}));
+  const diagnostic=vi.fn();
+  const result=await runBrowserAgent({...input,goal:'Play the fourth video',contextualAction:'play_media',
+   observe:async()=>({id:'o',elements:[{id:'e1',kind:'link' as const,purpose:'navigation' as const}],
+    items:[{id:'e1',observationId:'o',title:'First video',kind:'video' as const,position:1,groupId:'g1',collection:'content' as const}]}),
+   tools:{...input.tools,resolve_item},diagnostic});
+  expect(resolve_item).toHaveBeenCalledTimes(1);
+  expect(input.tools.play_media).not.toHaveBeenCalled();
+  expect(result).not.toMatchObject({outcome:{status:'completed'}});
+  expect(diagnostic.mock.calls.some(([d])=>d.stage==='completion'&&d.verification==='verified')).toBe(false);
+ });
+});

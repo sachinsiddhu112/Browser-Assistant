@@ -1644,7 +1644,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       // A model cannot disambiguate an unnamed group by silently picking an opaque ID.
       const eligible=items.filter(i=>observed.elements.some(e=>e.id===i.id));
       const matches=contextualItem?eligible.filter(i=>i.id===contextualItem):resolveItem(eligible,d.referenceType,d.value);
-      if(!matches.length)return {...status('Catalog lookup completed.'),finalResult:'No eligible visible item matched. Nothing was opened.'};
+      if(!matches.length)return {...status('No eligible visible item matched. Nothing was opened or played.','blocked'),code:'INVALID_TARGET' as const};
       let item=matches[0],reviewed=false;
       if(matches.length>1){
        const id=await options.selectItem(matches.map(({id,title,url,groupId,position})=>({id,title,url,groupId,position})));

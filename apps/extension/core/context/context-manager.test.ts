@@ -148,3 +148,15 @@ it('uses pending linked requirements before selecting a recent unrelated turn',a
  expect(resolved.local).not.toContain('Unrelated video');
  expect(other.id).not.toBe(origin.id);
 });
+
+it('does not load historical collections for a fresh named-site search with an internal ordinal',async()=>{
+ const command='Open Google in a new tab, search for NestJS documentation, list the first three results, and open the second result.';
+ let chat=append(freshChat(),command,{kind:'result',result:'First earlier list',collection:collection(1,'old-1')});
+ chat=append(chat,command,{kind:'result',result:'Second earlier list',collection:collection(2,'old-2')});
+ let accesses=0;
+ const result=await resolveRunTaskContext(chat,command,{now},async()=>{accesses++;return undefined});
+ expect(result.resolved).toMatchObject({status:'none',intent:'new_task'});
+ expect(result.collections).toEqual([]);
+ expect(accesses).toBe(0);
+ expect(resolveWorkingContext(chat,'Open the second result you showed earlier',{now}).status).toBe('ambiguous');
+});

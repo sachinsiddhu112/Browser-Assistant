@@ -394,7 +394,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
  await input.stageObjectives?.(state.objectives.map(({id,requirement,dependsOn})=>({id,requirement,dependsOn})));
  for(let i=0;i<15&&actions<10;i++){
   input.signal.throwIfAborted();
-  sequence++;correlationId=undefined;deterministic=!!input.tabObjective;
+  sequence++;correlationId=undefined;deterministic=state.active==='tab'&&approvedTabSteps.length>0;
   let observation:AgentContext['observation'];
   try{
    observation=await input.observe();
@@ -516,9 +516,10 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   const plannerStarted=performance.now();
   try{
    const context={goal:input.goal,observation,candidates,history:history.slice(-6),previous:input.previous,draftPending,recovery:nextRecovery,taskState};
-   const plannedTab=input.modelObjectives?.find(o=>o.id===state.current?.id)?.authority;
-   const trusted:AgentDecision|undefined=state.active==='tab'&&plannedTab?.kind==='tab'?{kind:'tab',operation:plannedTab.operation}:
-    input.tabObjective&&state.active==='tab'?{kind:'tab',operation:input.tabObjective.operation}:input.deterministicPlan?.(context);
+   // The authorized sequence, not another provider prediction, determines the next tab effect.
+   // Only verified tab receipts advance the sequence. Keep the existing dispatch gate below.
+   const nextTab=approvedTabSteps[state.receipts.filter(r=>r.kind==='tab').length];
+   const trusted:AgentDecision|undefined=state.active==='tab'&&nextTab?{kind:'tab',operation:nextTab}:input.deterministicPlan?.(context);
    deterministic=!!trusted;
    decision=trusted??await input.decide(context,input.signal);
   }

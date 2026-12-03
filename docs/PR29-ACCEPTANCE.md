@@ -1,0 +1,31 @@
+# PR #29 — Structured intent and objective composition
+
+Base: merged PR #28, main 6f532dd9c2edb26f549832891a3f1284f7136733. This is an incremental draft, not a completed architecture upgrade.
+
+## First implementation batch
+
+- Deterministic progression of validated tab sequences: integrated in `runtime.ts`. The next step is selected from the authorized sequence using verified receipts. Existing dispatch, authorization, and verification gates remain in place. Regression tests exercise zero provider calls and stopping on uncertainty.
+- Missing catalog item: the real `chrome-agent.ts` handler returns blocked/INVALID_TARGET rather than a verified terminal result. Runtime regression asserts no playback or verified completion on a failed lookup.
+- Self-contained named-site search: the context manager classifies a grounded leading navigation + fresh search as a new task before historical item matching. It reuses existing authority parsers; this is a conservative guard, not a full semantic intent resolver. Regression covers identical historical collections and genuine ambiguity. Exact runtime cause of the reported picker still requires build-matched live reproduction.
+
+## Acceptance register
+
+| Requirement | Status |
+|---|---|
+| Deterministic tab sequence | Implemented; exact-head CI pending |
+| False-success lookup | Implemented; exact-head CI pending |
+| Fresh task / history isolation | Extended; exact-head CI pending |
+| Full structured intent contract and semantic normalization | Pending |
+| Typed objective outputs and resource bindings | Pending |
+| Deterministic grounded search progression | Pending |
+| Clarification lifecycle and meaningful choices | Pending |
+| Navigation provenance and safe restoration | Pending |
+| Bounded ordinal discovery | Pending |
+| Page / site search distinction and section discovery | Pending |
+| Progressive Gmail evidence extraction | Pending |
+| Universal dispatch accounting and completion audit | Partial from PR #28; broader audit pending |
+| Build revision and privacy-safe diagnostics | Pending |
+| Controlled regressions and novel compositions | First tests added; CI not yet verified |
+| Real-provider and live acceptance | Not run |
+
+No benchmark expectation changes. Preserve the original BA-1 results ledger. No merge or deployment authorized. Live tests require a matched extension/backend and an authorized reachable browser profile; controlled fixtures are not live-site evidence.
