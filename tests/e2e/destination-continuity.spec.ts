@@ -212,7 +212,10 @@ test(followup==='send'?'BA-32: resumes and approves a verified draft once':
    await expect(destination.locator('body')).not.toHaveAttribute('data-sends');
    await review.getByRole('button',{name:'Send prompt'}).evaluate((button:HTMLButtonElement)=>button.click());
    await expect(destination.getByRole('button',{name:'Stop generating'})).toBeVisible();
+   await expect(destination.locator('[data-message-id="new-answer"]')).toHaveText('Streaming…');
+   await destination.waitForFunction(() => typeof (window as any).finishFixtureResponse === 'function');
    await destination.evaluate(()=>(window as any).finishFixtureResponse());
+   await expect(destination.locator('[data-message-id="new-answer"]')).toHaveAttribute('data-message-status','complete');
    await expect(panel.locator('.result-message')).toContainText('approved prompt submission was verified');
    await expect(panel.locator('.result-message')).toContainText('A new response finished in the AI tab.');
    await expect(destination.locator('body')).toHaveAttribute('data-sends','1');
