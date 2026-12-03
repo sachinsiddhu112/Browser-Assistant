@@ -94,3 +94,30 @@ it('composes a verified navigation with independent browser setting tools',()=>{
  ]);
  expect(bindObjectiveAuthority([entries[0],{...entries[1],args:{operation:'new',count:1}},entries[2]],goal,()=> 'site-1')[1].requirement).toBe('unverified_follow_up');
 });
+
+it('carries the exact page output across verified document-preserving settings',()=>{
+ const goal='Open GitHub in this tab; then mute this tab; then zoom in once; then summarize the page';
+ const entries=[
+  nav,
+  {id:'o2',capability:'tab',dependsOn:['o1'],source:'mute this tab',args:{operation:'mute',count:1}},
+  {id:'o3',capability:'tab',dependsOn:['o2'],source:'zoom in once',args:{operation:'zoom_in',count:1}},
+  {id:'o4',capability:'summarize_page',dependsOn:['o3'],source:'summarize the page',args:{instruction:'summarize the page'}},
+ ];
+ const bound=bindObjectiveAuthority(entries,goal,()=> 'site-1');
+ for(const item of bound.slice(1)){
+  expect(item.dependsOn).toContain('o1');
+  expect(item.input).toEqual({type:'objective_output',objectiveId:'o1',revision:1,outputKey:'page'});
+ }
+});
+
+it('does not carry an old resource across a new tab allocation',()=>{
+ const goal='Open GitHub in this tab; then open a new tab; then mute this tab';
+ const entries=[
+  nav,
+  {id:'o2',capability:'tab',dependsOn:['o1'],source:'open a new tab',args:{operation:'new',count:1}},
+  {id:'o3',capability:'tab',dependsOn:['o2'],source:'mute this tab',args:{operation:'mute',count:1}},
+ ];
+ const bound=bindObjectiveAuthority(entries,goal,()=> 'site-1');
+ expect(bound[2].input).toEqual({type:'objective_output',objectiveId:'o2',revision:1,outputKey:'tab'});
+ expect(bound[2].dependsOn).not.toContain('o1');
+});
