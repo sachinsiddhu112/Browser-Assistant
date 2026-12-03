@@ -175,7 +175,8 @@ export async function resolveRunTaskContext(chat:WorkingChat,input:string,option
   // The selected reference retains priority. Do not import turns from
   // another task merely because they were referenced or reported there.
   linked.add(initial.turn.id);
-  const matching=chat.turns.filter(turn=>linked.has(turn.id)&&turn.id!==initial.turn.id).slice(1-MAX_LINKED_TURNS);
+  const selectedTurnId=initial.turn.id;
+  const matching=chat.turns.filter(turn=>linked.has(turn.id)&&turn.id!==selectedTurnId).slice(1-MAX_LINKED_TURNS);
   const allowed=new Set([...matching.map(t=>t.id),initial.turn.id]);
   return workingProjection({...initial,chat:{id:chat.id,turns:chat.turns.filter(turn=>allowed.has(turn.id))}});
  }catch{

@@ -179,7 +179,7 @@ export type AgentPurpose=typeof agentPurposes[number];
 export type PageItem={id:string;observationId:string;kind:'link'|'card'|'search_result'|'video';title:string;position:number;groupId:string;collection:'content'|'navigation'};
 export type AgentContext={
  goal:string;
- observation:{id:string;elements:{id:string;kind:AgentElementKind;label?:string;purpose?:AgentPurpose;options?:{id:string;label:string}[]}[];text?:string[];canSend?:boolean;mailbox?:boolean;mailContinuation?:boolean;items?:PageItem[];resolvedItem?:string};
+ observation:{id:string;elements:{id:string;kind:AgentElementKind;label?:string;purpose?:AgentPurpose;options?:{id:string;label:string}[]}[];text?:string[];page?:{title:string;headings:string[]};canSend?:boolean;mailbox?:boolean;mailContinuation?:boolean;items?:PageItem[];resolvedItem?:string};
  candidates:{id:string;label?:string}[];
  draftPending?:boolean;
  history:{kind:string;status:'verified'|'stale';summary?:string}[];

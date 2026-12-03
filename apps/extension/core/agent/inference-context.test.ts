@@ -28,3 +28,8 @@ it('retains only approved public result metadata and verified search evidence fo
  expect(result.candidates).toEqual([]);
  expect(JSON.stringify(result)).not.toMatch(/inbox|private|unrelated|secret|"continuity"/i);
 });
+
+it('never forwards general local page title or headings into a scoped cloud context',()=>{
+ const result=objectiveCloudContext({...base,observation:{...base.observation,page:{title:'Local title',headings:['Private heading']}}},'Open documentation','scoped');
+ expect(JSON.stringify(result)).not.toMatch(/Local title|Private heading/);
+});

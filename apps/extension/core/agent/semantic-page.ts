@@ -126,13 +126,19 @@ export function semanticPage(expectedUrl:string,request:PageRequest){
    .filter(x=>visible(x)&&!x.closest('form,[contenteditable],[data-private],[data-sensitive],[data-message-author-role]')&&
     !x.querySelector('input,textarea,[contenteditable],[data-private],[data-sensitive]'))
    .slice(0,8).map(x=>clean(x.innerText)).filter(Boolean);
+  // Local-only metadata; the cloud projection deliberately omits it.
+  const headings=Array.from(document.querySelectorAll<HTMLElement>('main h1,main h2,main h3,main h4,article h1,article h2,article h3,article h4,[role="main"] [role="heading"]')).slice(0,160)
+   .filter(x=>visible(x)&&!x.closest('form,nav,aside,[contenteditable],[data-private],[data-sensitive],[data-message-author-role],[role="log"]')&&
+    !x.querySelector('input,textarea,[contenteditable],[data-private],[data-sensitive]'))
+   .map(x=>clean(x.innerText)).filter(Boolean).slice(0,12);
+  const page={title:clean(document.title),headings:[...new Set(headings)]};
   const groups=new Map<Element,string>();
   const items=Array.from(map).flatMap(([id,entry])=>{
    if(entry.kind!=='link'||!entry.target||!entry.group)return [];
    if(!groups.has(entry.group))groups.set(entry.group,'g'+(groups.size+1));
    return [{id,title:entry.label,url:entry.target,groupId:groups.get(entry.group)!,collection:entry.collection??'content',card:!!entry.node.querySelector('h2,h3,h4,[role="heading"]')}];
   });
-  return {kind:'observation' as const,id:request.id,items,elements:Array.from(map,([id,e])=>({id,kind:e.kind,label:e.label,purpose:e.purpose,...(e.options?{options:e.options}:{})})),text,canSend:[...map.values()].some(e=>e.purpose==='send')};
+  return {kind:'observation' as const,id:request.id,items,elements:Array.from(map,([id,e])=>({id,kind:e.kind,label:e.label,purpose:e.purpose,...(e.options?{options:e.options}:{})})),text,page,canSend:[...map.values()].some(e=>e.purpose==='send')};
  }
  const registry=host.baAgentObservation;
  const original=registry?.id===request.id?registry.map.get(request.element):undefined;
