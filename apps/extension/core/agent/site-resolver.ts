@@ -22,7 +22,7 @@ export function groundedDestination(goal:string,request?:DestinationRequest){
  if(!match)return null;
  const address=first.slice(match[0].length)
   .replace(/^(?:(?:a|another) )?new tab (?:for|to|with) /i,'')
-  .replace(/\s+(?:in|on|into)\s+(?:(?:a|another|the|its)\s+)?(?:new|fresh|same|current|this|existing|own|separate)\s+(?:browser\s+)?tab$/i,'')
+  .replace(/\s+(?:in|on|into)\s+(?:(?:a|another|the|its)\s+)?(?:new|fresh|same|current|this|existing|own|separate)\s+(?:browser\s+)?tab[.]?$/i,'')
   .replace(/\s+please$/i,'').trim();
  const reference=clean(address);
  if(!reference||reference.length>80||/\b(?:or|instead|except|some|somewhere|anywhere|first|second|third|result|link)\b/i.test(reference)||

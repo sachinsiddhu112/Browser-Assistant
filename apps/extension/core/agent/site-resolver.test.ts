@@ -54,6 +54,11 @@ describe('model-independent resolution',()=>{
   const gmail=groundedDestination('Open Gmail in new tab')!;
   expect(trustedDestination(gmail,[],[])).toMatchObject({source:'known_origin',site:{url:'https://mail.google.com/',tab:'new'}});
  });
+ it('recognizes a punctuated current-tab command without changing a literal URL path',()=>{
+  const github=groundedDestination('Open GitHub in the current tab.')!;
+  expect(trustedDestination(github,[],[])).toMatchObject({source:'known_origin',site:{url:'https://github.com/',tab:'current'}});
+  expect(groundedDestination('Open https://example.org/path.')).toMatchObject({literal:'https://example.org/path.'});
+ });
  it('prefers a deliberate local mapping over context, but never replaces a literal',()=>{
   const request=groundedDestination('Open ChatGPT in a new tab')!;
   const at=Date.now();
