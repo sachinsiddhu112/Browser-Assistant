@@ -19,6 +19,7 @@ export class ObjectiveOutputStore{
   const producer=this.graph.find(o=>o.id===ref.objectiveId);
   const output=this.outputs.get(ref.objectiveId);
   if(!consumer||!producer||!consumer.dependsOn.includes(ref.objectiveId)||
+   (consumer.input!==undefined&&(consumer.input.objectiveId!==ref.objectiveId||consumer.input.revision!==ref.revision||consumer.input.outputKey!==ref.outputKey))||
    (ref.outputKey==='collection'?(consumer.authority.kind!=='item'||producer.requirement!=='list_items'):
     (!acceptsResourceOutput(consumer,ref.outputKey)||resourceOutputKind(producer)!==ref.outputKey))||!verified.has(ref.objectiveId)||!output||
    output.taskId!==this.taskId||output.revision!==ref.revision||output.outputKey!==ref.outputKey)return;
