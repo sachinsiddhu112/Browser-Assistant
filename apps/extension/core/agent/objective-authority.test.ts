@@ -1,5 +1,5 @@
 import {describe,expect,it} from 'vitest';
-import {bindObjectiveAuthority,possibleCompound,summaryAuthority} from './objective-authority';
+import {bindObjectiveAuthority,localObjectiveProposal,possibleCompound,summaryAuthority} from './objective-authority';
 
 const goal='Open GitHub in this tab; then search Google for JavaScript';
 const nav={id:'o1',capability:'navigate',dependsOn:[],source:'Open GitHub in this tab',args:{destination:'GitHub',placement:'current'}};
@@ -120,4 +120,16 @@ it('does not carry an old resource across a new tab allocation',()=>{
  const bound=bindObjectiveAuthority(entries,goal,()=> 'site-1');
  expect(bound[2].input).toEqual({type:'objective_output',objectiveId:'o2',revision:1,outputKey:'tab'});
  expect(bound[2].dependsOn).not.toContain('o1');
+});
+
+
+it('locally compiles supported compound commands and declines unknown effects',()=>{
+ const goal='Open GitHub in this tab; then mute this tab; then zoom in once';
+ const entries=localObjectiveProposal(goal);
+ expect(entries).toBeDefined();
+ expect(bindObjectiveAuthority(entries!,goal,()=> 'site-1')).toMatchObject([
+  {requirement:'navigate'},{requirement:'tab',authority:{operation:'mute'}},{requirement:'tab',authority:{operation:'zoom_in'}},
+ ]);
+ expect(localObjectiveProposal('Open GitHub in this tab; then delete all repositories')).toBeUndefined();
+ expect(localObjectiveProposal('Open GitHub in this tab; then do not mute this tab')).toBeUndefined();
 });
