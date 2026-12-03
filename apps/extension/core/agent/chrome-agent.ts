@@ -33,7 +33,7 @@ import {repositoryComparisonScope} from './repository-intent';
 import {captureRepositoryEvidence} from './repository-evidence';
 import {bindPlannerReply,decideWithCloud,proposeCloudObjectives} from './planner';
 import {BrowserPreflightFailure,classifyBrowserPreflight} from './recovery';
-import {PlannerFailure,type Diagnostic} from './diagnostics';
+import {PlannerFailure,type Diagnostic,type PlannerResponseMetadata} from './diagnostics';
 import {maskCloudText} from '../cloud-client';
 import {classifyDraftFollowup,DraftContinuations,type DraftRecord} from '../context/draft-continuation';
 import {BrowserResourceRegistry,SessionResources,type LiveResource} from '../context/resource-registry';
@@ -175,6 +175,10 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   const protectsInference=protectiveIntent!==undefined;
   const privateSurface=(observation?:AgentContext['observation'])=>observation?.mailbox===true||
    !!expected?.url&&(privateMailbox(expected.url)||privateInferenceSurface(expected.url));
+  const notePlannerResponse=(metadata:PlannerResponseMetadata)=>options.diagnostic?.({
+   provider:'cloud',action:'plan',stage:'planning',verification:'not_attempted',recovery:0,
+   taskId,objectiveId:focus?.id,...metadata,
+  });
   async function decide(context:AgentContext,signal:AbortSignal){
    const routed=(provenPublicLane?:'navigation'|'search_selection')=>objectiveInferenceRoute({
     wholeGoal:context.goal,source:focus?.source,incognito:options.incognito,mailContinuation:resumeMail&&!!options.pendingMail?.mail,
@@ -201,7 +205,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    correlationId=undefined;
    planningProvider='cloud';
    const scoped=objectiveCloudContext({...context,publicSearch},route.goal,route.cloud,focus?.target);
-   const planned=await decideWithCloud(scoped,signal);
+   const planned=await decideWithCloud(scoped,signal,notePlannerResponse);
    correlationId=planned.correlationId;
    return planned.decision;
   }
@@ -1267,7 +1271,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        proposal=parseObjectivePlanReply(JSON.parse(raw),input);
       }catch{signal.throwIfAborted()}finally{session?.destroy()}
      }
-     if(!localProposal&&!proposal)proposal=await proposeCloudObjectives(input,signal);
+     if(!localProposal&&!proposal)proposal=await proposeCloudObjectives(input,signal,notePlannerResponse);
      const candidatesToCheck:string[]=[];
      inferred=bindObjectiveAuthority(localProposal??proposal!.objectives,goal,destination=>{
       const trusted=trustedDestination(destination,localSaved,verifiedInChat);

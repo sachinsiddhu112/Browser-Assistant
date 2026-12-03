@@ -4,7 +4,10 @@ export type PlannerProvider='on-device'|'cloud'|'deterministic';
 export type PlannerCode=PlannerErrorCode;
 export type OutcomeCode='OUTCOME_MISMATCH'|'OUTCOME_UNVERIFIED'|'RESPONSE_GENERATION_FAILED'|'RESPONSE_GENERATION_CANCELLED'|'RESPONSE_GENERATION_TIMEOUT'|'USER_REVIEW_REQUIRED'|'DEPENDENCY_INVALIDATED'|'EXPECTED_COUNT_MISMATCH'|'RECONCILIATION_REQUIRED'|'NAVIGATION_NOT_DISPATCHED'|'REFERENCE_NOT_GROUNDED'|'REFERENCE_AMBIGUOUS'|'REFERENCE_COLLECTION_MISSING'|'REFERENCE_COLLECTION_STALE'|'REFERENCE_ITEM_MISSING'|'REFERENCE_TARGET_CHANGED'|'REFERENCE_CONTEXT_UNAVAILABLE'|'REFERENCE_REQUIRES_APPROVAL';
 type Stage=PlannerErrorStage|'transport'|'validation';
+export type PlannerResponseMetadata={backendContractVersion:1;backendBuildCommit?:string;correlationId?:string};
 export type Diagnostic={
+ backendContractVersion?:1;
+ backendBuildCommit?:string;
  provider:PlannerProvider;
  action:AgentDecision['kind']|'plan'|'observe'|'list_items'|'mail_applications';
  stage:'planning'|'validation'|'execution'|'verification'|'observation'|'authorization'|'completion';

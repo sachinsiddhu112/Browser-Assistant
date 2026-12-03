@@ -254,6 +254,8 @@ export async function requestCloudStep(payload:PlanInput|IntentInput|OrderedInpu
  }
 }
 
+export const plannerMetadataHeaders=['X-Planner-Correlation-Id','X-Planner-Contract','X-Planner-Build-Commit'] as const;
+
 @Controller('planner')
 export class CloudPlannerController{
  private usedAt:number[]=[];
@@ -268,7 +270,10 @@ export class CloudPlannerController{
   @Req() request?:Pick<IncomingMessage,'headers'|'socket'>,
   @Res({passthrough:true}) response?:Pick<ServerResponse,'setHeader'>) {
   const correlationId=randomUUID();
-  response?.setHeader('X-Planner-Correlation-Id',correlationId);
+  response?.setHeader(plannerMetadataHeaders[0],correlationId);
+  response?.setHeader(plannerMetadataHeaders[1],'1');
+  const revision=process.env.RAILWAY_GIT_COMMIT_SHA;
+  if(revision&&/^[0-9a-f]{40}$/.test(revision))response?.setHeader(plannerMetadataHeaders[2],revision);
   const failure=(status:number,message:string,code:PlannerErrorCode,retryable=false,stage:PlannerErrorStage='request')=>
    plannerFailure(status,message,code,retryable,stage,correlationId);
   const {OPENAI_API_KEY:apiKey,OPENAI_MODEL:model,PLANNER_ACCESS_TOKEN:token,PLANNER_PUBLIC_ENABLED:enabled}=process.env;

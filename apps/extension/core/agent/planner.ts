@@ -2,7 +2,8 @@ import {AgentDecisionError,agentActionKinds,agentTaskObjectives,agentContinuityS
 import {assertOriginAllowed} from '../blocked-origins';
 import {maskCloudText} from '../cloud-client';
 import {PLANNER_ORIGIN} from '../cloud-config';
-import {PlannerFailure,safeCorrelation,type PlannerCode} from './diagnostics';
+import {PlannerFailure,safeCorrelation,type PlannerCode,type PlannerResponseMetadata} from './diagnostics';
+import {buildCommitIdentity} from './diagnostic-build';
 
 const failureMessages:Record<PlannerCode,string>={
  INVALID_DECISION:'The cloud planner returned an invalid next action.',
@@ -113,7 +114,15 @@ export function projectCloudAgent(context:AgentContext){
 }
 function missing(code:'INVALID_ELEMENT_REFERENCE'|'INVALID_TARGET'|'OBJECTIVE_ALREADY_COMPLETE'):never{throw new AgentDecisionError('target_validation',code)}
 
-export async function decideWithCloud(context:AgentContext,signal:AbortSignal){
+type ObservePlannerResponse=(metadata:PlannerResponseMetadata)=>void;
+function reportPlannerResponse(response:Response,observe?:ObservePlannerResponse){
+ if(!observe||response.headers.get('X-Planner-Contract')!=='1')return;
+ const backendBuildCommit=buildCommitIdentity(response.headers.get('X-Planner-Build-Commit'));
+ const correlationId=safeCorrelation(response.headers.get('X-Planner-Correlation-Id'));
+ observe({backendContractVersion:1,...(backendBuildCommit?{backendBuildCommit}:{}),...(correlationId?{correlationId}:{})});
+}
+
+export async function decideWithCloud(context:AgentContext,signal:AbortSignal,observe?:ObservePlannerResponse){
  await assertOriginAllowed(PLANNER_ORIGIN);
  signal.throwIfAborted();
  // The wire owns invocation-scoped aliases, never browser/persisted identities.
@@ -136,6 +145,8 @@ export async function decideWithCloud(context:AgentContext,signal:AbortSignal){
   if(timeout.aborted||error instanceof TypeError)throw new PlannerFailure('TRANSIENT_INFERENCE',true,failureMessages.TRANSIENT_INFERENCE,undefined,'transport');
   throw error;
  }
+ signal.throwIfAborted();
+ reportPlannerResponse(response,observe);
  let body:unknown;
  try{body=await response.json()}catch{
   signal.throwIfAborted();
@@ -154,7 +165,7 @@ export async function decideWithCloud(context:AgentContext,signal:AbortSignal){
 }
 
 /** The versioned graph call has no page text, URLs, history, or persisted ids. */
-export async function proposeCloudObjectives(input:import('@browser-assistant/shared').ObjectivePlanInput,signal:AbortSignal){
+export async function proposeCloudObjectives(input:import('@browser-assistant/shared').ObjectivePlanInput,signal:AbortSignal,observe?:ObservePlannerResponse){
  const {parseObjectivePlanInput,parseObjectivePlanReply}=await import('@browser-assistant/shared');
  await assertOriginAllowed(PLANNER_ORIGIN);
  signal.throwIfAborted();
@@ -163,6 +174,8 @@ export async function proposeCloudObjectives(input:import('@browser-assistant/sh
   credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',
   body:JSON.stringify(parseObjectivePlanInput(input)),signal:AbortSignal.any([signal,AbortSignal.timeout(12_000)]),
  });
+ signal.throwIfAborted();
+ reportPlannerResponse(response,observe);
  if(!response.ok)throw parsePlannerFailure(response.status,null);
  const body:unknown=await response.json();
  if(!objectRecord(body)||Object.keys(body).some(k=>k!=='decision'&&k!=='correlationId'))throw Error('Invalid objective reply.');

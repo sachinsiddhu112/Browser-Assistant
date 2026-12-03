@@ -691,3 +691,23 @@ test('health attests the exact platform revision only when a full lowercase comm
  }
  assert.deepEqual(browserAssistantHealth(revision),{status:'ok',service:'browser-assistant',revision});
 });
+
+test('planner stamps trusted version headers on error responses without echoing client input',async()=>{
+ const key='RAILWAY_GIT_COMMIT_SHA',original=process.env[key];
+ const capture=async(revision:string)=>{
+  process.env[key]=revision;
+  const headers=new Map<string,string>();
+  const rejected=new CloudPlannerController().next(undefined,{},undefined,{
+   setHeader(name:string,value:unknown){headers.set(name,String(value));return this as never},
+  });
+  await assert.rejects(()=>rejected);
+  return headers;
+ };
+ try{
+  const revision='a'.repeat(40),valid=await capture(revision);
+  assert.equal(valid.get('X-Planner-Contract'),'1');
+  assert.equal(valid.get('X-Planner-Build-Commit'),revision);
+  assert.match(valid.get('X-Planner-Correlation-Id')??'',/^[a-f0-9-]{36}$/);
+  assert.equal((await capture('not a sha')).has('X-Planner-Build-Commit'),false);
+ }finally{if(original===undefined)delete process.env[key];else process.env[key]=original}
+});

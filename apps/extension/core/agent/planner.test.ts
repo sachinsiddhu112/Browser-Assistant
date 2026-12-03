@@ -96,3 +96,22 @@ it('retries a pre-continuity backend rejection once without the optional facts',
  });
  expect(send).toHaveBeenCalledTimes(2);
 });
+
+it('reports only bounded response metadata, even on failure, and tolerates old servers',async()=>{
+ vi.stubGlobal('browser',{storage:{local:{get:async()=>({})}}});
+ const revision='a'.repeat(40), observe=vi.fn();
+ const failure=()=>Response.json({code:'PLANNER_UNAVAILABLE'},{status:503,headers:{
+  'X-Planner-Contract':'1','X-Planner-Build-Commit':revision,'X-Planner-Correlation-Id':correlationId,
+ }});
+ vi.stubGlobal('fetch',failure);
+ await expect(decideWithCloud(context,AbortSignal.timeout(3000),observe)).rejects.toMatchObject({code:'PLANNER_UNAVAILABLE'});
+ expect(observe).toHaveBeenCalledExactlyOnceWith({backendContractVersion:1,backendBuildCommit:revision,correlationId});
+ observe.mockClear();
+ for(const [contract,build] of [['1','do not copy email or token'],['2',revision],['',revision]]){
+  vi.stubGlobal('fetch',()=>Response.json({}, {status:503,headers:{
+   'X-Planner-Contract':contract,'X-Planner-Build-Commit':build,'X-Planner-Correlation-Id':'not a correlation ID',
+  }}));
+  await expect(decideWithCloud(context,AbortSignal.timeout(3000),observe)).rejects.toMatchObject({code:'PLANNER_UNAVAILABLE'});
+ }
+ expect(observe).toHaveBeenCalledExactlyOnceWith({backendContractVersion:1});
+});
