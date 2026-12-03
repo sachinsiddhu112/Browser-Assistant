@@ -10,7 +10,7 @@ test('a counted on-device summary uses only the requested visible section and ve
   args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
  try{
   const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
-  await context.route('https://example.com/**',r=>r.fulfill({contentType:'text/html',body:
+  await context.route('https://example.com/**',r=>r.fulfill({contentType:'text/html; charset=utf-8',body:
    '<main><h1>Docs</h1><p>UNRELATED-BEFORE</p><h2>Message lifecycle</h2><p>Start by opening a connection.</p><p>End by closing the connection.</p>'+
    '<form><p>NOT-FOR-INFERENCE</p><input type="password" value="NEVER-SEND"></form><h2>Appendix</h2><p>UNRELATED-AFTER</p></main>'}));
   const page=await context.newPage();await page.goto('https://example.com/docs');
@@ -54,11 +54,11 @@ test('benchmark G: one new search tab, reviewed official documentation, and five
   const excerpts=['Connect a component to an external system.','Pass dependencies as an inline list.','React runs setup after a commit.','Cleanup runs before the effect re-runs.','Cleanup also runs after unmount.'];
   const docs='https://react.dev/reference/react/useEffect';
   let searches=0,visits=0;
-  await context.route('https://example.com/**',r=>r.fulfill({contentType:'text/html',body:'<main>ORIGIN-PAGE-ONLY</main>'}));
-  await context.route('https://www.google.com/search?**',r=>{searches++;return r.fulfill({contentType:'text/html',body:
+  await context.route('https://example.com/**',r=>r.fulfill({contentType:'text/html; charset=utf-8',body:'<main>ORIGIN-PAGE-ONLY</main>'}));
+  await context.route('https://www.google.com/search?**',r=>{searches++;return r.fulfill({contentType:'text/html; charset=utf-8',body:
    '<main><div id="search"><a href="https://example.org/blog"><h3>Third-party tutorial</h3></a>'+
    '<a href="'+docs+'"><h3>useEffect – React</h3></a></div><p>SEARCH-BODY-ONLY</p></main>'})});
-  await context.route(docs,r=>{visits++;return r.fulfill({contentType:'text/html',body:
+  await context.route(docs,r=>{visits++;return r.fulfill({contentType:'text/html; charset=utf-8',body:
    '<main><h1>React API</h1><h2>useEffect</h2>'+excerpts.map(line=>'<p>'+line+'</p>').join('')+
    '<h2>Another Hook</h2><p>UNRELATED-APPENDIX</p></main>'})});
   const starter=await context.newPage();await starter.goto('https://example.com/start');
