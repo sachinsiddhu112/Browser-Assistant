@@ -82,26 +82,29 @@ export function captureSectionEvidence(expectedUrl:string,heading:string|number,
 }
 
 /** Read only: an exact, uniquely identified same-origin documentation link.
- * Links from sensitive controls, fragments and ambiguous destinations are
+ * Exact labels outrank a unique descriptive phrase match. Links from sensitive controls, fragments and ambiguous destinations are
  * intentionally excluded. The caller independently validates URL policy. */
 export function captureSectionLink(expectedUrl:string,heading:string){
  if(location.href!==expectedUrl||location.protocol!=='https:'||!heading.trim()||heading.length>88)return null;
  const norm=(v:string)=>v.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}+#]+/gu,' ').trim();
  const needle=norm(heading);
+ if(!needle)return null;
  const excluded='form,[contenteditable],[role="dialog"],[role="log"],[data-private],[data-sensitive],[hidden],[inert],[aria-hidden="true"]';
  const anchors=document.querySelectorAll<HTMLAnchorElement>('main a[href],article a[href],nav a[href],aside a[href],[role="main"] a[href],[role="navigation"] a[href]');
  if(anchors.length>1600)return null;
- const urls=new Set<string>();
+ const exact=new Set<string>(),descriptive=new Set<string>();
  for(const a of anchors){
   if(a.closest(excluded)||a.querySelector(excluded)||a.hasAttribute('download'))continue;
   const box=a.getBoundingClientRect(),style=getComputedStyle(a);
   if(!box.width||!box.height||style.visibility!=='visible'||style.display==='none'||style.opacity==='0')continue;
-  if(norm(a.innerText)!==needle)continue;
+  const label=norm(a.innerText);
+  if(label!==needle&&!(' '+label+' ').includes(' '+needle+' '))continue;
   try{
    const u=new URL(a.href,expectedUrl);
    if(u.origin!==location.origin||u.username||u.password||u.search||u.hash||u.href===expectedUrl)continue;
-   urls.add(u.href);
+   (label===needle?exact:descriptive).add(u.href);
   }catch{}
  }
+ const urls=exact.size?exact:descriptive;
  return urls.size===1?[...urls][0]:null;
 }
