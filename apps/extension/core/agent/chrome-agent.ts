@@ -1484,10 +1484,13 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      const date=new Date(),today=[date.getFullYear(),String(date.getMonth()+1).padStart(2,'0'),String(date.getDate()).padStart(2,'0')].join('-');
      const companies=new Map<string,string>(),visited=new Set<string>();
      let pages=0,scanned=0,ambiguous=0,missingDate=0,missingEmployer=0,hasMore=false;
+     const excluded={declined:0,recruiting:0,other:0};
      const report=(partial:boolean)=>{
       const scope='Checked '+scanned+' rendered email rows across '+pages+(pages===1?' page':' pages')+' for confirmation emails dated '+today+' (local time).';
       const found=companies.size?' Employers named in those confirmations: '+[...companies.values()].join(', ')+'.':' No company could be verified from those rows.';
       const remainder=(ambiguous?' '+ambiguous+' possible confirmations lacked verified evidence ('+missingDate+' date, '+missingEmployer+' employer).':'')+
+       (excluded.declined||excluded.recruiting||excluded.other?' Across these rows, excluded '+excluded.declined+
+        ' rejection, '+excluded.recruiting+' recruiting or follow-up, and '+excluded.other+' other or unrecognized previews.':'')+
        ' Message bodies were not inspected.'+
        (hasMore||partial?' More rows or pages may be available; they weren’t checked.':'');
       return {message:scope+found+remainder+' Email dates do not verify when you submitted an application. Applications without a receipt in these rows were not checked.',
@@ -1519,6 +1522,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        visited.add(currentPage.fingerprint);
        pages++;scanned+=currentPage.scanned;ambiguous+=currentPage.ambiguous;missingDate+=currentPage.missingDate??0;
        missingEmployer+=currentPage.missingEmployer??0;hasMore=currentPage.hasMore;
+       for(const category of ['declined','recruiting','other'] as const)excluded[category]+=currentPage.excluded?.[category]??0;
        for(const company of currentPage.companies)companies.set(company.normalize('NFKC').toLowerCase(),company);
        if(!hasMore||pages===3)return report(false);
        const tab=await same(),verifiedDocument=await adapter.bindDocument(doc);

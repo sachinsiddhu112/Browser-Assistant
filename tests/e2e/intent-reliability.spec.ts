@@ -74,7 +74,7 @@ test('the extension stops after the verified tab count and checks dated Gmail re
   const mail=await openMailbox(gmailTask,
    '<main aria-label="Inbox"><table>'+row('Thanks for applying to Acme',dates.today)+row('Application received: Acme',dates.today)+
    row('Thank you for applying to Zenith',dates.today)+row('Thanks for applying to YesterdayCo',dates.yesterday)+
-   row('Interview for Acme',dates.today)+row('Job alert: ExampleCo',dates.today)+row('Application received',dates.today)+
+   row('Interview for Acme',dates.today)+row('Job alert: ExampleCo',dates.today)+row('Application received: QuitCo, not selected',dates.today)+row('Application received',dates.today)+
    '</table><button aria-label="Older">Older</button></main><script>'+
    'document.querySelector("button").addEventListener("click",()=>{'+
    'document.querySelector("table").innerHTML='+JSON.stringify('<tbody>'+row('Application received: Northwind',dates.today)+'</tbody>')+';'+
@@ -83,10 +83,12 @@ test('the extension stops after the verified tab count and checks dated Gmail re
   await expect(mail).toHaveURL('https://mail.google.com/mail/u/0/#inbox');
   const result=panel.locator('.result-message');
   await expect(result).toContainText('Employers named in those confirmations: Acme, Zenith, Northwind');
-  await expect(result).toContainText('8 rendered email rows across 2 pages');
+  await expect(result).toContainText('9 rendered email rows across 2 pages');
+  await expect(result).toContainText('excluded 1 rejection, 1 recruiting or follow-up, and 1 other or unrecognized previews');
   await expect(result).toContainText('weren’t checked');
   await expect(result).not.toContainText('YesterdayCo');
   await expect(result).not.toContainText('ExampleCo');
+  await expect(result).not.toContainText('QuitCo');
   await expect(source).toHaveURL('https://example.org/');
   expect(context.pages()).toHaveLength(baseline+6);
   await expect(result).toContainText('Email dates do not verify when you submitted');

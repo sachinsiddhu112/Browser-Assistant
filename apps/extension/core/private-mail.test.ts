@@ -64,3 +64,36 @@ it('uses full date attributes and explicit preview employer evidence, without gu
  try{expect(captureApplicationEvidence(url,'2026-12-03')).toMatchObject({companies:['Example Labs','Acme Systems'],scanned:5,ambiguous:2,missingDate:1,missingEmployer:1,hasMore:false})}
  finally{vi.unstubAllGlobals()}
 });
+
+it('separates rejections and recruiter follow-ups from receipts, and detects changed previews before wiring Older',()=>{
+ const url='https://mail.google.com/mail/u/0/#inbox',day='2026-12-03';
+ const visible={getBoundingClientRect:()=>({width:80,height:20}),closest:()=>null};
+ const messages=[
+  {id:'thread-1',subject:'Application received: Good Company',snippet:'Thank you for applying to Good Company.'},
+  {id:'thread-2',subject:'Application received: RejectCo',snippet:'We received your application but are not moving forward.'},
+  {id:'thread-3',subject:'Application received: AlmostCo',snippet:'Thank you for your application. Please complete your application.'},
+  {id:'thread-4',subject:'Recruiter · hello',snippet:'Are you interested in this role?'},
+  {id:'thread-5',subject:'Sale',snippet:'A new laptop'},
+ ];
+ const rows=messages.map(message=>({...visible,querySelector:(q:string)=>q.startsWith('.bog')?{textContent:message.subject}:
+  q==='.y2'?{textContent:message.snippet}:{getAttribute:()=>message.id},
+  querySelectorAll:()=>[{getAttribute:(k:string)=>k==='datetime'?day:null}]}));
+ const main={closest:()=>null,querySelectorAll:(q:string)=>q.startsWith('tr.')?rows:[]};
+ const click=vi.fn();
+ const older={...visible,click,matches:()=>false,getAttribute:(s:string)=>s==='aria-label'?'Older':null};
+ vi.stubGlobal('location',{origin:'https://mail.google.com',href:url});
+ vi.stubGlobal('document',{querySelector:(q:string)=>q.startsWith('main')?main:null,querySelectorAll:()=>[older]});
+ vi.stubGlobal('getComputedStyle',()=>({visibility:'visible'}));
+ try{
+  const first=captureApplicationEvidence(url,day)!;
+  expect(first).toMatchObject({companies:['Good Company'],scanned:5,ambiguous:0,excluded:{declined:1,recruiting:2,other:1}});
+  expect(JSON.stringify(first)).not.toMatch(/RejectCo|AlmostCo|thread-2|not moving forward/);
+  messages[0].snippet='Are you interested in this role?';
+  expect(captureApplicationEvidence(url,day,first.fingerprint)).toBeNull();
+  expect(click).not.toHaveBeenCalled();
+  const second=captureApplicationEvidence(url,day)!;
+  expect(second.companies).toEqual([]);
+  expect(captureApplicationEvidence(url,day,second.fingerprint)).toMatchObject({advanced:true});
+  expect(click).toHaveBeenCalledExactlyOnceWith();
+ }finally{vi.unstubAllGlobals()}
+});

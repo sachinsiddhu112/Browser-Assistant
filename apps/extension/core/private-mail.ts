@@ -100,7 +100,7 @@ export function requestsTodayApplications(text:string){
   !/\band\b/i.test(read);
 }
 
-export type ApplicationEvidence={companies:string[];scanned:number;ambiguous:number;missingDate?:number;missingEmployer?:number;hasMore:boolean;fingerprint:string;advanced?:true};
+export type ApplicationEvidence={companies:string[];scanned:number;ambiguous:number;missingDate?:number;missingEmployer?:number;excluded?:{declined:number;recruiting:number;other:number};hasMore:boolean;fingerprint:string;advanced?:true};
 /** Read rendered Gmail rows only. Match structured dates and conservative
  * receipt language; never guess from the sender when the employer is unclear. */
 export function captureApplicationEvidence(expectedUrl:string,today:string,advanceFrom?:string):ApplicationEvidence|null{
@@ -115,6 +115,7 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
  const read=(el:Element|null)=>el?.textContent?.replace(/\s+/g,' ').trim().slice(0,240)??'';
  const named=new Map<string,string>();
  let scanned=0,ambiguous=0,missingDate=0,missingEmployer=0;
+ const excluded={declined:0,recruiting:0,other:0};
  let hash=2166136261;
  const fingerprint=(s:string)=>{for(const c of s)hash=Math.imul(hash^c.charCodeAt(0),16777619)};
  for(const row of main.querySelectorAll('tr.zA,[role="row"]')){
@@ -122,14 +123,16 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
   const subject=read(row.querySelector('.bog,.y6 span,[data-legacy-thread-id]'));
   if(!subject)continue;
   if(++scanned>150)break;
-  fingerprint(read(row.querySelector('[data-legacy-thread-id]'))+'\u001f'+subject+'\u001e');
   const snippet=read(row.querySelector('.y2'));
-  if(!/\b(?:thanks? for applying|thank you for (?:applying|your application)|application (?:received|submitted|confirmation)|we (?:have )?received your application)\b/i.test(subject+' '+snippet))continue;
-  if(/\b(?:interview|application update|rejection|not selected|complete your application|jobs? alert)\b/i.test(subject))continue;
+  const thread=row.querySelector('[data-legacy-thread-id]');
+  const threadId=thread?.getAttribute?.('data-legacy-thread-id')?.slice(0,100)??'';
+  // Stay local: only the volatile fingerprint binds the pagination click.
+  fingerprint(threadId+'\u001f'+subject+'\u001f'+snippet+'\u001e');
   const keys=new Set<string>();
   for(const node of Array.from(row.querySelectorAll('time[datetime],.xW [title],.xW[title],.xW [aria-label],.xW[aria-label]')).slice(0,12)){
    for(const attr of ['datetime','title','aria-label']){
-    const raw=(node.getAttribute(attr)??'').trim();
+    const raw=(node.getAttribute(attr)??'').trim().slice(0,130);
+    if(raw)fingerprint(attr+':'+raw+'\u001d');
     const stamp=raw.replace(/^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*,?\s+/i,'');
     const english=stamp.match(/^([A-Za-z]{3,9}) (\d{1,2}),? (\d{4})(?:,| |$)/);
     const reversed=stamp.match(/^(\d{1,2}) ([A-Za-z]{3,9}) (\d{4})(?:,| |$)/);
@@ -138,6 +141,19 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
     const key=/^\d{4}-\d{2}-\d{2}$/.test(raw)?raw:date&&Number.isFinite(date.getTime())?day(date):undefined;
     if(key)keys.add(key);
    }
+  }
+  const preview=subject+' '+snippet;
+  // A copied receipt sentence in a later recruiting update or rejection is
+  // not fresh evidence of a submission. Exclusion has priority over receipt.
+  if(/\b(?:rejection|not selected|unsuccessful|other candidates|won[’']t (?:be )?mov(?:e|ing) forward|not (?:be )?mov(?:e|ing) forward|not proceed with your application|no longer (?:be )?consider(?:ed|ing))\b/i.test(preview)){
+   excluded.declined++;continue;
+  }
+  if(/\b(?:interview|application update|complete your application|incomplete application|assessment invitation|recruiter|candidate outreach)\b/i.test(subject)||
+     /\b(?:schedule an interview|invite you to (?:an|a) (?:interview|assessment)|complete your application|your application is incomplete|are you interested in (?:this|a) (?:job|role|position))\b/i.test(snippet)){
+   excluded.recruiting++;continue;
+  }
+  if(/\bjobs? alert\b/i.test(subject)||!/\b(?:thanks? for applying|thank you for (?:applying|your application)|application (?:received|submitted|confirmation)|we (?:have )?received your application)\b/i.test(preview)){
+   excluded.other++;continue;
   }
   // A bare clock time or conflicting dates cannot verify the requested day.
   const key=keys.size===1?[...keys][0]:undefined;
@@ -165,7 +181,7 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
    ![...main.querySelectorAll('[role="status"]')].some(el=>visible(el)&&/^(?:No conversations|No messages match your search|Your (?:inbox|[a-z ]+ tab) is empty)[.!]?$/i.test(read(el))))return null;
  fingerprint(read(document.querySelector('.Dj')));
  const page=String(hash>>>0);
- const result={companies:[...named.values()].slice(0,30),scanned:Math.min(150,scanned),ambiguous,missingDate,missingEmployer,hasMore:hasMore||named.size>30,fingerprint:page};
+ const result={companies:[...named.values()].slice(0,30),scanned:Math.min(150,scanned),ambiguous,missingDate,missingEmployer,excluded,hasMore:hasMore||named.size>30,fingerprint:page};
  if(advanceFrom!==undefined){
   if(advanceFrom!==page||next.length!==1||scanned>150||named.size>30)return null;
   next[0].click();
