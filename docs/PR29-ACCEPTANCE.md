@@ -108,3 +108,21 @@ Verified item navigation can retain a separate source tab and exact source docum
 ## Sixteenth batch: descriptive section link discovery
 
 The existing isolated-world section link reader now prioritizes exact labels and otherwise accepts a unique same-origin destination whose rendered label contains the complete normalized requested phrase. Existing review, revalidation, single-navigation budget and section evidence checks remain. Commit 5eb9ec5. General website search and model-assisted semantic discovery remain partial; no exact-head test pass claimed.
+
+## PR #29 follow-through against the owner's remaining-work checklist
+
+Baseline: `a67b06c6c1136ac636ff530f52b562e914edc26d`. The first register above is historical; the matrix below summarizes the integrated behavior and verifies only the stated test scope.
+
+| Requirement | Integrated behavior and remaining gap | Evidence |
+|---|---|---|
+| A. Semantic intent | **Partial.** Validated turn relation/scope, local compound compilation and conservative ordinal repair are integrated. Model-only suggestions still require explicit restatement; broad conversational normalization and model-assisted graph grounding remain open. | Existing intent tests; ten additional authority compositions cover distinct queries/settings with injected allocation rejected. |
+| B. Typed outputs | **Partial.** Tab/page/collection outputs are checked against the active task, receipt, revision and explicitly declared input. An ordinary dependency no longer grants access to a producer's typed output. Other output kinds, persistent rebinding and independent scheduling remain open. | `objective-output-store.test.ts` covers including undeclared outputs, missing prerequisites and stale revisions. |
+| C. Continuation and correction | **Partial.** Transitive invalidation and bounded read/draft preservation exist. General runtime resume and rebinding after correction are not established. | Store/runtime/journal fixtures; no live replay claimed. |
+| D. Item discovery | **Partial.** Bounded discovery for public results and rendered links/cards preserves rank gaps and stops on drift. Stable identity across arbitrary virtualized lists is not established. | Existing item discovery and catalog fixtures. |
+| E. Search and sections | **Partial.** Current-page authority excludes public search. Reviewed same-origin section links and verified section output exist. General website-native search and cross-page discovery remain open. | Existing page/section fixtures and controlled browser tests. |
+| F. Gmail evidence | **Partial.** Local-only rendered subject, snippet and date evidence with bounded navigation. No unread mutation, thread-body inspection or semantic extraction claimed. | Existing synthetic mailbox fixtures. |
+| G. Provenance | **Partial.** Bound restoration for supported public search resources, including an existing source tab when permitted. Arbitrary resource return and broader history remain open. | Existing navigation provenance unit tests. |
+| H. Dispatch | **Partial.** Unified loop accounts for pre-dispatch rejection and uncertain outcomes; not every legacy/nested effect has been audited or migrated. | Existing runtime dispatch tests; not a universal guarantee. |
+| I. Diagnostics | **Partial.** Export includes manifest version, client contract and exact SHA for a clean matching checkout; archive/dirty builds show unavailable. Completion events carry a bounded terminal reason. Backend revision and comprehensive provider counters remain open. | Build-identity unit regressions plus BA-07 diagnostic-copy assertions that exclude the raw prompt, page text and response. |
+
+The ten added compound probes exercise local authority binding, not live execution. Local typecheck, 406 unit/contract tests (373 extension, 30 backend, 3 shared), the three provider-smoke contract fixtures, and production builds passed on the working patch. The high-severity audit gate passed (four moderate and one low advisory). Exact commit Chromium CI and real-provider/live acceptance are separate; neither is implied by those local results. No merge, deploy or publication.

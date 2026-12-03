@@ -154,8 +154,9 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
     status:code==='UNVERIFIED'||code==='RECONCILIATION_REQUIRED'?'uncertain':'blocked',revision:1,checks:0,message}]);
   const verified=report?report.status==='completed'&&!code:!code;
   const uncertain=code==='UNVERIFIED'||code==='RECONCILIATION_REQUIRED'||report?.status==='uncertain';
-  state.complete(input.signal.aborted?'cancelled':code==='POLICY_BLOCKED'||code==='BROWSER_CONTEXT_CHANGED'?'blocked':verified?'verified':'partial');
-  emit({action:'finish',stage:'completion',verification:verified?'verified':uncertain?'uncertain':'stopped',code});
+  const terminal=input.signal.aborted?'cancelled':code==='POLICY_BLOCKED'||code==='BROWSER_CONTEXT_CHANGED'?'blocked':verified?'verified':'partial';
+  state.complete(terminal);
+  emit({action:'finish',stage:'completion',verification:terminal==='verified'?'verified':uncertain?'uncertain':'stopped',code,terminalReason:uncertain&&terminal==='partial'?'uncertain':terminal});
   return {kind:'result' as const,message:(displayList&&displayList.message!==message?displayList.message+'\n\n':'')+message,
    ...(displayList?.collection?{collection:displayList.collection}:{}),...(report?{outcome:report}:{})};
  };

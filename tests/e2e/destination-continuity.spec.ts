@@ -290,6 +290,21 @@ test(followup==='send'?'BA-32: resumes and approves a verified draft once':
     expect((await fresh.innerText()).length).toBeLessThan(280); // ASCII fixture, not a claim of automatic X counting.
     await expect(outcome.getByText('Verify that a new response finished')).toBeVisible();
     await expect(outcome.getByText('Check the response against your request')).toBeVisible();
+    await panel.evaluate(()=>{
+     Object.defineProperty(navigator.clipboard,'writeText',{configurable:true,value:async(value:string)=>{
+      Object.assign(window,{copiedDiagnosticReport:value});
+     }});
+    });
+    await panel.locator('.execution-log summary').click();
+    await panel.getByRole('button',{name:'Copy diagnostic report'}).click();
+    await expect(panel.getByText('Copied.',{exact:true})).toBeVisible();
+    const copied=await panel.evaluate(()=>(window as Window & {copiedDiagnosticReport:string}).copiedDiagnosticReport);
+    const report=JSON.parse(copied);
+    expect(report).toMatchObject({extensionVersion:expect.stringMatching(/^\d+\.\d+\.\d+$/),clientContractVersion:1});
+    if(process.env.GITHUB_SHA)expect(report).toMatchObject({buildCommit:process.env.GITHUB_SHA,buildCommitStatus:'verified_checkout'});
+    expect(copied).not.toContain(prompt);
+    expect(copied).not.toContain(pageOnly);
+    expect(copied).not.toContain(responseOnly);
    }
   }else{
    await expect(outcome).toBeVisible({timeout:15000});

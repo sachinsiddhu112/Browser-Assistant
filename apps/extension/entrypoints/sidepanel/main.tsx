@@ -1,4 +1,5 @@
 import {outcomeReport,type TaskOutcomeReport} from '../../core/agent/outcomes';
+import {diagnosticBuildReport} from '../../core/agent/diagnostic-build';
 import type {Diagnostic} from '../../core/agent/diagnostics';
 import type {AgentRunResult} from '../../core/agent/runtime';
 import {resolveStructuredTurnIntent,resolveRunTaskContext} from '../../core/context/context-manager';
@@ -26,6 +27,7 @@ import {discoverResearchSources,validateResearchSources} from '../../core/resear
 import {ResearchCards,useResearch} from './research-ui';
 import {ApplicationCards,SavedDetails,useApplication} from './application-ui';
 import './style.css';
+declare const __ASSISTANT_BUILD_COMMIT__:string|null;
 const SPEAK_KEY='assistant.speakResults';
 const SPEAKER_VOICE_KEY='assistant.speakerVoice';
 const TOOL_SECTIONS=[['website','Website access'],['profile','Saved details'],['tools','More tools']] as const;
@@ -762,7 +764,7 @@ function App(){
    {!!executionLog.length&&<details className="execution-log">
     <summary>Execution log</summary>
     <p className="muted helper">This task only. No commands, draft text, or page contents are recorded here.</p>
-    <button type="button" className="quiet" onClick={()=>void navigator.clipboard.writeText(JSON.stringify({extensionVersion:browser.runtime.getManifest().version,events:executionLog},null,2)).then(()=>setDiagnosticCopy('Copied.'),()=>setDiagnosticCopy('Could not copy the report.'))}>Copy diagnostic report</button>
+    <button type="button" className="quiet" onClick={()=>void navigator.clipboard.writeText(JSON.stringify(diagnosticBuildReport(browser.runtime.getManifest().version,__ASSISTANT_BUILD_COMMIT__,executionLog),null,2)).then(()=>setDiagnosticCopy('Copied.'),()=>setDiagnosticCopy('Could not copy the report.'))}>Copy diagnostic report</button>
     {diagnosticCopy&&<small aria-live="polite">{diagnosticCopy}</small>}
     <ol>{executionLog.map((row,index)=><li key={index}>
      <div>{row.provider} · {row.action} · {row.stage}{row.objective&&<> · {row.objective}</>}{row.resolutionSource&&<> · {row.resolutionSource}</>}</div>

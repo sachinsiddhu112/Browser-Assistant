@@ -29,6 +29,7 @@ export type Diagnostic={
  providerDecisions?:number;
  dispatchState?:'dispatching'|'not_dispatched'|'verified'|'uncertain';
  clientContractVersion?:1;
+ terminalReason?:'verified'|'partial'|'blocked'|'cancelled'|'uncertain';
  sideEffect?:'none'|'possible'|'confirmed';
  correlationId?:string;
  validationStage?:Stage;

@@ -145,3 +145,27 @@ it('compiles public search and local discovery without mixing their scopes',()=>
   {requirement:'summarize_page',authority:{kind:'page_discovery',query:'useEffect'}},
  ]);
 });
+
+describe('novel compound authority probes',()=>{
+ it.each([
+  ['Search Google for CSS nesting', 'mute this tab','mute','CSS nesting','google'],
+  ['Search Google for PostgreSQL indexes','unmute this tab','unmute','PostgreSQL indexes','google'],
+  ['Search YouTube for C++ move semantics','zoom in once','zoom_in','C++ move semantics','youtube'],
+  ['Search Google for Redis streams','zoom out once','zoom_out','Redis streams','google'],
+  ['Search YouTube for browser rendering','mute this tab','mute','browser rendering','youtube'],
+  ['Search Google for Docker health checks','zoom in once','zoom_in','Docker health checks','google'],
+  ['Search YouTube for HTTP caching','unmute this tab','unmute','HTTP caching','youtube'],
+  ['Search Google for TCP congestion control','mute this tab','mute','TCP congestion control','google'],
+  ['Search Google for JavaScript microtasks','zoom out once','zoom_out','JavaScript microtasks','google'],
+  ['Search YouTube for keyboard navigation','zoom out once','zoom_out','keyboard navigation','youtube'],
+ ])('%s; then %s preserves both authorities without allocating a tab',(first,last,operation,query,engine)=>{
+  const goal=first+'; then '+last;
+  const entries=[{...search,id:'o1',source:first,dependsOn:[],args:{query,placement:'current'}},
+   {id:'o2',capability:'tab',source:last,dependsOn:[],args:{operation,count:1}}];
+  expect(bindObjectiveAuthority(entries,goal,()=>undefined)).toMatchObject([
+   {id:'o1',requirement:'catalog_search',authority:{query,engine,placement:'current'}},
+   {id:'o2',requirement:'tab',authority:{operation},dependsOn:['o1'],input:{objectiveId:'o1',outputKey:'page',revision:1}},
+  ]);
+  expect(bindObjectiveAuthority([entries[0],{...entries[1],args:{operation:'new',count:1}}],goal,()=>undefined)[1].requirement).toBe('unverified_follow_up');
+ });
+});

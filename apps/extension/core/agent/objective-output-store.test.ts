@@ -35,17 +35,20 @@ describe('typed collection outputs',()=>{
 });
 
 it('binds new tab output only to an eligible dependent operation',()=>{
+ const ref={type:'objective_output' as const,objectiveId:'o1',revision:1,outputKey:'tab' as const};
  const graph:BoundObjective[]=[
   {id:'o1',requirement:'tab',dependsOn:[],source:'Open a new tab',authority:{kind:'tab',operation:'new'}},
-  {id:'o2',requirement:'tab',dependsOn:['o1'],source:'Mute this tab',authority:{kind:'tab',operation:'mute'}},
+  {id:'o2',requirement:'tab',dependsOn:['o1'],source:'Mute this tab',authority:{kind:'tab',operation:'mute'},input:ref},
  ];
  const store=new ObjectiveOutputStore(taskId,graph),verified=new Set(['o1']);
- const ref={type:'objective_output' as const,objectiveId:'o1',revision:1,outputKey:'tab' as const};
  const receipt={taskId,objectiveId:'o1',revision:1,actionId:1,observationId:'obs',outputKey:'tab' as const,tab:{tabId:5,windowId:1}};
  store.publish(receipt,verified);
  expect(store.resolve('o2',ref,verified)).toEqual(receipt);
  expect(store.resolve('o2',{...ref,outputKey:'page'},verified)).toBeUndefined();
  expect(store.resolve('o2',ref,new Set())).toBeUndefined();
+ const unbound=new ObjectiveOutputStore(taskId,[graph[0],{...graph[1],input:undefined}]);
+ unbound.publish(receipt,verified);
+ expect(unbound.resolve('o2',ref,verified)).toBeUndefined();
 });
 
 
