@@ -39,7 +39,7 @@ import {maskCloudText} from '../cloud-client';
 import {classifyDraftFollowup,DraftContinuations,type DraftRecord} from '../context/draft-continuation';
 import {BrowserResourceRegistry,SessionResources,type LiveResource} from '../context/resource-registry';
 import {resolveReversibleContext,isSelfContainedSearchTask} from '../context/context-manager';
-import {rememberNavigation,resolveNavigationSource,returnAndSelect,restorableSearch,restorationSite} from '../context/navigation-provenance';
+import {rememberNavigation,resolveNavigationSource,returnAndSelect,restorableSearch,restorablePublicPage,restorationSite,type NavigationSource} from '../context/navigation-provenance';
 import {createIndexedJournal} from '../context/indexeddb';
 import {SessionAttempts,sessionAttemptsKey} from '../context/session-attempts';
 import {rememberSessionRelationship,sessionSubmissionClaim} from '../context/session-relationships';
@@ -753,7 +753,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   async function rememberItemNavigation(source:{tabId:number;url:string;documentId:string}){
    const action=lastSessionDispatch;
    if(!options.chatId||options.incognito||protectsInference||!action?.objectiveId||
-      !['open_link','play_media'].includes(action.operation)||!restorableSearch(source.url))return;
+      !['open_link','play_media'].includes(action.operation)||!restorableSearch(source.url)&&!restorablePublicPage(source.url))return;
    try{
     const destination=await same();
     if(!destination.url||privateInferenceSurface(destination.url)||privateMailbox(destination.url))return;
@@ -761,6 +761,20 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     await rememberNavigation(browser.storage.session,windowId,{chatId:options.chatId,taskId,objectiveId:action.objectiveId,actionId:action.actionId},
      source,{tabId:destination.id,url:destination.url,documentId:doc.documentIds[0]});
    }catch{/* Optional metadata cannot erase an independently verified effect. */}
+  }
+  async function checkedReturnSite(source:NavigationSource|undefined){
+   if(source?.engine!=='page')return restorationSite(source);
+   // An ordinary source is never replayed. Recover its URL only from the
+   // retained tab and bind the exact route and document already observed.
+   try{
+    const tab=await adapter.getTab(source.sourceTabId);
+    if(tab.windowId!==windowId||!tab.url||tab.pendingUrl||tab.status==='loading'||
+       !restorablePublicPage(tab.url)||await referenceKey(tab.url)!==source.sourceKey)return;
+    await assertTabOriginAllowed(tab,true);await assertSiteAccess(tab.url);
+    const live=await adapter.bindDocument({tabId:source.sourceTabId,documentIds:[source.sourceDocumentId]});
+    if(live.documentIds[0]!==source.sourceDocumentId)return;
+    return checkedSite(tab.url,'current')??undefined;
+   }catch{signal.throwIfAborted();return undefined}
   }
   async function recheckItem(item:BoundItem,tab:{id:number;url?:string},observation:string){
    if(!tab.url||!bound)return false;
@@ -1368,11 +1382,11 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     const doc=await adapter.bindDocument({tabId:expected.id});
     const current=await same();
     const source=await resolveNavigationSource(browser.storage.session,windowId,options.chatId,{tabId:current.id,url:current.url!,documentId:doc.documentIds[0]});
-    if(!source||restoreSelection.action==='play'&&source.engine!=='youtube')return {kind:'result',message:'I couldn’t verify the previous search results for this page. Return to the results manually; nothing was opened.'};
-    const site=restorationSite(source);
+    if(!source||restoreSelection.action==='play'&&source.engine!=='youtube')return {kind:'result',message:'I couldn’t verify the previous search results for this page. Return to the source page manually; nothing was opened.'};
+    const site=await checkedReturnSite(source);
     if(!site)return {kind:'result',message:'The saved search destination is not eligible.'};
-    await assertSiteAccess(source.url);await same();
-    const candidate=add(site,'Previously verified search results',false);
+    await assertSiteAccess(site.url);await same();
+    const candidate=add(site,'Previously verified source page',false);
     inferred=[{id:'o1',requirement:'navigate',dependsOn:[],target:candidate,source:goal,authority:{kind:'restore_search'}},
      {id:'o2',requirement:restoreSelection.action==='play'?'play_media':'open_link',dependsOn:['o1'],source:restoreSelection.source,
       authority:{kind:'item',action:restoreSelection.action,position:restoreSelection.position,placement:restoreSelection.placement}}];
@@ -1994,7 +2008,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        if(!tab.url)return status('The source tab changed.','blocked');
        const doc=await adapter.bindDocument(bound);
        const verified=await resolveNavigationSource(browser.storage.session,windowId,options.chatId,{tabId:tab.id,url:tab.url,documentId:doc.documentIds[0]});
-       const site=restorationSite(verified);
+       const site=await checkedReturnSite(verified);
        if(!site||site.url!==candidate.site.url)return status('The previous search source is no longer verified. Nothing opened.','blocked');
        await assertSiteAccess(site.url);await same();signal.throwIfAborted();
        // Cross-tab provenance may only activate the exact retained source.
@@ -2018,7 +2032,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
          const reached=await active();
          if(reached.id!==sourceId||reached.url!==site.url||!await eligible())return status('The previous search tab could not be verified after switching.','uncertain');
          expected=reached;await same();
-         return status('Returned to the verified previous search tab.');
+         return status(verified.engine==='page'?'Returned to the verified original page tab.':'Returned to the verified previous search tab.');
         }catch{return status('The previous search tab could not be verified after switching.','uncertain')}
        }
        return navigate(site,false);

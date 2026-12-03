@@ -48,3 +48,22 @@ it('retains the original search tab for a separately opened result and rejects u
  expect(await resolveNavigationSource(storage,2,chatId,destination)).toBeUndefined();
  expect(await resolveNavigationSource(storage,1,chatId,destination,Date.now()+16*60_000)).toBeUndefined();
 });
+
+it('retains only metadata for a live, ordinary source tab and never stores a URL to replay it',async()=>{
+ const chatId=crypto.randomUUID(),identity={chatId,taskId:crypto.randomUUID(),objectiveId:'o2',actionId:2};
+ const data:Record<string,unknown>={[chatKey(1)]:{id:chatId}};
+ const storage={get:async(keys:string[])=>Object.fromEntries(keys.map(k=>[k,data[k]])),set:async(items:Record<string,unknown>)=>{Object.assign(data,structuredClone(items))}};
+ const source={tabId:3,url:'https://example.com/public/catalog',documentId:'source'};
+ const destination={tabId:4,url:'https://example.com/article',documentId:'dest'};
+ await rememberNavigation(storage,1,identity,source,destination);
+ expect(await resolveNavigationSource(storage,1,chatId,destination)).toEqual({
+  engine:'page',sourceKey:expect.stringMatching(/^[a-f0-9]{64}$/),sourceTabId:3,sourceDocumentId:'source',
+ });
+ expect(JSON.stringify(data[navigationProvenanceKey(1)])).not.toMatch(/public\/catalog|sourceUrl|article/);
+ const unsafe={...destination,tabId:3,documentId:'another'};
+ await rememberNavigation(storage,1,identity,source,unsafe);
+ expect(await resolveNavigationSource(storage,1,chatId,unsafe)).toBeUndefined();
+ await rememberNavigation(storage,1,identity,{...source,url:'https://example.com/private/catalog'},{...destination,tabId:5});
+ expect(await resolveNavigationSource(storage,1,chatId,{...destination,tabId:5})).toBeUndefined();
+ expect(returnAndSelect('Return to the previous page and open the second item')).toMatchObject({action:'open',position:2});
+});

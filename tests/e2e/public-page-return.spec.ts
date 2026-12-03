@@ -1,0 +1,41 @@
+import {chromium,expect,test} from '@playwright/test';
+import {mkdtemp,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {resolve} from 'node:path';
+
+test('returns to the retained ordinary public source tab and selects the requested item without reloading the catalog',async()=>{
+ const dir=await mkdtemp(resolve(tmpdir(),'assistant-public-catalog-return-'));
+ const extension=resolve('apps/extension/.output/chrome-mv3-test');
+ const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
+  args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ try{
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  const visits:string[]=[];
+  await context.route('https://example.com/**',r=>{
+   const path=new URL(r.request().url()).pathname;visits.push(path);
+   return r.fulfill({contentType:'text/html',body:path==='/catalog'?
+    '<main><a href="/first">First article</a><a href="/second">Second article</a><a href="/third">Third article</a></main>':'<main>Article reached</main>'});
+  });
+  const source=await context.newPage();await source.goto('https://example.com/catalog');
+  const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  await panel.evaluate(()=>{
+   Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{availability:async()=> 'unavailable'}});
+   globalThis.fetch=async()=>{throw Error('Unexpected planner request')};
+  });
+  const run=async(active:typeof source,goal:string)=>{
+   await panel.getByRole('textbox',{name:'Command'}).fill(goal);
+   await active.bringToFront();
+   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  };
+  const newTab=context.waitForEvent('page');
+  await run(source,'Open the first item on this page in a new tab');
+  const item=await newTab;
+  await expect(item).toHaveURL('https://example.com/first');
+  await expect(panel.locator('.result-message')).toContainText('Opened First article');
+  await run(item,'Return to the previous page and open the second item');
+  await expect(source).toHaveURL('https://example.com/second');
+  await expect(panel.locator('.result-message')).toContainText('Opened Second article');
+  await expect(item).toHaveURL('https://example.com/first');
+  expect(visits).toEqual(['/catalog','/first','/second']);
+ }finally{await context.close();await rm(dir,{recursive:true,force:true})}
+});
