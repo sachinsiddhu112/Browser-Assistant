@@ -69,6 +69,9 @@ const trim=(t:string)=>t.trim().replace(/[.!?]+$/,'').trim();
 const normalize=(t:string)=>t.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
 const operations=/\b(?:navigate|visit|open|search|find|list|play|watch|draft|write|type|fill|enter|send|submit|prompt|ask|scroll|summarize|compare|show|read|mute|unmute|zoom|reset|switch|create)\b/i;
 const sideEffects=/\b(?:click|send|delete|purchase|submit|pay|change|upload|download|sign in|log in|archive|unsubscribe)\b/i;
+// These phrases select an observed search result, never a website name.
+const reviewedResultClause=/^(?:please\s+)?(?:open|visit|go to)\s+((?:the\s+)?(?:official (?:website|site|documentation)|(?:most )?relevant (?:result|link)))(?:\s+(?:in|on)\s+(?:a |the )?(?:new|another|separate|same|current|this|existing) tab)?$/i;
+const reviewedResultReference=/^(?:the\s+)?(?:official (?:website|site|documentation)|(?:most )?relevant (?:result|link))$/i;
 export function summaryAuthority(clause:string):Extract<SourceAuthority,{kind:'summary'}>|undefined{
  const clean=trim(clause);
  const excerpts=/^(?:please\s+)?(?:find|locate) (?:the )?(.{1,88}?) heading,?\s+and\s+(?:show|quote) (?:me )?the next (one|two|three|four|[1-4]) paragraphs?$/i.exec(clean);
@@ -128,7 +131,7 @@ export function bindObjectiveAuthority(entries:readonly WireObjective[],goal:str
   }
   if(capability==='navigate'){
    const destination=groundedDestination(clause);
-   if(destination&&!destination.follow&&typeof args.destination==='string'&&
+   if(destination&&!reviewedResultClause.test(clause)&&!destination.follow&&typeof args.destination==='string'&&
     normalize(args.destination)===normalize(destination.reference)&&args.placement===destination.tab&&
     (destination.tab==='current'||newTabs<3)){
     const target=bindSite(destination);
@@ -161,8 +164,8 @@ export function bindObjectiveAuthority(entries:readonly WireObjective[],goal:str
    }
    const search=last?.authority;
    if(capability==='open_link'&&search?.kind==='search'&&search.engine==='google'&&last&&dependsOn.includes(last.id)&&
-      /^(?:please\s+)?(?:open|visit|go to)\s+(?:the\s+)?(?:official (?:website|site|documentation)|(?:most )?relevant (?:result|link))(?:\s+(?:in|on)\s+(?:a |the )?(?:new|another|separate|same|current|this|existing) tab)?$/i.test(clause)&&
-      typeof args.reference==='string'&&/^(?:the\s+)?(?:official (?:website|site|documentation)|(?:most )?relevant (?:result|link))$/i.test(args.reference)&&goalContains(clause,args.reference)&&
+      reviewedResultClause.test(clause)&&
+      typeof args.reference==='string'&&reviewedResultReference.test(args.reference)&&goalContains(clause,args.reference)&&
       args.placement===placement&&(placement==='current'||newTabs<3)){
     if(placement==='new')newTabs++;
     return done({...base,requirement:'open_link',authority:{kind:'reviewed_search_item',placement}});
@@ -242,7 +245,8 @@ export function localObjectiveProposal(goal:string):WireObjective[]|undefined{
   const id='o'+(index+1),dependsOn=index?['o'+index]:[];
   const base={id,dependsOn,source};
   const tab=tabObjective(source);
-  const destination=groundedDestination(source);
+  const reviewed=reviewedResultClause.exec(source);
+  const destination=reviewed?null:groundedDestination(source);
   const ordinal=contextualOrdinal(source);
   const count=presentedCount(source);
   const summary=summaryAuthority(source);
@@ -252,6 +256,7 @@ export function localObjectiveProposal(goal:string):WireObjective[]|undefined{
   if(discovery)entries.push({...base,capability:'summarize_page',args:{instruction:source}});
   else if(query&&query.length<=200&&!/@|https?:|[\r\n]/i.test(query))entries.push({...base,capability:'catalog_search',args:{query,placement:requestedTab(source,'current')}});
   else if(tab&&tab.count===1&&tab.operation!=='back')entries.push({...base,capability:'tab',args:{operation:tab.operation,count:1}});
+  else if(reviewed)entries.push({...base,capability:'open_link',args:{reference:reviewed[1],selector:null,placement:requestedTab(source,'current')}});
   else if(destination&&!destination.follow)entries.push({...base,capability:'navigate',args:{destination:destination.reference,placement:destination.tab}});
   else if(ordinal&&typeof ordinal.position==='number')entries.push({...base,capability:ordinal.action==='play'?'play_media':'open_link',args:{reference:source,placement:requestedTab(source,'current')}});
   else if(count)entries.push({...base,capability:'list_items',args:{count}});

@@ -234,7 +234,7 @@ test('a search requested in one new tab ends after that exact verified search',a
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
 
-test('versioned objective proposals stay grounded and minimize cloud inputs during execution',async()=>{
+test('deterministic compound objectives need no cloud inputs and retain verified resources',async()=>{
  const dir=await mkdtemp(resolve(tmpdir(),'assistant-objective-v1-'));
  const extension=resolve('apps/extension/.output/chrome-mv3-test');
  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
@@ -271,7 +271,7 @@ test('versioned objective proposals stay grounded and minimize cloud inputs duri
   await expect(page).toHaveURL('https://example.org/');
   await expect(panel.locator('.task-outcome summary')).toContainText('completed (2/2 verified)');
   const calls=await panel.evaluate(()=>(globalThis as any).objectiveFixtureTrace);
-  expect(calls.map((v:{mode:string})=>v.mode)).toEqual(['objectives']);
+  expect(calls).toEqual([]);
   expect(JSON.stringify(calls)).not.toMatch(/SECRET-FIXTURE-CONTENT|example\.org|example\.com/);
   expect(context.pages()).toHaveLength(before);
   await expect.poll(()=>panel.evaluate(async()=>{

@@ -40,6 +40,7 @@ test('a model can suggest a relevant public result but only a fresh review opens
   await expect(page).toHaveURL(/www\.google\.com\/search/);
   expect(searches).toBe(1);expect(visits).toBe(0);
   const requests=await panel.evaluate(()=>(globalThis as any).reviewedSearchCalls);
+  expect(requests.map((request:{mode:string})=>request.mode)).toEqual(['agent']);
   expect(requests.at(-1).publicSearch).toEqual({provider:'google',items:[{id:'e1',title:'Framework Documentation',domain:'example.org'}]});
   expect(JSON.stringify(requests)).not.toMatch(/PRIVATE-TEST-CONTENT|NEVER-TRANSMIT|example\.org\/docs/);
   await approve.evaluate((button:HTMLButtonElement)=>button.click());

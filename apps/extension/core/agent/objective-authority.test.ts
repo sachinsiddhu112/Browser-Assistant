@@ -169,3 +169,16 @@ describe('novel compound authority probes',()=>{
   expect(bindObjectiveAuthority([entries[0],{...entries[1],args:{operation:'new',count:1}}],goal,()=>undefined)[1].requirement).toBe('unverified_follow_up');
  });
 });
+
+it('compiles a relative search result into a reviewed item instead of a site called official',()=>{
+ const goal='Search Google for Framework documentation; then open the official website';
+ const proposal=localObjectiveProposal(goal);
+ expect(proposal?.map(o=>o.capability)).toEqual(['catalog_search','open_link']);
+ expect(bindObjectiveAuthority(proposal!,goal,()=>{throw Error('Must not resolve a website name')})).toMatchObject([
+  {requirement:'catalog_search',authority:{kind:'search',engine:'google'}},
+  {requirement:'open_link',authority:{kind:'reviewed_search_item',placement:'current'},input:{outputKey:'page',objectiveId:'o1'}},
+ ]);
+ expect(localObjectiveProposal(goal.replace('Google','YouTube'))).toBeUndefined();
+ const invented={id:'o2',capability:'navigate',dependsOn:['o1'],source:'open the official website',args:{destination:'official',placement:'new'}};
+ expect(bindObjectiveAuthority([proposal![0],invented],goal,()=> 'wrong-site')[1].authority).toEqual({kind:'unsupported'});
+});
