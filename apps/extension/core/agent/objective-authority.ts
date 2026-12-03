@@ -172,6 +172,8 @@ export function bindObjectiveAuthority(entries:readonly WireObjective[],goal:str
     !entries.slice(0,entries.indexOf(entry)).some(v=>v.capability==='list_items'))
    return done({...base,requirement:'list_items',authority:{kind:'list',count:args.count}});
   if(capability==='summarize_page'&&typeof args.instruction==='string'&&goalContains(clause,args.instruction)){
+   const discovery=pageDiscoveryAuthority(clause);
+   if(discovery)return done({...base,requirement:'summarize_page',authority:{kind:'page_discovery',query:discovery.query}});
    const authority=summaryAuthority(clause);
    if(authority)return done({...base,requirement:'summarize_page',authority});
   }
@@ -244,7 +246,12 @@ export function localObjectiveProposal(goal:string):WireObjective[]|undefined{
   const ordinal=contextualOrdinal(source);
   const count=presentedCount(source);
   const summary=summaryAuthority(source);
-  if(tab&&tab.count===1&&tab.operation!=='back')entries.push({...base,capability:'tab',args:{operation:tab.operation,count:1}});
+  const discovery=pageDiscoveryAuthority(source);
+  const search=/^(?:please\s+)?search\s+(?:(google|youtube|you tube)\s+)?for\s+(.+)$/i.exec(source);
+  const query=search?.[2].replace(/\s+(?:in|on)\s+(?:a |the )?(?:new|another|separate|same|current|this|existing) tab$/i,'').trim();
+  if(discovery)entries.push({...base,capability:'summarize_page',args:{instruction:source}});
+  else if(query&&query.length<=200&&!/@|https?:|[\r\n]/i.test(query))entries.push({...base,capability:'catalog_search',args:{query,placement:requestedTab(source,'current')}});
+  else if(tab&&tab.count===1&&tab.operation!=='back')entries.push({...base,capability:'tab',args:{operation:tab.operation,count:1}});
   else if(destination&&!destination.follow)entries.push({...base,capability:'navigate',args:{destination:destination.reference,placement:destination.tab}});
   else if(ordinal&&typeof ordinal.position==='number')entries.push({...base,capability:ordinal.action==='play'?'play_media':'open_link',args:{reference:source,placement:requestedTab(source,'current')}});
   else if(count)entries.push({...base,capability:'list_items',args:{count}});
