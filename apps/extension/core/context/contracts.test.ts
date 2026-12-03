@@ -40,3 +40,14 @@ it('allows an explicit matching resource to rebind only across browser epochs',(
  expect(matchesReadIntent({readFingerprint:undefined},{fingerprint:'different-document',
   restart:{epoch:'two',fingerprint:'original-resource'}})).toBe(false);
 });
+
+it('allows an original receipt reference only on a typed inverse operation',()=>{
+ const scope={taskId:crypto.randomUUID(),conversationId:crypto.randomUUID(),turnId:crypto.randomUUID()};
+ const original=crypto.randomUUID()+':1';
+ const event:JournalEvent={taskId:scope.taskId,actionId:1,objectiveId:'o1',operation:'undo_tab',reverses:original,
+  objectives:[{id:'o1',requirement:'tab',dependsOn:[]}],phase:'dispatching'};
+ expect(()=>validateJournalEvent(scope,event)).not.toThrow();
+ expect(()=>validateJournalEvent(scope,{...event,operation:'navigate'})).toThrow();
+ expect(()=>validateJournalEvent(scope,{...event,reverses:'not-an-action'})).toThrow();
+ expect(()=>validateJournalEvent(scope,{...event,objectiveId:undefined})).toThrow();
+});

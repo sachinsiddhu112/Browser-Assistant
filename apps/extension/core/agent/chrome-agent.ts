@@ -36,7 +36,7 @@ import {resolveReversibleContext} from '../context/context-manager';
 import {createIndexedJournal} from '../context/indexeddb';
 import {SessionAttempts,sessionAttemptsKey} from '../context/session-attempts';
 import {expectedAfter,readyChanges,requestsUndo,resolveUndo,reversibleHistoryKey,reversibleKey,sameValue,TabChange,ReversibleTurn} from '../context/reversible';
-import {HISTORY_KEY,readOnlyContinuationOperations,type TaskScope,type TaskStatus} from '../context/contracts';
+import {HISTORY_KEY,readOnlyContinuationOperations,type JournalEvent,type TaskScope,type TaskStatus} from '../context/contracts';
 import {checkedSite,groundedDestination,trustedDestination,rememberSite,SAVED_DESTINATIONS,verifiedNamedLanding,verifiedMailboxLanding,verifiedSiteRecords} from './site-resolver';
 import {proveReadIntent,readOnlyContinuationObjective,type ReadOnlySelection} from '../context/read-only-continuation';
 type NavigationOutcome={status:'verified'|'stale'|'uncertain'|'blocked';summary:string;question?:string;
@@ -196,8 +196,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    (await browser.storage.local.get(HISTORY_KEY))[HISTORY_KEY]===true?
    {taskId,conversationId:options.chatId,turnId:options.turnId}:undefined;
   const journal=journalScope?createIndexedJournal(indexedDB):undefined;
-  let sessionAttempts:SessionAttempts|undefined,sessionAttemptTask:string|undefined;
-  const recordSessionAttempt=async(event:import('../context/contracts').JournalEvent)=>{
+  let sessionAttempts:SessionAttempts|undefined,sessionAttemptTask:string|undefined,lastSessionDispatch:JournalEvent|undefined;
+  const recordSessionAttempt=async(event:JournalEvent)=>{
    if(!sessionAttempts||sessionAttemptTask!==taskId){
     sessionAttemptTask=taskId;
     sessionAttempts=new SessionAttempts(journalScope??{
@@ -205,6 +205,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     });
    }
    sessionAttempts.record(event);
+   if(event.phase==='dispatching')lastSessionDispatch=event;
    if(!options.incognito)await browser.storage.session.set({[sessionAttemptsKey(windowId)]:sessionAttempts.snapshot()});
   };
   const checkpoint=await browser.storage.session.get(key);
@@ -242,7 +243,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    const parsed=TabChange.safeParse(change);
    if(!parsed.success){untrackedChange=true;return}
    if(sameValue(parsed.data.before,parsed.data.after))return;
-   changes.push(parsed.data);
+   const action=lastSessionDispatch;
+   changes.push({...parsed.data,...(action?.taskId===taskId&&action.operation==='tab'?{actionId:action.actionId}:{})});
    if(untrackedChange||changes.length>8)return;
    const historyKey=reversibleHistoryKey(windowId);
    const { [historyKey]:prior }=await browser.storage.session.get(historyKey);
@@ -300,22 +302,61 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    }
    for(const change of latest)if(!await validate(change,change.after))
     return {kind:'result',message:'The original tab or settings have changed. Nothing was overwritten.'};
-   let restored=0;
-   for(const change of [...selected].reverse()){
+   const reverseOrder=[...selected].reverse();
+   const objectiveSpecs=reverseOrder.map((_,index)=>({id:'o'+(index+1),requirement:'tab',dependsOn:index?['o'+index]:[]}));
+   let reverseScope:TaskScope|undefined;
+   const originalReceipts=new Map<number,string>();
+   if(journal&&journalScope&&reverseOrder.every(change=>change.actionId!==undefined)){
+    const originalLinks=await journal.linksByTurn(journalScope.conversationId,currentRecord().turnId);
+    if(originalLinks.some(link=>link.taskId===targetRecord&&link.relation==='originated')){
+     const receipts=await journal.receipts(targetRecord);
+     for(const change of reverseOrder){
+      const receipt=receipts.find(row=>row.id===targetRecord+':'+change.actionId&&row.operation==='tab'&&row.executedInTurnId===currentRecord().turnId);
+      if(receipt&&change.actionId!==undefined)originalReceipts.set(change.actionId,receipt.id);
+     }
+     if(reverseOrder.every(change=>originalReceipts.has(change.actionId!))){
+      await journal.begin(journalScope);
+      reverseScope=journalScope;
+      await journal.linkTurn({...reverseScope,taskId:targetRecord},'undo_requested');
+      await journal.stageObjectives(reverseScope,objectiveSpecs);
+     }
+    }
+   }
+   let restored=0,possible=false;
+   for(const [step,change] of reverseOrder.entries()){
     if(signal.aborted||!await validate(change,change.after))break;
     const index=currentRecord().changes.indexOf(change);
     if(index<0)break;
+    const reverses=reverseScope?originalReceipts.get(change.actionId!):undefined;
+    const log=async(phase:JournalEvent['phase'])=>{
+     const event:JournalEvent={taskId,actionId:step+1,objectiveId:objectiveSpecs[step].id,objectives:objectiveSpecs,
+      operation:'undo_tab',phase,...(reverses?{reverses}:{}),...(phase==='verified'?{objectiveVerified:true as const}:{})};
+     await recordSessionAttempt(event);
+     if(journal&&reverseScope)await journal.record(reverseScope,event);
+    };
+    let dispatchStarted=false;
     try{
-     // Reserve only this inverse. A crash leaves it uncertain and preserves all untouched changes.
+     await log('dispatching');
+     // Reserve only this inverse. Interrupted changes are never repeated.
      await remember(index,'dispatched');
-     if(signal.aborted||!await validate(change,change.after))break;
+     if(signal.aborted||!await validate(change,change.after)){await log('not_dispatched');break}
+     signal.throwIfAborted();
+     dispatchStarted=true;
      if(change.property==='muted')await browser.tabs.update(change.tabId,{muted:change.before});
      else await browser.tabs.setZoom(change.tabId,change.before);
-     if(!await validate(change,change.before))break;
+     if(!await validate(change,change.before)){
+      possible=true;await log('uncertain');break;
+     }
+     await log('verified');
      await remember(index,'reversed');
      restored++;
-    }catch{break}
+    }catch{
+     possible=dispatchStarted;
+     await log(dispatchStarted?'uncertain':'not_dispatched').catch(()=>{});
+     break;
+    }
    }
+   if(journal&&reverseScope)await journal.finish(reverseScope,possible?'uncertain':restored===selected.length?'completed':'partial').catch(()=>{});
    if(restored!==selected.length)
     return {kind:'result',message:'Restored '+restored+' of '+selected.length+' settings. The remaining changes were not replayed.'};
    return {kind:'result',message:'Restored the previous task’s '+restored+(restored===1?' change.':' changes.')};

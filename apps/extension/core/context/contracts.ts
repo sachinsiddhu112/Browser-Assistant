@@ -11,7 +11,7 @@ export const MAX_INTERRUPTED_TASKS=12;
 export type ActionIdentity={taskId:string;actionId:number;objectiveId?:string;operation:string};
 export type TaskStatus='running'|'completed'|'partial'|'blocked'|'uncertain'|'awaiting_clarification'|'cancelled';
 export type ObjectiveSpec={id:string;requirement:string;dependsOn:readonly string[]};
-export type JournalEvent=ActionIdentity&{objectives:readonly ObjectiveSpec[];objectiveRevision?:number;objectiveVerified?:true;phase:'dispatching'|'not_dispatched'|'verified'|'uncertain'};
+export type JournalEvent=ActionIdentity&{objectives:readonly ObjectiveSpec[];objectiveRevision?:number;objectiveVerified?:true;reverses?:string;phase:'dispatching'|'not_dispatched'|'verified'|'uncertain'};
 export type TaskScope={taskId:string;conversationId:string;turnId:string};
 export type AttemptStatus=JournalEvent['phase']|'prepared';
 
@@ -21,9 +21,9 @@ export type TurnTaskRelation='originated'|'continued'|'corrected'|'clarified'|'u
 export type Link={id:string;turnId:string;taskId:string;relation:TurnTaskRelation};
 export type Task={id:string;conversationId:string;originTurnId:string;activeTurnId:string;revision:number;summaryClaim?:{objectiveId:string;objectiveRevision:number};readOnlyClaim?:ReadOnlyContinuationCandidate;submissionClaim?:SubmissionClaim;status:TaskStatus;createdAt:number;updatedAt:number};
 export type Objective={id:string;taskId:string;requirement:string;dependsOn:readonly string[];revision:number;status:'pending'|'verified'|'needs_review'|'retired';sourceTurnId?:string;readFingerprint?:string;readRestart?:ReadRestartProof};
-export type Attempt={id:string;objectiveId:string;objectiveRevision?:number;taskId:string;executedInTurnId:string;operation:string;status:AttemptStatus;createdAt:number;dispatchedAt?:number};
+export type Attempt={id:string;objectiveId:string;objectiveRevision?:number;taskId:string;executedInTurnId:string;operation:string;status:AttemptStatus;createdAt:number;dispatchedAt?:number;reverses?:string};
 export type PendingAttempt=Attempt&{status:'prepared'|'dispatching'|'uncertain'};
-export type Receipt={id:string;actionAttemptId:string;objectiveId:string;objectiveRevision?:number;taskId:string;executedInTurnId:string;operation:string;createdAt:number};
+export type Receipt={id:string;actionAttemptId:string;objectiveId:string;objectiveRevision?:number;taskId:string;executedInTurnId:string;operation:string;createdAt:number;reverses?:string};
 
 export type ObjectiveRevision=Objective&{objectiveId:string;taskRevision:number;createdAt:number};
 export type ObjectiveCorrection={expectedRevision:number;objectives:readonly ObjectiveSpec[];changedObjectiveIds?:readonly string[]};
@@ -111,6 +111,8 @@ export function validateObjectiveSpecs(objectives:readonly ObjectiveSpec[]){
 export function validateJournalEvent(scope:TaskScope,event:JournalEvent){
  if(event.taskId!==scope.taskId||!Number.isInteger(event.actionId)||event.actionId<1||event.actionId>MAX_ACTIONS||
  !/^[a-z_]{2,35}$/.test(event.operation)||
+ (event.reverses!==undefined&&(event.operation!=='undo_tab'||!event.objectiveId||
+  !/^[a-f0-9-]{36}:[1-9][0-9]?$/.test(event.reverses)))||
  (event.objectiveRevision!==undefined&&(!Number.isInteger(event.objectiveRevision)||event.objectiveRevision<1||event.objectiveRevision>MAX_GRAPH_REVISIONS))||
  !['dispatching','not_dispatched','verified','uncertain'].includes(event.phase))throw new Error('Invalid action journal event.');
  const seen=validateObjectiveSpecs(event.objectives);

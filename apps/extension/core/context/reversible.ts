@@ -1,6 +1,6 @@
 import {z} from 'zod';
 
-const common={tabId:z.number().int().nonnegative(),documentId:z.string().min(1).max(100),url:z.string().max(1500).startsWith('https:')};
+const common={actionId:z.number().int().min(1).max(48).optional(),tabId:z.number().int().nonnegative(),documentId:z.string().min(1).max(100),url:z.string().max(1500).startsWith('https:')};
 export const TabChange=z.discriminatedUnion('property',[
  z.object({...common,property:z.literal('muted'),before:z.boolean(),after:z.boolean()}).strict(),
  z.object({...common,property:z.literal('zoom'),before:z.number().min(.25).max(5),after:z.number().min(.25).max(5)}).strict(),

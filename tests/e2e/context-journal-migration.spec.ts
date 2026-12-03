@@ -456,3 +456,37 @@ test('refuses an initial task completion without receipts for every active objec
  },journalModule);
  expect(status).toBe('partial');
 });
+
+
+test('an inverse receipt requires a distinct linked verified original action',async({page})=>{
+ const result=await page.evaluate(async moduleUrl=>{
+  const {createIndexedJournal}=await import(moduleUrl);
+  const journal:ContextJournal=createIndexedJournal(indexedDB,'linked-undo');
+  const scope=()=>({conversationId:crypto.randomUUID(),taskId:crypto.randomUUID(),turnId:crypto.randomUUID()});
+  const original=scope(),other=scope(),undo={...scope(),conversationId:original.conversationId};
+  const objectives=[{id:'o1',requirement:'tab',dependsOn:[]}];
+  const event=(taskId:string,operation:string)=>({taskId,actionId:1,objectiveId:'o1',operation,objectives,phase:'dispatching' as const});
+  for(const task of [original,other]){
+   await journal.begin(task);
+   const effect=event(task.taskId,'tab');
+   await journal.record(task,effect);
+   await journal.record(task,{...effect,phase:'verified',objectiveVerified:true});
+   await journal.finish(task,'completed');
+  }
+  await journal.begin(undo);
+  await journal.stageObjectives(undo,objectives);
+  const attempt={...event(undo.taskId,'undo_tab'),reverses:original.taskId+':1'};
+  const denied=(p:Promise<unknown>)=>p.then(()=>false,()=>true);
+  const noLink=await denied(journal.record(undo,attempt));
+  await journal.linkTurn({...undo,taskId:original.taskId},'undo_requested');
+  const wrongTask=await denied(journal.record(undo,{...attempt,reverses:other.taskId+':1'}));
+  await journal.record(undo,attempt);
+  const wrongReceipt=await denied(journal.record(undo,{...attempt,reverses:original.taskId+':2',phase:'verified',objectiveVerified:true}));
+  await journal.record(undo,{...attempt,phase:'verified',objectiveVerified:true});
+  await journal.finish(undo,'completed');
+  return {noLink,wrongTask,wrongReceipt,reverse:(await journal.receipts(undo.taskId))[0].reverses,
+   original:(await journal.receipts(original.taskId))[0].id,status:(await journal.recent(undo.conversationId)).find(t=>t.id===undo.taskId)?.status};
+ },journalModule);
+ expect(result).toMatchObject({noLink:true,wrongTask:true,wrongReceipt:true,status:'completed'});
+ expect(result.reverse).toBe(result.original);
+});

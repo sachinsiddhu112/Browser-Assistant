@@ -441,18 +441,30 @@ export function createIndexedJournal(factory:IDBFactory,name='browser-assistant-
     if(current.status!=='pending'||current.revision!==(event.objectiveRevision??1))throw error();
     for(const dependency of current.dependsOn)
      if((await db.get('objectives',dependency))?.status!=='verified')throw error();
+    if(event.operation==='undo_tab'){
+     if(!event.reverses)throw error();
+     const original=await db.get('actionReceipts',event.reverses);
+     const originalTask=original&&await db.get('tasks',original.taskId);
+     const link=originalTask&&await db.get('turnTaskLinks',originalTask.id+':'+scope.turnId);
+     if(!original||!originalTask||originalTask.id===scope.taskId||originalTask.conversationId!==scope.conversationId||
+        link?.relation!=='undo_requested'||original.operation!=='tab'||original.actionAttemptId!==original.id)throw error();
+     const originalAttempt=await db.get('actionAttempts',original.actionAttemptId);
+     if(!originalAttempt||originalAttempt.status!=='verified'||originalAttempt.operation!=='tab'||
+        originalAttempt.taskId!==original.taskId||originalAttempt.objectiveId!==original.objectiveId)throw error();
+    }
     const attempt:Attempt={id,objectiveId:objective,objectiveRevision:current.revision,taskId:scope.taskId,
-     executedInTurnId:scope.turnId,operation:event.operation,status:'prepared',createdAt:t};
+     executedInTurnId:scope.turnId,operation:event.operation,status:'prepared',createdAt:t,
+     ...(event.reverses?{reverses:event.reverses}:{})};
     await db.add('actionAttempts',attempt);
     await db.put('actionAttempts',{...attempt,status:'dispatching',dispatchedAt:t});
     await db.put('tasks',{...task,status:'running',updatedAt:t});
    }else{
-    if(!previous||previous.objectiveId!==objective||previous.operation!==event.operation||
+    if(!previous||previous.objectiveId!==objective||previous.operation!==event.operation||previous.reverses!==event.reverses||
        previous.executedInTurnId!==scope.turnId||(previous.objectiveRevision??1)!==(event.objectiveRevision??1)||
        !canTransition(previous.status,event.phase))throw error();
     await db.put('actionAttempts',{...previous,status:event.phase});
     if(event.phase==='verified'){
-     await db.add('actionReceipts',{id,actionAttemptId:id,objectiveId:objective,objectiveRevision:previous.objectiveRevision,taskId:scope.taskId,executedInTurnId:scope.turnId,operation:event.operation,createdAt:t});
+     await db.add('actionReceipts',{id,actionAttemptId:id,objectiveId:objective,objectiveRevision:previous.objectiveRevision,taskId:scope.taskId,executedInTurnId:scope.turnId,operation:event.operation,createdAt:t,...(previous.reverses?{reverses:previous.reverses}:{})});
      if(event.objectiveVerified){
       const o=await db.get('objectives',objective);
       if(!o||!event.objectiveId||o.status!=='pending'||o.revision!==(previous.objectiveRevision??1))throw error();

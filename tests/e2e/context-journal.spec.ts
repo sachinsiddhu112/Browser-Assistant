@@ -91,6 +91,7 @@ for(const scoped of [false,true])test(scoped
   args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
  try{
   const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  if(scoped)await worker.evaluate(()=>chrome.storage.local.set({'assistant.context.durableHistory':true}));
   await context.route('https://example.com/**',r=>r.fulfill({contentType:'text/html',body:'<main>Undo fixture</main>'}));
   const source=await context.newPage();await source.goto('https://example.com/');
   const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
@@ -139,6 +140,32 @@ for(const scoped of [false,true])test(scoped
    await expect(result).toHaveText('Restored the previous task’s 1 change.');
    expect(await read()).toEqual({muted:false,zoom:1.25});
    expect(await worker.evaluate(async()=> (await chrome.tabs.query({active:true,lastFocusedWindow:true}))[0]?.id)).not.toBe(id);
+   const evidence=await panel.evaluate(async()=>{
+    const request=indexedDB.open('browser-assistant-context-v1');
+    const db=await new Promise<IDBDatabase>((resolve,reject)=>{
+     request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);
+    });
+    try{
+     const tx=db.transaction(['actionReceipts','actionAttempts','turnTaskLinks'],'readonly');
+     const rows=(store:string)=>new Promise<any[]>((resolve,reject)=>{const q=tx.objectStore(store).getAll();q.onsuccess=()=>resolve(q.result);q.onerror=()=>reject(q.error)});
+     const [receipts,attempts,links]=await Promise.all(['actionReceipts','actionAttempts','turnTaskLinks'].map(rows));
+     const related=links.filter(row=>row.relation==='undo_requested');
+     const reversed=receipts.filter(row=>row.operation==='undo_tab');
+     return {related,reversed,original:receipts.filter(row=>row.operation==='tab'),
+      inverseAttempts:attempts.filter(row=>row.operation==='undo_tab')};
+    }finally{db.close()}
+   });
+   expect(evidence.related).toHaveLength(2);
+   expect(evidence.reversed).toHaveLength(2);
+   for(const reverse of evidence.reversed){
+    const original=evidence.original.find(row=>row.id===reverse.reverses);
+    expect(original).toBeDefined();
+    expect(original?.taskId).not.toBe(reverse.taskId);
+    expect(evidence.related).toContainEqual(expect.objectContaining({taskId:original!.taskId,turnId:reverse.executedInTurnId}));
+    expect(evidence.inverseAttempts).toContainEqual(expect.objectContaining({id:reverse.actionAttemptId,status:'verified',reverses:reverse.reverses}));
+   }
+   expect(new Set(evidence.reversed.map(row=>row.reverses)).size).toBe(2);
+   expect(JSON.stringify(evidence)).not.toMatch(/example\.com|Undo fixture|documentId/);
    return;
   }
   await run('Revert previous changes.');
