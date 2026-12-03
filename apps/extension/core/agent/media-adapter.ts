@@ -9,7 +9,7 @@ type Active={id:number;url?:string};
 export async function observeMediaItems(doc:Bound,url:string,observationId:string):Promise<BoundItem[]|null>{
  const query=youtubeResultsQuery(url);
  if(!query)return null;
- const [capture]=await browser.scripting.executeScript({target:doc,func:readYouTubeChoices,args:[query,true]});
+ const [capture]=await browser.scripting.executeScript({target:doc,func:readYouTubeChoices,args:[query,false,24]});
  if(capture?.documentId!==doc.documentIds[0])throw new Error('The video results changed.');
  return (capture.result??[]).map(({title,id:video},index)=>({id:'e'+(33+index),observationId,kind:'video',title,
   position:index+1,groupId:'g1',collection:'content',url:'https://www.youtube.com/watch?v='+video}));

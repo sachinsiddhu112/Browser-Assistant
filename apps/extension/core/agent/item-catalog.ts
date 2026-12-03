@@ -48,7 +48,10 @@ export function explicitItemOpen(goal:string,item:BoundItem,items:readonly Bound
 
 // These are authorization checks for a generic reference, not a website or task route.
 export function contextualOrdinal(goal:string){
- const g=norm(goal).replace(/^(?:(?:ok now|okay now|okay|please|can you|could you|would you) )+/,'').replace(/ please$/,'');
+ const g0=norm(goal).replace(/^(?:(?:ok now|okay now|okay|please|can you|could you|would you) )+/,'').replace(/ please$/,'');
+ const currentPrefix=/^(?:check|look at|inspect) (?:the )?(?:current|this) (?:tab|page) (?:and|then) /;
+ const explicitCurrent=currentPrefix.test(g0);
+ const g=g0.replace(currentPrefix,'');
  const match=/^(open|visit|view|play|watch|listen to) (?:(?:the|very) )*(?:(?:number|item|result|video) )?(last|[a-z]+|[1-9]\d?(?:st|nd|rd|th)?)(?: (?:(?:one )?(?:item|(?:search )?result|link|video)|one))?(?: (on (?:this|(?:the )?current) page|from (?:this|(?:the )?current) page|you showed(?: me)?(?: earlier)?|i showed you(?: earlier)?|from (?:the|that) (?:earlier|previous) list))?(?: in (?:a|the|this) (?:new|another|same|current) tab)?$/.exec(g);
  if(!match||['open','not','never','close'].includes(match[2]))return;
  const cardinal=/\b(?:number|item|result|video) \w+/.test(g)?['one','two','three','four','five','six','seven','eight','nine','ten','eleven','twelve'].indexOf(match[2])+1:0;
@@ -58,7 +61,7 @@ export function contextualOrdinal(goal:string){
  if(/^\d+$/.test(match[2])&&!/\b(?:item|result|video|link|number|one)\b/.test(g))return;
  const action=['play','watch','listen to'].includes(match[1])?'play' as const:'open' as const;
  const scope=match[3]?(match[3].endsWith(' page')?'current' as const:
-  match[3].startsWith('i showed you')?'user_presented' as const:'presented' as const):undefined;
+  match[3].startsWith('i showed you')?'user_presented' as const:'presented' as const):explicitCurrent?'current' as const:undefined;
  return {action,position,...(scope?{scope}:{})};
 }
 

@@ -1,0 +1,39 @@
+import type {BoundItem} from './item-catalog';
+
+type Scope={tabId:number;documentId:string;url:string;position:number;kind:'video'|'search_result'};
+export type DiscoveryDecision='ready'|'expand'|'unavailable'|'changed'|'ambiguous';
+/** A bounded local catalog expansion. The same document and existing rank
+ * identities must survive each observation. Never renumber a viewport. */
+export class OrdinalDiscovery{
+ private scope?:Scope;
+ private ranks=new Map<number,string>();
+ private moves=0;
+ private started=0;
+ private stopped=false;
+ constructor(private readonly clock:()=>number=Date.now){}
+ inspect(scope:Scope,items:readonly BoundItem[]):DiscoveryDecision{
+  if(this.stopped)return 'changed';
+  if(!Number.isSafeInteger(scope.position)||scope.position<1||scope.position>12)return 'unavailable';
+  if(this.scope&&JSON.stringify(this.scope)!==JSON.stringify(scope)){this.stopped=true;return 'changed'}
+  if(!this.scope){this.scope={...scope};this.started=this.clock()}
+  const rows=items.filter(i=>i.kind===scope.kind&&i.collection==='content');
+  if(new Set(rows.map(i=>i.groupId)).size>1)return 'ambiguous';
+  const fresh=new Map<number,string>();
+  for(const row of rows){
+   if(fresh.has(row.position))return 'ambiguous';
+   fresh.set(row.position,JSON.stringify([row.url,row.title]));
+  }
+  if([...this.ranks].some(([rank,key])=>fresh.get(rank)!==key)){this.stopped=true;return 'changed'}
+  this.ranks=fresh;
+  if(fresh.has(scope.position))return 'ready';
+  // Missing earlier ranks are not silently compacted. Expand only a rendered
+  // prefix; if a later position is already present the missing slot is unsafe.
+  if(rows.some(r=>r.position>scope.position))return 'unavailable';
+  if(this.moves>=3||this.clock()-this.started>=8000)return 'unavailable';
+  return 'expand';
+ }
+ reserve(scope:Scope,items:readonly BoundItem[]){
+  if(this.inspect(scope,items)!=='expand')return false;
+  this.moves++;return true;
+ }
+}

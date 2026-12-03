@@ -15,7 +15,8 @@ export function sameYouTubeDestination(actual:string|undefined,expected:string){
 }
 
 /** Runs in the verified search document. No model, clicks, or page-provided code. */
-export function readYouTubeChoices(expectedQuery:string,visibleOnly=false){
+export function readYouTubeChoices(expectedQuery:string,visibleOnly=false,maxChoices=visibleOnly?12:4){
+ const cap=Math.max(1,Math.min(24,Math.trunc(maxChoices)||4));
  if(location.origin!=='https://www.youtube.com'||location.pathname!=='/results')return [];
  const requested=new URL(location.href).searchParams.getAll('search_query');
  if(requested.length!==1||requested[0]!==expectedQuery)return [];
@@ -37,7 +38,7 @@ export function readYouTubeChoices(expectedQuery:string,visibleOnly=false){
     .replace(/\s+/g,' ').trim().slice(0,160);
   if(!title)continue;
   choices.push({id:ids[0],title});
-  if(choices.length===(visibleOnly?12:4))break;
+  if(choices.length===cap)break;
  }
  return choices;
 }

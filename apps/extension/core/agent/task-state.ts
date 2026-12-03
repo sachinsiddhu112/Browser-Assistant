@@ -9,7 +9,7 @@ import {parseNamedSite,parseSiteIntent,type SiteIntent} from '../site-intent';
 type Action=AgentDecision['kind'];
 type Requirement=CapabilityRequirement;
 type EvidenceAction=Action|'list_items'|'mail_applications'|'page_summary';
-export type TaskScope={modelObjectives?:readonly BoundObjective[];tabPlan?:readonly TabObjective[];standaloneNavigation?:boolean;authorizedSearch?:PublicSearchAuthority;requiredNavigation?:boolean;mailApplications?:boolean;list?:{expectedCount:number;requiresSearch:boolean};contextualAction?:'open_link'|'play_media'};
+export type TaskScope={ordinalDiscovery?:boolean;modelObjectives?:readonly BoundObjective[];tabPlan?:readonly TabObjective[];standaloneNavigation?:boolean;authorizedSearch?:PublicSearchAuthority;requiredNavigation?:boolean;mailApplications?:boolean;list?:{expectedCount:number;requiresSearch:boolean};contextualAction?:'open_link'|'play_media'};
 type Objective={id:string;dependsOn:readonly string[];requirement:Requirement;target?:string;
  status:'pending'|'in_progress'|'verified'|'partial'|'blocked'};
 type Receipt={actionId:number;kind:EvidenceAction;observationId:string;objectiveId?:string;read?:true;browserTabId?:number};
@@ -46,7 +46,9 @@ export class TaskState {
  status:Status='running';
  private verifiedCandidates=new Set<string>();
  private modelDriven=false;
+ private ordinalDiscovery=false;
  constructor(goal:string,targets:readonly string[]=[],scope:TaskScope={}){
+  this.ordinalDiscovery=scope.ordinalDiscovery===true;
   if(scope.modelObjectives?.length){
    this.modelDriven=true;
    this.objectives=validateObjectivePlan(scope.modelObjectives).map((o,i)=>({...o,status:i?'pending':'in_progress'}));
@@ -131,11 +133,12 @@ export class TaskState {
     catalog_search:['search','youtube_search'],list_items:[],summarize_page:[],compare_repositories:[],open_link:['resolve_item','open_link'],
     play_media:['resolve_item','play_media'],unverified_follow_up:[],mail_applications:[],
    };
-   return actions.filter(kind=>kind==='ask'||kind==='finish'||kind==='wait'||allowed[this.active!].includes(kind));
+   return actions.filter(kind=>kind==='ask'||kind==='finish'||kind==='wait'||allowed[this.active!].includes(kind)||
+    this.ordinalDiscovery&&kind==='scroll'&&(this.active==='open_link'||this.active==='play_media'));
   }
   if(this.active==='navigate')return actions.filter(kind=>kind==='resolve'||kind==='resolve_site'||kind==='navigate'||kind==='wait'||kind==='ask'||kind==='finish');
   if(this.active==='catalog_search')return actions.filter(kind=>['search','youtube_search','ask','finish','wait'].includes(kind));
-  if(this.active==='open_link'||this.active==='play_media')return actions.filter(kind=>kind===this.active||kind==='resolve_item'||kind==='ask'||kind==='finish'||kind==='wait');
+  if(this.active==='open_link'||this.active==='play_media')return actions.filter(kind=>kind===this.active||kind==='resolve_item'||kind==='ask'||kind==='finish'||kind==='wait'||this.ordinalDiscovery&&kind==='scroll');
   if(this.required.includes('list_items')){
    const allowed:Action[]=['ask','finish','wait'];
    return actions.filter(kind=>allowed.includes(kind));

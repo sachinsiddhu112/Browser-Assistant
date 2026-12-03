@@ -67,6 +67,7 @@ type Input={
  mailApplications?(signal:AbortSignal):Promise<{message:string;complete:boolean;verified:boolean}>;
  navigationPlacement?:'new'|'current';
  deterministicPlan?(context:AgentContext):AgentDecision|undefined;
+ ordinalDiscovery?:boolean;
  contextualAction?:'open_link'|'play_media';
  contextualFailure?():{message:string;code:Diagnostic['code']}|undefined;
  navigationTargets?:readonly string[];
@@ -97,7 +98,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
  const approvedTabSteps=tabPlan.flatMap(({operation,count})=>Array<TabObjective['operation']>(count).fill(operation));
  const history:AgentContext['history']=[];
  const performed=new Set<string>();
- const state=new TaskState(input.goal,input.navigationTargets,{tabPlan,modelObjectives:input.modelObjectives,authorizedSearch:input.authorizedSearch,standaloneNavigation:input.standaloneNavigation,requiredNavigation:input.requiredNavigation,mailApplications:!!input.mailApplications,list:input.listOutcome,contextualAction:input.contextualAction});
+ const state=new TaskState(input.goal,input.navigationTargets,{tabPlan,ordinalDiscovery:input.ordinalDiscovery,modelObjectives:input.modelObjectives,authorizedSearch:input.authorizedSearch,standaloneNavigation:input.standaloneNavigation,requiredNavigation:input.requiredNavigation,mailApplications:!!input.mailApplications,list:input.listOutcome,contextualAction:input.contextualAction});
  const outputTaskId=input.taskId??crypto.randomUUID();
  const outputs=new ObjectiveOutputStore(outputTaskId,input.modelObjectives??[]);
  const verifiedIds=()=>new Set(state.objectives.filter(o=>o.status==='verified').map(o=>o.id));
@@ -589,6 +590,8 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
     !hasEvidence?'OUTCOME_UNVERIFIED':decision.status==='partial'?'PREMATURE_FINISH':undefined);
   }
   const kind=decision.kind;
+  if(kind==='scroll'&&input.ordinalDiscovery&&(state.active==='open_link'||state.active==='play_media')&&!deterministic)
+   return result('Only bounded local discovery may scroll for the requested item. Nothing was opened.','POLICY_BLOCKED');
   const tabStep=state.receipts.filter(r=>r.kind==='tab').length;
   if(kind==='tab'&&(state.active!=='tab'||approvedTabSteps[tabStep]!==decision.operation)){
    const code=approvedTabSteps.length&&tabStep>=approvedTabSteps.length?'OBJECTIVE_ALREADY_COMPLETE':'ACTION_UNAVAILABLE';

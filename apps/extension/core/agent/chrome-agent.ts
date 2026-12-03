@@ -11,6 +11,7 @@ import {contextualOrdinal,contextualItemPhrase,reconcilePresentedPhrase,explicit
 import {groundedTextReference,resolveObservedTarget} from './target-resolution';
 import {sameYouTubeDestination} from '../youtube';
 import {mediaDestination,observeMediaItems,verifyMediaPlayback} from './media-adapter';
+import {OrdinalDiscovery} from './item-discovery';
 import {objectiveInferenceRoute,privateInferenceIntent,privateInferenceSurface} from './data-policy';
 import {objectiveCloudContext} from './inference-context';
 import {matchesPublicSearch,publicSearchAuthority,type PublicSearchAuthority} from './search-authority';
@@ -1300,6 +1301,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       currentPresented=collection;
       return {observationId:observation.id,titles:subset.map(i=>i.title),positions:subset.map(i=>i.position),collection};
    }
+   const discovery=new OrdinalDiscovery();
+   let pendingDiscovery:{scope:{tabId:number;documentId:string;url:string;position:number;kind:'video'|'search_result'};observationId:string}|undefined;
    const result=await runBrowserAgent({
     signal,goal,taskId,navigationTargets,tabObjective:tabCapability,modelObjectives:inferred,initialSequence:resumed?.previousActionId,
     focus:async(o,activeObjective,dependencyOutput)=>{
@@ -1398,7 +1401,27 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      return report(true);
     }:undefined,
     navigationPlacement:directDestination?.tab,
+    ordinalDiscovery:!!(restoreSelection||liveOrdinal||searchScope?.result||inferred?.some(o=>o.authority.kind==='item')),
     deterministicPlan:context=>{
+     pendingDiscovery=undefined;
+     const request=focus?focus.authority.kind==='item'&&!focus.input?focus.authority:undefined:
+      searchScope?.result&&scopedSearchTab?searchScope.result:liveOrdinal;
+     if(request&&typeof request.position==='number'&&expected?.url&&bound&&!protectsInference&&!privateSurface()&&
+       (request.action==='play'?!!youtubeResultsQuery(expected.url):googleResultsPage(expected.url))){
+      const scope={tabId:expected.id,documentId:bound.documentIds[0],url:expected.url,position:request.position,
+       kind:request.action==='play'?'video' as const:'search_result' as const};
+      const decision=discovery.inspect(scope,items);
+      if(decision==='expand'){
+       pendingDiscovery={scope,observationId:context.observation.id};
+       return {kind:'scroll',direction:'down'};
+      }
+      if(decision!=='ready'){
+       const message=decision==='changed'?'The result order or document changed during discovery. Nothing was opened.':
+        decision==='ambiguous'?'More than one result group matches. Give the exact title.':'The requested result could not be verified within the discovery budget. Nothing was opened or played.';
+       contextFailure={message,code:'INVALID_TARGET'};
+       return {kind:'finish',status:'partial',message};
+      }
+     }
      if(focus?.authority.kind==='repository_search')return {kind:'search',text:focus.authority.query,placement:'current'};
      if(focus?.authority.kind==='repository_open')
       return context.observation.elements.some(element=>element.id==='e80')?{kind:'open_link',observation:context.observation.id,element:'e80',placement:'current'}:
@@ -1777,16 +1800,21 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      },
      scroll:async d=>{
       const tab=await same();
+      const scoped=pendingDiscovery;pendingDiscovery=undefined;
+      if(scoped&&(d.direction!=='down'||tab.id!==scoped.scope.tabId||tab.url!==scoped.scope.url||
+        bound?.documentIds[0]!==scoped.scope.documentId||observed.id!==scoped.observationId||!discovery.reserve(scoped.scope,items)))
+       return status('The item discovery scope changed. No scrolling occurred.','blocked');
       // Do not invoke even local generic skills on a private inbox.
       if(!tab.url||!bound||privateMailbox(tab.url))return status('Select a permitted web page.','blocked');
       const target=await adapter.bindDocument(bound);
       await same();
       const [moved]=await adapter.executeScript({target,func:async(direction:string,url:string)=>{
-       if(location.href!==url)return false;
+       if(location.href!==url||document.visibilityState!=='visible'||document.querySelector('dialog[open],[aria-modal="true"]'))return false;
        const before=scrollY;scrollBy({top:Math.round(innerHeight*.78)*(direction==='down'?1:-1),behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
        await new Promise(resolve=>setTimeout(resolve,490));
        return Math.abs(scrollY-before)>1;
       },args:[d.direction,tab.url]});
+      if(moved?.documentId!==target.documentIds[0])return status('The page changed during scrolling. No item was opened.','uncertain');
       if(!moved?.result)return status('The page did not scroll in that direction.','blocked');
       await same();
       return status('Scroll completed on the verified tab.');
