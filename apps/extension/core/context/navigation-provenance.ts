@@ -9,7 +9,7 @@ const ttl=15*60_000;
 export function restorableSearch(raw:string){
  try{
   const u=new URL(raw);
-  if(u.username||u.password||u.hash)return;
+  if(u.username||u.password||u.hash||u.port||raw.length>1500)return;
   const engine=u.origin==='https://www.google.com'&&u.pathname==='/search'?'google' as const:
    u.origin==='https://www.youtube.com'&&u.pathname==='/results'?'youtube' as const:undefined;
   if(!engine)return;
@@ -61,4 +61,13 @@ export async function resolveNavigationSource(storage:Storage,windowId:number,ch
   r.destinationKey===hash&&now>=r.createdAt&&now-r.createdAt<=ttl);
  if(rows.length!==1)return;
  return restorableSearch(rows[0].sourceUrl);
+}
+
+/** Only an already resolved search source may enter this narrow navigation
+ * lane. General website validation continues to reject query strings. */
+export function restorationSite(source:ReturnType<typeof restorableSearch>){
+ if(!source)return;
+ const checked=restorableSearch(source.url);
+ if(!checked||checked.engine!==source.engine||checked.url!==source.url)return;
+ return {url:checked.url,origin:new URL(checked.url).origin,tab:'current' as const};
 }

@@ -10,6 +10,7 @@ import {requestedTab} from '../navigation-intent';
 type WireObjective={id:string;capability:string;dependsOn:readonly string[];source:string;args:object};
 type SourceAuthority=
  | {kind:'navigate';destination:NonNullable<ReturnType<typeof groundedDestination>>}
+ | {kind:'restore_search'}
  | {kind:'search';query:string;placement:'new'|'current';engine:'google'|'youtube'}
  | {kind:'item';action:'open'|'play';position:number;placement:'new'|'current'}
  | {kind:'reviewed_search_item';placement:'new'|'current'}

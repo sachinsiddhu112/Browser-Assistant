@@ -37,7 +37,7 @@ import {maskCloudText} from '../cloud-client';
 import {classifyDraftFollowup,DraftContinuations,type DraftRecord} from '../context/draft-continuation';
 import {BrowserResourceRegistry,SessionResources,type LiveResource} from '../context/resource-registry';
 import {resolveReversibleContext,isSelfContainedSearchTask} from '../context/context-manager';
-import {rememberNavigation,resolveNavigationSource,returnAndSelect,restorableSearch} from '../context/navigation-provenance';
+import {rememberNavigation,resolveNavigationSource,returnAndSelect,restorableSearch,restorationSite} from '../context/navigation-provenance';
 import {createIndexedJournal} from '../context/indexeddb';
 import {SessionAttempts,sessionAttemptsKey} from '../context/session-attempts';
 import {rememberSessionRelationship,sessionSubmissionClaim} from '../context/session-relationships';
@@ -1205,11 +1205,11 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     const current=await same();
     const source=await resolveNavigationSource(browser.storage.session,windowId,options.chatId,{tabId:current.id,url:current.url!,documentId:doc.documentIds[0]});
     if(!source||restoreSelection.action==='play'&&source.engine!=='youtube')return {kind:'result',message:'I couldn’t verify the previous search results for this page. Return to the results manually; nothing was opened.'};
-    const site=checkedSite(source.url,'current'),destination=groundedDestination('Open '+source.url+' in this tab');
-    if(!site||!destination)return {kind:'result',message:'The saved search destination is not eligible.'};
+    const site=restorationSite(source);
+    if(!site)return {kind:'result',message:'The saved search destination is not eligible.'};
     await assertSiteAccess(source.url);await same();
     const candidate=add(site,'Previously verified search results',false);
-    inferred=[{id:'o1',requirement:'navigate',dependsOn:[],target:candidate,source:goal,authority:{kind:'navigate',destination}},
+    inferred=[{id:'o1',requirement:'navigate',dependsOn:[],target:candidate,source:goal,authority:{kind:'restore_search'}},
      {id:'o2',requirement:restoreSelection.action==='play'?'play_media':'open_link',dependsOn:['o1'],source:restoreSelection.source,
       authority:{kind:'item',action:restoreSelection.action,position:restoreSelection.position,placement:restoreSelection.placement}}];
     searchScope=undefined;
@@ -1445,7 +1445,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      if(focus?.authority.kind==='repository_open')
       return context.observation.elements.some(element=>element.id==='e80')?{kind:'open_link',observation:context.observation.id,element:'e80',placement:'current'}:
        {kind:'finish',status:'partial',message:'The ranked repository results changed. No repository opened.'};
-     const candidate=focus?.authority.kind==='navigate'?focus.target:!inferred&&!navigationFinished?directCandidate:undefined;
+     const candidate=focus?.authority.kind==='navigate'||focus?.authority.kind==='restore_search'?focus.target:!inferred&&!navigationFinished?directCandidate:undefined;
      return candidate&&context.candidates.some(c=>c.id===candidate)&&context.taskState?.availableActions.includes('navigate')?
       {kind:'navigate',candidate}:undefined;
     },
@@ -1704,6 +1704,17 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      navigate:async d=>{
       const candidate=candidates.get(d.candidate);
       if(!candidate)return status('Website candidate is unavailable.','blocked');
+      if(focus?.authority.kind==='restore_search'){
+       if(!options.chatId||options.incognito||protectsInference||privateSurface()||d.candidate!==focus.target||!bound)return status('The previous search source is not eligible.','blocked');
+       const tab=await same();
+       if(!tab.url)return status('The source tab changed.','blocked');
+       const doc=await adapter.bindDocument(bound);
+       const verified=await resolveNavigationSource(browser.storage.session,windowId,options.chatId,{tabId:tab.id,url:tab.url,documentId:doc.documentIds[0]});
+       const site=restorationSite(verified);
+       if(!site||site.url!==candidate.site.url)return status('The previous search source is no longer verified. Nothing opened.','blocked');
+       await assertSiteAccess(site.url);await same();signal.throwIfAborted();
+       return navigate(site,false);
+      }
       const result=await navigate(candidate.site,candidate.reviewed,candidate.nameKey,candidate.proposal?candidate.label:undefined);
       if(result.status==='verified'&&d.candidate===directCandidate)navigationFinished=true;
       return result;

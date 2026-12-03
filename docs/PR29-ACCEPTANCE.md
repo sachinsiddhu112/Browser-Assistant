@@ -74,3 +74,8 @@ Historical collection selection is now one-shot, with a per-picker token, abort 
 ## Ninth batch: diagnostic evidence
 
 Runtime diagnostics now record the current execution graph revision (1), model-decision request count (not all provider calls), observed item count, bound requested rank, and dispatch reservation. The panel adds locally interpreted reference scope and client contract version 1, exports manifest version and retains up to 80 events. No goals, queries, URLs, model replies or page/email text added. Exact build commit, backend-reported version, full terminal dispatch accounting and comprehensive provider metrics remain pending. Previous head passed typecheck, unit tests, build and initial Chromium regression; full exact-head CI pending.
+
+
+## Tenth batch: scoped search restoration compatibility
+
+General checkedSite continues to reject query strings. A separate local restorationSite conversion admits only the canonical search URL resolved by verified session provenance. The restoration objective has its own authority type; deterministic navigation dispatch rebinds the live destination document and resolves provenance again before the normal reviewed navigation handler. The ordinary URL validator is unchanged. Added regression assertions for canonical query URLs, filtered search, wrong engine and nonstandard ports. Still limited to same-tab canonical public searches; live and exact-head CI pending.

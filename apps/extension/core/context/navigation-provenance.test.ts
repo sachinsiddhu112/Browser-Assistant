@@ -1,6 +1,6 @@
 import {describe,expect,it} from 'vitest';
 import {chatKey} from '../working-chat';
-import {navigationProvenanceKey,rememberNavigation,resolveNavigationSource,returnAndSelect,restorableSearch} from './navigation-provenance';
+import {navigationProvenanceKey,rememberNavigation,resolveNavigationSource,returnAndSelect,restorableSearch,restorationSite} from './navigation-provenance';
 describe('verified search restoration',()=>{
  it('parses a return followed by an explicit ordinal, never arbitrary effects',()=>{
   expect(returnAndSelect('No go back and open third one')).toMatchObject({action:'open',position:3,placement:'current'});
@@ -24,4 +24,12 @@ describe('verified search restoration',()=>{
  it('does not retain private or filtered searches',()=>{
   for(const url of ['https://mail.google.com/mail/u/0/','https://www.google.com/search?q=my+medical+record','https://www.google.com/search?q=React&start=10','https://www.youtube.com/results?search_query=secret+token'])expect(restorableSearch(url)).toBeUndefined();
  });
+});
+
+it('admits only the exact validated search URL to the restoration lane',()=>{
+ const source=restorableSearch('https://www.google.com/search?q=Agents-Kart');
+ expect(restorationSite(source)).toEqual({url:source!.url,origin:'https://www.google.com',tab:'current'});
+ expect(restorationSite({url:'https://www.google.com/search?q=React&start=10',engine:'google'})).toBeUndefined();
+ expect(restorationSite({url:'https://www.google.com/search?q=React',engine:'youtube'})).toBeUndefined();
+ expect(restorableSearch('https://www.google.com:8443/search?q=React')).toBeUndefined();
 });
