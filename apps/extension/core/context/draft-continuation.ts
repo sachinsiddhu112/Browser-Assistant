@@ -36,8 +36,9 @@ async function digest(value:string){
 }
 export function classifyDraftFollowup(goal:string):'submit'|'check_submission'|null{
  const input=goal.trim().replace(/[.!?]+$/,'').trim().replace(/\s+/g,' ');
+ if(/^(?:please )?(?:check|verify|confirm) whether (?:my|the) prompt (?:was|has been) sent$/i.test(input))return 'check_submission';
  if(/^(?:(?:ok(?:ay)?|yes)[, ]+)?(?:please )?(?:can you |could you )?(?:check|verify|recheck|confirm) (?:the |my )?(?:(?:original|previous) )?(?:prompt )?submission$/i.test(input))return 'check_submission';
- if(/^(?:(?:ok(?:ay)?|yes)[, ]+)?(?:please )?(?:now )?(?:please )?(?:(?:send|submit) (?:it|(?:this|that|the|my) (?:draft|prompt))|(?:hit|click|press) (?:the )?(?:send(?: button)?|button to (?:generate|send|submit) (?:the|this|that) (?:post|prompt|draft|response))|generate (?:the|this|that) (?:post|response))$/i.test(input))return 'submit';
+ if(/^(?:(?:ok(?:ay)?|yes)[, ]+)?(?:please )?(?:now )?(?:please )?(?:(?:send|submit) (?:it|(?:this|that|the|my) (?:draft|prompt))(?: now)?|(?:hit|click|press) (?:the )?(?:send(?: button)?|button to (?:generate|send|submit) (?:the|this|that) (?:post|prompt|draft|response))|generate (?:the|this|that) (?:post|response))$/i.test(input))return 'submit';
  return null;
 }
 

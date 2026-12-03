@@ -62,6 +62,9 @@ describe('session draft continuation',()=>{
   expect(classifyDraftFollowup('Okay now hit the button to generate the post.')).toBe('submit');
   expect(classifyDraftFollowup('Please send that prompt.')).toBe('submit');
   expect(classifyDraftFollowup('Check the original submission.')).toBe('check_submission');
+  expect(classifyDraftFollowup('Check whether my prompt was sent.')).toBe('check_submission');
+  expect(classifyDraftFollowup('Please submit it now.')).toBe('submit');
+  expect(classifyDraftFollowup('Check whether my prompt was sent and send it again.')).toBeNull();
   for(const goal of ['send an email','open ChatGPT and generate a post','do not send it','generate three new drafts','okay'])
    expect(classifyDraftFollowup(goal)).toBeNull();
  });

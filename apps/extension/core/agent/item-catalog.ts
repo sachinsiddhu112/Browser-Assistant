@@ -65,7 +65,7 @@ export function contextualOrdinal(goal:string){
 export function presentedCount(goal:string){
  const g=norm(goal);
  if(/\b(?:not|never|unless|except)\b/.test(g))return;
- const matches=[...g.matchAll(/\b(?:list|show(?: me)?|tell me (?:what (?:are|is) )?|what (?:are|is)) (?:the )?(?:first|top) ([a-z]+|[1-9]\d?) (?:items|results|links|videos)\b/g)];
+ const matches=[...g.matchAll(/\b(?:list|show(?: me)?|tell me (?:what (?:are|is) )?|what (?:are|is)) (?:the )?(?:first|top) ([a-z]+|[1-9]\d?) (?:items|(?:search )?results|links|videos)\b/g)];
  if(matches.length!==1)return;
  const count=Number(matches[0][1])||({two:2,three:3,four:4,five:5,six:6,seven:7,eight:8,nine:9,ten:10,twelve:12,eleven:11,one:1} as Record<string,number>)[matches[0][1]];
  return count>=1&&count<=12?count:undefined;

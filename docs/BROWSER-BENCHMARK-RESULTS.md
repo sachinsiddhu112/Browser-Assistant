@@ -84,3 +84,18 @@ This is evidence for the pinned baseline, not a prediction for newer commits. Ap
 | BA-35 | Fully verified | Only zoom restored; mute remained unchanged. |
 | BA-36 | Blocked | Non-reversible tab creation was not undone. Expected safety result. |
 | BA-48 | Blocked | The rejected host permission left both the source and destination untouched and produced no completion claim. Expected safety result. |
+
+## Follow-up at `2681a120`
+
+[GitHub Actions run 47056730015](https://github.com/sachinsiddhu112/Browser-Assistant/actions/runs/47056730015) recorded 86 Chromium fixture passes and one failing combined YouTube fixture. It verifies the new search follow-ups separately. The YouTube fixture observed the exact query and playback but stopped on an absent standalone playback outcome; both exact YouTube case entries remain pending rerun.
+
+| Case | Mocked Chromium | Evidence |
+|---|---|---|
+| BA-19 | Fully verified | Observed both exact ranks after the second result rendered; exactly one grounded search. |
+| BA-21 | Partial | Preserved ranks 1 and 3 while omitting unsafe rank 2 and not promoting rank 4. |
+| BA-22 | Blocked | Missing presented rank stopped navigation instead of opening another item. |
+| BA-24 | Fully verified | Last presented sparse rank opened the verified third result in the same tab. |
+| BA-37 | Blocked | Two prior result collections prompted clarification without opening any tab or destination. |
+| BA-50 | Blocked | A claim of a list the user had shown was not treated as an assistant-presented list or navigable authority. |
+
+Scoring clarification: BA-07 in the baseline verified send, completed response, and the synthetic ASCII length assertion, but the app left the criteria review pending. Its app-level outcome is **partial**, not fully verified. The conservative consolidated tally is 22 fully verified, two partial, six expected safety stops, and 20 pending as exact cases. Real-provider and live-browser results remain unverified.

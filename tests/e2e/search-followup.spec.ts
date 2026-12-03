@@ -156,7 +156,7 @@ test((contextual?'a presented search list survives DOM reordering and resolves v
 });
 }
 
-test('BA-19: exact TypeScript search lists two delayed results without repeating the search',async()=>{
+test('BA-19/43: delayed searches preserve ranks and do not repeat the search',async()=>{
  const dir=await mkdtemp(resolve(tmpdir(),'assistant-ba19-'));
  const extension=resolve('apps/extension/.output/chrome-mv3-test');
  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
@@ -196,10 +196,24 @@ test('BA-19: exact TypeScript search lists two delayed results without repeating
   await expect(status).toContainText('2. Decorator reference');
   await expect(panel.locator('.task-outcome summary')).toContainText('completed (2/2 verified)');
   expect(searches).toBe(1);
+  await panel.getByRole('textbox',{name:'Command'}).fill('Show me the first three search results.');
+  await page.bringToFront();
+  await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  await expect(status).toContainText('Rechecking the current step');
+  await page.evaluate(()=>{
+   const link=document.createElement('a');link.href='https://example.org/details';
+   const heading=document.createElement('h3');heading.textContent='Decorator examples';link.append(heading);
+   document.querySelector('#search')!.append(link);
+  });
+  await expect(status).toContainText('1. Decorator introduction');
+  await expect(status).toContainText('2. Decorator reference');
+  await expect(status).toContainText('3. Decorator examples');
+  await expect(panel.locator('.task-outcome summary')).toContainText('completed (1/1 verified)');
+  expect(searches).toBe(1);
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
 
-test('BA-21/22/24/37/50: preserve sparse ranks, clarify competing lists, and reject stale documents',async()=>{
+test('BA-21/22/23/24/37/50: preserve sparse ranks, clarify competing lists, and reject stale documents',async()=>{
  const dir=await mkdtemp(resolve(tmpdir(),'assistant-sparse-results-'));
  const extension=resolve('apps/extension/.output/chrome-mv3-test');
  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
@@ -259,6 +273,13 @@ test('BA-21/22/24/37/50: preserve sparse ranks, clarify competing lists, and rej
   await expect(panel.getByText('Which earlier result list do you mean?',{exact:false})).toBeVisible();
   await expect(page).toHaveURL(alternate);
   expect(visits).toEqual(['/third']);
+  expect(context.pages()).toHaveLength(count);
+  await page.goto(safety);
+  await submit('Okay now open first one item from current page.');
+  await expect(page).toHaveURL('https://example.org/intro');
+  await expect(status).toContainText('Safety first in this tab');
+  await expect(panel.locator('.task-outcome summary')).toContainText('completed (1/1 verified)');
+  expect(visits).toEqual(['/third','/intro']);
   expect(context.pages()).toHaveLength(count);
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });

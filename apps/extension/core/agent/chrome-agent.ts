@@ -102,7 +102,10 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   const actionChoices=collectionChoices.filter(c=>(reference??nameReference)?.action==='play'?c.kind==='video_results':
    /\b(?:result|search)\b/i.test(goal)?c.kind==='search_results':/\blink\b/i.test(goal)?c.kind==='visible_items':true);
   const saved=actionChoices.length===1?actionChoices[0]:undefined;
-  const needsSearch=/\b(?:search|google|find|look up)\b/i.test(goal);
+  const liveOrdinal=reference&&typeof reference.position==='number'&&
+   (reference.scope==='current'||(!reference.scope&&!collectionChoices.length&&reference.action==='play'&&/\bvideo\b/i.test(goal)))?reference:undefined;
+  // “Show the first three search results” reads the active list; it does not authorize another search.
+  const needsSearch=/\b(?:search|google|find|look up)\b/i.test(goal.replace(/\b(?:google |youtube )?search results\b/gi,'results'));
   // This is an outbound authorization policy, not a planner workflow or site selector.
   // Other sites can receive reviewed drafts, but submission remains manual.
   const aiOrigins=new Set(['https://chatgpt.com','https://claude.ai','https://gemini.google.com']);
@@ -1043,7 +1046,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      return snapshot;
     },
     candidates:()=>[...candidates].map(([id,{label}])=>({id,label})),
-    contextualAction:(nameReference||reference&&collectionChoices.length)?((reference??nameReference)?.action==='play'?'play_media':'open_link'):undefined,
+    contextualAction:(liveOrdinal||nameReference||reference&&collectionChoices.length)?((reference??nameReference)?.action==='play'?'play_media':'open_link'):undefined,
     contextualFailure:()=>contextFailure,
     listOutcome:listCount&&!protectsInference?{expectedCount:listCount,requiresSearch:!resumed&&needsSearch,
      verify:(observation,signal)=>verifyList(observation,signal,true),
@@ -1088,6 +1091,23 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       return {kind:'resolve_item',observation:context.observation.id,referenceType:'position',value:String(item.position),group:item.groupId};
      }
 
+     if(liveOrdinal){
+      const candidates=items.filter(i=>i.collection==='content'&&i.position===liveOrdinal.position&&
+       (liveOrdinal.action==='play'?i.kind==='video':i.kind!=='video')&&context.observation.elements.some(e=>e.id===i.id));
+      if(candidates.length>1)
+       return {kind:'ask',message:'More than one visible group has that position. Give the item’s title or section.'};
+      const item=candidates[0];
+      if(!item){
+       const message='No eligible visible item matched that position. Nothing was opened or played.';
+       contextFailure={message,code:'INVALID_TARGET'};
+       return {kind:'finish',status:'partial',message};
+      }
+      contextualItem=item.id;
+      if(selected?.id===item.id&&!selectionInvalid)return liveOrdinal.action==='play'?
+       {kind:'play_media',observation:context.observation.id,element:item.id}:
+       {kind:'open_link',observation:context.observation.id,element:item.id,placement:requestedTab(goal,'current')};
+      return {kind:'resolve_item',observation:context.observation.id,referenceType:'position',value:String(item.position),group:item.groupId};
+     }
      if(nameReference||reference&&collectionChoices.length){
       if(nameReference&&!collectionChoices.length)return {kind:'ask',message:'I don’t have a verified earlier list for that title. Return to the results or list them again.'};
       if(!saved)return {kind:'ask',message:'Which earlier list do you mean? Try “Open first search result”, “Open first link”, or “Play first video”.'};

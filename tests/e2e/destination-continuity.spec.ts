@@ -3,15 +3,21 @@ import {resolve} from 'node:path';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 
-for(const {provider,terminal,benchmark} of [
- {provider:'local',terminal:'no-response',benchmark:false},{provider:'cloud',terminal:'no-response',benchmark:false},
- {provider:'local',terminal:'complete',benchmark:true},
+for(const {provider,terminal,benchmark,followup} of [
+ {provider:'local',terminal:'no-response',benchmark:false,followup:null},{provider:'cloud',terminal:'no-response',benchmark:false,followup:null},
+ {provider:'local',terminal:'complete',benchmark:true,followup:null},
+ {provider:'local',terminal:'complete',benchmark:true,followup:'send'},
+ {provider:'local',terminal:'complete',benchmark:true,followup:'drift'},
+ {provider:'local',terminal:'late-submission',benchmark:false,followup:'reconcile'},
  ...(['complete','interrupted','cancelled','error','unverifiable','late-submission'] as const)
-  .map(terminal=>({provider:'local',terminal,benchmark:false})),
+  .map(terminal=>({provider:'local',terminal,benchmark:false,followup:null})),
 ] as const){
 const streaming=terminal!=='no-response';
 const lateSubmission=terminal==='late-submission';
-test(benchmark?'BA-07: benchmark ChatGPT draft, one approved send, and independently verified response':'the '+provider+' planner waits for a delayed editor and recovers on the verified destination'+(streaming?' with response evidence: '+terminal:''),async()=>{
+test(followup==='send'?'BA-32: resumes and approves a verified draft once':
+ followup==='drift'?'BA-33: a changed draft is not sent or overwritten':
+ followup==='reconcile'?'BA-40: rechecks a possible submission without dispatching again':
+ benchmark?'BA-07: benchmark ChatGPT draft, one approved send, and independently verified response':'the '+provider+' planner waits for a delayed editor and recovers on the verified destination'+(streaming?' with response evidence: '+terminal:''),async()=>{
  const goal=benchmark?'Open ChatGPT in a new tab, type a prompt asking it to write a morning post for X under 280 characters, submit it, and verify that a response is generated.':
   'Open ChatGPT in new tab and ask for writing a morning post for X';
  const prompt=benchmark?'Write a morning post for X under 280 characters.':'Write a short morning greeting post for X.';
@@ -183,6 +189,32 @@ test(benchmark?'BA-07: benchmark ChatGPT draft, one approved send, and independe
    await expect(destination.locator('[data-message-id="new-user"]')).toHaveCount(0);
    await expect(review.getByText(prompt,{exact:true})).toBeVisible();
   }
+  const submitFollowup=async(input:string)=>{
+   await panel.getByRole('textbox',{name:'Command'}).fill(input);
+   await destination.bringToFront();
+   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  };
+  if(followup==='send'||followup==='drift'){
+   await review.getByRole('button',{name:'Cancel',exact:true}).evaluate((button:HTMLButtonElement)=>button.click());
+   await expect(panel.locator('.result-message')).toContainText(/not sent/i);
+   if(followup==='drift'){
+    await destination.locator('#prompt-editor').fill('Different user-authored text.');
+    await submitFollowup('Please submit it now.');
+    await expect(panel.locator('.result-message')).toContainText('The exact approved draft is not verified');
+    await expect(destination.locator('#prompt-editor')).toHaveValue('Different user-authored text.');
+    await expect(destination.locator('body')).not.toHaveAttribute('data-sends');
+    await expect(review).toHaveCount(0);
+    return;
+   }
+   await submitFollowup('Okay now hit the button to generate the post.');
+   await expect(review).toContainText('Previously approved AI prompt');
+   await expect(destination.locator('body')).not.toHaveAttribute('data-sends');
+   await review.getByRole('button',{name:'Send prompt'}).evaluate((button:HTMLButtonElement)=>button.click());
+   await expect(panel.locator('.result-message')).toContainText('approved prompt submission was verified');
+   await expect(destination.locator('body')).toHaveAttribute('data-sends','1');
+   await expect(destination.locator('body')).toHaveAttribute('data-writes','1');
+   return;
+  }
   await review.getByRole('button',{name:'Send prompt'}).evaluate((button:HTMLButtonElement)=>button.click());
   const submitted=streaming?'#transcript [data-message-id="new-user"]':'#transcript p';
   await expect(destination.locator('body')).toHaveAttribute('data-sends','1');
@@ -198,6 +230,13 @@ test(benchmark?'BA-07: benchmark ChatGPT draft, one approved send, and independe
    await destination.evaluate(()=>(window as any).releaseFixtureReceipt());
    await expect(destination.locator('[data-message-id="new-answer"]')).toBeVisible();
    await destination.evaluate(()=>(window as any).finishFixtureResponse());
+   if(followup==='reconcile'){
+    await submitFollowup('Check whether my prompt was sent.');
+    await expect(panel.locator('.result-message')).toContainText('The original prompt submission was verified. Nothing was sent again.');
+    await expect(destination.locator('body')).toHaveAttribute('data-sends','1');
+    await expect(review).toHaveCount(0);
+    return;
+   }
    await check.evaluate((button:HTMLButtonElement)=>button.click());
   }
   await expect(destination.locator(submitted)).toHaveText(prompt);
