@@ -1420,11 +1420,11 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     mailApplications:mailToday?async checkSignal=>{
      const date=new Date(),today=[date.getFullYear(),String(date.getMonth()+1).padStart(2,'0'),String(date.getDate()).padStart(2,'0')].join('-');
      const companies=new Map<string,string>(),visited=new Set<string>();
-     let pages=0,scanned=0,ambiguous=0,hasMore=false;
+     let pages=0,scanned=0,ambiguous=0,missingDate=0,missingEmployer=0,hasMore=false;
      const report=(partial:boolean)=>{
       const scope='Checked '+scanned+' rendered email rows across '+pages+(pages===1?' page':' pages')+' for confirmation emails dated '+today+' (local time).';
       const found=companies.size?' Employers named in those confirmations: '+[...companies.values()].join(', ')+'.':' No company could be verified from those rows.';
-      const remainder=(ambiguous?' '+ambiguous+' possible confirmations lacked a verified date or employer.':'')+
+      const remainder=(ambiguous?' '+ambiguous+' possible confirmations lacked verified evidence ('+missingDate+' date, '+missingEmployer+' employer). Message bodies were not inspected.':'')+
        (hasMore||partial?' More rows or pages may be available; they weren’t checked.':'');
       return {message:scope+found+remainder+' Email dates do not verify when you submitted an application. Applications without a receipt in these rows were not checked.',
        complete:!ambiguous&&!hasMore&&!partial,verified:pages>0};
@@ -1452,7 +1452,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        return pages?report(true):{message:'No rendered Gmail message list could be verified. Open your inbox and try again.',complete:false,verified:false};
       }
       last=read;visited.add(read.fingerprint);
-      pages++;scanned+=read.scanned;ambiguous+=read.ambiguous;hasMore=read.hasMore;
+      pages++;scanned+=read.scanned;ambiguous+=read.ambiguous;missingDate+=read.missingDate??0;missingEmployer+=read.missingEmployer??0;hasMore=read.hasMore;
       for(const company of read.companies)companies.set(company.normalize('NFKC').toLowerCase(),company);
       if(!hasMore||page===2)return report(false);
       const tab=await same(),verifiedDocument=await adapter.bindDocument(doc);
