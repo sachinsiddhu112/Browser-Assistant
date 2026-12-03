@@ -106,6 +106,7 @@ test('benchmark G: one new search tab, reviewed official documentation, and five
   await panel.evaluate(()=>(globalThis as any).reactBenchmark.releaseSearch());
   const review=panel.getByRole('button',{name:'Open and continue'});
   await expect(review).toBeVisible();
+  await expect(panel.getByRole('region',{name:'Website access review'})).toContainText(docs);
   await expect(resultPage).toHaveURL(/www\.google\.com\/search/);
   expect(visits).toBe(0);
   await review.evaluate((button:HTMLButtonElement)=>button.click());
