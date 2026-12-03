@@ -79,3 +79,8 @@ Runtime diagnostics now record the current execution graph revision (1), model-d
 ## Tenth batch: scoped search restoration compatibility
 
 General checkedSite continues to reject query strings. A separate local restorationSite conversion admits only the canonical search URL resolved by verified session provenance. The restoration objective has its own authority type; deterministic navigation dispatch rebinds the live destination document and resolves provenance again before the normal reviewed navigation handler. The ordinary URL validator is unchanged. Added regression assertions for canonical query URLs, filtered search, wrong engine and nonstandard ports. Still limited to same-tab canonical public searches; live and exact-head CI pending.
+
+
+## Eleventh batch: exact same-origin section navigation prerequisite
+
+When an already grounded find/locate-section-and-summarize objective lacks its heading, the local DOM reader may identify one exact rendered same-origin link. The runtime dispatches a single deterministic, reviewed navigate tool under the same summary objective, journals it without marking summary fulfilled, reobserves the new document and requires the original heading/read verification. Exact link revalidation, source document binding and ordinary URL/permission policies remain mandatory. Ambiguous links, cross-origin links, fragments/query URLs and unsupported controls do not navigate. No model-generated URL or blind website-search form submission. Added runtime tests for navigation without summary evidence and successful verified read. Full general website search and semantic section discovery remain pending; exact-head CI/live not verified.

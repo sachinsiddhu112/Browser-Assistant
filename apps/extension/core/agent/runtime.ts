@@ -57,6 +57,8 @@ type Input={
  summaryFailureMessage?():string|undefined;
  retrySummary?(signal:AbortSignal):Promise<{summary:string;observationId:string}|undefined>;
  summarizePage?(observation:AgentContext['observation'],signal:AbortSignal):Promise<string|undefined>;
+ /** Local, trusted read may bind one eligible section navigation candidate. */
+ prepareSectionNavigation?(observation:AgentContext['observation'],signal:AbortSignal):Promise<string|undefined>;
  tabObjective?:TabObjective;
  standaloneNavigation?:boolean;
  modelObjectives?:readonly BoundObjective[];
@@ -432,8 +434,12 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   if(activeBound?.input&&!dependencyOutput)return result('The required verified collection output is missing or stale. No item was opened.','OUTCOME_UNVERIFIED');
   await input.focus?.(activeBound,state.current,dependencyOutput);
   if(input.modelObjectives&&state.active==='unverified_follow_up')return result(state.partial()!,'OUTCOME_UNVERIFIED');
+  const sectionCandidate=state.active==='summarize_page'?await input.prepareSectionNavigation?.(observation,input.signal):undefined;
+  input.signal.throwIfAborted();
   const allCandidates=input.candidates(),candidates=state.candidatesFor(allCandidates);
+  if(sectionCandidate&&!candidates.some(c=>c.id===sectionCandidate))return result('The section destination is no longer available.','INVALID_TARGET');
   const taskState=state.projection(observation,candidates,input.provider==='cloud');
+  if(sectionCandidate&&!taskState.availableActions.includes('navigate'))taskState.availableActions.push('navigate');
   emit({action:'observe',stage:'observation',verification:'verified',eligibleControls:observation.elements.length});
   if(state.active==='list_items'&&input.listOutcome){
    const objective=state.current!;
@@ -486,7 +492,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    if(!code&&input.modelObjectives&&state.current)continue;
    return code?offerListCorrection(objective.id,read,expectedCount,message):result(message);
   }
-  if(state.active==='summarize_page'||state.active==='compare_repositories'){
+  if((state.active==='summarize_page'&&!sectionCandidate)||state.active==='compare_repositories'){
    if(!input.summarizePage)return result(state.partial()!,'OUTCOME_UNVERIFIED');
    const objective=state.current!;
    const summary=await input.summarizePage(observation,input.signal);
@@ -534,7 +540,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    const nextTab=approvedTabSteps[state.receipts.filter(r=>r.kind==='tab').length];
    const authority=input.modelObjectives?.find(o=>o.id===state.current?.id)?.authority;
    const search=authority?.kind==='search'?authority:!input.modelObjectives?.length?input.authorizedSearch:undefined;
-   const trusted:AgentDecision|undefined=state.active==='tab'&&nextTab?{kind:'tab',operation:nextTab}:
+   const trusted:AgentDecision|undefined=sectionCandidate?{kind:'navigate',candidate:sectionCandidate}:state.active==='tab'&&nextTab?{kind:'tab',operation:nextTab}:
     state.active==='catalog_search'&&search?{kind:search.engine==='youtube'?'youtube_search':'search',text:search.query,placement:search.placement}:
     input.deterministicPlan?.(context);
    deterministic=!!trusted;
@@ -602,7 +608,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   }
   const repeatableKey=kind==='navigate'?'navigate:'+decision.candidate:kind==='resolve'||kind==='resolve_site'?'resolve:'+decision.name.normalize('NFKC').trim().toLowerCase():undefined;
   const dup=repeatableKey&&performed.has(repeatableKey)||state.navigationComplete&&
-   (kind==='navigate'||kind==='resolve_site'||kind==='resolve');
+   (kind==='navigate'||kind==='resolve_site'||kind==='resolve')&&!(decision.kind==='navigate'&&decision.candidate===sectionCandidate&&deterministic);
   if(dup){
    if(!recover(kind,'validation','OBJECTIVE_ALREADY_COMPLETE','The destination is already verified. Continue on the current page instead of reopening it.'))break;
    continue;

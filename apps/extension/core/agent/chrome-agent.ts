@@ -26,7 +26,7 @@ import {semanticPage,verifyDraft} from './semantic-page';
 import {explicitDestinationSequence,TaskState} from './task-state';
 import {runBrowserAgent,type AgentRunResult} from './runtime';
 import {bindObjectiveAuthority,possibleCompound,compoundSearchObjectives,summaryAuthority,type BoundObjective} from './objective-authority';
-import {captureSectionEvidence} from './section-evidence';
+import {captureSectionEvidence,captureSectionLink} from './section-evidence';
 import {prepareCloudSummary,summarizeApprovedCloud} from './cloud-summary';
 import {repositoryComparisonScope} from './repository-intent';
 import {captureRepositoryEvidence} from './repository-evidence';
@@ -1322,6 +1322,9 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    }
    const discovery=new OrdinalDiscovery();
    let pendingDiscovery:{scope:{tabId:number;documentId:string;url:string;position:number;kind:'video'|'search_result'};observationId:string}|undefined;
+   let sectionNavigation:{candidate:string;url:string;sourceUrl:string;documentId:string;tabId:number;heading:string}|undefined;
+   let sectionNavigationAttempted=false;
+   const sectionSearchRequested=()=>focus?.authority.kind==='summary'&&!!focus.authority.heading&&!focus.authority.paragraphsOnly&&/^\s*(?:please\s+)?(?:find|locate)\s/i.test(focus.source);
    const result=await runBrowserAgent({
     signal,goal,taskId,navigationTargets,tabObjective:tabCapability,modelObjectives:inferred,initialSequence:resumed?.previousActionId,
     focus:async(o,activeObjective,dependencyOutput)=>{
@@ -1334,6 +1337,12 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      const observedDocument=bound;
      const tab=await same();
      if(!tab.url||privateInferenceSurface(tab.url)||privateMailbox(tab.url))return;
+     // Bind continuation to the final section document, not its starting index.
+     if(sectionSearchRequested()&&!sectionNavigationAttempted&&focus?.authority.kind==='summary'){
+      const [section]=await adapter.executeScript({target:observedDocument,func:captureSectionEvidence,args:[tab.url,focus.authority.heading!]});
+      await same();
+      if(section?.documentId!==observedDocument.documentIds[0]||section.result?.status!=='verified')return;
+     }
      const proof=await proveReadIntent(browser.storage.session,browser.storage.local,taskId,intent,{
       tabId:tab.id,windowId,documentId:observedDocument.documentIds[0],url:tab.url,
      },publicResearchUrl(tab.url)===tab.url);
@@ -1623,6 +1632,22 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       'I couldn’t verify three comparable rendered repositories and a unique highest star count. No repository was opened.'):
      focus?.authority.kind==='summary'&&focus.authority.paragraphsOnly?
       'I couldn’t verify the requested paragraphs under one heading. No page text was sent to the cloud.':undefined),
+    prepareSectionNavigation:async(observation,checkSignal)=>{
+     if(resumed||sectionNavigationAttempted||!sectionSearchRequested()||focus?.authority.kind!=='summary'||!bound||protectsInference||privateSurface()||observation.id!==observed.id)return;
+     const tab=await same(),doc=await adapter.bindDocument(bound),heading=focus.authority.heading!;
+     if(!tab.url||publicResearchUrl(tab.url)!==tab.url)return;
+     const [section]=await adapter.executeScript({target:doc,func:captureSectionEvidence,args:[tab.url,heading]});
+     await same();checkSignal.throwIfAborted();
+     if(section?.documentId!==doc.documentIds[0]||section.result?.status!=='missing')return;
+     const [link]=await adapter.executeScript({target:doc,func:captureSectionLink,args:[tab.url,heading]});
+     await same();checkSignal.throwIfAborted();
+     const site=link?.documentId===doc.documentIds[0]&&link.result?checkedSite(link.result,'current'):null;
+     if(!site||site.origin!==new URL(tab.url).origin||publicResearchUrl(site.url)!==site.url)return;
+     await assertSiteAccess(site.url);await same();
+     const candidate=add(site,'Exact section link on the current page',false);
+     sectionNavigation={candidate,url:site.url,sourceUrl:tab.url,documentId:doc.documentIds[0],tabId:tab.id,heading};
+     return candidate;
+    },
     summarizePage:async(observation,checkSignal)=>{
      const tab=await same();
      summaryRetryTarget=!resumed&&focus?.authority.kind==='summary'&&bound&&tab.url&&!protectsInference&&!privateMailbox(tab.url)?
@@ -1704,6 +1729,30 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      navigate:async d=>{
       const candidate=candidates.get(d.candidate);
       if(!candidate)return status('Website candidate is unavailable.','blocked');
+      if(focus?.authority.kind==='summary'){
+       const section=sectionNavigation;
+       if(sectionNavigationAttempted||!section||d.candidate!==section.candidate||!sectionSearchRequested()||!bound||protectsInference||privateSurface())return status('No verified section navigation is authorized.','blocked');
+       const fresh=async()=>{
+        const tab=await same();
+        if(tab.id!==section.tabId||tab.url!==section.sourceUrl||bound?.documentIds[0]!==section.documentId)return false;
+        const doc=await adapter.bindDocument({tabId:tab.id,documentIds:[section.documentId]});
+        const [link]=await adapter.executeScript({target:doc,func:captureSectionLink,args:[section.sourceUrl,section.heading]});
+        await same();signal.throwIfAborted();
+        return link?.documentId===section.documentId&&link.result===section.url;
+       };
+       if(!await fresh())return status('The section link changed. Nothing opened.','blocked');
+       const site=checkedSite(section.url,'current');
+       if(!site||site.origin!==new URL(section.sourceUrl).origin)return status('The section link is not eligible.','blocked');
+       await assertSiteAccess(site.url);
+       const permission=await browser.permissions.contains({origins:[site.origin+'/*']});
+       await options.reviewSite(site,!permission);
+       if(!await fresh())return status('The reviewed section link changed. Nothing opened.','blocked');
+       sectionNavigationAttempted=true;
+       const outcome=await navigate(site,true);
+       // The existing summary read must still verify the heading and evidence.
+       // Do not offer a detached navigation correction for this substep.
+       return outcome.status==='verified'?outcome:{status:outcome.status,summary:outcome.summary};
+      }
       if(focus?.authority.kind==='restore_search'){
        if(!options.chatId||options.incognito||protectsInference||privateSurface()||d.candidate!==focus.target||!bound)return status('The previous search source is not eligible.','blocked');
        const tab=await same();

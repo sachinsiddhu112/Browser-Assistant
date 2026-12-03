@@ -659,3 +659,31 @@ describe('deterministic grounded search',()=>{
   expect(result).not.toMatchObject({outcome:{status:'completed'}});
  });
 });
+
+describe('section navigation prerequisite',()=>{
+ it('journals a bound section navigation without counting it as summary completion',async()=>{
+  const {input}=fixture([]);
+  let reached=false;
+  const navigate=vi.fn(async()=>{reached=true;return {status:'verified' as const,summary:'Section page opened'}});
+  const journal=vi.fn(async(_event:import('../context/contracts').JournalEvent)=>{});
+  const result=await runBrowserAgent({...input,taskId:crypto.randomUUID(),goal:'Find the section about Hooks and summarize it in three points',
+   modelObjectives:[{id:'o1',requirement:'summarize_page',dependsOn:[],source:'Find the section about Hooks and summarize it in three points',authority:{kind:'summary',heading:'Hooks',count:3}}],
+   prepareSectionNavigation:async()=>reached?undefined:'site-1',summarizePage:async()=>undefined,
+   journal,tools:{...input.tools,navigate}});
+  expect(navigate).toHaveBeenCalledOnce();
+  expect(input.decide).not.toHaveBeenCalled();
+  expect(result).not.toMatchObject({outcome:{status:'completed'}});
+  expect(journal.mock.calls.some(([e])=>e.operation==='navigate'&&e.phase==='verified'&&!e.objectiveVerified)).toBe(true);
+ });
+ it('finishes only after the section read is verified',async()=>{
+  const {input}=fixture([]);
+  let reached=false;
+  const navigate=vi.fn(async()=>{reached=true;return {status:'verified' as const,summary:'Section page opened'}});
+  const result=await runBrowserAgent({...input,goal:'Find the section about Hooks and summarize it',
+   modelObjectives:[{id:'o1',requirement:'summarize_page',dependsOn:[],source:'Find the section about Hooks and summarize it',authority:{kind:'summary',heading:'Hooks'}}],
+   prepareSectionNavigation:async()=>reached?undefined:'site-1',summarizePage:async()=>reached?'Verified source summary':undefined,
+   tools:{...input.tools,navigate}});
+  expect(navigate).toHaveBeenCalledOnce();
+  expect(result).toMatchObject({outcome:{status:'completed',verified:1}});
+ });
+});
