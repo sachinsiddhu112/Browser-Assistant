@@ -763,3 +763,58 @@ it('fails closed on an invalid objective graph before observing, planning or dis
  expect(input.tools.tab).not.toHaveBeenCalled();
  expect(diagnostic).toHaveBeenCalledWith(expect.objectContaining({stage:'validation',terminalReason:'blocked',sideEffect:'none'}));
 });
+
+describe('journaled section and list discovery',()=>{
+ it('reserves bounded list scrolls independently of the actual verified read',async()=>{
+  const {input}=fixture([]);
+  const events:JournalEvent[]=[];
+  const dispatch=vi.fn(async()=>{
+   expect(events.at(-1)).toMatchObject({phase:'dispatching',operation:'discovery_scroll',objectiveId:'o1'});
+   return 'verified' as const;
+  });
+  const answer=await runBrowserAgent({...input,taskId:'discovery-test',goal:'Show the first two items',
+   journal:async e=>{events.push(e)},listOutcome:{requiresSearch:false,expectedCount:2,
+    verify:async (obs,_,scroll)=>{
+     expect(await scroll(dispatch)).toBe('verified');
+     expect(await scroll(dispatch)).toBe('verified');
+     expect(await scroll(dispatch)).toBe('not_dispatched');
+     return {observationId:obs.id,titles:['First','Second']};
+    }}});
+  expect(answer).toMatchObject({outcome:{status:'completed',verified:1}});
+  expect(dispatch).toHaveBeenCalledTimes(2);
+  expect(events.filter(e=>e.phase==='verified').map(e=>[e.operation,e.actionId,e.objectiveVerified])).toEqual([
+   ['discovery_scroll',2,undefined],['discovery_scroll',3,undefined],['list_items',4,true],
+  ]);
+ });
+ it.each(['uncertain','throw'] as const)('does not retry or summarize when the section scroll is %s',async outcome=>{
+  const {input}=fixture([]);
+  const events:JournalEvent[]=[];
+  const dispatch=vi.fn(async()=>{
+   if(outcome==='throw')throw Error('Chrome lost the response');
+   return 'uncertain' as const;
+  });
+  const summarizePage=vi.fn<NonNullable<Parameters<typeof runBrowserAgent>[0]['summarizePage']>>(async(_obs,_signal,scroll)=>{
+   await scroll(dispatch);
+   expect(await scroll(dispatch)).toBe('not_dispatched');
+   return 'This summary must not be accepted';
+  });
+  const result=await runBrowserAgent({...input,taskId:'summary-scroll-test',goal:'Summarize this page',
+   modelObjectives:[{id:'o1',requirement:'summarize_page',dependsOn:[],source:'Summarize this page',authority:{kind:'summary'}}],
+   journal:async e=>{events.push(e)},summarizePage});
+  expect(result.message).toContain('movement could not be verified');
+  expect(summarizePage).toHaveBeenCalledTimes(1);
+  expect(dispatch).toHaveBeenCalledTimes(1);
+  expect(events.map(e=>[e.operation,e.phase])).toEqual([['discovery_scroll','dispatching'],['discovery_scroll','uncertain']]);
+ });
+ it('settles cancellation before entering the scroll without calling Chrome',async()=>{
+  const {controller,input}=fixture([]);
+  const events:JournalEvent[]=[];
+  const dispatch=vi.fn(async()=> 'verified' as const);
+  await expect(runBrowserAgent({...input,taskId:'cancelled-scroll',goal:'Show the first two items',
+   journal:async e=>{events.push(e);if(e.phase==='dispatching')controller.abort()},
+   listOutcome:{requiresSearch:false,expectedCount:2,verify:async(_obs,_signal,scroll)=>{await scroll(dispatch);return undefined}},
+  })).rejects.toThrow();
+  expect(dispatch).not.toHaveBeenCalled();
+  expect(events.map(e=>e.phase)).toEqual(['dispatching','not_dispatched']);
+ });
+});

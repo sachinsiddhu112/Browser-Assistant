@@ -15,10 +15,12 @@ import {evaluateOutcomes,outcomeReport,type OutcomeCheck,type OutcomeDefinition,
  type TaskOutcomeReport,type ObjectiveOutcome} from './outcomes';
 
 export class InvalidAgentDecision extends Error {}
+type AuxiliaryDispatch='verified'|'not_dispatched'|'uncertain';
+export type DiscoveryScroll=(dispatch:()=>Promise<AuxiliaryDispatch>)=>Promise<AuxiliaryDispatch>;
 type ListRead={observationId:string;titles:readonly string[];positions?:readonly number[];collection?:ChatNote['collection']};
 type ListVerification={
  expectedCount:number;requiresSearch:boolean;
- verify(observation:AgentContext['observation'],signal:AbortSignal):Promise<ListRead|undefined>;
+ verify(observation:AgentContext['observation'],signal:AbortSignal,scroll:DiscoveryScroll):Promise<ListRead|undefined>;
  /** Trusted adapter must rebind to the original document and only read: no scroll or provider call. */
  recheck?(signal:AbortSignal):Promise<ListRead|undefined>;
 };
@@ -56,7 +58,7 @@ type Input={
  listOutcome?:ListVerification;
  summaryFailureMessage?():string|undefined;
  retrySummary?(signal:AbortSignal):Promise<{summary:string;observationId:string}|undefined>;
- summarizePage?(observation:AgentContext['observation'],signal:AbortSignal):Promise<string|undefined>;
+ summarizePage?(observation:AgentContext['observation'],signal:AbortSignal,scroll:DiscoveryScroll):Promise<string|undefined>;
  /** Local, trusted read may bind one eligible section navigation candidate. */
  prepareSectionNavigation?(observation:AgentContext['observation'],signal:AbortSignal):Promise<string|undefined>;
  tabObjective?:TabObjective;
@@ -127,11 +129,41 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
  let correlationId:string|undefined,listReadAttempts=0;
  let lastListObservationId:string|undefined;
  const outcomeOverrides=new Map<string,Partial<ObjectiveOutcome>>();
- const emit=(event:Omit<Diagnostic,'provider'|'recovery'>)=>{
+ const emit=(event:Omit<Diagnostic,'provider'|'recovery'>,provider?:PlannerProvider)=>{
   const id=event.objectiveId??state.current?.id;
-  input.diagnostic?.({provider:deterministic?'deterministic':input.actualProvider?.()??input.provider??'on-device',
+  input.diagnostic?.({provider:provider??(deterministic?'deterministic':input.actualProvider?.()??input.provider??'on-device'),
    recovery:budget.total,taskId:input.taskId,actionId:sequence,objective:state.active??state.objective,objectiveId:id,
    ...(id?{objectiveRevision:outcomeOverrides.get(id)?.revision??1}:{}),providerDecisions,...event});
+ };
+ // Nested DOM effects have their own action IDs. A verified scroll is not
+ // evidence that the list or summary itself was verified.
+ const scrollCounts=new Map<string,number>();
+ let uncertainScroll:string|undefined;
+ const discoveryScroll=(objectiveId:string):DiscoveryScroll=>async dispatch=>{
+  if(!input.journal||!input.taskId||uncertainScroll||state.current?.id!==objectiveId||
+    (state.active!=='list_items'&&state.active!=='summarize_page')||(scrollCounts.get(objectiveId)??0)>=2)
+   return 'not_dispatched';
+  input.signal.throwIfAborted();
+  scrollCounts.set(objectiveId,(scrollCounts.get(objectiveId)??0)+1);
+  const event={taskId:input.taskId,actionId:++sequence,objectiveId,operation:'discovery_scroll',
+   objectives:state.objectives.map(({id,requirement,dependsOn})=>({id,requirement,dependsOn}))};
+  await input.journal({...event,phase:'dispatching'});
+  emit({action:'scroll',stage:'execution',dispatchState:'dispatching',verification:'not_attempted'},'deterministic');
+  let phase:AuxiliaryDispatch='not_dispatched';
+  try{
+   await input.checkpoint({history,inFlight:true});
+   input.signal.throwIfAborted();
+   phase='uncertain';
+   phase=await dispatch();
+  }finally{
+   if(phase==='uncertain')uncertainScroll=objectiveId;
+   try{await input.journal({...event,phase})}
+   catch(error){if(phase!=='not_dispatched')uncertainScroll=objectiveId;throw error}
+   await input.checkpoint({history,inFlight:phase==='uncertain'});
+   emit({action:'scroll',stage:'execution',dispatchState:phase,sideEffect:phase==='verified'?'confirmed':phase==='uncertain'?'possible':'none',
+    verification:phase==='verified'?'verified':phase==='uncertain'?'uncertain':'stopped'},'deterministic');
+  }
+  return phase;
  };
  const actionObjectives=(code?:Diagnostic['code']):Array<OutcomeDefinition & {action:NonNullable<OutcomeDefinition['action']>}>=>{
   return state.objectives.map(o=>{
@@ -483,15 +515,18 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
     await (input.pause??(ms=>new Promise<void>(resolve=>setTimeout(resolve,ms))))(250);
     return true;
    };
+   const readSequence=sequence;
    let read:Awaited<ReturnType<ListVerification['verify']>>;
-   try{read=await input.listOutcome.verify(observation,input.signal)}
+   try{read=await input.listOutcome.verify(observation,input.signal,discoveryScroll(objective.id))}
    catch(error){
     input.signal.throwIfAborted();
+    if(uncertainScroll===objective.id)return result('The list may have scrolled, but the movement could not be verified. It was not repeated.','RECONCILIATION_REQUIRED');
     const classified=classifyBrowserPreflight(error);
     if(classified?.code==='OBSERVATION_TRANSIENT'&&await retryListRead(classified.message))continue;
     return result('The visible list could not be checked safely on this page.',classified?.code??'OUTCOME_UNVERIFIED');
    }
    input.signal.throwIfAborted();
+   if(uncertainScroll===objective.id)return result('The list may have scrolled, but the movement could not be verified. It was not repeated.','RECONCILIATION_REQUIRED');
    if(!read){
     if(await retryListRead('The requested list has not been verified yet.'))continue;
     return result('I couldn’t verify one unambiguous list of visible items.','OUTCOME_UNVERIFIED');
@@ -510,6 +545,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    emit({action:'list_items',stage:'verification',objectiveId:objective.id,requirementId:'result_count_matches',
     verification:match?'verified':'stopped',code,outcomeAttempt:listReadAttempts,sideEffect:'none'});
    if(match){
+    if(sequence!==readSequence)sequence++;
     await journalRead('list_items',objective.id);
     const receipt=state.verify('list_items',observation.id,sequence,undefined,false,true);
     if(requiredOutput&&read.collection)outputs.publish({taskId:outputTaskId,objectiveId:objective.id,revision:1,
@@ -524,12 +560,17 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   if((state.active==='summarize_page'&&!sectionCandidate)||state.active==='compare_repositories'){
    if(!input.summarizePage)return result(state.partial()!,'OUTCOME_UNVERIFIED');
    const objective=state.current!;
-   const summary=await input.summarizePage(observation,input.signal);
+   const readSequence=sequence;
+   let summary:string|undefined;
+   try{summary=await input.summarizePage(observation,input.signal,discoveryScroll(objective.id))}
+   catch(error){if(uncertainScroll!==objective.id||input.signal.aborted)throw error}
    input.signal.throwIfAborted();
+   if(uncertainScroll===objective.id)return result('The page may have scrolled, but the movement could not be verified. It was not repeated.','RECONCILIATION_REQUIRED');
    if(!summary){
     const message=input.summaryFailureMessage?.()??'I couldn’t summarize the verified page with an available private model. No page text was sent to the cloud.';
     return objective.requirement==='summarize_page'?offerSummaryCorrection(objective.id,observation.id,message):result(message,'OUTCOME_UNVERIFIED');
    }
+   if(sequence!==readSequence)sequence++;
    await journalRead('page_summary',objective.id);
    const receipt=state.verify('page_summary',observation.id,sequence,undefined,false,true);
    await input.checkpoint({history,inFlight:false,receipt:{actionId:sequence,kind:'page_summary',objectiveId:receipt.objectiveId,read:true}});

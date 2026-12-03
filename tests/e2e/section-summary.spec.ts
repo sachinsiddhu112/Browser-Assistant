@@ -124,6 +124,13 @@ test('benchmark G: one new search tab, reviewed official documentation, and five
   await expect(starter).toHaveURL('https://example.com/start');
   expect(context.pages()).toHaveLength(before+1);
   expect([searches,visits]).toEqual([1,1]);
+  const trace=await panel.evaluate(async()=>{
+   const [w]=await chrome.windows.getAll();
+   const key='assistant.dispatch.attempts.'+w.id;
+   return (await chrome.storage.session.get(key))[key]?.attempts??[];
+  });
+  expect(trace).toContainEqual(expect.objectContaining({operation:'discovery_scroll',objectiveId:'o3',phase:'verified'}));
+  expect(trace.at(-1)).toMatchObject({operation:'page_summary',objectiveId:'o3',phase:'verified',objectiveVerified:true});
   const {cloud,local}=await panel.evaluate(()=>(globalThis as any).reactBenchmark);
   expect(cloud.find((r:any)=>r.publicSearch)?.publicSearch.items).toEqual([
    {id:expect.any(String),title:'Third-party tutorial',domain:'example.org'},{id:expect.any(String),title:'useEffect – React',domain:'react.dev'}]);

@@ -26,7 +26,7 @@ import {parseNamedSite,parseSiteIntent,type SiteIntent,type TabPlacement} from '
 import {captureResponseEvidence} from './response-evidence';
 import {semanticPage,verifyDraft,scrollObservedRankedList} from './semantic-page';
 import {explicitDestinationSequence,TaskState} from './task-state';
-import {runBrowserAgent,type AgentRunResult} from './runtime';
+import {runBrowserAgent,type AgentRunResult,type DiscoveryScroll} from './runtime';
 import {bindObjectiveAuthority,localObjectiveProposal,possibleCompound,compoundSearchObjectives,summaryAuthority,type BoundObjective} from './objective-authority';
 import {captureSectionEvidence,captureSectionLink} from './section-evidence';
 import {prepareCloudSummary,summarizeApprovedCloud} from './cloud-summary';
@@ -947,7 +947,30 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     };
   let summaryRetryTarget:{tabId:number;url:string;documentId:string}|undefined;
   let cloudSummaryNotice:string|undefined;
-  const summarizeObserved=async(observation:AgentContext['observation'],checkSignal:AbortSignal,allowTraversal=false)=>{
+  // Revalidate the original document before and after issuing one local
+  // instant scroll. A lost response cannot prove that no movement occurred.
+  async function scrollBoundDiscovery(doc:BoundDocument,url:string,checkSignal:AbortSignal,scroll:DiscoveryScroll){
+   return scroll(async()=>{
+    let checked:BoundDocument;
+    try{
+     checked=await adapter.bindDocument(doc);const tab=await same();
+     if(checkSignal.aborted||tab.id!==doc.tabId||tab.url!==url||checked.documentIds[0]!==doc.documentIds[0])return 'not_dispatched';
+    }catch{return 'not_dispatched'} // no script was called
+    const [move]=await adapter.executeScript({target:checked,func:(expectedUrl:string)=>{
+     if(location.href!==expectedUrl||document.visibilityState!=='visible'||document.querySelector('dialog[open],[aria-modal="true"]'))return 'not_dispatched';
+     const root=document.scrollingElement,before=scrollY;
+     if(!root||root.scrollHeight-(before+innerHeight)<2)return 'not_dispatched';
+     scrollBy({top:Math.round(innerHeight*.9),behavior:'instant'});
+     return scrollY>before?'verified':'uncertain';
+    },args:[url]});
+    const fresh=await same();
+    checkSignal.throwIfAborted();
+    if(fresh.id!==doc.tabId||fresh.url!==url||move?.documentId!==doc.documentIds[0])return 'uncertain';
+    await adapter.bindDocument(doc);
+    return move.result??'uncertain';
+   });
+  }
+  const summarizeObserved=async(observation:AgentContext['observation'],checkSignal:AbortSignal,scroll?:DiscoveryScroll)=>{
      cloudSummaryNotice=undefined;
      if(focus?.authority.kind==='page_discovery'){
       cloudSummaryNotice='I couldn’t verify matching content in the current document. No web search was sent.';
@@ -985,19 +1008,12 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        if(entry?.documentId===boundDocument.documentIds[0])return entry.result;
       };
       let match=selector!==undefined?await captureNamed():undefined;
-      if(match?.status==='missing'&&allowTraversal&&publicResearchUrl(url)===url&&
+      if(match?.status==='missing'&&scroll&&publicResearchUrl(url)===url&&
          focus&&/^\s*(?:please\s+)?(?:find|locate)\s/i.test(focus.source)){
        for(let step=0;step<2&&match?.status==='missing';step++){
-        const target=await adapter.bindDocument(boundDocument);
-        await same();checkSignal.throwIfAborted();
-        const [move]=await adapter.executeScript({target,func:(expectedUrl:string)=>{
-         if(location.href!==expectedUrl||document.visibilityState!=='visible'||document.querySelector('dialog[open],[aria-modal="true"]'))return false;
-         const root=document.scrollingElement;
-         if(!root||root.scrollHeight-(scrollY+innerHeight)<2)return false;
-         scrollBy({top:Math.round(innerHeight*.9),behavior:'instant'});
-         return true;
-        },args:[url]});
-        if(move?.documentId!==boundDocument.documentIds[0]||!move.result)break;
+        const move=await scrollBoundDiscovery(boundDocument,url,checkSignal,scroll);
+        if(move==='uncertain')return;
+        if(move==='not_dispatched')break;
         for(let attempt=0;attempt<3&&match?.status==='missing';attempt++){
          await new Promise<void>(resolve=>setTimeout(resolve,120));
          checkSignal.throwIfAborted();await same();
@@ -1502,7 +1518,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    let listExpansion:{documentId:string;ranks:Map<number,string>;scrolls:number;stopped:boolean;drifted:boolean}|undefined;
    const receipts:{actionId:number;kind:string;objectiveId?:string}[]=[];
    let correctionScope:TaskScope|undefined,correctionRevision:number|undefined;
-   async function verifyList(observation:AgentContext['observation'],checkSignal:AbortSignal,allowExpansion:boolean){
+   async function verifyList(observation:AgentContext['observation'],checkSignal:AbortSignal,scroll?:DiscoveryScroll){
       if(!listCount)return;
       checkSignal.throwIfAborted();
       const tab=await same();
@@ -1512,7 +1528,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       const collected=collectBoundResults(observation,items,listCount);
       const publicList=search&&search.id===tab.id&&search.url===tab.url&&search.documentId===checkedDocument.documentIds[0];
       if(listExpansion&&(listExpansion.documentId!==checkedDocument.documentIds[0]||!publicList))return;
-      if(allowExpansion&&!resumed&&publicList&&collected.status!=='ambiguous'){
+      if(scroll&&!resumed&&publicList&&collected.status!=='ambiguous'){
        const ranks=new Map(items.filter(item=>item.kind==='search_result').map(item=>[item.position,item.url]));
        listExpansion??={documentId:search.documentId,ranks,scrolls:0,stopped:false,drifted:false};
        const expansion=listExpansion;
@@ -1523,21 +1539,10 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        expansion.ranks=ranks;
        const hasRenderedPrefix=collected.items.every((item,index)=>item.position===index+1);
        if(collected.status==='partial'&&hasRenderedPrefix&&expansion.scrolls<2&&!expansion.stopped){
-        const target=await adapter.bindDocument(checkedDocument);
-        await same();checkSignal.throwIfAborted();
         expansion.scrolls++;
-        const [probe]=await adapter.executeScript({target,func:(expectedUrl:string)=>{
-         if(location.href!==expectedUrl||document.visibilityState!=='visible')return false;
-         const root=document.scrollingElement;
-         if(!root||root.scrollHeight-(scrollY+innerHeight)<2)return false;
-         scrollBy({top:Math.round(innerHeight*.9),behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
-         return true;
-        },args:[tab.url]});
-        checkSignal.throwIfAborted();
-        await same();
-        if(probe?.documentId!==checkedDocument.documentIds[0])
-         throw new BrowserPreflightFailure('BROWSER_CONTEXT_CHANGED','The search document changed during collection.');
-        if(!probe.result)expansion.stopped=true;
+        const move=await scrollBoundDiscovery(checkedDocument,tab.url,checkSignal,scroll);
+        if(move==='uncertain')return;
+        if(move==='not_dispatched')expansion.stopped=true;
        }
       }
       if(collected.status==='unavailable'||collected.status==='ambiguous')return;
@@ -1782,7 +1787,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     contextualAction:(ownedGuide||liveOrdinal||nameReference||reference&&collectionChoices.length)?((reference??nameReference)?.action==='play'?'play_media':'open_link'):undefined,
     contextualFailure:()=>contextFailure,
     listOutcome:listCount&&!protectsInference?{expectedCount:listCount,requiresSearch:!resumed&&needsSearch,
-     verify:(observation,signal)=>verifyList(observation,signal,true),
+     verify:(observation,signal,scroll)=>verifyList(observation,signal,scroll),
      recheck:resumed||options.incognito?undefined:async checkSignal=>{
        // correctOutcome already holds the window's exclusive browser lock.
        if(!currentPresented)return;
@@ -1795,7 +1800,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        const snapshot=await observe();
        checkSignal.throwIfAborted();
        if(!bound||bound.documentIds[0]!==prior.documentId)return;
-       const check=await verifyList(snapshot,checkSignal,false);
+       const check=await verifyList(snapshot,checkSignal);
        const fresh=check?.collection;
        if(!fresh||prior.items.some(item=>!fresh.items.some(row=>row.position===item.position&&row.identity===item.identity))){
         currentPresented=prior;
@@ -1945,11 +1950,11 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      sectionNavigation={candidate,url:site.url,sourceUrl:tab.url,documentId:doc.documentIds[0],tabId:tab.id,heading};
      return candidate;
     },
-    summarizePage:async(observation,checkSignal)=>{
+    summarizePage:async(observation,checkSignal,scroll)=>{
      const tab=await same();
      summaryRetryTarget=!resumed&&focus?.authority.kind==='summary'&&bound&&tab.url&&!protectsInference&&!privateMailbox(tab.url)?
       {tabId:tab.id,url:tab.url,documentId:bound.documentIds[0]}:undefined;
-     return summarizeObserved(observation,checkSignal,!resumed);
+     return summarizeObserved(observation,checkSignal,resumed?undefined:scroll);
     },
     retrySummary:resumed?undefined:async checkSignal=>{
      const target=summaryRetryTarget;

@@ -110,6 +110,17 @@ test((contextual?'a presented search list survives DOM reordering and resolves v
   if(lazy){
    await expect(panel.getByRole('status')).toContainText('3. Third result');
    expect(await results.evaluate(()=>scrollY)).toBeGreaterThan(0);
+   const trace=await panel.evaluate(async()=>{
+    const [w]=await chrome.windows.getAll();
+    const key='assistant.dispatch.attempts.'+w.id;
+    return (await chrome.storage.session.get(key))[key]?.attempts??[];
+   });
+   const scrolls=trace.filter((row:{operation:string})=>row.operation==='discovery_scroll');
+   expect(scrolls.length).toBeGreaterThanOrEqual(1);
+   expect(scrolls.length).toBeLessThanOrEqual(2);
+   expect(scrolls).toEqual(scrolls.map(()=>expect.objectContaining({phase:'verified',objectiveId:'o2'})));
+   expect(scrolls.every((row:{objectiveVerified?:boolean})=>!row.objectiveVerified)).toBe(true);
+   expect(trace.at(-1)).toMatchObject({operation:'list_items',phase:'verified',objectiveVerified:true});
    expect(searchRequests).toBe(1);
   }
   if(contextual){
