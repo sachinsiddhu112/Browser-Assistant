@@ -37,5 +37,28 @@ test('website-native search uses one exact same-site GET and does not submit pag
   });
   expect(ledger.attempts).toMatchObject([{operation:'search',phase:'verified',objectiveVerified:true}]);
   expect(JSON.stringify(ledger)).not.toContain('C++');
+  await context.route('https://example.com/source',r=>r.fulfill({contentType:'text/html',body:'<main>Unrelated source</main>'}));
+  await page.goto('https://example.com/source');
+  await panel.getByRole('textbox',{name:'Command'}).fill('Open https://example.org/docs/start in this tab, then search this site for C++ & React');
+  await page.bringToFront();
+  await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  const approval=panel.getByRole('button',{name:'Open and continue'});
+  await expect(approval).toBeVisible();
+  await expect(page).toHaveURL('https://example.com/source');
+  expect(attempts).toEqual(['GET:C++ & React']);
+  await approval.evaluate((button:HTMLButtonElement)=>button.click());
+  await expect(page).toHaveURL(/example\.org\/docs\/search\?q=/);
+  await expect(panel.locator('.result-message')).toContainText('Verified the search results page on this website.');
+  expect(attempts).toEqual(['GET:C++ & React','GET:C++ & React']);
+  const chain=await panel.evaluate(async()=>{
+   const key='assistant.dispatch.attempts.'+(await chrome.windows.getCurrent()).id;
+   return (await chrome.storage.session.get(key))[key];
+  });
+  expect(chain.attempts).toMatchObject([
+   {objectiveId:'o1',operation:'navigate',phase:'verified',objectiveVerified:true},
+   {objectiveId:'o2',operation:'search',phase:'verified',objectiveVerified:true},
+  ]);
+  expect(JSON.stringify(chain)).not.toContain('C++');
+  expect(await panel.evaluate(()=>(globalThis as any).nativePlannerCalls)).toBe(0);
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });

@@ -1132,32 +1132,75 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    }
   }
   async function runNativeSiteSearch():Promise<AgentRunResult & {resourceId?:string}>{
-   const authority=nativeSearchAuthority(goal),tab=await same();
-   const absent={kind:'result' as const,message:'No unambiguous site search was available on this page. Nothing was sent to a public search engine.'};
-   if(!authority||!tab.url?.startsWith('https:')||protectsInference||privateSurface())return absent;
-   const from=tab.url,doc=await adapter.bindDocument({tabId:tab.id});
-   const capture=async()=>{
-    await same();
-    const [observation]=await adapter.executeScript({target:doc,func:captureNativeSearchRoute,args:[from,authority.query]});
-    await same();signal.throwIfAborted();
-    return observation?.documentId===doc.documentIds[0]?observation.result?.url:undefined;
-   };
-   const destination=await capture();
-   if(!destination)return absent;
-   const target=new URL(destination),source=new URL(from);
-   if(target.origin!==source.origin||target.href===from||target.searchParams.size!==1)return absent;
-   await assertSiteAccess(destination);
-   const event={taskId,actionId:1,objectiveId:'o1',operation:'search',
-    objectives:[{id:'o1',requirement:'search',dependsOn:[]}]};
-   const record=async(phase:JournalEvent['phase'])=>{
-    const update:JournalEvent={...event,phase,...(phase==='verified'?{objectiveVerified:true as const}:{})};
+   const direct=nativeSearchAuthority(goal);
+   const follow=!direct&&directDestination?.follow?nativeSearchAuthority(directDestination.follow):undefined;
+   const authority=direct??follow;
+   const noPublic=' Nothing was sent to a public search engine.';
+   const absent={kind:'result' as const,message:'No unambiguous site search was available on this page.'+noPublic};
+   if(!authority||protectsInference)return absent;
+   const start=follow&&directDestination?trustedDestination(directDestination,localSaved,verifiedInChat)?.site:undefined;
+   if(follow&&(!start||!restorablePublicPage(start.url)))return {kind:'result',message:'I couldn’t verify the requested website. No site search was sent.'};
+   const objectives=start?[{id:'o1',requirement:'navigate',dependsOn:[]},{id:'o2',requirement:'search',dependsOn:['o1']}]:
+    [{id:'o1',requirement:'search',dependsOn:[]}];
+   const searchId=start?'o2':'o1';
+   const record=async(objectiveId:string,phase:JournalEvent['phase'])=>{
+    const nav=start&&objectiveId==='o1';
+    const update:JournalEvent={taskId,actionId:start&&!nav?2:1,objectiveId,operation:nav?'navigate':'search',objectives,phase,
+     ...(phase==='verified'?{objectiveVerified:true as const}:{})};
     await recordSessionAttempt(update);
     if(journal&&journalScope)await journal.record(journalScope,update);
    };
+   let staged=false,navVerified=false,navDispatched=false,navReserved=false,navSettled=false;
    let reserved=false,dispatched=false,verified=false;
+   const stage=async()=>{
+    if(staged)return;
+    if(journal&&journalScope){await journal.begin(journalScope);staged=true;await journal.stageObjectives(journalScope,objectives)}
+    else staged=true;
+   };
+   const finish=async(status:TaskStatus)=>{
+    if(staged&&journal&&journalScope)await journal.finish(journalScope,status).catch(()=>{});
+   };
+   const incomplete=async()=>{
+    await finish(navVerified?'partial':'blocked');
+    return navVerified?{kind:'result' as const,message:'The requested site opened, but no unambiguous site search was available.'+noPublic}:absent;
+   };
    try{
-    if(journal&&journalScope){await journal.begin(journalScope);await journal.stageObjectives(journalScope,event.objectives)}
-    reserved=true;await record('dispatching');
+    if(start){
+     const before=await same();await assertSiteAccess(start.url);
+     if(privateInferenceSurface(before.url))return absent;
+     const needsPermission=!await browser.permissions.contains({origins:[start.origin+'/*']});
+     // Review the exact known site. No provider discovery or redirect-based
+     // expansion of the permission or user-selected search scope.
+     await options.reviewSite(start,needsPermission);
+     await same();signal.throwIfAborted();
+     if(!await browser.permissions.contains({origins:[start.origin+'/*']}))return absent;
+     await stage();navReserved=true;await record('o1','dispatching');
+     await same();signal.throwIfAborted();
+     navDispatched=true;
+     const outcome=await navigate(start,true);
+     if(outcome.status!=='verified'){
+      const possibly=outcome.status==='uncertain';
+      await record('o1',possibly?'uncertain':'not_dispatched');navSettled=true;
+      await finish(possibly?'uncertain':'blocked');
+      return {kind:'result',message:outcome.summary+' No site search ran.'};
+     }
+     await record('o1','verified');navSettled=true;navVerified=true;
+    }
+    const tab=await same();
+    if(!tab.url?.startsWith('https:')||privateSurface()||start&&new URL(tab.url).origin!==start.origin)return await incomplete();
+    const from=tab.url,doc=await adapter.bindDocument({tabId:tab.id});
+    const capture=async()=>{
+     await same();
+     const [observation]=await adapter.executeScript({target:doc,func:captureNativeSearchRoute,args:[from,authority.query]});
+     await same();signal.throwIfAborted();
+     return observation?.documentId===doc.documentIds[0]?observation.result?.url:undefined;
+    };
+    const destination=await capture();
+    if(!destination)return await incomplete();
+    const target=new URL(destination),source=new URL(from);
+    if(target.origin!==source.origin||target.href===from||target.searchParams.size!==1)return await incomplete();
+    await assertSiteAccess(destination);
+    await stage();reserved=true;await record(searchId,'dispatching');
     if(await capture()!==destination)throw Error('Search control changed');
     await same();signal.throwIfAborted();
     dispatched=true;
@@ -1168,18 +1211,23 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     const [evidence]=await adapter.executeScript({target:reached,func:captureNativeSearchResult,args:[destination]});
     await same();signal.throwIfAborted();
     if(evidence?.documentId!==reached.documentIds[0]||evidence.result!==true)throw Error('Search results unverified');
-    await record('verified');verified=true;
-    if(journal&&journalScope)await journal.finish(journalScope,'completed').catch(()=>{});
+    await record(searchId,'verified');verified=true;
+    await finish('completed');
     options.diagnostic?.({provider:'deterministic',action:'search',stage:'completion',verification:'verified',dispatchState:'verified',
-     terminalReason:'verified',recovery:0,taskId,objectiveId:'o1'});
+     terminalReason:'verified',recovery:0,taskId,objectiveId:searchId});
     return {kind:'result',message:'Verified the search results page on this website.',resourceId:await rememberReachedResource()};
    }catch{
-    if(reserved&&!verified)await record(dispatched?'uncertain':'not_dispatched').catch(()=>{});
-    if(journal&&journalScope)await journal.finish(journalScope,dispatched?'uncertain':'blocked').catch(()=>{});
-    options.diagnostic?.({provider:'deterministic',action:'search',stage:'completion',verification:dispatched?'uncertain':'stopped',
-     dispatchState:dispatched?'uncertain':'not_dispatched',terminalReason:dispatched?'uncertain':'blocked',recovery:0,taskId,objectiveId:'o1'});
+    if(navReserved&&!navSettled)await record('o1',navDispatched?'uncertain':'not_dispatched').catch(()=>{});
+    if(reserved&&!verified)await record(searchId,dispatched?'uncertain':'not_dispatched').catch(()=>{});
+    const uncertain=dispatched||navReserved&&!navSettled&&navDispatched;
+    await finish(uncertain?'uncertain':navVerified?'partial':'blocked');
+    options.diagnostic?.({provider:'deterministic',action:'search',stage:'completion',verification:uncertain?'uncertain':'stopped',
+     dispatchState:dispatched?'uncertain':'not_dispatched',terminalReason:uncertain?'uncertain':navVerified?'partial':'blocked',recovery:0,taskId,objectiveId:searchId});
     signal.throwIfAborted();
-    return dispatched?{kind:'result',message:'The site search may have run, but I couldn’t verify its results. It was not repeated.'}:absent;
+    if(dispatched)return {kind:'result',message:'The site search may have run, but I couldn’t verify its results. It was not repeated.'};
+    if(uncertain)return {kind:'result',message:'The approved site may have opened. No site search ran and nothing was repeated.'};
+    if(start&&!navReserved)return {kind:'result',message:'The requested site did not open. No site search ran.'};
+    return navVerified?{kind:'result',message:'The site opened, but its search could not be authorized. No search was sent.'}:absent;
    }
   }
   let journalStarted=false;
