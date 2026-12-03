@@ -61,6 +61,6 @@ it('uses full date attributes and explicit preview employer evidence, without gu
  vi.stubGlobal('location',{origin:'https://mail.google.com',href:url});
  vi.stubGlobal('document',{querySelector:(q:string)=>q.startsWith('main')?main:null,querySelectorAll:()=>[]});
  vi.stubGlobal('getComputedStyle',()=>({visibility:'visible'}));
- try{expect(captureApplicationEvidence(url,'2026-12-03')).toMatchObject({companies:['Example Labs','Acme Systems'],scanned:5,ambiguous:2,hasMore:false})}
+ try{expect(captureApplicationEvidence(url,'2026-12-03')).toMatchObject({companies:['Example Labs','Acme Systems'],scanned:5,ambiguous:2,missingDate:1,missingEmployer:1,hasMore:false})}
  finally{vi.unstubAllGlobals()}
 });
