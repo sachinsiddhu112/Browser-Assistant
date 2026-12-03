@@ -1,0 +1,21 @@
+import {z} from 'zod';
+
+const objectiveId=z.string().regex(/^o[1-9]\d?$/);
+const uuid=z.string().uuid();
+const hash=z.string().regex(/^[0-9a-f]{64}$/);
+/** Local-only ordered collection evidence. No title, URL or page text. */
+export const CollectionEvidence=z.object({
+ id:uuid,kind:z.enum(['search_results','video_results','visible_items']),
+ tabId:z.number().int().nonnegative(),documentId:z.string().min(1).max(100),
+ sourceKey:hash,createdAt:z.number().int().nonnegative(),
+ items:z.array(z.object({id:uuid,identity:hash,position:z.number().int().min(1).max(99).optional()}).strict()).min(1).max(12),
+}).strict().refine(({items})=>new Set(items.map(i=>i.id)).size===items.length&&
+ (items.every(i=>i.position===undefined)||items.every((i,index)=>i.position!==undefined&&
+  (index===0||i.position>(items[index-1].position??Infinity)))),{message:'Collection positions must be stable and unique'});
+export const ObjectiveOutputReference=z.object({type:z.literal('objective_output'),objectiveId,revision:z.number().int().positive(),outputKey:z.literal('collection')}).strict();
+export type ObjectiveOutputReference=z.infer<typeof ObjectiveOutputReference>;
+export const VerifiedObjectiveOutput=z.object({
+ taskId:uuid,objectiveId,revision:z.number().int().positive(),actionId:z.number().int().positive(),
+ observationId:z.string().min(1).max(200),outputKey:z.literal('collection'),collection:CollectionEvidence,
+}).strict();
+export type VerifiedObjectiveOutput=z.infer<typeof VerifiedObjectiveOutput>;

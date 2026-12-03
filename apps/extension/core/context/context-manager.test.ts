@@ -1,6 +1,6 @@
 import {describe,expect,it} from 'vitest';
 import {addChatNote,beginChatTurn,freshChat,type ChatNote,type PresentedCollection,type WorkingChat} from '../working-chat';
-import {resolveWorkingContext,scopedWorkingContext,resolveReversibleContext,resolveRunTaskContext} from './context-manager';
+import {resolveWorkingContext,scopedWorkingContext,resolveReversibleContext,resolveRunTaskContext,resolveStructuredTurnIntent} from './context-manager';
 import type {ReversibleTurn} from './reversible';
 
 const now=5_000_000;
@@ -174,4 +174,11 @@ it.each([
  expect(scoped.resolved).toMatchObject({status:'none',intent:'new_task'});
  expect(scoped.collections).toEqual([]);
  expect(accessed).toBe(0);
+});
+
+it('distinguishes fresh task outputs, current pages and earlier collections',()=>{
+ const chat=freshChat();
+ expect(resolveStructuredTurnIntent(chat,'Search Google for NestJS documentation, then open the second result.')).toMatchObject({relationship:'new_task',reference:{scope:'task_output'}});
+ expect(resolveStructuredTurnIntent(chat,'Open first item from current page')).toMatchObject({relationship:'reference_previous_item',reference:{scope:'current_page'}});
+ expect(resolveStructuredTurnIntent(chat,'Open the second result you showed earlier')).toMatchObject({relationship:'reference_previous_item',reference:{scope:'historical_collection'}});
 });

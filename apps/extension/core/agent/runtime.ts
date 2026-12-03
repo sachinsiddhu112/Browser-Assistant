@@ -1,4 +1,5 @@
-import type {AgentContext,AgentDecision} from '@browser-assistant/shared';
+import type {AgentContext,AgentDecision,VerifiedObjectiveOutput} from '@browser-assistant/shared';
+import {ObjectiveOutputStore} from './objective-output-store';
 import {ExecutableToolRegistry,type ToolHandlers,type ToolOutcome as Outcome,type NavigationCorrection} from './tool-registry';
 import type {BoundObjective} from './objective-authority';
 import type {PublicSearchAuthority} from './search-authority';
@@ -59,7 +60,7 @@ type Input={
  tabObjective?:TabObjective;
  standaloneNavigation?:boolean;
  modelObjectives?:readonly BoundObjective[];
- focus?(objective:BoundObjective|undefined,active?:{id:string;requirement:string}):void|Promise<void>;
+ focus?(objective:BoundObjective|undefined,active?:{id:string;requirement:string},dependencyOutput?:VerifiedObjectiveOutput):void|Promise<void>;
  actualProvider?():PlannerProvider;
  authorizedSearch?:PublicSearchAuthority;
  requiredNavigation?:boolean;
@@ -97,6 +98,9 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
  const history:AgentContext['history']=[];
  const performed=new Set<string>();
  const state=new TaskState(input.goal,input.navigationTargets,{tabPlan,modelObjectives:input.modelObjectives,authorizedSearch:input.authorizedSearch,standaloneNavigation:input.standaloneNavigation,requiredNavigation:input.requiredNavigation,mailApplications:!!input.mailApplications,list:input.listOutcome,contextualAction:input.contextualAction});
+ const outputTaskId=input.taskId??crypto.randomUUID();
+ const outputs=new ObjectiveOutputStore(outputTaskId,input.modelObjectives??[]);
+ const verifiedIds=()=>new Set(state.objectives.filter(o=>o.status==='verified').map(o=>o.id));
  const budget=new RecoveryBudget();
  let draftPending=false,sent=false,lastDraftStale=false,actions=0,sequence=input.initialSequence??0;
  let displayList:{message:string;collection?:ChatNote['collection']}|undefined;
@@ -422,7 +426,10 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    throw error;
   }
   input.signal.throwIfAborted();
-  await input.focus?.(input.modelObjectives?.find(o=>o.id===state.current?.id),state.current);
+  const activeBound=input.modelObjectives?.find(o=>o.id===state.current?.id);
+  const dependencyOutput=activeBound?.input?outputs.resolve(activeBound.id,activeBound.input,verifiedIds()):undefined;
+  if(activeBound?.input&&!dependencyOutput)return result('The required verified collection output is missing or stale. No item was opened.','OUTCOME_UNVERIFIED');
+  await input.focus?.(activeBound,state.current,dependencyOutput);
   if(input.modelObjectives&&state.active==='unverified_follow_up')return result(state.partial()!,'OUTCOME_UNVERIFIED');
   const allCandidates=input.candidates(),candidates=state.candidatesFor(allCandidates);
   const taskState=state.projection(observation,candidates,input.provider==='cloud');
@@ -456,6 +463,9 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    if(read.observationId!==observation.id||!validListRead(read,expectedCount))
     return result('The list evidence did not match the browser observation.','OBSERVATION_MISMATCH');
    const actualCount=read.titles.length,match=actualCount===expectedCount;
+   const requiredOutput=input.modelObjectives?.some(o=>o.input?.objectiveId===objective.id);
+   if(match&&requiredOutput&&(!read.collection||read.collection.items.length!==actualCount))
+    return result('The requested list has no verified collection identity for the next objective. No item was opened.','OUTCOME_UNVERIFIED');
    if(!match&&await retryListRead('The visible list is shorter than requested. Checking the current page again.'))continue;
    const code=match?undefined:'EXPECTED_COUNT_MISMATCH' as const;
    const evidence={kind:'read' as const,revision:1,attempt:listReadAttempts,observationId:observation.id};
@@ -466,6 +476,8 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    if(match){
     await journalRead('list_items',objective.id);
     const receipt=state.verify('list_items',observation.id,sequence,undefined,false,true);
+    if(requiredOutput&&read.collection)outputs.publish({taskId:outputTaskId,objectiveId:objective.id,revision:1,
+     actionId:sequence,observationId:observation.id,outputKey:'collection',collection:read.collection},verifiedIds());
     await input.checkpoint({history,inFlight:false,receipt:{actionId:sequence,kind:'list_items',objectiveId:receipt.objectiveId,read:true}});
    }
    const message=listOutput(read,expectedCount);

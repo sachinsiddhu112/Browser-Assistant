@@ -1,7 +1,7 @@
 import {outcomeReport,type TaskOutcomeReport} from '../../core/agent/outcomes';
 import type {Diagnostic} from '../../core/agent/diagnostics';
 import type {AgentRunResult} from '../../core/agent/runtime';
-import {classifyWorkingTurn,resolveRunTaskContext} from '../../core/context/context-manager';
+import {resolveStructuredTurnIntent,resolveRunTaskContext} from '../../core/context/context-manager';
 import {createIndexedJournal} from '../../core/context/indexeddb';
 import {sessionRelationshipReader} from '../../core/context/session-relationships';
 import {HISTORY_KEY} from '../../core/context/contracts';
@@ -378,8 +378,9 @@ function App(){
     chatTurn.current=started.turn?.id;past=WorkingChat.parse(started.past);
     setChat(WorkingChat.parse(started.chat));
    }else chatTurn.current=undefined;
-   const referenceIntent=past?classifyWorkingTurn(past,goal):undefined;
-   const ordinalScope=referenceIntent==='new_task'?undefined:contextualOrdinal(goal)?.scope;
+   const interpreted=past?resolveStructuredTurnIntent(past,goal):undefined;
+   const referenceIntent=interpreted?.relationship;
+   const ordinalScope=interpreted?.reference.scope==='task_output'||referenceIntent==='new_task'?undefined:contextualOrdinal(goal)?.scope;
    let liveReference:{tabId:number;documentId:string}|undefined;
    if(referenceIntent==='reference_previous_page'||referenceIntent==='reference_previous_item'){
     const [tab]=await browser.tabs.query({active:true,windowId:window.id});

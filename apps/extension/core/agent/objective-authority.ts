@@ -1,3 +1,4 @@
+import type {ObjectiveOutputReference} from '@browser-assistant/shared';
 import type {ObjectiveSpec} from './capabilities';
 
 import {groundedDestination} from './site-resolver';
@@ -20,7 +21,7 @@ type SourceAuthority=
  | {kind:'list';count:number}
  | {kind:'send'}
  | {kind:'unsupported'};
-export type BoundObjective=ObjectiveSpec & {source:string;authority:SourceAuthority};
+export type BoundObjective=ObjectiveSpec & {source:string;authority:SourceAuthority;input?:ObjectiveOutputReference};
 
 const forbidden=/\b(?:do not|don't|never|instead|unless|except|password|passcode|otp|secret|token|credit card|api key|cvv)\b/i;
 const markers=/\s*(?:;|,\s*(?:and\s+)?then\b|\b(?:and\s+then|then|followed\s+by|after\s+that|afterwards)\b)\s*/i;
@@ -177,5 +178,14 @@ export function bindObjectiveAuthority(entries:readonly WireObjective[],goal:str
  }
  // Preserve user order when the model forgot a dependency across physical
  // effects. Unrelated read-only decomposition can evolve separately.
- return bindings.map((item,index)=>({...item,dependsOn:[...new Set([...item.dependsOn,...(index?[bindings[index-1].id]:[])])]}));
+ return bindings.map((item,index)=>{
+  const dependsOn=[...new Set([...item.dependsOn,...(index?[bindings[index-1].id]:[])])];
+  // A listed ordinal consumes the preceding list's exact verified output.
+  // Only the immediately preceding list is supported in this first binding;
+  // never choose a collection by recency or from another task.
+  const prior=bindings[index-1];
+  const input=item.authority.kind==='item'&&prior?.authority.kind==='list'?
+   {type:'objective_output' as const,objectiveId:prior.id,revision:1,outputKey:'collection' as const}:undefined;
+  return {...item,dependsOn,...(input?{input}:{})};
+ });
 }

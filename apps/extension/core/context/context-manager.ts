@@ -1,3 +1,4 @@
+import {StructuredTurnIntent,type TurnIntentKind} from '@browser-assistant/shared';
 import {chatSources,cloudConversation,modelContext,pendingQuestion,type PresentedCollection,type WorkingChat} from '../working-chat';
 import {contextualOrdinal,contextualItemPhrase,ownedGuideReference} from '../agent/item-catalog';
 import {readyChanges,type ReversibleTurn} from './reversible';
@@ -6,8 +7,7 @@ import {publicSearchAuthority} from '../agent/search-authority';
 import type {ContextJournal,TurnTaskRelation} from './contracts';
 
 type WorkingTurn=WorkingChat['turns'][number];
-export type TurnIntent='new_task'|'continue_task'|'clarification_answer'|'correct_task'|'undo_action'|
- 'reference_previous_item'|'reference_previous_page'|'question_about_previous_work';
+export type TurnIntent=TurnIntentKind;
 export type ReferenceCandidate={reference:string;kind:'turn'|'question'|'collection';objectives:readonly string[];collectionKind?:PresentedCollection['kind']};
 export type ReferenceProposal={reference:string};
 export type WorkingContextOptions={tabId?:number;documentId?:string;now?:number;maxAgeMs?:number;proposal?:ReferenceProposal;selectedByUser?:string;taskReferences?:ReadonlyMap<string,string>;pendingReferences?:ReadonlySet<string>};
@@ -51,6 +51,20 @@ export function classifyWorkingTurn(chat:WorkingChat,input:string):TurnIntent{
  return 'new_task';
 }
 
+/** Resolve relationship and reference scope independently. This is a local
+ * interpretation of supported explicit phrases, not semantic authorization. */
+export function resolveStructuredTurnIntent(chat:WorkingChat,input:string):StructuredTurnIntent{
+ const relationship=classifyWorkingTurn(chat,input);
+ const ordinal=contextualOrdinal(input);
+ const scope=relationship==='new_task'?(isSelfContainedSearchTask(input)?'task_output':currentPage.test(input)?'current_page':'none'):
+  relationship==='reference_previous_page'?'previous_resource':
+  relationship==='reference_previous_item'?(ordinal?.scope==='user_presented'?'user_presented':
+   ordinal?.scope==='current'||currentPage.test(input)?'current_page':
+   ordinal?.scope==='presented'||previous.test(input)?'historical_collection':'unresolved'):
+  'none';
+ return StructuredTurnIntent.parse({version:1,relationship,reference:{scope}});
+}
+
 function usableCollection(value:PresentedCollection|undefined,options:WorkingContextOptions,requireCurrent:boolean){
  if(!value)return;
  const age=(options.now??Date.now())-value.createdAt;
@@ -71,7 +85,7 @@ function relatedTurns(chat:WorkingChat,selected:WorkingTurn){
 }
 
 export function resolveWorkingContext(chat:WorkingChat,input:string,options:WorkingContextOptions={}):WorkingContextResolution{
- const intent=classifyWorkingTurn(chat,input);
+ const {relationship:intent}=resolveStructuredTurnIntent(chat,input);
  if(intent==='new_task'||intent==='undo_action')return {status:'none',intent,candidates:[]};
  const query=terms(input),current=currentPage.test(input),historic=previous.test(input);
  const question=pendingQuestion(chat);

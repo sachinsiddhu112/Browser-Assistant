@@ -1168,6 +1168,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    const mailToday=mailFollow||!directCandidate&&!!expected.url&&privateMailbox(expected.url)&&requestsTodayApplications(goal);
    let inferred:BoundObjective[]|undefined;
    let currentPresented:PresentedCollection|undefined;
+   let dependencyCollection:PresentedCollection|undefined;
    const knownScope=new TaskState(goal,navigationTargets,{requiredNavigation:!!directCandidate||!!directDestination?.explicitSite,authorizedSearch:searchScope});
    if(repositoryScope&&directCandidate&&!resumeMail&&!resumed&&!protectsInference&&!privateSurface()&&
       candidates.get(directCandidate)?.site.origin==='https://github.com'){
@@ -1261,7 +1262,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       if(collected.status==='unavailable'||collected.status==='ambiguous')return;
       const subset=collected.items;
       const kind:PresentedCollection['kind']=subset.every(i=>i.kind==='video')?'video_results':subset.every(i=>i.kind==='search_result')?'search_results':'visible_items';
-      const collection=options.chatId&&subset.length?{id:crypto.randomUUID(),kind,tabId:tab.id,
+      const collection=subset.length?{id:crypto.randomUUID(),kind,tabId:tab.id,
        sourceKey:await referenceKey(tab.url),documentId:bound.documentIds[0],createdAt:Date.now(),
        items:await Promise.all(subset.map(async i=>({id:crypto.randomUUID(),identity:await itemIdentity(i),position:i.position})))}:undefined;
       checkSignal.throwIfAborted();
@@ -1273,8 +1274,9 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    }
    const result=await runBrowserAgent({
     signal,goal,taskId,navigationTargets,tabObjective:tabCapability,modelObjectives:inferred,initialSequence:resumed?.previousActionId,
-    focus:async(o,activeObjective)=>{
+    focus:async(o,activeObjective,dependencyOutput)=>{
      focus=o;
+     dependencyCollection=dependencyOutput?.collection;
      if(!journal||!durableScope||resumed||!bound||protectsInference||
        (activeObjective?.requirement!=='list_items'&&activeObjective?.requirement!=='summarize_page'))return;
      const intent=o??readOnlyContinuationObjective(goal,activeObjective.requirement);
@@ -1434,9 +1436,9 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        return {kind:'finish',status:'partial',message:'The verified search results are no longer active.'};
       const eligible=items.filter(i=>(resultScope.action==='play'?i.kind==='video':itemFocus?i.kind!=='video':i.kind==='search_result')&&i.position===resultScope.position&&
        context.observation.elements.some(e=>e.id===i.id));
-      const related=itemFocus&&currentPresented&&expected.url?
-       await reconcilePresented(currentPresented,resultScope.position,{tabId:expected.id,url:expected.url,documentId:bound.documentIds[0]},items):undefined;
-      const item=related?('item' in related?related.item:undefined):eligible.length===1?eligible[0]:undefined;
+      const related=itemFocus&&dependencyCollection&&expected.url?
+       await reconcilePresented(dependencyCollection,resultScope.position,{tabId:expected.id,url:expected.url,documentId:bound.documentIds[0]},items):undefined;
+      const item=related?('item' in related?related.item:undefined):focus?.input?undefined:eligible.length===1?eligible[0]:undefined;
       if(!item)return {kind:'wait'};
       if(selected?.id===item.id&&!selectionInvalid)return resultScope.action==='play'?
        {kind:'play_media',observation:context.observation.id,element:item.id}:
