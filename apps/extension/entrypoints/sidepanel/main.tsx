@@ -533,6 +533,7 @@ function App(){
   if(guidedAbort.current||pending||operation==='response'&&!recheck||operation==='submission'&&!reconcile||
     operation==='correction'&&(!correct||!objectiveId))return;
   const controller=new AbortController();guidedAbort.current=controller;
+  const correctionTurn=chatTurn.current,correctionChat=chat?.id;
   if(operation==='correction'){
    // The runtime's callable is one-shot. Clear the control before awaiting it
    // so cancellation/timeout cannot leave UI pointing at a spent attempt.
@@ -553,6 +554,35 @@ function App(){
     submissionRecheck.current=undefined;
    if(operation==='response'&&!['uncertain','partially_completed'].includes(result.outcome.status))responseRecheck.current=undefined;
    if(operation==='correction'&&!result.outcome.objectives.some(row=>row.retryEligible))objectiveCorrection.current=undefined;
+   // A corrected list replaces the earlier displayed collection only in the
+   // same active turn. Future commands resolve against the corrected evidence;
+   // no dependent browser effect is automatically replayed.
+   if(operation==='correction'&&result.collection&&correctionTurn&&correctionChat&&
+      chatTurn.current===correctionTurn&&!controller.signal.aborted){
+    try{
+     const windowId=windowRef.current;
+     if(windowId===undefined)throw Error('Missing window');
+     const stored=await browser.storage.session.get(chatKey(windowId));
+     const current=WorkingChat.safeParse(stored[chatKey(windowId)]);
+     const turn=current.success?current.data.turns.at(-1):undefined;
+     const collection=result.collection;
+     if(!current.success||current.data.id!==correctionChat||turn?.id!==correctionTurn||turn.note?.kind!=='result')
+      throw Error('Changed conversation');
+     const tab=await browser.tabs.get(collection.tabId);
+     if(tab.windowId!==windowId||!tab.url?.startsWith('https:')||tab.pendingUrl||privateMailbox(tab.url)||
+       await referenceKey(tab.url)!==collection.sourceKey)throw Error('Changed collection');
+     await assertTabOriginAllowed(tab,true);await assertSiteAccess(tab.url);
+     const doc=await pageTarget({tabId:collection.tabId,documentIds:[collection.documentId]});
+     if(doc.documentIds[0]!==collection.documentId||chatTurn.current!==correctionTurn||controller.signal.aborted)throw Error('Changed document');
+     const outcomeKinds=result.outcome.objectives.slice(-8).map(row=>({
+      kind:row.requirement==='result_count_matches'?'count' as const:row.requirement==='response_generation_completed'?'response_generation' as const:
+       row.requirement==='requested_criteria_satisfied'?'response_quality' as const:'action' as const,
+      status:row.status==='verified'?'verified' as const:row.status==='uncertain'?'uncertain' as const:row.status==='pending'?'pending' as const:'partial' as const,
+     }));
+     await rawMessage('CHAT_NOTE',{turnId:correctionTurn,note:{...turn.note,collection,outcomeKinds,
+      result:'A corrected list of '+collection.items.length+' verified items was shown locally.'},...(turn.resumes?{resumes:turn.resumes}:{})},false);
+    }catch{setIntentQuestion('The corrected list was shown, but its source could not be saved for follow-up. Reopen the list before selecting an item.');}
+   }
   }catch{if(!controller.signal.aborted)setError('The selected check did not finish. Check the current tab before continuing.')}
   finally{clearTimeout(timer);if(guidedAbort.current===controller){guidedAbort.current=null;setGuiding(false)}}
  }
