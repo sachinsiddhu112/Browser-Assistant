@@ -1797,6 +1797,30 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        const site=restorationSite(verified);
        if(!site||site.url!==candidate.site.url)return status('The previous search source is no longer verified. Nothing opened.','blocked');
        await assertSiteAccess(site.url);await same();signal.throwIfAborted();
+       // Cross-tab provenance may only activate the exact retained source.
+       // Do not silently navigate the destination if that source has changed.
+       if(verified&&'sourceTabId' in verified){
+        const sourceId=verified.sourceTabId,documentId=verified.sourceDocumentId;
+        if(typeof sourceId!=='number'||typeof documentId!=='string')return status('The previous search tab is not eligible.','blocked');
+        const eligible=async()=>{
+         const source=await adapter.getTab(sourceId);
+         if(source.windowId!==windowId||source.url!==site.url||source.pendingUrl||source.status==='loading')return false;
+         await assertTabOriginAllowed(source,true);
+         if(!await browser.permissions.contains({origins:[site.origin+'/*']}))return false;
+         const doc=await adapter.bindDocument({tabId:sourceId,documentIds:[documentId]});
+         return doc.documentIds[0]===documentId;
+        };
+        try{if(!await eligible())return status('The previous search tab changed or is no longer accessible.','blocked')}
+        catch{return status('The previous search tab is no longer accessible.','blocked')}
+        await same();signal.throwIfAborted();
+        await adapter.activateTab(sourceId);
+        try{
+         const reached=await active();
+         if(reached.id!==sourceId||reached.url!==site.url||!await eligible())return status('The previous search tab could not be verified after switching.','uncertain');
+         expected=reached;await same();
+         return status('Returned to the verified previous search tab.');
+        }catch{return status('The previous search tab could not be verified after switching.','uncertain')}
+       }
        return navigate(site,false);
       }
       const result=await navigate(candidate.site,candidate.reviewed,candidate.nameKey,candidate.proposal?candidate.label:undefined);
