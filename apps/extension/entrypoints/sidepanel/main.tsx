@@ -202,10 +202,10 @@ function App(){
  const clearOutcomeActions=()=>{responseRecheck.current=undefined;submissionRecheck.current=undefined;objectiveCorrection.current=undefined};
  const [executionLog,setExecutionLog]=useState<Diagnostic[]>([]);
  const [diagnosticCopy,setDiagnosticCopy]=useState('');
- const [composerReview,setComposerReview]=useState<{origin:string;label:string;text:string;operation:'draft'|'send'|'select'|'expand'|'play'|'close_tab'|'cloud_summary'}|null>(null);
+ const [composerReview,setComposerReview]=useState<{origin:string;label:string;text:string;operation:'draft'|'send'|'select'|'expand'|'play'|'close_tab'|'open_unread_mail'|'cloud_summary'}|null>(null);
  const [composerText,setComposerText]=useState('');
  const composerGate=useRef<((allow:boolean|string)=>void)|null>(null);
- function approveComposer(draft:{origin:string;label:string;text:string;operation:'draft'|'send'|'select'|'expand'|'play'|'close_tab'|'cloud_summary'},signal:AbortSignal){
+ function approveComposer(draft:{origin:string;label:string;text:string;operation:'draft'|'send'|'select'|'expand'|'play'|'close_tab'|'open_unread_mail'|'cloud_summary'},signal:AbortSignal){
   signal.throwIfAborted();
   return new Promise<boolean|string>(resolve=>{
    const abort=()=>complete(false);
@@ -686,12 +686,12 @@ function App(){
    {draftNotice&&<p className="muted helper">{draftNotice}</p>}
   </form>
 
-  {composerReview&&<section className="card review" aria-label={composerReview.operation==='cloud_summary'?'Cloud excerpt review':composerReview.operation==='expand'?'Disclosure review':composerReview.operation==='play'?'Media review':composerReview.operation==='close_tab'?'Tab closure review':'Review browser draft'}>
-   <h2>{composerReview.operation==='cloud_summary'?'Send this excerpt for cloud summarization?':composerReview.operation==='send'?'Send this prompt to the AI site?':composerReview.operation==='select'?'Select this option?':composerReview.operation==='expand'?'Expand this section?':composerReview.operation==='play'?'Play the selected video?':composerReview.operation==='close_tab'?'Close this tab?':'Enter this draft without sending?'}</h2>
+  {composerReview&&<section className="card review" aria-label={composerReview.operation==='cloud_summary'?'Cloud excerpt review':composerReview.operation==='expand'?'Disclosure review':composerReview.operation==='play'?'Media review':composerReview.operation==='close_tab'?'Tab closure review':composerReview.operation==='open_unread_mail'?'Unread Gmail message review':'Review browser draft'}>
+   <h2>{composerReview.operation==='cloud_summary'?'Send this excerpt for cloud summarization?':composerReview.operation==='send'?'Send this prompt to the AI site?':composerReview.operation==='select'?'Select this option?':composerReview.operation==='expand'?'Expand this section?':composerReview.operation==='play'?'Play the selected video?':composerReview.operation==='close_tab'?'Close this tab?':composerReview.operation==='open_unread_mail'?'Open this unread message?':'Enter this draft without sending?'}</h2>
    <p>{composerReview.label} on {composerReview.origin}</p>
     {composerReview.operation==='cloud_summary'&&<p className="muted">On-device summarization is unavailable. Only the text below will be sent to the configured cloud service and its AI provider. Do not approve private or sensitive content.</p>}
    {composerReview.operation==='draft'?<label>Draft text<textarea aria-label="Draft text" value={composerText} maxLength={800} onChange={e=>setComposerText(e.currentTarget.value)}/></label>:<p>{composerReview.text}</p>}
-   <button type="button" className="primary" disabled={composerReview.operation==='draft'&&!composerText.trim()} onClick={()=>composerGate.current?.(composerReview.operation==='draft'?composerText:true)}>{composerReview.operation==='cloud_summary'?'Send excerpt once':composerReview.operation==='send'?'Send prompt':composerReview.operation==='select'?'Select option':composerReview.operation==='expand'?'Expand and continue':composerReview.operation==='play'?'Play this video':composerReview.operation==='close_tab'?'Close this tab':'Enter draft'}</button>
+   <button type="button" className="primary" disabled={composerReview.operation==='draft'&&!composerText.trim()} onClick={()=>composerGate.current?.(composerReview.operation==='draft'?composerText:true)}>{composerReview.operation==='cloud_summary'?'Send excerpt once':composerReview.operation==='send'?'Send prompt':composerReview.operation==='select'?'Select option':composerReview.operation==='expand'?'Expand and continue':composerReview.operation==='play'?'Play this video':composerReview.operation==='close_tab'?'Close this tab':composerReview.operation==='open_unread_mail'?'Open this message':'Enter draft'}</button>
    <button type="button" className="quiet" onClick={()=>composerGate.current?.(false)}>Cancel</button>
   </section>}
   {siteReview&&<section className="card review" aria-label="Website access review">

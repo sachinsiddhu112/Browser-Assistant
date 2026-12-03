@@ -4,7 +4,7 @@ type SessionAttempt=Pick<JournalEvent,'taskId'|'objectiveId'|'actionId'|'operati
  objectiveRevision:number;objectiveVerified?:true;
 };
 const singleDispatch=new Set(['navigate','search','youtube_search','draft','send_prompt','open_link','play_media',
- 'select_option','expand','return_resource','tab_close','research','application_lookup','youtube_play','mail_next']);
+ 'select_option','expand','return_resource','tab_close','research','application_lookup','youtube_play','mail_next','mail_thread_open']);
 export const sessionAttemptsKey=(windowId:number)=>'assistant.dispatch.attempts.'+windowId;
 
 /** Mandatory accounting for the unified tool loop, independent of history retention.

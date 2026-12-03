@@ -220,3 +220,53 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
  }
  return result;
 }
+
+export function requestsUnreadApplicationReview(raw:string){
+ return /^(?:(?:please|could you|can you) )*(?:review|check) (?:one|an?) unread gmail application (?:receipt|confirmation)[.!?]*$/i.test(raw.trim());
+}
+
+export type UnreadReview={url:string;subject:string};
+/** Local inbox only. Approval rebinds the exact visible unread row before one
+ * native click. No arbitrary selector or URL is supplied by inference. */
+export function captureUnreadApplicationReview(expectedUrl:string,approved?:UnreadReview|null):
+ {kind:'candidate';review:UnreadReview}|{kind:'clicked'}|null{
+ if(location.origin!=='https://mail.google.com'||location.href!==expectedUrl||
+    !/^https:\/\/mail\.google\.com\/mail\/u\/\d+\/#inbox$/i.test(expectedUrl))return null;
+ const main=document.querySelector('main,[role="main"]');
+ if(!main||main.closest('[aria-busy="true"]'))return null;
+ const visible=(node:Element)=>{
+  const box=node.getBoundingClientRect();
+  return box.width>0&&box.height>0&&getComputedStyle(node).visibility==='visible'&&
+   !node.closest('[hidden],[inert],[aria-hidden="true"],[aria-busy="true"]');
+ };
+ const rows=main.querySelectorAll('tr.zA.zE,[role="row"].zE,[role="row"][data-unread="true"]');
+ if(rows.length>150)return null;
+ const candidates:{node:HTMLAnchorElement;review:UnreadReview}[]=[];
+ let unsupportedReceipts=0;
+ for(const row of rows){
+  if(!visible(row))continue;
+  const subjectNode=row.querySelector('.bog,[data-thread-subject]');
+  const subject=subjectNode?.textContent?.replace(/\s+/g,' ').trim().slice(0,160);
+  if(!subject||!/\b(?:thanks? for applying|thank you for (?:applying|your application)|application (?:received|submitted|confirmation)|we (?:have )?received your application)\b/i.test(subject)||
+     /\b(?:rejection|not selected|moving forward|interview|assessment invitation|application update|complete your application)\b/i.test(subject))continue;
+  const anchor=subjectNode?.closest('a[href]');
+  if(!(anchor instanceof HTMLAnchorElement)||!row.contains(anchor)||!visible(anchor)||
+     anchor.hasAttribute('download')||anchor.target&&anchor.target!=='_self'){
+   unsupportedReceipts++;continue;
+  }
+  const url=anchor.href;
+  if(!url.startsWith(expectedUrl+'/')||!/^[a-z0-9_-]{8,120}$/i.test(url.slice(expectedUrl.length+1))){
+   unsupportedReceipts++;continue;
+  }
+  candidates.push({node:anchor,review:{url,subject}});
+ }
+ if(unsupportedReceipts||candidates.length!==1)return null;
+ const {node,review}=candidates[0];
+ if(!approved)return {kind:'candidate',review};
+ if(approved.url!==review.url||approved.subject!==review.subject)return null;
+ const bounds=node.getBoundingClientRect();
+ const hit=document.elementFromPoint(bounds.left+bounds.width/2,bounds.top+bounds.height/2);
+ if(!hit||!node.contains(hit))return null;
+ node.click();
+ return {kind:'clicked'};
+}

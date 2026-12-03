@@ -21,7 +21,7 @@ import {matchesPublicSearch,publicSearchAuthority,type PublicSearchAuthority} fr
 import {tabObjective} from './browser-objectives';
 import {nextZoom} from '../tab-operations';
 import {assertTabOriginAllowed,BLOCKED_ORIGINS_KEY} from '../blocked-origins';
-import {approvesNextMailPage,captureMailPreviews,captureApplicationEvidence,type ApplicationEvidence,requestsTodayApplications,requestsOpenApplicationMessage,mailboxPage,privateMailbox} from '../private-mail';
+import {approvesNextMailPage,captureMailPreviews,captureApplicationEvidence,type ApplicationEvidence,requestsTodayApplications,requestsOpenApplicationMessage,requestsUnreadApplicationReview,captureUnreadApplicationReview,mailboxPage,privateMailbox} from '../private-mail';
 import {parseNamedSite,parseSiteIntent,type SiteIntent,type TabPlacement} from '../site-intent';
 import {captureResponseEvidence} from './response-evidence';
 import {semanticPage,verifyDraft,scrollObservedRankedList} from './semantic-page';
@@ -57,7 +57,7 @@ type Options={
  selectSite(name:string,placement:TabPlacement):Promise<SiteIntent>;
  selectItem(items:{id:string;title:string;url:string;position:number;groupId:string}[]):Promise<string|undefined>;
  reviewSite(site:SiteIntent,needsPermission:boolean,rememberEligible?:boolean,canDiscover?:boolean):Promise<boolean|'search'|void>;
- reviewDraft(draft:{origin:string;label:string;text:string;operation:'draft'|'send'|'select'|'expand'|'play'|'close_tab'}):Promise<boolean|string>;
+ reviewDraft(draft:{origin:string;label:string;text:string;operation:'draft'|'send'|'select'|'expand'|'play'|'close_tab'|'open_unread_mail'}):Promise<boolean|string>;
  reviewCloudSummary?(preview:{origin:string;text:string},signal:AbortSignal):Promise<boolean>;
  pendingMail?:ReturnType<typeof pendingQuestion>;
  previousSources?:ResearchSource[];
@@ -133,6 +133,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   const pageDiscovery=pageDiscoveryAuthority(goal);
   const nativeScope=hasNativeSearchScope(goal)&&!pageDiscovery;
   const openedMailEvidence=requestsOpenApplicationMessage(goal);
+  const unreadMailReview=requestsUnreadApplicationReview(goal);
   const standaloneSummary=summaryAuthority(goal);
   const undo=requestsUndo(goal),draftFollowup=classifyDraftFollowup(goal);
   // An exact browser Back command is not a request to switch to a saved resource.
@@ -143,7 +144,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   const draftStore=draftScope?new DraftContinuations(browser.storage.session):undefined;
   let retainedDraft:DraftRecord|undefined;
   let local:Awaited<ReturnType<typeof createLocalTaskModel>>|undefined;
-  if(!openedMailEvidence&&!nativeScope&&!pageDiscovery&&!undo&&!draftFollowup&&!restoreSelection&&!returnResource&&!tabCapability&&!closeTab&&!repositoryPair&&!standaloneSummary?.paragraphsOnly&&!ownedGuide&&(!directDestination?.savedOnly||!!directDestination.follow)&&await checkGuidedModel()==='available'){
+  if(!unreadMailReview&&!openedMailEvidence&&!nativeScope&&!pageDiscovery&&!undo&&!draftFollowup&&!restoreSelection&&!returnResource&&!tabCapability&&!closeTab&&!repositoryPair&&!standaloneSummary?.paragraphsOnly&&!ownedGuide&&(!directDestination?.savedOnly||!!directDestination.follow)&&await checkGuidedModel()==='available'){
    try{local=await createLocalTaskModel(agentPrompt+' '+dynamicAgentTaskPrompt,signal)}catch{signal.throwIfAborted()}
   }
   let cloudCalls=0,cloudRecoveries=0;
@@ -1175,6 +1176,64 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    if(restart&&(!journal||!options.turnId||!restartObjective||protectsInference||!expected.url?.startsWith('https:')||privateMailbox(expected.url)))
     throw Error('Continue this task on a permitted HTTPS page with a fresh command for the selected read-only step.');
    if(!restart){
+    if(unreadMailReview){
+     const localOnly={kind:'result' as const,private:true as const};
+     const tab=await same();
+     if(!tab.url||!privateMailbox(tab.url))return {...localOnly,message:'Open your Gmail inbox before reviewing an unread confirmation. Nothing was opened.'};
+     const inbox=tab.url,doc=await adapter.bindDocument({tabId:tab.id});await same();
+     const [row]=await adapter.executeScript({target:doc,func:captureUnreadApplicationReview,args:[inbox,null]});
+     await same();signal.throwIfAborted();
+     const received=row?.documentId===doc.documentIds[0]?row.result:undefined;
+     if(received?.kind!=='candidate')return {...localOnly,message:'I couldn’t verify one unambiguous unread confirmation in this inbox. No message was opened.'};
+     const review=received.review;
+     if(await options.reviewDraft({origin:'https://mail.google.com',label:review.subject,operation:'open_unread_mail',
+      text:'Opening this message may mark it as read in Gmail. Its contents will be checked only on this device.'})!==true)
+      return {...localOnly,message:'The unread message was not opened.'};
+     const event={taskId,actionId:1,objectiveId:'o1',operation:'mail_thread_open',
+      objectives:[{id:'o1',requirement:'mail_thread_open',dependsOn:[]}]};
+     const record=async(phase:JournalEvent['phase'])=>{
+      const update:JournalEvent={...event,phase,...(phase==='verified'?{objectiveVerified:true as const}:{})};
+      await recordSessionAttempt(update);
+      if(journal&&journalScope)await journal.record(journalScope,update);
+     };
+     let reserved=false,possiblyClicked=false,settled=false;
+     try{
+      if(journal&&journalScope){await journal.begin(journalScope);await journal.stageObjectives(journalScope,event.objectives)}
+      reserved=true;await record('dispatching');
+      await adapter.bindDocument(doc);await same();signal.throwIfAborted();
+      possiblyClicked=true;
+      const [clicked]=await adapter.executeScript({target:doc,func:captureUnreadApplicationReview,args:[inbox,review]});
+      if(clicked?.documentId===doc.documentIds[0]&&clicked.result===null){
+       possiblyClicked=false;throw Error('Reviewed message changed');
+      }
+      if(clicked?.documentId!==doc.documentIds[0]||clicked.result?.kind!=='clicked'||
+         !await waitForTab(tab.id,url=>url===review.url))throw Error('Unread thread unverified');
+      const thread=await adapter.bindDocument({tabId:tab.id});await same();
+      await record('verified');settled=true;
+      const day=new Date(),today=[day.getFullYear(),String(day.getMonth()+1).padStart(2,'0'),String(day.getDate()).padStart(2,'0')].join('-');
+      let data:ApplicationEvidence|null|undefined;
+      for(let attempt=0;attempt<7&&!data;attempt++){
+       await same();signal.throwIfAborted();
+       const [capture]=await adapter.executeScript({target:thread,func:captureApplicationEvidence,args:[review.url,today,null,true]});
+       await same();signal.throwIfAborted();
+       if(capture?.documentId===thread.documentIds[0])data=capture.result;
+       if(!data)await new Promise(resolve=>setTimeout(resolve,150));
+      }
+      if(journal&&journalScope)await journal.finish(journalScope,data?.companies.length?'completed':'partial').catch(()=>{});
+      options.diagnostic?.({provider:'deterministic',action:'mail_applications',stage:'completion',verification:'verified',
+       terminalReason:data?.companies.length?'verified':'partial',dispatchState:'verified',recovery:0,taskId,objectiveId:'o1',sideEffect:'confirmed'});
+      return {...localOnly,message:data?.companies.length?
+       'The approved Gmail message confirms receipt by '+data.companies[0]+' on '+today+' (local time). That is the email date, not necessarily the submission date.':
+       'The approved Gmail message was opened, but I couldn’t verify an employer confirmation dated today. No other message was opened.'};
+     }catch{
+      if(reserved&&!settled)await record(possiblyClicked?'uncertain':'not_dispatched').catch(()=>{});
+      if(journal&&journalScope)await journal.finish(journalScope,settled?'partial':possiblyClicked?'uncertain':'blocked').catch(()=>{});
+      signal.throwIfAborted();
+      if(settled)return {...localOnly,message:'The approved message opened, but its confirmation could not be verified. Nothing was reopened.'};
+      return {...localOnly,message:possiblyClicked?'The approved message may have opened. Check Gmail. The action was not repeated.':
+       'The reviewed inbox row changed or could not be recorded. No message was opened.'};
+     }
+    }
     if(openedMailEvidence){
      const localOnly={kind:'result' as const,private:true as const};
      const tab=await same();
@@ -1547,7 +1606,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       const remainder=(ambiguous?' '+ambiguous+' possible confirmations lacked verified evidence ('+missingDate+' date, '+missingEmployer+' employer).':'')+
        (excluded.declined||excluded.recruiting||excluded.other?' Across these rows, excluded '+excluded.declined+
         ' rejection, '+excluded.recruiting+' recruiting or follow-up, and '+excluded.other+' other or unrecognized previews.':'')+
-       ' Message bodies were not inspected.'+
+       ' Message bodies were not inspected.'+(missingEmployer?' If one unread confirmation is visible, you can ask to review it before opening.':'')+
        (hasMore||partial?' More rows or pages may be available; they weren’t checked.':'');
       return {message:scope+found+remainder+' Email dates do not verify when you submitted an application. Applications without a receipt in these rows were not checked.',
        complete:!ambiguous&&!hasMore&&!partial,verified:pages>0};

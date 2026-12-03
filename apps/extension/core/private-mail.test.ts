@@ -1,5 +1,5 @@
 import {describe,expect,it,vi} from 'vitest';
-import {captureApplicationEvidence,mailboxPage,mailPreviewCount,privateMailbox,requestsTodayApplications,requestsOpenApplicationMessage} from './private-mail';
+import {captureApplicationEvidence,mailboxPage,mailPreviewCount,privateMailbox,requestsTodayApplications,requestsOpenApplicationMessage,requestsUnreadApplicationReview} from './private-mail';
 describe('local inbox preview',()=>{
  it('recognizes common count and preview requests without interpreting mutations',()=>{
   expect(mailPreviewCount('read first five mails')).toBe(5);
@@ -140,4 +140,12 @@ it('only accepts body evidence from one open message with an independent visible
   extraBody=true;
   expect(captureApplicationEvidence(url,day,null,true)).toBeNull();
  }finally{vi.unstubAllGlobals()}
+});
+
+it('binds review authority to one explicitly requested unread confirmation',()=>{
+ expect(requestsUnreadApplicationReview('Review one unread Gmail application confirmation')).toBe(true);
+ expect(requestsUnreadApplicationReview('Could you check an unread Gmail application receipt?')).toBe(true);
+ expect(requestsUnreadApplicationReview('Review unread Gmail application confirmations')).toBe(false);
+ expect(requestsUnreadApplicationReview('Check an unread Gmail application receipt and forward it')).toBe(false);
+ expect(requestsUnreadApplicationReview('Do not review an unread Gmail application receipt')).toBe(false);
 });
