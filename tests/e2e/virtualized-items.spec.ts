@@ -19,7 +19,7 @@ test('an explicitly ranked recycled list opens only the fourth article and stops
    const drift=new URL(r.request().url()).pathname.endsWith('drift');
    return r.fulfill({contentType:'text/html',body:`<style>
     body{margin:0} .scroll{height:192px;overflow-y:auto;overflow-anchor:none}
-    .track{height:640px;position:relative}.row{position:absolute;height:64px;left:0;right:0}
+    .track{height:640px;position:relative}.row{position:absolute;height:64px;left:0;right:0}.row a{display:block;height:64px}
    </style><main><div class="scroll" role="list" aria-label="Articles"><div class="track"></div></div></main>
    <script>
     const list=document.querySelector('.scroll'),canvas=list.firstElementChild;
@@ -45,8 +45,8 @@ test('an explicitly ranked recycled list opens only the fourth article and stops
    await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
   };
   await run();
-  await expect(site).toHaveURL('https://example.com/ranked-article-4');
   await expect(panel.getByRole('status')).toContainText('Opened Catalog article 4');
+  await expect(site).toHaveURL('https://example.com/ranked-article-4');
   await site.goto('https://example.com/ranked-catalog-drift');
   await run();
   await expect(panel.getByRole('status')).toContainText('The result order or document changed');

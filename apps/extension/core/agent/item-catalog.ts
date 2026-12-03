@@ -53,7 +53,7 @@ function parseContextualOrdinal(goal:string){
  const currentPrefix=/^(?:check|look at|inspect) (?:the )?(?:current|this) (?:tab|page) (?:and|then) /;
  const explicitCurrent=currentPrefix.test(g0);
  const g=g0.replace(currentPrefix,'');
- const match=/^(open|visit|view|play|watch|listen to) (?:(?:the|very) )*(?:(?:number|item|result|video) )?(last|[a-z]+|[1-9]\d?(?:st|nd|rd|th)?)(?: (?:(?:one )?(?:item|(?:search )?result|link|video)|one))?(?: (on (?:this|(?:the )?current) page|from (?:this|(?:the )?current) page|you showed(?: me)?(?: earlier)?|i showed you(?: earlier)?|from (?:the|that) (?:earlier|previous) list))?(?: in (?:a|the|this) (?:new|another|same|current) tab)?$/.exec(g);
+ const match=/^(open|visit|view|play|watch|listen to) (?:(?:the|very) )*(?:(?:number|item|result|video) )?(last|[a-z]+|[1-9]\d?(?:st|nd|rd|th)?)(?: (?:(?:one )?(?:item|(?:search )?result|link|video)|one))?(?: (on (?:this|(?:the )?current) page|from (?:this|(?:the )?current) page|you showed(?: me)?(?: earlier)?|i showed you(?: earlier)?|from (?:the|that) (?:earlier|previous) list))?(?: in ((?:a |the )?(?:new|another|same|current)|this) tab)?$/.exec(g);
  if(!match||['open','not','never','close'].includes(match[2]))return;
  const cardinal=/\b(?:number|item|result|video) \w+/.test(g)?['one','two','three','four','five','six','seven','eight','nine','ten','eleven','twelve'].indexOf(match[2])+1:0;
  const position:number|'last'|null=match[2]==='last'?'last':cardinal||ordinal(match[2]);
@@ -61,8 +61,9 @@ function parseContextualOrdinal(goal:string){
  // A bare number needs an explicit item cue; do not reinterpret a site or name.
  if(/^\d+$/.test(match[2])&&!/\b(?:item|result|video|link|number|one)\b/.test(g))return;
  const action=['play','watch','listen to'].includes(match[1])?'play' as const:'open' as const;
+ const currentPlacement=/^(?:this|(?:the )?current)$/.test(match[4]??'');
  const scope=match[3]?(match[3].endsWith(' page')?'current' as const:
-  match[3].startsWith('i showed you')?'user_presented' as const:'presented' as const):explicitCurrent?'current' as const:undefined;
+  match[3].startsWith('i showed you')?'user_presented' as const:'presented' as const):explicitCurrent||currentPlacement?'current' as const:undefined;
  return {action,position,...(scope?{scope}:{})};
 }
 

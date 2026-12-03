@@ -21,3 +21,10 @@ describe('safe ordinal intent normalization',()=>{
   expect(ordinalClarificationAnchor('Play 4 or 5 on this page')).toBeUndefined();
  });
 });
+
+it('binds an explicit current-tab ordinal without overriding an explicit historical collection',()=>{
+ expect(contextualOrdinal('Open the fourth item in this tab')).toEqual({action:'open',position:4,scope:'current'});
+ expect(contextualOrdinal('Open the fourth item in the current tab')).toEqual({action:'open',position:4,scope:'current'});
+ expect(contextualOrdinal('Open the fourth item you showed me in this tab')).toEqual({action:'open',position:4,scope:'presented'});
+ expect(contextualOrdinal('Open the fourth item in the same tab')).toEqual({action:'open',position:4});
+});
