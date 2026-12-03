@@ -32,3 +32,13 @@ it('allows a safe pre-dispatch retry, keeps objective slots independent, and sav
  expect(ledger.snapshot().attempts.map(x=>x.phase)).toEqual(['not_dispatched','verified','dispatching']);
  expect(JSON.stringify(ledger.snapshot())).not.toMatch(/objectives|revision.*criteria|conversationId|turnId/);
 });
+
+it('blocks dependent actions until objective-level evidence is verified',()=>{
+ const ledger=new SessionAttempts(scope);
+ const graph=[objective,{id:'o2',requirement:'send_prompt',dependsOn:['o1']}];
+ const second=attempt({actionId:2,objectiveId:'o2',operation:'send_prompt',objectives:graph});
+ expect(()=>ledger.record(second)).toThrow(/required objective/);
+ const first=attempt({objectives:graph});
+ ledger.record(first);ledger.record({...first,phase:'verified',objectiveVerified:true});
+ expect(()=>ledger.record(second)).not.toThrow();
+});

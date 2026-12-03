@@ -37,7 +37,7 @@ import {BrowserResourceRegistry,SessionResources,type LiveResource} from '../con
 import {resolveReversibleContext} from '../context/context-manager';
 import {createIndexedJournal} from '../context/indexeddb';
 import {SessionAttempts,sessionAttemptsKey} from '../context/session-attempts';
-import {rememberSessionRelationship} from '../context/session-relationships';
+import {rememberSessionRelationship,sessionSubmissionClaim} from '../context/session-relationships';
 import {expectedAfter,readyChanges,requestsUndo,resolveUndo,reversibleHistoryKey,reversibleKey,sameValue,TabChange,ReversibleTurn} from '../context/reversible';
 import {HISTORY_KEY,readOnlyContinuationOperations,type JournalEvent,type TaskScope,type TaskStatus} from '../context/contracts';
 import {checkedSite,groundedDestination,trustedDestination,rememberSite,SAVED_DESTINATIONS,verifiedNamedLanding,verifiedMailboxLanding,verifiedSiteRecords} from './site-resolver';
@@ -203,19 +203,21 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    {taskId,conversationId:options.chatId,turnId:options.turnId}:undefined;
   const journal=journalScope?createIndexedJournal(indexedDB):undefined;
   let sessionAttempts:SessionAttempts|undefined,sessionAttemptTask:string|undefined,lastSessionDispatch:JournalEvent|undefined;
+  let inheritedVerified:readonly string[]=[];
+  let sessionContinuedFrom:string|undefined;
   const recordSessionAttempt=async(event:JournalEvent)=>{
    if(!sessionAttempts||sessionAttemptTask!==taskId){
     sessionAttemptTask=taskId;
     sessionAttempts=new SessionAttempts(journalScope??{
      taskId,conversationId:options.chatId??crypto.randomUUID(),turnId:options.turnId??crypto.randomUUID(),
-    });
+    },inheritedVerified);
    }
    sessionAttempts.record(event);
    if(event.phase==='dispatching')lastSessionDispatch=event;
    if(!options.incognito){
     await browser.storage.session.set({[sessionAttemptsKey(windowId)]:sessionAttempts.snapshot()});
     if(!journal&&options.chatId&&options.turnId)await rememberSessionRelationship(browser.storage.session,windowId,
-     {taskId,conversationId:options.chatId,turnId:options.turnId},event).catch(()=>{});
+     {taskId,conversationId:options.chatId,turnId:options.turnId},event,sessionContinuedFrom).catch(error=>{if(sessionContinuedFrom)throw error});
    }
   };
   const checkpoint=await browser.storage.session.get(key);
@@ -488,19 +490,33 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    if(!await verify()||!await store.claimSubmission(scope,record.id,{observationId:send.observation,element:send.element}))
     return {kind:'result',message:'The original draft or send control changed. Nothing was sent.'};
    let claimed:Awaited<ReturnType<NonNullable<typeof journal>['beginSubmissionContinuation']>>|undefined;
-   const recordDispatch=async(phase:'dispatching'|'not_dispatched'|'verified'|'uncertain')=>{
-    if(journal&&claimed)await journal.record(claimed.scope,{taskId:claimed.scope.taskId,objectives:claimed.objectives,
-     ...claimed.claim,phase,operation:'send_prompt',...(phase==='verified'?{objectiveVerified:true as const}:{})});
+   let dispatchEvent:Omit<JournalEvent,'phase'>={taskId,actionId:1,objectiveId:'o1',operation:'send_prompt',
+    objectives:[{id:'o1',requirement:'send_prompt',dependsOn:[]}]};
+   const recordDispatch=async(phase:JournalEvent['phase'])=>{
+    const event:JournalEvent={...dispatchEvent,phase,...(phase==='verified'?{objectiveVerified:true as const}:{})};
+    await recordSessionAttempt(event);
+    if(journal&&claimed)await journal.record(claimed.scope,event);
    };
-   if(journal&&durableContinuation&&record.turnId){
-    try{
+   try{
+    if(journal&&durableContinuation&&record.turnId){
      claimed=await journal.beginSubmissionContinuation(durableContinuation,record.turnId,record.objectiveId);
-     await recordDispatch('dispatching');
-    }catch{
-     await store.settleSubmission(scope,record.id,'not_dispatched');
-     if(claimed)await journal.finish(claimed.scope,'partial').catch(()=>{});
-     return {kind:'result',message:'I couldn’t link this send to the unfinished task. Nothing was sent.'};
+     const previous=await journal.listObjectives(claimed.scope);
+     inheritedVerified=previous.filter(o=>o.status==='verified').map(o=>o.id.slice(claimed!.scope.taskId.length+1));
+     taskId=claimed.scope.taskId;journalScope=claimed.scope;
+     dispatchEvent={taskId,objectives:claimed.objectives,...claimed.claim,operation:'send_prompt'};
+    }else if(!journal&&options.chatId&&options.turnId&&record.turnId){
+     const previous=await sessionSubmissionClaim(browser.storage.session,windowId,options.chatId,record.taskId,record.turnId,record.objectiveId);
+     if(previous){
+      taskId=record.taskId;sessionContinuedFrom=record.turnId;inheritedVerified=previous.verifiedObjectiveIds;
+      dispatchEvent={taskId,objectives:previous.objectives,...previous.claim,operation:'send_prompt'};
+     }
     }
+    await recordDispatch('dispatching');
+   }catch{
+    await recordDispatch('not_dispatched').catch(()=>{});
+    await store.settleSubmission(scope,record.id,'not_dispatched');
+    if(claimed&&journal)await journal.finish(claimed.scope,'partial').catch(()=>{});
+    return {kind:'result',message:'I couldn’t safely record this send. Nothing was sent.'};
    }
    try{
     const fired=await target(send,'send',record.text);
@@ -516,9 +532,9 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       await store.settleSubmission(scope,record.id,'verified');
       verifiedPrompt=true;
       await recordDispatch('verified').catch(()=>{});
-      // Response completion is separately checked below. Do not invent a durable receipt for it.
-      if(journal&&claimed)await journal.finish(claimed.scope,'partial').catch(()=>{});
+      // Verify generation independently; the existing graph may still contain other pending requirements.
       const response=await verifyAssociatedResponse(signal).catch(()=>undefined);
+      if(journal&&claimed)await journal.finish(claimed.scope,response?.status==='verified'?'completed':'partial').catch(()=>{});
       return {kind:'result',message:'The approved prompt submission was verified. '+(response?.message??'Check the AI tab for its response.')};
      }
      await new Promise(resolve=>setTimeout(resolve,200));
@@ -994,13 +1010,32 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     signal.throwIfAborted();resources.invalidateTab(previous.tabId);
     return {kind:'result',message:'The earlier page closed, navigated, or lost permission. No tab was switched.'};
    }
+   const switchEvent={taskId,actionId:1,objectiveId:'o1',operation:'return_resource',objectives:[{id:'o1',requirement:'tab',dependsOn:[]}]};
+   let switchDispatched=false,switchVerified=false;
+   const recordSwitch=async(phase:JournalEvent['phase'])=>{
+    const event:JournalEvent={...switchEvent,phase,...(phase==='verified'?{objectiveVerified:true as const}:{})};
+    await recordSessionAttempt(event);
+    if(journal&&journalScope)await journal.record(journalScope,event);
+   };
    try{
+    if(journal&&journalScope){await journal.begin(journalScope);await journal.stageObjectives(journalScope,switchEvent.objectives)}
+    await recordSwitch('dispatching');
+    await same();signal.throwIfAborted();
+    // Recheck exact resource immediately before the side effect.
+    const fresh=await adapter.getTab(previous.tabId);
+    await assertTabOriginAllowed(fresh,true);
+    if(fresh.url!==targetTab.url||fresh.windowId!==windowId)throw Error('The earlier tab changed.');
+    await adapter.bindDocument({tabId:previous.tabId,documentIds:[previous.documentId]});
+    await same();signal.throwIfAborted();
+    switchDispatched=true;
     await adapter.activateTab(previous.tabId);
     const reached=await active();
-    if(reached.id!==previous.tabId||reached.url!==targetTab.url)return {kind:'result',message:'The requested tab switch could not be verified.'};
+    if(reached.id!==previous.tabId||reached.url!==targetTab.url)throw Error('The requested tab switch could not be verified.');
     const doc=await adapter.bindDocument({tabId:previous.tabId,documentIds:[previous.documentId]});
-    if(doc.documentIds[0]!==previous.documentId)return {kind:'result',message:'The earlier page changed after switching tabs.'};
+    if(doc.documentIds[0]!==previous.documentId)throw Error('The earlier page changed after switching tabs.');
     expected=reached;
+    await recordSwitch('verified');switchVerified=true;
+    if(journal&&journalScope)await journal.finish(journalScope,'completed');
     const after=goal.split(/(?:\s+and(?: then)?\s+|\s+then\s+|[;,]\s*)/i).slice(1);
     const follow=after.length===1?(summaryAuthority(after[0])??(/^summari[sz]e[.!?]?$/i.test(after[0].trim())?{kind:'summary' as const}:undefined)):undefined;
     if(after.length>1||after.length===1&&!follow)
@@ -1012,7 +1047,11 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      return {kind:'result',message:'Returned to the verified page, but couldn’t summarize it with an available local model.',resourceId:previous.id};
     }
     return {kind:'result',message:'Returned to the verified page.',resourceId:previous.id};
-   }catch{signal.throwIfAborted();return {kind:'result',message:'The tab switch is unverified. It was not repeated.'}}
+   }catch{
+    if(!switchVerified){await recordSwitch(switchDispatched?'uncertain':'not_dispatched').catch(()=>{});
+     if(journal&&journalScope)await journal.finish(journalScope,switchDispatched?'uncertain':'blocked').catch(()=>{});}
+    signal.throwIfAborted();return {kind:'result',message:switchVerified?'Returned to the earlier page. The follow-up work could not be verified.':switchDispatched?'The tab switch is unverified. It was not repeated.':'The tab switch could not be safely authorized or recorded. Nothing was switched.'};
+   }
   }
   let journalStarted=false;
   try{
@@ -1096,7 +1135,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    }
    const resumed=restart&&restartProof?await journal!.beginReadOnlyContinuation(restart.taskId,options.turnId!,restart.requirement,restartProof):undefined;
    if(restart&&!resumed)throw Error('The saved objective could not be verified. Nothing was continued.');
-   if(resumed){journalScope=resumed.scope;taskId=resumed.scope.taskId;journalStarted=true}
+   if(resumed){journalScope=resumed.scope;taskId=resumed.scope.taskId;inheritedVerified=resumed.verifiedObjectiveIds;journalStarted=true}
    else if(journal&&journalScope){await journal.begin(journalScope);journalStarted=true}
    const durableScope=journalScope;
    const authorizedSites=explicitDestinationSequence(goal);
