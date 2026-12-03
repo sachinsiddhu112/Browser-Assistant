@@ -3,8 +3,8 @@ import {resolve} from 'node:path';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 
-for(const mode of ['legacy-cloud','context-cloud','context-local','context-chain','context-delay'] as const){
- const contextual=mode!=='legacy-cloud',chain=mode==='context-chain',delayed=mode==='context-delay';
+for(const mode of ['legacy-cloud','context-cloud','context-local','context-chain','context-delay','context-lazy','context-reordered-lazy'] as const){
+ const contextual=mode!=='legacy-cloud',chain=mode==='context-chain',delayed=mode==='context-delay',reordered=mode==='context-reordered-lazy',lazy=mode==='context-lazy'||reordered;
 test((contextual?'a presented search list survives DOM reordering and resolves very first item ('+mode+')':'a search follow-up uses observed results and opens the requested tab once without redundant review'),async()=>{
  const dir=await mkdtemp(resolve(tmpdir(),'assistant-search-followup-'));
  const extension=resolve('apps/extension/.output/chrome-mv3-test');
@@ -12,10 +12,11 @@ test((contextual?'a presented search list survives DOM reordering and resolves v
   args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
  try{
   const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
-  await context.route('https://www.google.com/search?**',route=>route.fulfill({contentType:'text/html',body:
+  let searchRequests=0;
+  await context.route('https://www.google.com/search?**',route=>{searchRequests++;return route.fulfill({contentType:'text/html',body:
    '<main><div id="tads"><a href="https://example.org/ad"><h3>Sponsored</h3></a></div>'+
    '<div id="search"><a href="/url?q=https%3A%2F%2Fexample.com%2Fagents"><h3>Agents Kart</h3></a>'+
-   '<a href="https://example.org/other"><h3>Other result</h3></a>'+(contextual&&!delayed?'<a href="https://example.org/third"><h3>Third result</h3></a>':'')+'</div></main>'}));
+   '<a href="https://example.org/other"><h3>Other result</h3></a>'+(contextual&&!delayed&&!lazy?'<a href="https://example.org/third"><h3>Third result</h3></a>':'')+'</div>'+(lazy?'<div style="height:150vh"></div><script>addEventListener("scroll",()=>{if(!scrollY||document.querySelector("#lazy-result"))return;const a=document.createElement("a");a.id="lazy-result";a.href="https://example.org/third";const h=document.createElement("h3");h.textContent="Third result";a.append(h);document.querySelector("#search").'+(reordered?'prepend':'append')+'(a)})</script>':'')+'</main>'})});
   await context.route('https://example.org/other',route=>route.fulfill({contentType:'text/html',body:'<main><h1>Other result destination</h1></main>'}));
   await context.route('https://example.com/agents',route=>route.fulfill({contentType:'text/html',body:'<main><h1>Agents Kart destination</h1></main>'}));
   const search=await context.newPage();
@@ -78,7 +79,18 @@ test((contextual?'a presented search list survives DOM reordering and resolves v
    return page;
   })():(await submit(),search);
   await expect(results).toHaveURL('https://www.google.com/search?q=agents-kart');
+  if(reordered){
+   await expect(panel.getByRole('status')).toContainText('The visible list could not be checked safely');
+   await expect(panel.locator('.task-outcome summary')).not.toContainText('completed');
+   expect(searchRequests).toBe(1);
+   return;
+  }
   await expect(panel.getByRole('status')).toContainText(contextual?'First 3 verified items':'Google search results opened');
+  if(lazy){
+   await expect(panel.getByRole('status')).toContainText('3. Third result');
+   expect(await results.evaluate(()=>scrollY)).toBeGreaterThan(0);
+   expect(searchRequests).toBe(1);
+  }
   if(contextual){
    await expect(panel.getByRole('status')).toContainText('1. Agents Kart');
    await results.evaluate(()=>{const group=document.querySelector('#search')!;group.prepend(group.lastElementChild!)});

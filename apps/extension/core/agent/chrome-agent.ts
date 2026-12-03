@@ -769,6 +769,9 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    }
    const plannedList=inferred?.find(o=>o.authority.kind==='list')?.authority;
    const listCount=plannedList?.kind==='list'?plannedList.count:requestedCount;
+   // Continuation of a user-authorized list, not a planner-issued scroll.
+   // Keep rank evidence local and never merge results across documents.
+   let listExpansion:{documentId:string;ranks:Map<number,string>;scrolls:number;stopped:boolean;drifted:boolean}|undefined;
    const receipts:{actionId:number;kind:string;objectiveId?:string}[]=[];
    let correctionScope:TaskScope|undefined,correctionRevision:number|undefined;
    const result=await runBrowserAgent({
@@ -884,7 +887,39 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       checkSignal.throwIfAborted();
       const tab=await same();
       if(observation.id!==observed.id||!tab.url||!bound)return;
+      const checkedDocument=bound;
+      const search=publicSearchBinding;
       const collected=collectBoundResults(observation,items,listCount);
+      const publicList=search&&search.id===tab.id&&search.url===tab.url&&search.documentId===checkedDocument.documentIds[0];
+      if(listExpansion&&(listExpansion.documentId!==checkedDocument.documentIds[0]||!publicList))return;
+      if(publicList&&collected.status!=='ambiguous'){
+       const ranks=new Map(items.filter(item=>item.kind==='search_result').map(item=>[item.position,item.url]));
+       listExpansion??={documentId:search.documentId,ranks,scrolls:0,stopped:false,drifted:false};
+       const expansion=listExpansion;
+       if(expansion.drifted||[...expansion.ranks].some(([position,url])=>ranks.get(position)!==url)){
+        expansion.drifted=true;
+        throw new BrowserPreflightFailure('BROWSER_CONTEXT_CHANGED','The search result order changed during collection.');
+       }
+       expansion.ranks=ranks;
+       const hasRenderedPrefix=collected.items.every((item,index)=>item.position===index+1);
+       if(collected.status==='partial'&&hasRenderedPrefix&&expansion.scrolls<2&&!expansion.stopped){
+        const target=await pageTarget(checkedDocument);
+        await same();checkSignal.throwIfAborted();
+        expansion.scrolls++;
+        const [probe]=await browser.scripting.executeScript({target,func:(expectedUrl:string)=>{
+         if(location.href!==expectedUrl||document.visibilityState!=='visible')return false;
+         const root=document.scrollingElement;
+         if(!root||root.scrollHeight-(scrollY+innerHeight)<2)return false;
+         scrollBy({top:Math.round(innerHeight*.9),behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
+         return true;
+        },args:[tab.url]});
+        checkSignal.throwIfAborted();
+        await same();
+        if(probe?.documentId!==checkedDocument.documentIds[0])
+         throw new BrowserPreflightFailure('BROWSER_CONTEXT_CHANGED','The search document changed during collection.');
+        if(!probe.result)expansion.stopped=true;
+       }
+      }
       if(collected.status==='unavailable'||collected.status==='ambiguous')return;
       const subset=collected.items;
       const kind:PresentedCollection['kind']=subset.every(i=>i.kind==='video')?'video_results':subset.every(i=>i.kind==='search_result')?'search_results':'visible_items';

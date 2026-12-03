@@ -110,6 +110,8 @@ sequenceDiagram
  R-->>U: Report verified work and remaining limitations
 ```
 
+A public Google search executed in the current run can collect rendered results below the viewport. If the requested list is short and the eligible results form a contiguous prefix, the list verifier may scroll down at most twice on the same verified document and reobserve without rerunning the search. It rejects changed ranks instead of merging incompatible snapshots. This does not enable automatic scrolling on unrelated sites or private pages. If the page does not reveal the requested count, the verified partial list remains partial.
+
 ### 2. Contextual follow-up
 ```mermaid
 sequenceDiagram
