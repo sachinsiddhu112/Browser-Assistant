@@ -33,3 +33,18 @@ it('admits only the exact validated search URL to the restoration lane',()=>{
  expect(restorationSite({url:'https://www.google.com/search?q=React',engine:'youtube'})).toBeUndefined();
  expect(restorableSearch('https://www.google.com:8443/search?q=React')).toBeUndefined();
 });
+
+it('retains the original search tab for a separately opened result and rejects unrelated destinations',async()=>{
+ const chatId=crypto.randomUUID(),identity={chatId,taskId:crypto.randomUUID(),objectiveId:'o2',actionId:2};
+ const data:Record<string,unknown>={[chatKey(1)]:{id:chatId}};
+ const storage={get:async(keys:string[])=>Object.fromEntries(keys.map(k=>[k,data[k]])),set:async(items:Record<string,unknown>)=>{Object.assign(data,structuredClone(items))}};
+ const source={tabId:3,url:'https://www.google.com/search?q=React',documentId:'source'};
+ const destination={tabId:4,url:'https://react.dev/',documentId:'destination'};
+ await rememberNavigation(storage,1,identity,source,destination);
+ expect(await resolveNavigationSource(storage,1,chatId,destination)).toEqual({url:source.url,engine:'google',sourceTabId:3,sourceDocumentId:'source'});
+ expect(await resolveNavigationSource(storage,1,chatId,{...destination,tabId:5})).toBeUndefined();
+ expect(await resolveNavigationSource(storage,1,chatId,{...destination,documentId:'changed'})).toBeUndefined();
+ expect(await resolveNavigationSource(storage,1,chatId,{...destination,url:'https://react.dev/learn'})).toBeUndefined();
+ expect(await resolveNavigationSource(storage,2,chatId,destination)).toBeUndefined();
+ expect(await resolveNavigationSource(storage,1,chatId,destination,Date.now()+16*60_000)).toBeUndefined();
+});
