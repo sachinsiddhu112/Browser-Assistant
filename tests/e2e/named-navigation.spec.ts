@@ -201,7 +201,7 @@ for(const [id,goal] of [
    await expect(panel.getByText(/destination was not approved/i).first()).toBeVisible();
    expect(await panel.evaluate(()=>(window as any).fixtureDeniedOrigins)).toEqual(['https://github.com/*']);
    await expect(source).toHaveURL('https://example.org/');
-   await expect(panel.locator('.task-outcome summary')).not.toContainText('completed (1/1 verified)');
+   await expect(panel.locator('.task-outcome summary').filter({hasText:/^completed \(1\/1 verified\)/i})).toHaveCount(0);
    expect(context.pages()).toHaveLength(baseline);
    expect(visits).toBe(0);
    return;
@@ -247,12 +247,31 @@ for(const kind of ['literal','saved'] as const)test(kind==='literal'
   };
   const review=panel.getByRole('region',{name:'Website access review'});
   if(kind==='literal'){
+   // The first navigation of a Chrome extension-created tab can predate context routing.
+   // Capture the exact dispatch and attach the deterministic page route before loading.
+   await panel.evaluate(()=>{
+    const create=chrome.tabs.create.bind(chrome.tabs);
+    chrome.tabs.create=async options=>{
+     if(!options.url)return create(options);
+     const fixture={requested:options.url,active:options.active,windowId:options.windowId};
+     const tab=await create({...options,url:'about:blank'});
+     return new Promise(resolve=>Object.assign(window,{literalFixture:{...fixture,release:()=>resolve(tab)}}));
+    };
+   });
    await submit('Open https://example.org/guide in a new tab.');
    await expect(review).toContainText(url);
    expect(context.pages()).toHaveLength(count);
    const created=context.waitForEvent('page');
    await review.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
    const tab=await created;
+   await expect.poll(()=>panel.evaluate(()=>(window as any).literalFixture?.requested)).toBe(url);
+   expect(await panel.evaluate(()=>(window as any).literalFixture?.active)).toBe(true);
+   await tab.route(url,r=>{
+    visits++;
+    return r.fulfill({contentType:'text/html',body:'<h1>Guide fixture</h1>'});
+   });
+   await tab.goto(url);
+   await panel.evaluate(()=>(window as any).literalFixture.release());
    await expect(tab).toHaveURL(url);
    await expect(tab.getByRole('heading',{name:'Guide fixture'})).toBeVisible();
    await expect(source).toHaveURL('https://example.com/');

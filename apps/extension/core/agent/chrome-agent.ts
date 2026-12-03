@@ -69,6 +69,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   const nameReference=contextualItemPhrase(goal);
   const directDestination=nameReference?null:groundedDestination(goal);
   const repositoryScope=repositoryComparisonScope(goal);
+  const standaloneSummary=summaryAuthority(goal);
   const undo=requestsUndo(goal),draftFollowup=classifyDraftFollowup(goal);
   // An exact browser Back command is not a request to switch to a saved resource.
   const returnResource=tabCapability?.operation!=='back'&&
@@ -78,7 +79,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   const draftStore=draftScope?new DraftContinuations(browser.storage.session):undefined;
   let retainedDraft:DraftRecord|undefined;
   let local:Awaited<ReturnType<typeof createLocalTaskModel>>|undefined;
-  if(!undo&&!draftFollowup&&!returnResource&&!tabCapability&&(!directDestination?.savedOnly||!!directDestination.follow)&&await checkGuidedModel()==='available'){
+  if(!undo&&!draftFollowup&&!returnResource&&!tabCapability&&!standaloneSummary?.paragraphsOnly&&(!directDestination?.savedOnly||!!directDestination.follow)&&await checkGuidedModel()==='available'){
    try{local=await createLocalTaskModel(agentPrompt+' '+dynamicAgentTaskPrompt,signal)}catch{signal.throwIfAborted()}
   }
   let cloudCalls=0,cloudRecoveries=0;
@@ -674,13 +675,13 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      const url=tab.url,summary=focus?.authority.kind==='summary'?focus.authority:undefined;
      let summarizer:Awaited<ReturnType<typeof createLocalTaskModel>>|undefined;
      try{
-      const count=summary?.count;
+      const count=summary?.count,selector=summary?.heading??summary?.sectionPosition;
       const captureNamed=async()=>{
-       const [entry]=await browser.scripting.executeScript({target:boundDocument,func:captureSectionEvidence,args:[url,summary!.heading!]});
+       const [entry]=await browser.scripting.executeScript({target:boundDocument,func:captureSectionEvidence,args:[url,selector!,summary?.paragraphsOnly===true]});
        await same();checkSignal.throwIfAborted();
        if(entry?.documentId===boundDocument.documentIds[0])return entry.result;
       };
-      let match=summary?.heading?await captureNamed():undefined;
+      let match=selector!==undefined?await captureNamed():undefined;
       if(match?.status==='missing'&&allowTraversal&&publicResearchUrl(url)===url&&
          focus&&/^\s*(?:please\s+)?(?:find|locate)\s/i.test(focus.source)){
        for(let step=0;step<2&&match?.status==='missing';step++){
@@ -702,7 +703,14 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        }
       }
       const section=match?.status==='verified'?match:undefined;
-      if(summary?.heading&&!section)return undefined;
+      if(selector!==undefined&&!section)return undefined;
+       if(summary?.paragraphsOnly){
+        if(!section||!count||section.excerpts.length<count)return;
+        const fresh=await captureNamed();
+        if(fresh?.status!=='verified'||fresh.heading!==section.heading||
+           fresh.excerpts.slice(0,count).join('\n')!==section.excerpts.slice(0,count).join('\n'))return;
+        return 'Visible paragraphs under “'+section.heading+'”:\n\n'+section.excerpts.slice(0,count).join('\n\n');
+       }
       const excerpts=(section?.excerpts??observation.text??[]).slice(0,16).map(t=>t.slice(0,450));
       if(!excerpts.length)return undefined;
       const prefix=section?'Summary of the visible section “'+section.heading+'”:\n':'Summary of the visible page excerpt:\n';
@@ -776,7 +784,6 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   let journalStarted=false;
   try{
    expected=await active();
-   const standaloneSummary=summaryAuthority(goal);
    const restart=options.continueReadOnly;
    const restartObjective=restart?readOnlyContinuationObjective(goal,restart.requirement):undefined;
    if(restart&&(!journal||!options.turnId||!restartObjective||protectsInference||!expected.url?.startsWith('https:')||privateMailbox(expected.url)))
@@ -1137,7 +1144,9 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      return decision;
     },
     summaryFailureMessage:()=>focus?.authority.kind==='repository_compare'?
-     'I couldn’t verify three comparable rendered repositories and a unique highest star count. No repository was opened.':undefined,
+     'I couldn’t verify three comparable rendered repositories and a unique highest star count. No repository was opened.':
+     focus?.authority.kind==='summary'&&focus.authority.paragraphsOnly?
+      'I couldn’t verify the requested paragraphs under one heading. No page text was sent to the cloud.':undefined,
     summarizePage:async(observation,checkSignal)=>{
      const tab=await same();
      summaryRetryTarget=!resumed&&focus?.authority.kind==='summary'&&bound&&tab.url&&!protectsInference&&!privateMailbox(tab.url)?

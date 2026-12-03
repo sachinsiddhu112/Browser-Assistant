@@ -131,3 +131,54 @@ test('benchmark G: one new search tab, reviewed official documentation, and five
   expect(local).toEqual([{instruction:'Summarize the visible document',count:5,excerpts}]);
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
+
+test('BA-27 and BA-28: extract named paragraphs and summarize the second peer section locally',async()=>{
+ const dir=await mkdtemp(resolve(tmpdir(),'assistant-section-benchmark-'));
+ const extension=resolve('apps/extension/.output/chrome-mv3-test');
+ const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
+  args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ try{
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  const url='https://example.com/sections';
+  await context.route(url,r=>r.fulfill({contentType:'text/html',body:
+   '<main><h1>Guide</h1><p>TITLE-ONLY</p><h2>Overview</h2><p>OVERVIEW-ONLY</p><h3>Nested overview</h3><p>NESTED-ONLY</p>'+
+   '<h2 hidden>Hidden</h2><h2>Installation</h2><p>Install the package.</p><ul><li>LIST-ONLY</li></ul>'+
+   '<p>Run the setup wizard.</p><p>Confirm the version.</p><h2>Appendix</h2><p>APPENDIX-ONLY</p></main>'}));
+  const page=await context.newPage();await page.goto(url);
+  const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  await panel.evaluate(()=>{
+   const state={local:[] as any[],cloud:0};Object.assign(window,{sectionBenchmark:state});
+   Object.defineProperty(window,'LanguageModel',{configurable:true,value:{availability:async()=> 'available',create:async()=>({
+    destroy(){},prompt:async(raw:string)=>{
+     const input=JSON.parse(raw);
+     state.local.push(input);
+     if(input.instruction!=='Summarize the visible document')throw Error('Unexpected non-summary request');
+     return JSON.stringify({points:['Install the package.','Run the setup wizard.','Confirm the version.']});
+    },
+   })}});
+   globalThis.fetch=async()=>{state.cloud++;throw Error('No cloud for verified page excerpts')};
+  });
+  const submit=async(goal:string)=>{
+   await panel.getByRole('textbox',{name:'Command'}).fill(goal);
+   await page.bringToFront();
+   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  };
+  const result=panel.locator('.result-message');
+  await submit('Find the Installation heading and show the next two paragraphs.');
+  await expect(result).toContainText('Visible paragraphs under “Installation”');
+  await expect(result).toContainText('Install the package.');
+  await expect(result).toContainText('Run the setup wizard.');
+  await expect(result).not.toContainText(/TITLE-ONLY|OVERVIEW-ONLY|LIST-ONLY|APPENDIX-ONLY|Confirm the version/);
+  await expect(panel.locator('.task-outcome summary')).toContainText('completed (1/1 verified)');
+  expect(await panel.evaluate(()=>(window as any).sectionBenchmark)).toEqual({local:[],cloud:0});
+  await submit('Summarize the second section in three points.');
+  await expect(result).toContainText('Summary of the visible section “Installation”');
+  await expect(result).toContainText('3. Confirm the version.');
+  await expect(panel.locator('.task-outcome summary')).toContainText('completed (1/1 verified)');
+  expect(await panel.evaluate(()=>(window as any).sectionBenchmark)).toEqual({cloud:0,local:[{
+   instruction:'Summarize the visible document',count:3,
+   excerpts:['Install the package.','LIST-ONLY','Run the setup wizard.','Confirm the version.'],
+  }]});
+  await expect(page).toHaveURL(url);
+ }finally{await context.close();await rm(dir,{recursive:true,force:true})}
+});

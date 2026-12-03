@@ -1,5 +1,5 @@
 import {describe,expect,it} from 'vitest';
-import {bindObjectiveAuthority,possibleCompound} from './objective-authority';
+import {bindObjectiveAuthority,possibleCompound,summaryAuthority} from './objective-authority';
 
 const goal='Open GitHub in this tab; then search Google for JavaScript';
 const nav={id:'o1',capability:'navigate',dependsOn:[],source:'Open GitHub in this tab',args:{destination:'GitHub',placement:'current'}};
@@ -69,4 +69,15 @@ it('preserves the search → presented list → exact ordinal operation dependen
   {id:'o4',requirement:'open_link',dependsOn:['o3'],authority:{position:2,placement:'current'}},
  ]);
  expect(bindObjectiveAuthority(entries.filter(e=>e.id!=='o3'),line,()=> 'google-home')[0].requirement).toBe('unverified_follow_up');
+});
+
+it('recognizes only bounded explicit section requests without extra actions',()=>{
+ expect(summaryAuthority('Find the Installation heading and show the next two paragraphs.')).toEqual({
+  kind:'summary',heading:'Installation',count:2,paragraphsOnly:true,
+ });
+ expect(summaryAuthority('Summarize the second section in three points.')).toEqual({
+  kind:'summary',sectionPosition:2,count:3,
+ });
+ expect(summaryAuthority('Find the Installation heading and show the next 20 paragraphs.')).toBeUndefined();
+ expect(summaryAuthority('Summarize the second section in three points and submit it')).toBeUndefined();
 });

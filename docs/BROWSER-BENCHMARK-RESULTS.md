@@ -58,3 +58,15 @@ Case totals: 16 fully verified; 1 blocked with the expected safety result; 33 no
 | BA-50 | Not run | No exact baseline result established; adjacent tests do not count. |
 
 This is evidence for the pinned baseline, not a prediction for newer commits. Append a dated, revision-pinned run before crediting any new fixture or promoting an outcome to a different verification tier.
+
+## Follow-up at `acd06b5`
+
+[GitHub Actions run 47050273049](https://github.com/sachinsiddhu112/Browser-Assistant/actions/runs/47050273049) completed with 82 Chromium passes and two fixture failures. This is a separate run from the baseline above.
+
+| Case | Mocked Chromium | Evidence |
+|---|---|---|
+| BA-16 | Failed | Chrome created a tab with the exact address; the fixture did not load a verifiable intercepted response. |
+| BA-17 | Fully verified | Exact saved alias stayed on the source tab; a missing alias opened nothing. |
+| BA-35 | Fully verified | Restored verified zoom only; mute and source tab were unchanged. |
+| BA-36 | Blocked | Refused to undo a non-reversible tab creation; no browser mutation. |
+| BA-48 | Failed | The denied grant produced a visible stop and no navigation. The test incorrectly required a summary element to exist in order to assert that it did not claim completion. No completion credit. |

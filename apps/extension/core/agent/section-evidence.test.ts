@@ -66,3 +66,24 @@ describe('rendered named section evidence',()=>{
   expect(captureSectionEvidence('http://example.org/article','overview')).toEqual({status:'unavailable'});
  });
 });
+
+describe('ordinal section and direct paragraph scope',()=>{
+ it('chooses the second peer section rather than the title, hidden heading or nested subsection',()=>{
+  mock([heading('Docs',{tagName:'H1'}),heading('First'),para('First only'),
+   heading('First subsection',{tagName:'H3'}),para('Nested first content'),
+   heading('Hidden',{hidden:true}),heading('Second'),para('Second only'),heading('Third'),para('Third only')]);
+  expect(captureSectionEvidence(url,2)).toEqual({status:'verified',heading:'Second',excerpts:['Second only']});
+  expect(captureSectionEvidence(url,4)).toEqual({status:'missing'});
+ });
+ it('does not assign ordinals across independent content roots',()=>{
+  mock([heading('One'),para('First'),heading('Other article',{inside:false})]);
+  expect(captureSectionEvidence(url,2)).toEqual({status:'ambiguous'});
+ });
+ it('only extracts paragraphs under the anchor and does not cross a subsection or admit controls',()=>{
+  mock([heading('Installation'),{tagName:'LI',innerText:'Not a paragraph'},para('First step'),
+   para('Unavailable',{private:true}),para('Second step'),heading('Advanced',{tagName:'H3'}),para('Not a setup step')]);
+  expect(captureSectionEvidence(url,'Installation',true)).toEqual({
+   status:'verified',heading:'Installation',excerpts:['First step','Second step'],
+  });
+ });
+});

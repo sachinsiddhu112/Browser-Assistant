@@ -15,7 +15,7 @@ type SourceAuthority=
  | {kind:'repository_compare'}
  | {kind:'repository_open'}
  | {kind:'draft'}
- | {kind:'summary';count?:number;heading?:string}
+ | {kind:'summary';count?:number;heading?:string;sectionPosition?:number;paragraphsOnly?:true}
  | {kind:'list';count:number}
  | {kind:'send'}
  | {kind:'unsupported'};
@@ -53,12 +53,22 @@ const operations=/\b(?:navigate|visit|open|search|find|list|play|watch|draft|wri
 const sideEffects=/\b(?:click|send|delete|purchase|submit|pay|change|upload|download|sign in|log in|archive|unsubscribe)\b/i;
 export function summaryAuthority(clause:string):Extract<SourceAuthority,{kind:'summary'}>|undefined{
  const clean=trim(clause);
+ const excerpts=/^(?:please\s+)?(?:find|locate) (?:the )?(.{1,88}?) heading,?\s+and\s+(?:show|quote) (?:me )?the next (one|two|three|four|[1-4]) paragraphs?$/i.exec(clean);
+ if(excerpts){
+  const heading=trim(excerpts[1]).replace(/^["“']|["”']$/g,'').trim();
+  if(!heading||forbidden.test(heading)||/[@<>\r\n]|https?:|(?:^|\s)(?:my|our)\s/is.test(heading))return;
+  const count=['one','two','three','four'].indexOf(excerpts[2].toLowerCase())+1||Number(excerpts[2]);
+  return {kind:'summary',heading,count,paragraphsOnly:true};
+ }
  const points=/\s+in\s+([\p{L}\p{N}]+)\s+(?:bullet\s+)?points?$/iu.exec(clean);
  const count=points?(['one','two','three','four','five','six','seven','eight'].indexOf(points[1].toLowerCase())+1||
   (/^[1-8]$/.test(points[1])?Number(points[1]):0)):undefined;
  if(count===0)return;
  const body=clean.slice(0,points?.index??clean.length);
  const base={kind:'summary' as const,...(count?{count}:{})};
+ const ordinal=/^(?:please\s+)?summari[sz]e the (first|second|third|fourth) section$/i.exec(body);
+ if(ordinal)return {...base,sectionPosition:['first','second','third','fourth'].indexOf(ordinal[1].toLowerCase())+1};
+
  if(/^(?:please\s+)?summari[sz]e (?:it|the (?:page|article|documentation|results)|this (?:page|article))$/i.test(body))return base;
  const heading=(
   /^(?:please\s+)?summari[sz]e (?:the )?section (?:about|on|titled|called) (.{1,88})$/i.exec(body)?.[1]??

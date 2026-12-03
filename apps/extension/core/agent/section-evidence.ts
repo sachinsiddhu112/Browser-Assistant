@@ -4,16 +4,14 @@ export type SectionEvidence=
 
 /** Isolated-world read-only capture. Keep this function self-contained for executeScript.
  * An authorized call site must still enforce origin, document and provider policy. */
-export function captureSectionEvidence(expectedUrl:string,heading:string):SectionEvidence{
+export function captureSectionEvidence(expectedUrl:string,heading:string|number,paragraphsOnly=false):SectionEvidence{
  let url:URL;
  try{url=new URL(expectedUrl)}catch{return {status:'unavailable'}}
  if(url.protocol!=='https:'||url.username||url.password||location.href!==expectedUrl||
-    typeof heading!=='string'||heading.length>200)return {status:'unavailable'};
+    (typeof heading==='string'?heading.length>200:!Number.isInteger(heading)||heading<1||heading>8))return {status:'unavailable'};
  const clean=(value:string)=>value.replace(/\s+/gu,' ').trim();
  const normalized=(value:string)=>clean(value.normalize('NFKC')).toLocaleLowerCase('en').replace(/\s*[:：]\s*$/u,'');
  const terms=(value:string)=>clean(normalized(value).replace(/&/gu,' and ').replace(/[^\p{L}\p{M}\p{N}+#]+/gu,' '));
- const needle=normalized(heading),phrase=terms(needle);
- if(!phrase)return {status:'missing'};
  const headingSelector='h1,h2,h3,h4,h5,h6,[role="heading"][aria-level]';
  const levelFor=(node:HTMLElement)=>{
   if(/^H[1-6]$/u.test(node.tagName))return Number(node.tagName.charAt(1));
@@ -35,14 +33,26 @@ export function captureSectionEvidence(expectedUrl:string,heading:string):Sectio
  if(candidates.length>600)return {status:'unavailable'};
  const eligible=Array.from(candidates).filter(h=>levelFor(h)&&rendered(h)&&!h.querySelector(excluded))
   .map(h=>({node:h,label:normalized(h.innerText)}));
- const exact=eligible.filter(h=>h.label===needle);
- // Exact labels outrank descriptive matches. If there is no exact label,
- // permit an ordered complete-word phrase, but never guess among multiple matches.
- const descriptive=exact.length?[]:eligible.map(h=>({...h,phrase:terms(h.label)}));
- const equivalent=descriptive.filter(h=>h.phrase===phrase);
- const matches=exact.length?exact:equivalent.length?equivalent:descriptive.filter(h=>(' '+h.phrase+' ').includes(' '+phrase+' '));
- if(matches.length>1)return {status:'ambiguous'};
- const anchor=matches[0]?.node;
+ let anchor:HTMLElement|undefined;
+ if(typeof heading==='number'){
+  // A document title is not a section. Require one shared structural root and
+  // use its outermost visible section-heading level.
+  const sections=eligible.filter(h=>h.label&&levelFor(h.node)>1);
+  const roots=new Set(sections.map(h=>h.node.closest(mains)));
+  if(roots.size>1)return {status:'ambiguous'};
+  const level=Math.min(...sections.map(h=>levelFor(h.node)));
+  anchor=sections.filter(h=>levelFor(h.node)===level)[heading-1]?.node;
+ }else{
+  const needle=normalized(heading),phrase=terms(needle);
+  if(!phrase)return {status:'missing'};
+  const exact=eligible.filter(h=>h.label===needle);
+  // Exact labels outrank descriptive matches, but never guess among matches.
+  const descriptive=exact.length?[]:eligible.map(h=>({...h,phrase:terms(h.label)}));
+  const equivalent=descriptive.filter(h=>h.phrase===phrase);
+  const matches=exact.length?exact:equivalent.length?equivalent:descriptive.filter(h=>(' '+h.phrase+' ').includes(' '+phrase+' '));
+  if(matches.length>1)return {status:'ambiguous'};
+  anchor=matches[0]?.node;
+ }
  if(!anchor)return {status:'missing'};
  const root=anchor.closest(mains);
  if(!root)return {status:'unavailable'};
@@ -56,9 +66,10 @@ export function captureSectionEvidence(expectedUrl:string,heading:string):Sectio
   if(!within||node.closest(mains)!==root||!rendered(node))continue;
   const nextLevel=levelFor(node);
   if(nextLevel){
-   if(nextLevel<=level)break;
+   if(paragraphsOnly||nextLevel<=level)break;
    continue;
   }
+  if(paragraphsOnly&&node.tagName!=='P')continue;
   if(node.querySelector(excluded)||node.querySelector('p,blockquote,li,dd'))continue;
   const text=clean(node.innerText);
   if(!text)continue;

@@ -82,6 +82,7 @@ These fixtures document coverage, not production results. Use the workflow run f
 | BA-10 exact wording | `repository-benchmark.spec.ts`, positive and tied-winner cases | Intercepted public search. Verifies exactly ranked, rendered cards and descriptions; no live GitHub markup or global ranking claim. |
 | BA-11, BA-12, BA-14, BA-15, BA-18 exact wording | `tab-benchmark.spec.ts` | Verifies tab count, active tab, audio/zoom settings and no automatic Back dispatch; BA-18 remains a manual handoff. |
 | BA-16, BA-17 exact wording | `named-navigation.spec.ts` | Verifies literal address and tab placement; checks unique saved-alias binding and the no-match path without discovery. |
+| BA-27, BA-28 exact wording | `section-summary.spec.ts` | Uses verified named paragraphs and rendered peer-heading order; page excerpts stay on device. |
 | BA-34, BA-35, BA-36 exact wording | `context-journal.spec.ts` | Restores verified prior settings or zoom alone; refuses to undo a non-reversible new tab. BA-36 does not earn completion. |
 | BA-48 exact wording | `named-navigation.spec.ts` | Models a revoked and denied Chrome grant; no navigation or verified receipt is expected. |
 | BA-43 subset: delayed, scroll-revealed and reordered results | `search-followup.spec.ts`, context modes | Fixture only. Confirms one search, bounded collection, and an explicit partial result if ranks change; does not certify Google’s current production markup. |
