@@ -2,7 +2,7 @@ import type {ObjectiveSpec} from './capabilities';
 
 import {groundedDestination} from './site-resolver';
 import {contextualOrdinal,goalContains,presentedCount} from './item-catalog';
-import {tabObjective} from './browser-objectives';
+import {tabObjective,type TabObjective} from './browser-objectives';
 import {requestedTab} from '../navigation-intent';
 
 type WireObjective={id:string;capability:string;dependsOn:readonly string[];source:string;args:object};
@@ -14,6 +14,7 @@ type SourceAuthority=
  | {kind:'repository_search';query:string}
  | {kind:'repository_compare'}
  | {kind:'repository_open'}
+ | {kind:'tab';operation:TabObjective['operation']}
  | {kind:'draft'}
  | {kind:'summary';count?:number;heading?:string;sectionPosition?:number;paragraphsOnly?:true}
  | {kind:'list';count:number}
@@ -49,7 +50,7 @@ export function compoundSearchObjectives(goal:string){
 
 const trim=(t:string)=>t.trim().replace(/[.!?]+$/,'').trim();
 const normalize=(t:string)=>t.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
-const operations=/\b(?:navigate|visit|open|search|find|list|play|watch|draft|write|type|fill|enter|send|submit|prompt|ask|scroll|summarize|compare|show|read)\b/i;
+const operations=/\b(?:navigate|visit|open|search|find|list|play|watch|draft|write|type|fill|enter|send|submit|prompt|ask|scroll|summarize|compare|show|read|mute|unmute|zoom|reset|switch|create)\b/i;
 const sideEffects=/\b(?:click|send|delete|purchase|submit|pay|change|upload|download|sign in|log in|archive|unsubscribe)\b/i;
 export function summaryAuthority(clause:string):Extract<SourceAuthority,{kind:'summary'}>|undefined{
  const clean=trim(clause);
@@ -100,6 +101,14 @@ export function bindObjectiveAuthority(entries:readonly WireObjective[],goal:str
   lastClause=sourceOrder;covered.add(clause);
   if(!operations.test(clause)||!operations.test(source)||sideEffects.test(clause)&&capability!=='send_prompt')
    return done(fallback(clause,id,dependsOn));
+  if(capability==='tab'){
+   const tab=tabObjective(clause);
+   if(tab&&tab.operation!=='back'&&tab.count===1&&args.count===1&&args.operation===tab.operation&&
+    (tab.operation!=='new'||newTabs<3)){
+    if(tab.operation==='new')newTabs++;
+    return done({...base,requirement:'tab',authority:{kind:'tab',operation:tab.operation}});
+   }
+  }
   if(capability==='navigate'){
    const destination=groundedDestination(clause);
    if(destination&&!destination.follow&&typeof args.destination==='string'&&
@@ -155,8 +164,7 @@ export function bindObjectiveAuthority(entries:readonly WireObjective[],goal:str
   if(capability==='send_prompt'&&/^\s*(?:please\s+)?(?:send|submit)\b/i.test(clause)&&
     last?.requirement==='draft'&&dependsOn.includes(last.id))
    return done({...base,requirement:'send_prompt',authority:{kind:'send'}});
-  // Quantities and tab operations already have a verified deterministic path.
-  // Do not let generic proposals extend it or synthesize a tab side effect.
+  // Unsupported quantities and effects never inherit another clause's authority.
 
   return done(fallback(clause,id,dependsOn));
  });

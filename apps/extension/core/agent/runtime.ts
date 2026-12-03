@@ -88,7 +88,7 @@ export type AgentRunResult=
  |{kind:'question';message:string;mail?:NonNullable<ChatNote['mail']>;page?:NonNullable<ChatNote['page']>};
 export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
  const tools=new ExecutableToolRegistry(input.tools);
- const tabPlan=input.tabObjective?[input.tabObjective]:authorizedTabPlan(input.goal);
+ const tabPlan=input.modelObjectives?.length?input.modelObjectives.flatMap(o=>o.authority.kind==='tab'?[{operation:o.authority.operation,count:1}]:[]):input.tabObjective?[input.tabObjective]:authorizedTabPlan(input.goal);
  if(tabPlan.some(({count})=>!Number.isInteger(count)||count<1)||tabPlan.reduce((n,t)=>n+t.count,0)>8){
   input.diagnostic?.({provider:'deterministic',action:'tab',stage:'validation',verification:'stopped',recovery:0,sideEffect:'none',code:'OBJECTIVE_COUNT_EXCEEDED'});
   return {kind:'result',message:'Specify between one and eight new tabs. No tabs were opened.'};
@@ -516,7 +516,9 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   const plannerStarted=performance.now();
   try{
    const context={goal:input.goal,observation,candidates,history:history.slice(-6),previous:input.previous,draftPending,recovery:nextRecovery,taskState};
-   const trusted:AgentDecision|undefined=input.tabObjective&&state.active==='tab'?{kind:'tab',operation:input.tabObjective.operation}:input.deterministicPlan?.(context);
+   const plannedTab=input.modelObjectives?.find(o=>o.id===state.current?.id)?.authority;
+   const trusted:AgentDecision|undefined=state.active==='tab'&&plannedTab?.kind==='tab'?{kind:'tab',operation:plannedTab.operation}:
+    input.tabObjective&&state.active==='tab'?{kind:'tab',operation:input.tabObjective.operation}:input.deterministicPlan?.(context);
    deterministic=!!trusted;
    decision=trusted??await input.decide(context,input.signal);
   }

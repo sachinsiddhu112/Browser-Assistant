@@ -1116,7 +1116,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     try{
      const input=parseObjectivePlanInput({mode:'objectives',version:1,goal:maskCloudText(goal),
       snapshot:{surface:expected.url?.startsWith('https:')?'public':'blank',
-       capabilities:['navigate','catalog_search','list_items','open_link','play_media','draft','send_prompt','summarize_page','unsupported'],selectors:[]}});
+       capabilities:['navigate','catalog_search','list_items','open_link','play_media','tab','draft','send_prompt','summarize_page','unsupported'],selectors:[]}});
      let proposal:ObjectivePlan|undefined;
      if(local){
       let session:Awaited<ReturnType<typeof createLocalTaskModel>>|undefined;

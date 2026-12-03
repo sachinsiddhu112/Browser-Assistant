@@ -81,3 +81,16 @@ it('recognizes only bounded explicit section requests without extra actions',()=
  expect(summaryAuthority('Find the Installation heading and show the next 20 paragraphs.')).toBeUndefined();
  expect(summaryAuthority('Summarize the second section in three points and submit it')).toBeUndefined();
 });
+
+it('composes a verified navigation with independent browser setting tools',()=>{
+ const goal='Open GitHub in this tab; then mute this tab; then zoom in once';
+ const entries=[
+  nav,
+  {id:'o2',capability:'tab',dependsOn:['o1'],source:'mute this tab',args:{operation:'mute',count:1}},
+  {id:'o3',capability:'tab',dependsOn:['o2'],source:'zoom in once',args:{operation:'zoom_in',count:1}},
+ ];
+ expect(bindObjectiveAuthority(entries,goal,()=> 'site-1')).toMatchObject([
+  {requirement:'navigate'},{requirement:'tab',authority:{operation:'mute'}},{requirement:'tab',authority:{operation:'zoom_in'}},
+ ]);
+ expect(bindObjectiveAuthority([entries[0],{...entries[1],args:{operation:'new',count:1}},entries[2]],goal,()=> 'site-1')[1].requirement).toBe('unverified_follow_up');
+});

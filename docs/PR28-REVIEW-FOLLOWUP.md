@@ -39,3 +39,8 @@ Added conversation-scoped bounded browser-resource metadata in Chrome session st
 ## Executable registry and browser transport
 
 The unified runtime now constructs the executable registry from actual handlers, checks the shared argument schema and eligible actions before dispatch accounting, then invokes a single-use tool with structural output checks. Handler-level authorization, actual verification and reconciliation remain authoritative. Malformed output after dispatch is uncertain. The Chrome agent uses an injectable BrowserAdapter for tab operations, document binding and existing audited isolated-world functions. Native event subscriptions, permission policy and legacy handoff/background paths remain outside the transport. Read-only objective handlers retain their separately verified runtime branches. This covers the unified-loop tools, not universal dispatch or a second browser implementation. Added regression tests for argument validation, eligibility and repeated invocation; exact-head CI and live acceptance remain to be verified.
+
+
+## Mixed capability composition
+
+Generic objective proposals can now compose explicitly grounded single tab operations with navigation and other supported objectives; each operation remains locally authorized and dispatches only after dependencies verify. Unsupported quantities or back navigation remain blocked. Added authority and runtime regression coverage. This extends supported compositions rather than claiming unrestricted natural-language planning. Exact-head CI and live acceptance remain unverified.
