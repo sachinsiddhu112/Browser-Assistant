@@ -282,16 +282,25 @@ test('BA-21/22/23/24/37/50: preserve sparse ranks, clarify competing lists, and 
   await submit('Mute this tab.');
   await expect(status).toContainText('Tab muted');
   await submit('Open the first result.');
-  await expect(panel.getByText('Which earlier result list do you mean?',{exact:false})).toBeVisible();
+  const clarify=panel.getByRole('region',{name:'Choose an earlier result list'});
+  await expect(clarify.getByText('Which earlier result list do you mean?',{exact:false})).toBeVisible();
   await expect(page).toHaveURL(alternate);
   expect(visits).toEqual(['/third']);
   expect(context.pages()).toHaveLength(count);
+  await clarify.getByRole('button',{name:'Cancel'}).click();
+  await expect(status).toContainText('No earlier list was chosen');
+  expect(visits).toEqual(['/third']);
+  await submit('Open the first result.');
+  await clarify.getByRole('button',{name:/current tab/}).evaluate((button:HTMLButtonElement)=>button.click());
+  await expect(page).toHaveURL('https://example.org/intro');
+  await expect(status).toContainText('Other first in this tab');
+  expect(visits).toEqual(['/third','/intro']);
   await page.goto(safety);
   await submit('Okay now open first one item from current page.');
   await expect(page).toHaveURL('https://example.org/intro');
   await expect(status).toContainText('Safety first in this tab');
   await expect(panel.locator('.task-outcome summary')).toContainText('completed (1/1 verified)');
-  expect(visits).toEqual(['/third','/intro']);
+  expect(visits).toEqual(['/third','/intro','/intro']);
   expect(context.pages()).toHaveLength(count);
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });

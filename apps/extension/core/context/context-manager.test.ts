@@ -74,6 +74,9 @@ it('does not choose between two recent search lists after an intervening unrelat
  expect(resolveWorkingContext(later,'Open the first result.',{now}).status).toBe('ambiguous');
  expect(resolveWorkingContext(later,'Open the first result.',{now:now+6*60_000}).status).toBe('none');
  expect(resolveWorkingContext(second,'Open the first result.',{now}).status).toBe('selected');
+ const choice=resolveWorkingContext(later,'Open the first result.',{now,selectedByUser:first.turns[0].id});
+ expect(choice).toMatchObject({status:'selected',turn:{id:first.turns[0].id}});
+ expect(resolveWorkingContext(later,'Open the first result.',{now,selectedByUser:later.turns[2].id}).status).toBe('ambiguous');
 });
 
 describe('Run task relationship reader',()=>{

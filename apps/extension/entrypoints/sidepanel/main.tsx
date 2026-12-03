@@ -170,6 +170,21 @@ function App(){
    itemGate.current=finish;setItemChoices(items);signal.addEventListener('abort',abort,{once:true});
   });
  }
+ const [referenceChoices,setReferenceChoices]=useState<{id:string;label:string;current:boolean}[]|null>(null);
+ const referenceGate=useRef<((id?:string)=>void)|null>(null);
+ function pickReference(choices:NonNullable<typeof referenceChoices>,signal:AbortSignal){
+  signal.throwIfAborted();
+  return new Promise<string|undefined>(resolve=>{
+   const abort=()=>finish();
+   function finish(id?:string){
+    signal.removeEventListener('abort',abort);
+    referenceGate.current=null;setReferenceChoices(null);
+    resolve(choices.some(choice=>choice.id===id)?id:undefined);
+   }
+   referenceGate.current=finish;setReferenceChoices(choices);
+   signal.addEventListener('abort',abort,{once:true});
+  });
+ }
  const [agentProgress,setAgentProgress]=useState('');
  const [taskOutcome,setTaskOutcome]=useState<TaskOutcomeReport|null>(null);
  type Result=Extract<AgentRunResult,{kind:'result'}>;
@@ -376,21 +391,39 @@ function App(){
      }catch{/* Missing permission or active document is never evidence. */}
     }
    }
-   const scope=past?await resolveRunTaskContext(past,goal,liveReference,async()=>{
+   const history=async()=>{
     const settings=await browser.storage.local.get(HISTORY_KEY);
     return settings[HISTORY_KEY]===true?createIndexedJournal(indexedDB):undefined;
-   }):undefined;
+   };
+   let scope=past?await resolveRunTaskContext(past,goal,liveReference,history):undefined;
    signal.throwIfAborted();
    if(ordinalScope==='user_presented'){
     setIntentQuestion('I don’t have a verified list you shared earlier. Open the list or share the exact result again.');
     return;
    }
+   if(past&&scope?.resolved.status==='ambiguous'&&ordinalScope!=='current'&&
+     scope.resolved.intent==='reference_previous_item'){
+    const choices=scope.resolved.candidates.flatMap((candidate,index)=>{
+     const turn=past?.turns.find(turn=>turn.id===candidate.reference);
+     const list=turn?.note?.collection;
+     return turn&&list?[{id:turn.id,label:'List '+(index+1)+': '+turn.input,
+      current:list.tabId===liveReference?.tabId&&list.documentId===liveReference.documentId}]:[];
+    });
+    if(choices.length<2){
+     setIntentQuestion('Which earlier result list do you mean? Name the search or open the result list again.');
+     return;
+    }
+    const selection=await withApproval(()=>pickReference(choices,signal));
+    signal.throwIfAborted();
+    if(!selection){setIntentQuestion('No earlier list was chosen. No action ran.');return;}
+    scope=await resolveRunTaskContext(past,goal,{...liveReference,selectedByUser:selection},history);
+    signal.throwIfAborted();
+    if(scope.resolved.status!=='selected'||scope.resolved.turn.id!==selection||!scope.collections.length){
+     setIntentQuestion('That earlier list is no longer verified. No action ran.');return;
+    }
+   }
    const targetResource=scope?.resolved.status==='selected'&&scope.resolved.intent==='reference_previous_page'?
     scope.resolved.turn.note?.resourceId:undefined;
-   if(scope?.resolved.status==='ambiguous'&&ordinalScope!=='current'&&contextualOrdinal(goal)){
-    setIntentQuestion('Which earlier result list do you mean? Name the search or open the result list again.');
-    return;
-   }
    const collections=ordinalScope==='current'?[]:scope?.collections??[];
    if(ordinalScope==='presented'&&!collections.length){
     setIntentQuestion('I can’t verify which earlier list you mean. Name the search or open the result list again.');
@@ -544,7 +577,7 @@ function App(){
  const changeCommand=(value:string)=>{setMailAnswer(null);setIntentQuestion('');setCommand(value);research.clear();application.clear();setSiteReview(null);setSiteChoices(null);setDraftNotice('');setError('')};
  const savedQuestion=chat?.turns.at(-1)?.note;
  const question=intentQuestion||(!session&&savedQuestion?.kind==='question'?savedQuestion.result:'');
- const phase=(siteReview||siteChoices||itemChoices||composerReview)?'waiting-confirmation':guiding&&!running?'thinking':question?'needs-input':mailAnswer?'answered':session?.phase??'idle';
+ const phase=(siteReview||siteChoices||itemChoices||referenceChoices||composerReview)?'waiting-confirmation':guiding&&!running?'thinking':question?'needs-input':mailAnswer?'answered':session?.phase??'idle';
  const savedResult=(!session&&savedQuestion?.kind==='result'&&savedQuestion.result!=='A private inbox result was shown locally.')?savedQuestion.result:undefined;
  const result=(siteReview||siteChoices)?'Review the destination below.':guiding&&!running?(agentProgress||'Planning or verifying browser steps…'):question||(mailAnswer?.text??session?.message??savedResult??'Your result will appear here.');
  return <main className="panel">
@@ -598,6 +631,15 @@ function App(){
    <button className="primary full" type="button" disabled={pending} onClick={confirmPlanSite}>Open and continue <Icon name="arrow"/></button>
    {reviewGate.current?.canDiscover&&<button className="secondary full" type="button" disabled={pending} onClick={()=>reviewGate.current?.resolve('search')}>Search for a different address</button>}
    <button className="quiet full" type="button" onClick={()=>reviewGate.current?.resolve(false)}>Cancel</button>
+  </section>}
+  {referenceChoices&&<section className="card review" aria-label="Choose an earlier result list">
+   <h2>Which earlier result list do you mean?</h2>
+   <p>The selected list must still match its original open page.</p>
+   <ul className="choice-list">{referenceChoices.map(choice=><li key={choice.id}>
+    <button type="button" className="secondary full" onClick={()=>referenceGate.current?.(choice.id)}>
+     {choice.label}{choice.current?' (current tab)':''}
+    </button></li>)}</ul>
+   <button type="button" className="quiet" onClick={()=>referenceGate.current?.()}>Cancel</button>
   </section>}
   {itemChoices&&<section className="card review" aria-label="Choose a visible item">
    <h2>Which title or section did you mean?</h2>

@@ -8,7 +8,7 @@ export type TurnIntent='new_task'|'continue_task'|'clarification_answer'|'correc
  'reference_previous_item'|'reference_previous_page'|'question_about_previous_work';
 export type ReferenceCandidate={reference:string;kind:'turn'|'question'|'collection';objectives:readonly string[];collectionKind?:PresentedCollection['kind']};
 export type ReferenceProposal={reference:string};
-export type WorkingContextOptions={tabId?:number;documentId?:string;now?:number;maxAgeMs?:number;proposal?:ReferenceProposal};
+export type WorkingContextOptions={tabId?:number;documentId?:string;now?:number;maxAgeMs?:number;proposal?:ReferenceProposal;selectedByUser?:string};
 export type WorkingContextResolution=
  |{status:'none'|'ambiguous';intent:TurnIntent;candidates:ReferenceCandidate[]}
  |{status:'selected';intent:TurnIntent;candidates:ReferenceCandidate[];chat:WorkingChat;turn:WorkingTurn;collections:PresentedCollection[]};
@@ -81,29 +81,34 @@ export function resolveWorkingContext(chat:WorkingChat,input:string,options:Work
    objectives:turn.note?.objectiveKinds??[],...(collection?{collectionKind:collection.kind}:{})};
   return [{turn,collection,score,summary}];
  }).reverse().sort((a,b)=>b.score-a.score).slice(0,MAX_CANDIDATES);
- const candidates=eligible.map(c=>c.summary);
  if(!eligible.length&&intent==='reference_previous_item'&&!current&&!historic&&contextualOrdinal(input)&&/\bresults?\b/i.test(input)){
-  // Without an immediate or named collection, do not pick between different
-  // recently presented search lists by recency or fall through to an unrelated page.
-  const competing=new Set(chat.turns.flatMap(turn=>{
+  // Expose choices, not a guessed winner, when independent result lists compete.
+  const competing=new Map<string,typeof eligible[number]>();
+  for(const turn of [...chat.turns].reverse()){
    const collection=usableCollection(turn.note?.collection,options,false);
-   return collection?.kind==='search_results'?[collection.id]:[];
-  }));
-  if(competing.size>1)return {status:'ambiguous',intent,candidates};
+   if(collection?.kind!=='search_results'||competing.has(collection.id))continue;
+   competing.set(collection.id,{turn,collection,score:0,summary:{
+    reference:turn.id,kind:'collection',objectives:turn.note?.objectiveKinds??[],collectionKind:collection.kind,
+   }});
+  }
+  if(competing.size>1)eligible.push(...[...competing.values()].slice(0,MAX_CANDIDATES));
  }
+ const candidates=eligible.map(c=>c.summary);
  if(!eligible.length)return {status:'none',intent,candidates};
+ const user=options.selectedByUser&&eligible.find(c=>c.summary.reference===options.selectedByUser);
+ if(options.selectedByUser&&!user)return {status:'ambiguous',intent,candidates};
  const proposed=options.proposal&&eligible.find(c=>c.summary.reference===options.proposal?.reference);
- if(options.proposal&&!proposed)return {status:'ambiguous',intent,candidates};
+ if(options.proposal&&!proposed&&!user)return {status:'ambiguous',intent,candidates};
  const first=eligible[0];
  // Tie-breaking by recency alone cannot resolve differently scoped historical targets.
- if(!proposed&&eligible.slice(1).some(other=>other.score===first.score&&
+ if(!user&&!proposed&&eligible.slice(1).some(other=>other.score===first.score&&
    (!first.turn.note?.resourceId||first.turn.note.resourceId!==other.turn.note?.resourceId)&&
    (other.collection||first.collection?other.collection?.id!==first.collection?.id:
     (other.turn.resumes??other.turn.id)!==(first.turn.resumes??first.turn.id))))
   return {status:'ambiguous',intent,candidates};
  // A model may rank other eligible summaries, but not overrule explicit matching evidence.
- if(proposed&&proposed.score<first.score)return {status:'ambiguous',intent,candidates};
- const selected=proposed??first;
+ if(!user&&proposed&&proposed.score<first.score)return {status:'ambiguous',intent,candidates};
+ const selected=user||proposed||first;
  return {status:'selected',intent,candidates,chat:{id:chat.id,turns:relatedTurns(chat,selected.turn)},
   turn:selected.turn,collections:selected.collection?[selected.collection]:[]};
 }
