@@ -1468,6 +1468,13 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      result.outcome?.status==='failed'?'blocked':'partial';
     await journal.finish(journalScope,taskStatus);
    }
+   if(resumed&&result.kind==='result'&&result.outcome?.status==='completed'){
+    const remaining=resumed.objectives.length-resumed.verifiedObjectiveIds.length-1;
+    if(remaining>0){
+     return {...result,outcome:undefined,message:result.message+'\n\nThis read was verified. '+remaining+
+      (remaining===1?' saved step is':' saved steps are')+' still unfinished. Choose the next read in execution history.'};
+    }
+   }
    if(result.kind==='result'&&result.correctOutcome){
     const correct=result.correctOutcome;
     result.correctOutcome=async(ids,signal)=>await navigator.locks.request('browser-assistant-agent-'+windowId,{ifAvailable:true},async lock=>{

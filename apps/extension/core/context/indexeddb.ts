@@ -143,8 +143,13 @@ export function createIndexedJournal(factory:IDBFactory,name='browser-assistant-
   if(task.summaryClaim||task.readOnlyClaim||!resumableStatuses.some(status=>status===task.status)||attempts.some(pendingAttempt))return;
   const active=rows.filter(o=>o.status!=='retired');
   const pending=active.filter(o=>o.status!=='verified');
-  if(pending.length!==1||pending[0]?.status!=='pending')return;
-  const objective=pending[0],requirement=objective.requirement;
+  // A saved workflow may contain a chain of reads. Claim only the unique
+  // ready read and never make an unrelated branch (or historical write) ready.
+  if(!pending.length||pending.some(row=>row.status!=='pending'||!['summarize_page','list_items'].includes(row.requirement)))return;
+  const verified=new Set(active.filter(row=>row.status==='verified').map(row=>row.id));
+  const ready=pending.filter(row=>row.dependsOn.every(id=>verified.has(id)));
+  if(ready.length!==1)return;
+  const objective=ready[0],requirement=objective.requirement;
   if(requirement!=='summarize_page'&&requirement!=='list_items')return;
   const local=(id:string)=>id.startsWith(task.id+':')?id.slice(task.id.length+1):'';
   const graph:ObjectiveSpec[]=[], ordered=new Set<string>();
@@ -161,7 +166,7 @@ export function createIndexedJournal(factory:IDBFactory,name='browser-assistant-
   const previousActionId=Math.max(0,...attempts.map(a=>Number(a.id.slice(task.id.length+1))));
   if(!Number.isSafeInteger(previousActionId)||previousActionId>=MAX_ACTIONS)return;
   const candidate:ReadOnlyContinuationCandidate={objectiveId:local(objective.id),objectiveRevision:objective.revision,requirement};
-  return {candidate,objectives:graph,verifiedObjectiveIds:graph.filter(o=>o.id!==candidate.objectiveId).map(o=>o.id),previousActionId};
+  return {candidate,objectives:graph,verifiedObjectiveIds:graph.filter(o=>verified.has(task.id+':'+o.id)).map(o=>o.id),previousActionId};
  }
  return {
   begin:scope=>transact(true,async db=>{
@@ -350,7 +355,7 @@ export function createIndexedJournal(factory:IDBFactory,name='browser-assistant-
      const oid=objectiveId(scope,spec.id);
      const existing=await db.get('objectives',oid),dependsOn=spec.dependsOn.map(d=>objectiveId(scope,d));
      if(!existing){
-      if(task.revision!==1)throw error();
+      if(claim||task.revision!==1)throw error();
       const row:Objective={id:oid,taskId:scope.taskId,requirement:spec.requirement,dependsOn,revision:1,status:'pending',sourceTurnId:scope.turnId};
       await db.add('objectives',row);
       await db.add('objectiveRevisions',revisionSnapshot(row,task.revision,t));
@@ -358,13 +363,13 @@ export function createIndexedJournal(factory:IDBFactory,name='browser-assistant-
     }
     let current=await db.get('objectives',objective);
     if(!current){
-     if(task.revision!==1)throw error();
+     if(claim||task.revision!==1)throw error();
      current={id:objective,taskId:scope.taskId,requirement:'unscoped_action',dependsOn:[],revision:1,status:'pending',sourceTurnId:scope.turnId};
      await db.add('objectives',current);
      await db.add('objectiveRevisions',revisionSnapshot(current,task.revision,t));
     }
     if(current.status!=='pending'||current.revision!==(event.objectiveRevision??1))throw error();
-    if(task.revision>1)for(const dependency of current.dependsOn)
+    if(claim||task.revision>1)for(const dependency of current.dependsOn)
      if((await db.get('objectives',dependency))?.status!=='verified')throw error();
     const attempt:Attempt={id,objectiveId:objective,objectiveRevision:current.revision,taskId:scope.taskId,
      executedInTurnId:scope.turnId,operation:event.operation,status:'prepared',createdAt:t};

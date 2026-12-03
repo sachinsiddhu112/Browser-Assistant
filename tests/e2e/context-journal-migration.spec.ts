@@ -310,3 +310,42 @@ test('claims only a positively pending '+requirement+' after reopening the journ
   cannotNavigate:true,cannotSteal:true,during:{status:'running',pendingCount:0,receiptCount:1},
   done:'completed',receipts:['navigate',operation]});
 });
+
+test('continues a chain of saved reads one explicit step at a time without claiming full completion early',async({page})=>{
+ const result=await page.evaluate(async(moduleUrl)=>{
+  const {createIndexedJournal}=await import(moduleUrl);
+  const journal:ContextJournal=createIndexedJournal(indexedDB,'read-chain-restart');
+  const origin={taskId:crypto.randomUUID(),conversationId:crypto.randomUUID(),turnId:crypto.randomUUID()};
+  const graph=[
+   {id:'o1',requirement:'summarize_page',dependsOn:[]},
+   {id:'o2',requirement:'list_items',dependsOn:['o1']},
+  ];
+  await journal.begin(origin);
+  await journal.stageObjectives(origin,graph);
+  await journal.finish(origin,'partial');
+  const visible=() => journal.recentInterrupted().then(rows=>rows.find(row=>row.taskId===origin.taskId)?.readOnlyContinuation?.objectiveId);
+  const tryClaim=(requirement:'list_items'|'summarize_page')=>journal.beginReadOnlyContinuation(origin.taskId,crypto.randomUUID(),requirement);
+  const firstVisible=await visible();
+  const notReady=await tryClaim('list_items').then(()=>false,()=>true);
+  const first=await tryClaim('summarize_page');
+  const verify=async (claimed:Awaited<ReturnType<typeof tryClaim>>,operation:string)=>{
+   const event={taskId:origin.taskId,objectiveId:claimed.objectiveId,objectiveRevision:claimed.objectiveRevision,
+    actionId:claimed.previousActionId+1,operation,objectives:graph};
+   await journal.record(claimed.scope,{...event,phase:'dispatching'});
+   await journal.record(claimed.scope,{...event,phase:'verified',objectiveVerified:true});
+   await journal.finish(claimed.scope,'completed');
+  };
+  await verify(first,'page_summary');
+  const partial=(await journal.recent(origin.conversationId))[0]?.status;
+  const secondVisible=await visible();
+  const second=await tryClaim('list_items');
+  await verify(second,'list_items');
+  const task=(await journal.recent(origin.conversationId))[0];
+  const links=await journal.linksByTask(second.scope);
+  return {firstVisible,notReady,partial,secondVisible,status:task.status,
+   newVerified:second.verifiedObjectiveIds,links:links.map(row=>row.relation).sort(),
+   operations:(await journal.receipts(origin.taskId)).map(row=>row.operation)};
+ },journalModule);
+ expect(result).toEqual({firstVisible:'o1',notReady:true,partial:'partial',secondVisible:'o2',status:'completed',
+  newVerified:['o1'],links:['continued','continued','originated'],operations:['page_summary','list_items']});
+});
