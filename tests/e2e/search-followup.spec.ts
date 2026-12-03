@@ -12,7 +12,7 @@ test((contextual?'a presented search list survives DOM reordering and resolves v
   args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
  try{
   const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
-  if(byTitle)await worker.evaluate(()=>chrome.storage.local.set({'assistant.context.durableHistory':true}));
+
   let searchRequests=0;
   await context.route('https://www.google.com/search?**',route=>{searchRequests++;return route.fulfill({contentType:'text/html',body:
    '<main><div id="tads"><a href="https://example.org/ad"><h3>Sponsored</h3></a></div>'+
@@ -25,6 +25,8 @@ test((contextual?'a presented search list survives DOM reordering and resolves v
   await search.goto('https://example.com/');
   const panel=await context.newPage();
   await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  // Use the loaded extension page, not a potentially starting/stopped MV3 worker.
+  if(byTitle)await panel.evaluate(()=>chrome.storage.local.set({'assistant.context.durableHistory':true}));
   await panel.evaluate(mode=>{
    const decision=(b:any)=>b.history.length?{kind:'finish',status:'done',message:'Google search results opened'}:
     {kind:'search',text:'agents-kart',placement:b.goal.startsWith('Open a new tab')?'new':'current'};
