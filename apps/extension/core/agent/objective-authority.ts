@@ -195,14 +195,27 @@ export function bindObjectiveAuthority(entries:readonly WireObjective[],goal:str
  // effects. Unrelated read-only decomposition can evolve separately.
  return bindings.map((item,index)=>{
   const dependsOn=[...new Set([...item.dependsOn,...(index?[bindings[index-1].id]:[])])];
-  // A listed ordinal consumes the preceding list's exact verified output.
-  // Only the immediately preceding list is supported in this first binding;
-  // never choose a collection by recency or from another task.
-  const prior=bindings[index-1];
-  const input=item.authority.kind==='item'&&prior?.authority.kind==='list'?
+  // Carry a verified resource across intervening tab settings only. These
+  // operations preserve the document and active tab; navigation, reads that
+  // can navigate, and unknown effects are deliberately barriers.
+  let priorIndex=index-1;
+  while(priorIndex>=0){
+   const a=bindings[priorIndex].authority;
+   if(a.kind!=='tab'||!['mute','unmute','zoom_in','zoom_out','zoom_reset','reset_zoom'].includes(a.operation))break;
+   priorIndex--;
+  }
+  const prior=bindings[priorIndex];
+  const immediate=bindings[index-1];
+  const collection=item.authority.kind==='item'&&prior?.authority.kind==='list'?
    {type:'objective_output' as const,objectiveId:prior.id,revision:1,outputKey:'collection' as const}:undefined;
-  const key=prior&&resourceOutputKind(prior);
-  const resource=key&&acceptsResourceOutput(item,key)?{type:'objective_output' as const,objectiveId:prior.id,revision:1,outputKey:key}:undefined;
-  return {...item,dependsOn,...(input||resource?{input:input??resource}:{})};
+  // A list itself is a read-only observation, but does not publish a page
+  // output. For a subsequent settings operation, keep the conservative
+  // immediate binding rule rather than inferring a different resource.
+  const producer=immediate&&resourceOutputKind(immediate)?immediate:prior;
+  const key=producer&&resourceOutputKind(producer);
+  const resource=key&&acceptsResourceOutput(item,key)?{type:'objective_output' as const,objectiveId:producer.id,revision:1,outputKey:key}:undefined;
+  const input=collection??resource;
+  if(input&&!dependsOn.includes(input.objectiveId))dependsOn.push(input.objectiveId);
+  return {...item,dependsOn,...(input?{input}:{})};
  });
 }
