@@ -405,8 +405,6 @@ test('continues a verified draft under the original task and permits one scoped 
   const denied=(p:Promise<unknown>)=>p.then(()=>false,()=>true);
   await journal.begin(origin);
   await journal.stageObjectives(origin,graph);
-  await journal.bindReadOnlyIntent(origin,'o1','1'.repeat(64));
-  if(graph[1].requirement==='list_items')await journal.bindReadOnlyIntent(origin,'o2','2'.repeat(64));
   await journal.finish(origin,'partial');
   const missingDraft=await denied(journal.beginSubmissionContinuation(next,origin.turnId,'o1'));
   const draft={taskId:origin.taskId,actionId:1,objectiveId:'o1',operation:'draft',objectives:graph};

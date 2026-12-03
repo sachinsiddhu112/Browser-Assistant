@@ -1,5 +1,5 @@
 import {describe,expect,it} from 'vitest';
-import {attemptIdentity,canTransition,taskCanExpire,validateJournalEvent,type JournalEvent} from './contracts';
+import {matchesReadIntent,attemptIdentity,canTransition,taskCanExpire,validateJournalEvent,type JournalEvent} from './contracts';
 
 const scope={taskId:'task',conversationId:'conversation',turnId:'turn'};
 const event:JournalEvent={taskId:'task',actionId:2,objectiveId:'o2',operation:'navigate',phase:'dispatching',
@@ -28,4 +28,15 @@ describe('execution history contract',()=>{
   expect(taskCanExpire('uncertain')).toBe(false);
   expect(taskCanExpire('completed')).toBe(true);
  });
+});
+
+
+it('allows an explicit matching resource to rebind only across browser epochs',()=>{
+ const original={readFingerprint:'original-document',readRestart:{epoch:'one',fingerprint:'original-resource'}};
+ expect(matchesReadIntent(original,{fingerprint:'original-document'})).toBe(true);
+ expect(matchesReadIntent(original,{fingerprint:'different-document',restart:{epoch:'one',fingerprint:'original-resource'}})).toBe(false);
+ expect(matchesReadIntent(original,{fingerprint:'different-document',restart:{epoch:'two',fingerprint:'different-resource'}})).toBe(false);
+ expect(matchesReadIntent(original,{fingerprint:'different-document',restart:{epoch:'two',fingerprint:'original-resource'}})).toBe(true);
+ expect(matchesReadIntent({readFingerprint:undefined},{fingerprint:'different-document',
+  restart:{epoch:'two',fingerprint:'original-resource'}})).toBe(false);
 });

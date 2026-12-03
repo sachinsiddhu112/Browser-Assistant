@@ -102,11 +102,20 @@ test('an unfinished local summary can explicitly continue after Chrome restarts'
     }})}});
    globalThis.fetch=async()=>{state.fetches++;throw new Error('A private summary must not use the cloud')};
   });
-  await restored.getByRole('button',{name:'More tools'}).click();
-  await restored.getByRole('button',{name:'Review unfinished tasks'}).click();
-  const history=restored.getByRole('region',{name:'Unfinished execution history'});
-  await history.locator('details').filter({has:restored.getByRole('button',{name:'Continue this read-only summary',includeHidden:true})}).locator('summary').click({timeout:5_000});
-  await restored.getByRole('button',{name:'Continue this read-only summary'}).click();
+  const select=async()=>{
+   await restored.getByRole('button',{name:'More tools'}).click();
+   await restored.getByRole('button',{name:'Review unfinished tasks'}).click();
+   const history=restored.getByRole('region',{name:'Unfinished execution history'});
+   await history.locator('details').filter({has:restored.getByRole('button',{name:'Continue this read-only summary',includeHidden:true})}).locator('summary').click({timeout:5_000});
+   await restored.getByRole('button',{name:'Continue this read-only summary'}).click();
+  };
+  // A changed browser epoch is not permission to bind a different URL, even on the same origin.
+  const unrelated=await context.newPage();await unrelated.goto('https://example.com/unrelated');
+  await select();
+  await restored.getByRole('textbox',{name:'Command'}).fill('Summarize this page in one point.');
+  await unrelated.bringToFront();await restored.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  await expect(restored.getByText('The page or read criteria do not match the saved objective.',{exact:false})).toBeVisible();
+  await select();
   await expect(restored.getByText('Open the intended page and describe the summary again.',{exact:false})).toBeVisible();
   expect(await restored.evaluate(()=>(globalThis as any).resumeSummaryFixture)).toEqual({calls:[],fetches:0});
   await restored.getByRole('textbox',{name:'Command'}).fill('Summarize this page in one point.');

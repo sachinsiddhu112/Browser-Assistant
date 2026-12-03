@@ -20,13 +20,15 @@ export type Turn={id:string;conversationId:string;createdAt:number};
 export type TurnTaskRelation='originated'|'continued'|'corrected'|'clarified'|'undo_requested'|'referenced'|'reported';
 export type Link={id:string;turnId:string;taskId:string;relation:TurnTaskRelation};
 export type Task={id:string;conversationId:string;originTurnId:string;activeTurnId:string;revision:number;summaryClaim?:{objectiveId:string;objectiveRevision:number};readOnlyClaim?:ReadOnlyContinuationCandidate;submissionClaim?:SubmissionClaim;status:TaskStatus;createdAt:number;updatedAt:number};
-export type Objective={id:string;taskId:string;requirement:string;dependsOn:readonly string[];revision:number;status:'pending'|'verified'|'needs_review'|'retired';sourceTurnId?:string;readFingerprint?:string};
+export type Objective={id:string;taskId:string;requirement:string;dependsOn:readonly string[];revision:number;status:'pending'|'verified'|'needs_review'|'retired';sourceTurnId?:string;readFingerprint?:string;readRestart?:ReadRestartProof};
 export type Attempt={id:string;objectiveId:string;objectiveRevision?:number;taskId:string;executedInTurnId:string;operation:string;status:AttemptStatus;createdAt:number;dispatchedAt?:number};
 export type PendingAttempt=Attempt&{status:'prepared'|'dispatching'|'uncertain'};
 export type Receipt={id:string;actionAttemptId:string;objectiveId:string;objectiveRevision?:number;taskId:string;executedInTurnId:string;operation:string;createdAt:number};
 
 export type ObjectiveRevision=Objective&{objectiveId:string;taskRevision:number;createdAt:number};
 export type ObjectiveCorrection={expectedRevision:number;objectives:readonly ObjectiveSpec[];changedObjectiveIds?:readonly string[]};
+export type ReadRestartProof={epoch:string;fingerprint:string};
+export type ReadIntentProof={fingerprint:string;restart?:ReadRestartProof};
 export type ReadOnlyContinuationRequirement='summarize_page'|'list_items';
 export const readOnlyContinuationOperations={summarize_page:'page_summary',list_items:'list_items'} as const;
 export type SubmissionClaim={objectiveId:string;objectiveRevision:number;actionId:number};
@@ -49,9 +51,9 @@ export interface ContextJournal {
  /** Persist only structural initial intent, before any dispatch. */
  stageObjectives(scope:TaskScope,specs:readonly ObjectiveSpec[]):Promise<void>;
  /** Bind a pending read to its validated criteria and observed document, without retaining raw content. */
- bindReadOnlyIntent(scope:TaskScope,objectiveId:string,fingerprint:string):Promise<void>;
+ bindReadOnlyIntent(scope:TaskScope,objectiveId:string,proof:ReadIntentProof|string):Promise<void>;
  /** A matching current read and fresh document are required; unbound historical rows are ineligible. */
- beginReadOnlyContinuation(taskId:string,newTurnId:string,requirement:ReadOnlyContinuationRequirement,fingerprint:string):Promise<ReadOnlyContinuation>;
+ beginReadOnlyContinuation(taskId:string,newTurnId:string,requirement:ReadOnlyContinuationRequirement,proof:ReadIntentProof|string):Promise<ReadOnlyContinuation>;
  /** Claim one previously staged send after fresh local approval. Creates a new turn link on the same task. */
  beginSubmissionContinuation(scope:TaskScope,originalTurnId:string,draftObjectiveId:string):Promise<SubmissionContinuation>;
  /** Links a known conversation turn; references/reports do not move active execution authority. */
@@ -81,6 +83,20 @@ export function canTransition(from:AttemptStatus,to:JournalEvent['phase']){
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const validId=(v:string)=>uuid.test(v);
 export const validReadFingerprint=(value:unknown):value is string=>typeof value==='string'&&/^[0-9a-f]{64}$/.test(value);
+export function validateReadIntentProof(value:ReadIntentProof|string):ReadIntentProof|undefined{
+ const proof=typeof value==='string'?{fingerprint:value}:value;
+ if(!proof||!validReadFingerprint(proof.fingerprint)||proof.restart&&
+  (!validReadFingerprint(proof.restart.epoch)||!validReadFingerprint(proof.restart.fingerprint)))return;
+ return {fingerprint:proof.fingerprint,...(proof.restart?{restart:{
+  epoch:proof.restart.epoch,fingerprint:proof.restart.fingerprint,
+ }}:{})};
+}
+export function matchesReadIntent(row:Pick<Objective,'readFingerprint'|'readRestart'>,proof:ReadIntentProof){
+ if(row.readFingerprint===proof.fingerprint)return true;
+ const original=row.readRestart,current=proof.restart;
+ // Never treat a different tab or same-URL reload in the original session as the original document.
+ return Boolean(original&&current&&original.epoch!==current.epoch&&original.fingerprint===current.fingerprint);
+}
 export const validObjectiveId=(id:string)=>/^o[1-9][0-9]?$/.test(id);
 export function validateObjectiveSpecs(objectives:readonly ObjectiveSpec[]){
  if(objectives.length>10)throw new Error('Invalid journal objective graph.');

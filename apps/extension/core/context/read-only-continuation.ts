@@ -1,6 +1,6 @@
 import {presentedCount} from '../agent/item-catalog';
 import {summaryAuthority,type BoundObjective} from '../agent/objective-authority';
-import type {ReadOnlyContinuationRequirement} from './contracts';
+import type {ReadIntentProof,ReadOnlyContinuationRequirement} from './contracts';
 
 export type ReadOnlySelection={taskId:string;requirement:ReadOnlyContinuationRequirement};
 
@@ -21,22 +21,28 @@ export function readOnlyContinuationObjective(goal:string,requirement:ReadOnlyCo
 
 type ReadTarget={windowId:number;tabId:number;documentId:string;url:string};
 const READ_KEY='assistant.context.readBindingKey.v1';
+const PROFILE_KEY='assistant.context.readResourceKey.v1';
 type SessionKeyStore={get(key:string):Promise<Record<string,unknown>>;set(values:Record<string,unknown>):Promise<void>};
 
 /** No raw URL, heading, query or document ID is written to durable history.
  * The key is kept locally for the browser session, never projected to a model. */
-export async function sessionReadKey(storage:SessionKeyStore):Promise<string>{
- return navigator.locks.request(READ_KEY,async()=>{
-  const existing=(await storage.get(READ_KEY))[READ_KEY];
+async function storedKey(storage:SessionKeyStore,key:string):Promise<string>{
+ return navigator.locks.request(key,async()=>{
+  const existing=(await storage.get(key))[key];
   if(typeof existing==='string'&&/^[0-9a-f]{64}$/.test(existing))return existing;
   const created=hex(crypto.getRandomValues(new Uint8Array(32)));
-  await storage.set({[READ_KEY]:created});
+  await storage.set({[key]:created});
   return created;
  });
 }
 
 const hex=(bytes:Uint8Array)=>Array.from(bytes,n=>n.toString(16).padStart(2,'0')).join('');
-export async function fingerprintRead(key:string,taskId:string,objective:BoundObjective,target:ReadTarget){
+async function signRead(key:string,value:unknown){
+ const encoder=new TextEncoder();
+ const hmac=await crypto.subtle.importKey('raw',encoder.encode(key),{name:'HMAC',hash:'SHA-256'},false,['sign']);
+ return hex(new Uint8Array(await crypto.subtle.sign('HMAC',hmac,encoder.encode(JSON.stringify(value)))));
+}
+export async function fingerprintRead(key:string,taskId:string,objective:BoundObjective,target:ReadTarget,resourceOnly=false){
  const a=objective.authority;
  // Explicit capability and completion criteria; don't hash the verbatim user prompt.
  const criteria=a.kind==='list'&&objective.requirement==='list_items'
@@ -46,10 +52,22 @@ export async function fingerprintRead(key:string,taskId:string,objective:BoundOb
      a.heading?.normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase()??null]
   : undefined;
  if(!criteria)return;
- const encoder=new TextEncoder();
- const hmac=await crypto.subtle.importKey('raw',encoder.encode(key),{name:'HMAC',hash:'SHA-256'},false,['sign']);
- const signed=await crypto.subtle.sign('HMAC',hmac,encoder.encode(JSON.stringify([
-  1,taskId,objective.requirement,criteria,target.windowId,target.tabId,target.documentId,target.url,
- ])));
- return hex(new Uint8Array(signed));
+ return signRead(key,[resourceOnly?'resource-v1':1,taskId,objective.requirement,criteria,
+  ...(resourceOnly?[]:[target.windowId,target.tabId,target.documentId]),target.url]);
+}
+
+/** The profile key exists only for opt-in history. Across a genuine browser restart,
+ * the user must reopen the same eligible address and reissue equivalent intent.
+ * The original tab, document, URL and prompts are never persisted in cleartext. */
+export async function proveReadIntent(session:SessionKeyStore,local:SessionKeyStore,taskId:string,objective:BoundObjective,
+ target:ReadTarget,allowResourceRebind:boolean):Promise<ReadIntentProof|undefined>{
+ const key=await storedKey(session,READ_KEY);
+ const fingerprint=await fingerprintRead(key,taskId,objective,target);
+ if(!fingerprint)return;
+ if(!allowResourceRebind)return {fingerprint};
+ const [epoch,resource]=await Promise.all([
+  signRead(key,['epoch-v1',taskId]),
+  storedKey(local,PROFILE_KEY).then(key=>fingerprintRead(key,taskId,objective,target,true)),
+ ]);
+ return {fingerprint,...(resource?{restart:{epoch,fingerprint:resource}}:{})};
 }

@@ -1,5 +1,5 @@
 import {attemptIdentity,canTransition,DAY,JOURNAL_VERSION,MAX_ACTIONS,MAX_GRAPH_REVISIONS,MAX_INTERRUPTED_TASKS,MAX_TASKS,MAX_TASK_TURNS,RETENTION_DAYS,
- pendingAttempt,readOnlyContinuationOperations,taskCanExpire,validId,validObjectiveId,validReadFingerprint,validateJournalEvent,validateObjectiveSpecs,
+ pendingAttempt,readOnlyContinuationOperations,taskCanExpire,validId,validObjectiveId,validReadFingerprint,validateReadIntentProof,matchesReadIntent,validateJournalEvent,validateObjectiveSpecs,
  type Attempt,type Conversation,type ContextJournal,type InterruptedTaskSummary,type Link,type Objective,
  type ObjectiveRevision,type ObjectiveSpec,type Receipt,type ReadOnlyContinuationCandidate,type Task,type TaskScope,type Turn,type TurnTaskRelation} from './contracts';
 
@@ -217,8 +217,10 @@ export function createIndexedJournal(factory:IDBFactory,name='browser-assistant-
     await db.add('objectiveRevisions',revisionSnapshot(row,1,t));
    }
   }),
-  bindReadOnlyIntent:(scope,localId,fingerprint)=>transact(true,async db=>{
-   if(!validObjectiveId(localId)||!validReadFingerprint(fingerprint))throw error();
+  bindReadOnlyIntent:(scope,localId,request)=>transact(true,async db=>{
+   const proof=validateReadIntentProof(request);
+   if(!validObjectiveId(localId)||!proof)throw error();
+   const {fingerprint,restart:readRestart}=proof;
    const task=await requireScope(db,scope);
    const row=await db.get('objectives',objectiveId(scope,localId));
    if(task.activeTurnId!==scope.turnId||task.status!=='running'||task.readOnlyClaim||task.submissionClaim||
@@ -227,17 +229,18 @@ export function createIndexedJournal(factory:IDBFactory,name='browser-assistant-
    if(row.readFingerprint)throw new Error('The target or criteria changed. Start a new task or explicitly revise the objective.');
    const prior=await db.get('objectiveRevisions',row.id+':'+row.revision);
    if(!prior)throw error();
-   await db.put('objectives',{...row,readFingerprint:fingerprint});
-   await db.put('objectiveRevisions',{...prior,readFingerprint:fingerprint});
+   await db.put('objectives',{...row,readFingerprint:fingerprint,readRestart});
+   await db.put('objectiveRevisions',{...prior,readFingerprint:fingerprint,readRestart});
   }),
-  beginReadOnlyContinuation:(taskId,newTurnId,requirement,fingerprint)=>transact(true,async db=>{
-   if(!validId(taskId)||!validId(newTurnId)||!validReadFingerprint(fingerprint))throw error();
+  beginReadOnlyContinuation:(taskId,newTurnId,requirement,request)=>transact(true,async db=>{
+   const proof=validateReadIntentProof(request);
+   if(!validId(taskId)||!validId(newTurnId)||!proof)throw error();
    const task=await db.get('tasks',taskId);
    if(!task||!validId(task.conversationId))throw error();
    const rows=await db.all('objectives','taskId',taskId);
    const eligible=readOnlyEligibility(task,rows,await db.all('actionAttempts','taskId',taskId));
-   if(!eligible||eligible.candidate.requirement!==requirement||
-      rows.find(row=>row.id===taskId+':'+eligible.candidate.objectiveId)?.readFingerprint!==fingerprint||
+   const original=eligible&&rows.find(row=>row.id===taskId+':'+eligible.candidate.objectiveId);
+   if(!eligible||eligible.candidate.requirement!==requirement||!original||!matchesReadIntent(original,proof)||
       await db.get('conversationTurns',newTurnId)||(await db.all('turnTaskLinks','taskId',taskId)).length>=MAX_TASK_TURNS)
     throw new Error('The page or read criteria do not match the saved objective. Cancel continuation to run a new task.');
    const t=now();

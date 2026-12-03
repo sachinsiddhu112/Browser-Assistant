@@ -272,8 +272,12 @@ A saved list or summary can continue only when its slot has an earlier objective
 fingerprint and the new command independently matches the original criteria and
 fresh document. The fingerprint uses a browser-session key and does not persist
 the page address, document identifier, heading, or prompt. Opt-in history can
-therefore bind a read across side-panel reloads, not across browser restarts.
-Unsupported or mismatched continuations leave the original graph unchanged.
+therefore bind a read across side-panel reloads. After a full Chrome restart,
+the user can reopen the same eligible address and reissue the same read. A
+separate profile-local keyed resource proof checks the exact address and
+criteria only in a different browser epoch. No saved address is reopened and no
+browser identity is carried across a restart. Unsupported or mismatched
+continuations leave the original graph unchanged.
 
 The execution journal requires same-revision evidence to save completion even
 for initial graphs. Session mute and zoom history records individual verified

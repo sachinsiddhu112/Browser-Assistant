@@ -37,7 +37,7 @@ import {createIndexedJournal} from '../context/indexeddb';
 import {expectedAfter,readyChanges,requestsUndo,resolveUndo,reversibleHistoryKey,reversibleKey,sameValue,TabChange,ReversibleTurn} from '../context/reversible';
 import {HISTORY_KEY,readOnlyContinuationOperations,type TaskScope,type TaskStatus} from '../context/contracts';
 import {checkedSite,groundedDestination,trustedDestination,rememberSite,SAVED_DESTINATIONS,verifiedNamedLanding,verifiedMailboxLanding,verifiedSiteRecords} from './site-resolver';
-import {fingerprintRead,sessionReadKey,readOnlyContinuationObjective,type ReadOnlySelection} from '../context/read-only-continuation';
+import {proveReadIntent,readOnlyContinuationObjective,type ReadOnlySelection} from '../context/read-only-continuation';
 type NavigationOutcome={status:'verified'|'stale'|'uncertain'|'blocked';summary:string;question?:string;
  code?:'NAVIGATION_NOT_DISPATCHED';
  correctNavigation?:(signal:AbortSignal)=>Promise<{status:'verified'|'blocked'|'uncertain';message:string;observationId?:string}>};
@@ -970,18 +970,19 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     if(directDestination?.savedOnly&&!trustedDestination(directDestination,localSaved,[]))
      return {kind:'question',message:'I couldn’t match that name to one saved website. Check Saved details or give me the exact name.'};
    }
-   let restartFingerprint:string|undefined;
+   let restartProof:Awaited<ReturnType<typeof proveReadIntent>>;
    if(restart&&restartObjective){
     const current=await pageTarget({tabId:expected.id});
     const tab=await same();
     if(!tab.url)throw Error('The saved page could not be verified.');
     continuationDocumentId=current.documentIds[0];
-    restartFingerprint=await fingerprintRead(await sessionReadKey(browser.storage.session),restart.taskId,restartObjective,{
+    if(privateInferenceSurface(tab.url))throw Error('The saved page could not be verified.');
+    restartProof=await proveReadIntent(browser.storage.session,browser.storage.local,restart.taskId,restartObjective,{
      tabId:tab.id,windowId,documentId:continuationDocumentId,url:tab.url,
-    });
+    },publicResearchUrl(tab.url)===tab.url);
     await same();
    }
-   const resumed=restart&&restartFingerprint?await journal!.beginReadOnlyContinuation(restart.taskId,options.turnId!,restart.requirement,restartFingerprint):undefined;
+   const resumed=restart&&restartProof?await journal!.beginReadOnlyContinuation(restart.taskId,options.turnId!,restart.requirement,restartProof):undefined;
    if(restart&&!resumed)throw Error('The saved objective could not be verified. Nothing was continued.');
    if(resumed){journalScope=resumed.scope;taskId=resumed.scope.taskId;journalStarted=true}
    else if(journal&&journalScope){await journal.begin(journalScope);journalStarted=true}
@@ -1129,11 +1130,11 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      const observedDocument=bound;
      const tab=await same();
      if(!tab.url||privateInferenceSurface(tab.url)||privateMailbox(tab.url))return;
-     const fingerprint=await fingerprintRead(await sessionReadKey(browser.storage.session),taskId,intent,{
+     const proof=await proveReadIntent(browser.storage.session,browser.storage.local,taskId,intent,{
       tabId:tab.id,windowId,documentId:observedDocument.documentIds[0],url:tab.url,
-     });
+     },publicResearchUrl(tab.url)===tab.url);
      await same();
-     if(fingerprint)await journal.bindReadOnlyIntent(durableScope,activeObjective.id,fingerprint);
+     if(proof)await journal.bindReadOnlyIntent(durableScope,activeObjective.id,proof);
     },actualProvider:()=>planningProvider,
     stageObjectives:journal&&durableScope&&!resumed?specs=>journal.stageObjectives(durableScope,specs):undefined,
     journal:journal&&durableScope?event=>{
