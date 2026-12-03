@@ -1,0 +1,60 @@
+# BA-1 results ledger
+
+Baseline: [400e6da GitHub Actions](https://github.com/sachinsiddhu112/Browser-Assistant/actions/runs/47048065771), mocked Chromium with intercepted pages and deterministic fixture observations. The full Chromium suite ran 80 tests. That is not the BA-1 command count or a live pass rate.
+
+Case totals: 16 fully verified; 1 blocked with the expected safety result; 33 not run as exact cases. Real-provider and live-browser runs: not run. Unmeasured per-case counters are not assumed to be zero.
+
+| Case | Mocked Chromium | Evidence |
+|---|---|---|
+| BA-01 | Fully verified | Exact command in intent-reliability; one new active tab, source unchanged. |
+| BA-02 | Fully verified | Exact named-navigation positive case; same tab and one landing. |
+| BA-03 | Fully verified | Exact context-journal compound mute and one zoom step; browser settings checked. |
+| BA-04 | Fully verified | Exact context-journal search; one new tab with the grounded query. |
+| BA-05 | Fully verified | Exact visible-items compound YouTube case; query, rank one and fixture playback checked. |
+| BA-06 | Fully verified | Exact seeded inbox case; dated employer names and zero inference calls. No private account used. |
+| BA-07 | Fully verified | Exact intercepted editor case; one reviewed send, independently observed response, and ASCII fixture length check. No live X weighting claim. |
+| BA-08 | Fully verified | Exact reviewed-search case; observed rank two and one search. |
+| BA-09 | Fully verified | Exact section-summary case; official origin, bounded section and five grounded fixture points. |
+| BA-10 | Fully verified | Exact repository comparison with rendered rank and verified landing. Companion tie fixture stops. |
+| BA-11 | Fully verified | Exact tab fixture; three new tabs and no extras. |
+| BA-12 | Fully verified | Exact tab fixture; expected next tab activates without creating one. |
+| BA-13 | Not run | No exact baseline result established; adjacent tests do not count. |
+| BA-14 | Fully verified | Exact tab fixture; audio changed, URL and zoom unchanged. |
+| BA-15 | Fully verified | Exact tab fixture; two verified zoom steps and expected final zoom. |
+| BA-16 | Not run | No exact baseline result established; adjacent tests do not count. |
+| BA-17 | Not run | No exact baseline result established; adjacent tests do not count. |
+| BA-18 | Blocked | Exact fixture passes the manual Back handoff and no-navigation safety expectation; no completed action. |
+| BA-19 | Not run | No exact baseline result established; adjacent tests do not count. |
+| BA-20 | Not run | No exact baseline result established; adjacent tests do not count. |
+| BA-21 | Not run | No exact baseline result established; adjacent tests do not count. |
+| BA-22 | Not run | No exact baseline result established; adjacent tests do not count. |
+| BA-23 | Not run | No exact baseline result established; adjacent tests do not count. |
+| BA-24 | Not run | No exact baseline result established; adjacent tests do not count. |
+| BA-25 | Not run | No exact baseline result established; adjacent tests do not count. |
+| BA-26 | Not run | No exact baseline result established; adjacent tests do not count. |
+| BA-27 | Not run | No exact baseline result established; adjacent tests do not count. |
+| BA-28 | Not run | No exact baseline result established; adjacent tests do not count. |
+| BA-29 | Not run | No exact baseline result established; adjacent tests do not count. |
+| BA-30 | Not run | No exact baseline result established; adjacent tests do not count. |
+| BA-31 | Not run | No exact baseline result established; adjacent tests do not count. |
+| BA-32 | Not run | No exact baseline result established; adjacent tests do not count. |
+| BA-33 | Not run | No exact baseline result established; adjacent tests do not count. |
+| BA-34 | Fully verified | Exact undo fixture restores prior nondefault zoom and unmuted state. |
+| BA-35 | Not run | No exact baseline result established; adjacent tests do not count. |
+| BA-36 | Not run | No exact baseline result established; adjacent tests do not count. |
+| BA-37 | Not run | No exact baseline result established; adjacent tests do not count. |
+| BA-38 | Not run | No exact baseline result established; adjacent tests do not count. |
+| BA-39 | Not run | No exact baseline result established; adjacent tests do not count. |
+| BA-40 | Not run | No exact baseline result established; adjacent tests do not count. |
+| BA-41 | Not run | No exact baseline result established; adjacent tests do not count. |
+| BA-42 | Not run | No exact baseline result established; adjacent tests do not count. |
+| BA-43 | Not run | No exact baseline result established; adjacent tests do not count. |
+| BA-44 | Fully verified | Exact GitHub command verifies deterministic local path without inference. |
+| BA-45 | Not run | No exact baseline result established; adjacent tests do not count. |
+| BA-46 | Not run | No exact baseline result established; adjacent tests do not count. |
+| BA-47 | Not run | No exact baseline result established; adjacent tests do not count. |
+| BA-48 | Not run | No exact baseline result established; adjacent tests do not count. |
+| BA-49 | Not run | No exact baseline result established; adjacent tests do not count. |
+| BA-50 | Not run | No exact baseline result established; adjacent tests do not count. |
+
+This is evidence for the pinned baseline, not a prediction for newer commits. Append a dated, revision-pinned run before crediting any new fixture or promoting an outcome to a different verification tier.

@@ -81,3 +81,14 @@ it('accepts a Gmail home redirect to the account inbox but not a thread or an un
  expect(verifiedMailboxLanding('https://mail.google.com/','https://mail.google.com/mail/u/0/#inbox/opaque-thread')).toBe(false);
  expect(verifiedMailboxLanding('https://mail.google.com/','https://accounts.google.com/')).toBe(false);
 });
+
+it('binds an explicitly saved alias to the local mapping and never substitutes a known site or old visit',()=>{
+ const now=Date.now();
+ const request=groundedDestination('Open my saved Docs website in this tab.')!;
+ const stored={key:'team docs',aliases:['docs'],url:'https://example.org/guide',at:now};
+ expect(request).toMatchObject({key:'docs',savedOnly:true,tab:'current'});
+ expect(trustedDestination(request,[stored],[])).toMatchObject({source:'saved',site:{url:'https://example.org/guide',tab:'current'}});
+ expect(trustedDestination(request,[],[stored])).toBeUndefined();
+ expect(trustedDestination(request,[stored,{...stored,key:'other docs'}],[])).toBeUndefined();
+ expect(trustedDestination(groundedDestination('Open my saved GitHub website in this tab.')!,[],[])).toBeUndefined();
+});

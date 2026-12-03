@@ -81,11 +81,15 @@ These fixtures document coverage, not production results. Use the workflow run f
 | BA-09 exact wording | `section-summary.spec.ts`, “benchmark G” | Intercepted search and documentation pages, deterministic cloud/local responses. Verifies one new search tab, two bounded public candidates, fresh destination approval, verified navigation, and five points from the specific section without exporting its text. |
 | BA-10 exact wording | `repository-benchmark.spec.ts`, positive and tied-winner cases | Intercepted public search. Verifies exactly ranked, rendered cards and descriptions; no live GitHub markup or global ranking claim. |
 | BA-11, BA-12, BA-14, BA-15, BA-18 exact wording | `tab-benchmark.spec.ts` | Verifies tab count, active tab, audio/zoom settings and no automatic Back dispatch; BA-18 remains a manual handoff. |
-| BA-34 exact wording | `context-journal.spec.ts` | Restores actual prior mute and nondefault zoom settings; also tests repeat undo and manual state drift. |
+| BA-16, BA-17 exact wording | `named-navigation.spec.ts` | Verifies literal address and tab placement; checks unique saved-alias binding and the no-match path without discovery. |
+| BA-34, BA-35, BA-36 exact wording | `context-journal.spec.ts` | Restores verified prior settings or zoom alone; refuses to undo a non-reversible new tab. BA-36 does not earn completion. |
+| BA-48 exact wording | `named-navigation.spec.ts` | Models a revoked and denied Chrome grant; no navigation or verified receipt is expected. |
 | BA-43 subset: delayed, scroll-revealed and reordered results | `search-followup.spec.ts`, context modes | Fixture only. Confirms one search, bounded collection, and an explicit partial result if ranks change; does not certify Google’s current production markup. |
 | Dedicated interruption checks | `context-journal-migration.spec.ts` and `interrupted-history.spec.ts` | Local Chromium storage and test pages. No replay of a historical send is permitted. |
 
 The remaining numbered commands must be logged individually in their relevant mode; an adjacent command or successful fixture does not count as an exact or live pass.
+
+For a revision-pinned record, see [BA-1 results ledger](BROWSER-BENCHMARK-RESULTS.md).
 
 ## Scoring and retention
 

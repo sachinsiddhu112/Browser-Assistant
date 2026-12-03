@@ -78,7 +78,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   const draftStore=draftScope?new DraftContinuations(browser.storage.session):undefined;
   let retainedDraft:DraftRecord|undefined;
   let local:Awaited<ReturnType<typeof createLocalTaskModel>>|undefined;
-  if(!undo&&!draftFollowup&&!returnResource&&!tabCapability&&await checkGuidedModel()==='available'){
+  if(!undo&&!draftFollowup&&!returnResource&&!tabCapability&&(!directDestination?.savedOnly||!!directDestination.follow)&&await checkGuidedModel()==='available'){
    try{local=await createLocalTaskModel(agentPrompt+' '+dynamicAgentTaskPrompt,signal)}catch{signal.throwIfAborted()}
   }
   let cloudCalls=0,cloudRecoveries=0;
@@ -785,6 +785,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     if(undo)return await undoChanges();
     if(draftFollowup)return await continueDraft();
     if(returnResource)return await resumeResource();
+    if(directDestination?.savedOnly&&!trustedDestination(directDestination,localSaved,[]))
+     return {kind:'question',message:'I couldn’t match that name to one saved website. Check Saved details or give me the exact name.'};
    }else{
     const current=await pageTarget({tabId:expected.id});await same();
     continuationDocumentId=current.documentIds[0];

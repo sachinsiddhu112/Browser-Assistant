@@ -65,7 +65,9 @@ test('durable execution history is opt-in, relational, private, and deletable fr
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
 
-test('BA-34: undo follows only the previous turn and restores the verified nondefault tab settings',async()=>{
+for(const scoped of [false,true])test(scoped
+ ? 'BA-35 and BA-36: undo only zoom, then decline to undo a non-reversible tab action'
+ : 'BA-34: undo follows only the previous turn and restores the verified nondefault tab settings',async()=>{
  const dir=await mkdtemp(resolve(tmpdir(),'assistant-undo-'));
  const extension=resolve('apps/extension/.output/chrome-mv3-test');
  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
@@ -100,6 +102,21 @@ test('BA-34: undo follows only the previous turn and restores the verified nonde
   await expect(result).toHaveText('Page zoom is 150%');
   expect(await read()).toEqual({muted:true,zoom:1.5});
   await expect(panel.locator('.task-outcome summary')).toContainText('completed (2/2 verified)');
+  if(scoped){
+   await run('Undo only the zoom change.');
+   await expect(result).toHaveText('Restored the previous task’s 1 change.');
+   expect(await read()).toEqual({muted:true,zoom:1.25});
+   const originalCount=context.pages().length;
+   await run('Open a new tab.');
+   await expect(result).toContainText('Opened a blank new tab');
+   expect(context.pages()).toHaveLength(originalCount+1);
+   await run('Undo that.');
+   await expect(result).toContainText('no eligible change');
+   expect(await read()).toEqual({muted:true,zoom:1.25});
+   expect(context.pages()).toHaveLength(originalCount+1);
+   await expect(source).toHaveURL('https://example.com/');
+   return;
+  }
   await run('Revert previous changes.');
   await expect(result).toHaveText('Restored the previous task’s 2 changes.');
   expect(await read()).toEqual({muted:false,zoom:1.25});

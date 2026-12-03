@@ -7,6 +7,9 @@ const second={...target,property:'zoom' as const,before:1.5,after:1.75};
 const record={conversationId:id(1),turnId:id(2),taskId:id(3),status:'ready',createdAt:1000,changes:[first,second]};
 it('requires an explicit inverse request, not similarity to an old instruction',()=>{
  expect(requestsUndo('Revert previous changes.')).toBe(true);
+ expect(requestsUndo('Undo only the zoom change.')).toBe(true);
+ expect(requestsUndo('Undo that.')).toBe(true);
+ expect(requestsUndo('Undo only the zoom change and close the tab.')).toBe(false);
  expect(requestsUndo('Do not undo previous changes')).toBe(false);
  expect(requestsUndo('Tell me how to undo')).toBe(false);
 });

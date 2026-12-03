@@ -24,17 +24,18 @@ export function groundedDestination(goal:string,request?:DestinationRequest){
   .replace(/^(?:(?:a|another) )?new tab (?:for|to|with) /i,'')
   .replace(/\s+(?:in|on|into)\s+(?:(?:a|another|the|its)\s+)?(?:new|fresh|same|current|this|existing|own|separate)\s+(?:browser\s+)?tab[.]?$/i,'')
   .replace(/\s+please$/i,'').trim();
- const reference=clean(address);
+ const savedOnly=/^(?:my |the )?saved\s+/i.test(address);
+ const reference=clean(savedOnly?address.replace(/^(?:my |the )?saved\s+/i,''):address);
  if(!reference||reference.length>80||/\b(?:or|instead|except|some|somewhere|anywhere|first|second|third|result|link)\b/i.test(reference)||
    /^(?:it|that|this|the site|my tab|a tab|tab)$/i.test(reference))return null;
  let literal:string|undefined;
- if(/^(?:https:\/\/)?[A-Za-z0-9.-]+\.[A-Za-z]{2,63}(?:\/[^\s]*)?$/.test(reference))literal=/^https:\/\//i.test(reference)?reference:'https://'+reference;
+ if(!savedOnly&&/^(?:https:\/\/)?[A-Za-z0-9.-]+\.[A-Za-z]{2,63}(?:\/[^\s]*)?$/.test(reference))literal=/^https:\/\//i.test(reference)?reference:'https://'+reference;
  // For a supplied URL the user literal, not the model's URL, is authoritative.
  if(!literal&&(!/^[\p{L}\p{N}][\p{L}\p{N} &'.-]{1,79}$/u.test(reference)||request&&destinationKey(clean(request.userReference))!==destinationKey(reference)))return null;
  const next=goal.match(sequence);
  const follow=next?.index===undefined?undefined:goal.slice(next.index+next[0].length).trim().slice(0,450);
  const tab=requestedTab(first,/\b(?:fresh|own) (?:browser )?tab\b/i.test(first)?'new':request?.placement??'new');
- return {reference,literal,tab,follow,key:destinationKey(reference),explicitSite:!!literal||!!parseNamedSite(first)};
+ return {reference,literal,tab,follow,...(savedOnly?{savedOnly:true as const}:{}),key:destinationKey(reference),explicitSite:!!literal||!!parseNamedSite(first)};
 }
 
 /** Syntactic public HTTPS policy. This does not establish publisher identity. */
@@ -91,6 +92,7 @@ export function trustedDestination(request:NonNullable<ReturnType<typeof grounde
   return site?{site,source:'explicit' as const}:undefined;
  }
  for(const [source,records] of [['saved',saved],['conversation',conversation]] as const){
+  if(request.savedOnly&&source!=='saved')break;
   const matches=records.filter(record=>record.key===request.key||record.aliases?.includes(request.key));
   if(matches.length>1)return;
   const record=matches[0];
@@ -99,6 +101,7 @@ export function trustedDestination(request:NonNullable<ReturnType<typeof grounde
    if(site)return {site,source};
   }
  }
+ if(request.savedOnly)return;
  const known=parseNamedSite('Open '+request.reference.replace(/^my (?=(?:gmail|google mail)$)/i,'')+' in a new tab')?.known;
  const site=known&&checkedSite(known.url,request.tab,request.follow);
  return site?{site,source:'known_origin' as const}:undefined;
