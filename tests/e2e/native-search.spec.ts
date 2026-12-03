@@ -80,3 +80,42 @@ test('website-native search uses one exact same-site GET and does not submit pag
   expect(await panel.evaluate(()=>(globalThis as any).nativePlannerCalls)).toBe(0);
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
+
+test('current-page useEffect search does not issue a public or native search',async()=>{
+ const dir=await mkdtemp(resolve(tmpdir(),'assistant-current-page-search-'));
+ const extension=resolve('apps/extension/.output/chrome-mv3-test');
+ const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
+  args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ try{
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  const pages=['https://example.com/react-guide','https://example.org/hooks-reference'];
+  const requests:string[]=[];
+  await context.route(/^https:\/\//,r=>{
+   if(r.request().isNavigationRequest())requests.push(r.request().url());
+   if(!pages.includes(r.request().url()))return r.abort();
+   const heading=r.request().url()===pages[0]?'useEffect lifecycle':'useEffect cleanup';
+   return r.fulfill({contentType:'text/html',body:'<main><h1>'+heading+'</h1><p>Useful rendered evidence.</p>'+
+    '<form method="get" action="/search"><label>Site search <input name="q" type="search"></label></form></main>'});
+  });
+  const source=await context.newPage();
+  const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  await panel.evaluate(()=>{
+   Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{availability:async()=> 'unavailable'}});
+   Object.assign(globalThis,{currentPageSearchCalls:0});
+   globalThis.fetch=async()=>{(globalThis as any).currentPageSearchCalls++;throw Error('Unexpected provider call')};
+  });
+  for(const [index,url] of pages.entries()){
+   await source.goto(url);
+   const tabCount=context.pages().length;
+   await panel.getByRole('textbox',{name:'Command'}).fill('Search for useEffect on the current page');
+   await source.bringToFront();
+   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+   await expect(panel.locator('.result-message')).toContainText(index?'useEffect cleanup':'useEffect lifecycle');
+   await expect(panel.locator('.task-outcome summary')).toContainText('completed (1/1 verified)');
+   await expect(source).toHaveURL(url);
+   expect(context.pages()).toHaveLength(tabCount);
+  }
+  expect(requests).toEqual(pages);
+  expect(await panel.evaluate(()=>(globalThis as any).currentPageSearchCalls)).toBe(0);
+ }finally{await context.close();await rm(dir,{recursive:true,force:true})}
+});

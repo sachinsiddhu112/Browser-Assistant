@@ -215,9 +215,9 @@ These entries point to relevant checked-in tests, not live website acceptance. A
 | 8 | Gmail companies applied to today | Chromium dated-local-preview flow in `intent-reliability.spec.ts`; separately approved body evidence in `open-mail-evidence.spec.ts`; no full progressive body scan |
 | 9 | NestJS search, list three, open second | Chromium: `reviewed-search-objective.spec.ts` |
 | 10 | Open previously presented item | Chromium: `search-followup.spec.ts`, including DOM reordering |
-| 11 | Repeat from unrelated starting sites | Related start-tab fixtures in `new-tab-search.spec.ts` and `reviewed-search-objective.spec.ts`; no parameterized repeat of the exact same compound task yet |
+| 11 | Repeat from unrelated starting sites | `native-search.spec.ts` repeats exact document discovery across unrelated origins; the same compound navigation flow from multiple starting sites still needs an exact repeat |
 | 12 | React official docs, useEffect, exactly five points | Chromium: `section-summary.spec.ts`; summary provider mocked |
-| 13 | Search current page without public search | Local `page-discovery.test.ts` plus Chromium discovery after verified playback in `visible-items.spec.ts`; not the exact useEffect utterance in Chromium |
+| 13 | Search current page without public search | Exact utterance across two origins in Chromium `native-search.spec.ts`; also local `page-discovery.test.ts` |
 | 14 | Nonexistent rank stays incomplete | Chromium: `search-followup.spec.ts` |
 | 15 | Competing historical collections clarify | Chromium: `search-followup.spec.ts` |
 | 16 | ChatGPT draft, approve, submit and verify associated response | Chromium: `destination-continuity.spec.ts`, with fixture AI responses |
