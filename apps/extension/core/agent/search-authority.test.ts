@@ -13,6 +13,15 @@ describe('scoped public search',()=>{
   const scope=publicSearchAuthority('Open YouTube in a new tab, search for JavaScript event loop, and play the first video.','https://www.youtube.com/');
   expect(scope).toEqual({engine:'youtube',query:'JavaScript event loop',placement:'current',hasFollowUp:true,result:{action:'play',position:1,placement:'current'}});
  });
+ it('requires grounded authority before a leading search can use a tab',()=>{
+  expect(publicSearchAuthority('Search YouTube for JavaScript closures.',undefined,true)).toEqual({
+   engine:'youtube',query:'JavaScript closures',placement:'current',hasFollowUp:false,
+  });
+  expect(publicSearchAuthority('Search Google for agents-kart in a new tab.',undefined,true)?.placement).toBe('new');
+  expect(publicSearchAuthority('Search Google for agents-kart, then list the first two results.',undefined,true)?.query).toBe('agents-kart');
+  expect(publicSearchAuthority('Search Google for first; then search Google for second.',undefined,true)).toBeUndefined();
+  expect(publicSearchAuthority('Please explain the word search.',undefined,true)).toBeUndefined();
+ });
  it('does not reinterpret private or multiple searches or punctuation inside a simple query',()=>{
   expect(publicSearchAuthority('Open a new tab and search for my api key')).toBeUndefined();
   expect(publicSearchAuthority('Open a new tab and search for foo, then search for bar')).toBeUndefined();

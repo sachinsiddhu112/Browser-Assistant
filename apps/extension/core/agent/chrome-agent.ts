@@ -662,7 +662,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   }
   async function searchDestination(text:string,engine:'google'|'youtube'){
    const planned=focus?.authority.kind==='search'?focus.authority:undefined;
-   const scope=planned?{...planned,hasFollowUp:false}:searchScope;
+   const scope=planned?{...planned,hasFollowUp:false}:searchScope??publicSearchAuthority(goal,undefined,true);
    if(protectsInference||!scope||text.length>200||/@|https?:|[\n\r]/.test(text)||!matchesPublicSearch(scope,engine,text))
     return status('I could not ground that public search in your request. No search was sent.','blocked');
    const tab=await same(),query=scope.query;

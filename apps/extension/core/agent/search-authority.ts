@@ -12,13 +12,13 @@ const terminator=/\s+(?:in|on)\s+(?:a |the )?(new|another|separate|same|current|
 // This parser supplies authority, not intent: models still parse or propose an
 // operation. Each authorized clause is bound to its exact query and destination
 // allocation. Unknown or repeated clauses never inherit this tab budget.
-export function publicSearchAuthority(goal:string,verifiedDestination?:string):PublicSearchAuthority|undefined{
+export function publicSearchAuthority(goal:string,verifiedDestination?:string,allowLeadingSearch=false):PublicSearchAuthority|undefined{
  const clauses=goal.trim().replace(/[.!?]$/,'').split(delimiters);
  const matched=clauses.map((clause,index)=>({index,match:extract.exec(clause.trim())})).filter(row=>row.match);
  if(matched.length!==1)return;
  const {index,match}=matched[0];
  const opensBlank=index===1&&tabObjective(clauses[0])?.operation==='new'&&tabObjective(clauses[0])?.count===1;
- if(index!==1||!opensBlank&&!verifiedDestination)return;
+ if(!(index===0&&allowLeadingSearch)&&!(index===1&&(opensBlank||verifiedDestination)))return;
  const sourcePlacement=terminator.exec(match![2])?.[0];
  const query=(sourcePlacement?match![2].slice(0,-sourcePlacement.length):match![2]).trim();
  if(!query||query.length>200||unsafe.test(query)||!normalized(query))return;
