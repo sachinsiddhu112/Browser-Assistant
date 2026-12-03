@@ -143,9 +143,10 @@ export function createIndexedJournal(factory:IDBFactory,name='browser-assistant-
   if(task.summaryClaim||task.readOnlyClaim||!resumableStatuses.some(status=>status===task.status)||attempts.some(pendingAttempt))return;
   const active=rows.filter(o=>o.status!=='retired');
   const pending=active.filter(o=>o.status!=='verified');
-  // A saved workflow may contain a chain of reads. Claim only the unique
-  // ready read and never make an unrelated branch (or historical write) ready.
-  if(!pending.length||pending.some(row=>row.status!=='pending'||!['summarize_page','list_items'].includes(row.requirement)))return;
+  // A mixed workflow can continue its unique ready read, but a later
+  // write remains pending. Neither the journal claim nor the browser may
+  // execute any other objective in this turn.
+  if(!pending.length||pending.some(row=>row.status!=='pending'))return;
   const verified=new Set(active.filter(row=>row.status==='verified').map(row=>row.id));
   const ready=pending.filter(row=>row.dependsOn.every(id=>verified.has(id)));
   if(ready.length!==1)return;

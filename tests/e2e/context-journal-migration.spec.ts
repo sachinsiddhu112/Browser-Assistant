@@ -349,3 +349,29 @@ test('continues a chain of saved reads one explicit step at a time without claim
  expect(result).toEqual({firstVisible:'o1',notReady:true,partial:'partial',secondVisible:'o2',status:'completed',
   newVerified:['o1'],links:['continued','continued','originated'],operations:['page_summary','list_items']});
 });
+
+test('continues a ready read in a mixed saved workflow without granting the later write',async({page})=>{
+ const result=await page.evaluate(async(moduleUrl)=>{
+  const {createIndexedJournal}=await import(moduleUrl);
+  const journal:ContextJournal=createIndexedJournal(indexedDB,'mixed-read-restart');
+  const origin={taskId:crypto.randomUUID(),conversationId:crypto.randomUUID(),turnId:crypto.randomUUID()};
+  const graph=[
+   {id:'o1',requirement:'summarize_page',dependsOn:[]},
+   {id:'o2',requirement:'draft',dependsOn:['o1']},
+  ];
+  await journal.begin(origin);
+  await journal.stageObjectives(origin,graph);
+  await journal.finish(origin,'partial');
+  const resumed=await journal.beginReadOnlyContinuation(origin.taskId,crypto.randomUUID(),'summarize_page');
+  const attempt={taskId:origin.taskId,actionId:resumed.previousActionId+1,objectiveId:resumed.objectiveId,
+   objectiveRevision:resumed.objectiveRevision,objectives:graph,operation:'page_summary',phase:'dispatching' as const};
+  const draftDenied=await journal.record(resumed.scope,{...attempt,objectiveId:'o2',operation:'draft'}).then(()=>false,()=>true);
+  await journal.record(resumed.scope,attempt);
+  await journal.record(resumed.scope,{...attempt,phase:'verified',objectiveVerified:true});
+  await journal.finish(resumed.scope,'completed');
+  const status=(await journal.recent(origin.conversationId))[0]?.status;
+  const noReadLeft=await journal.beginReadOnlyContinuation(origin.taskId,crypto.randomUUID(),'summarize_page').then(()=>false,()=>true);
+  return {status,draftDenied,noReadLeft,operations:(await journal.receipts(origin.taskId)).map(r=>r.operation)};
+ },journalModule);
+ expect(result).toEqual({status:'partial',draftDenied:true,noReadLeft:true,operations:['page_summary']});
+});
