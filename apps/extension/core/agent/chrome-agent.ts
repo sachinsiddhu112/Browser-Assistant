@@ -36,6 +36,7 @@ import {BrowserResourceRegistry,SessionResources,type LiveResource} from '../con
 import {resolveReversibleContext} from '../context/context-manager';
 import {createIndexedJournal} from '../context/indexeddb';
 import {SessionAttempts,sessionAttemptsKey} from '../context/session-attempts';
+import {rememberSessionRelationship} from '../context/session-relationships';
 import {expectedAfter,readyChanges,requestsUndo,resolveUndo,reversibleHistoryKey,reversibleKey,sameValue,TabChange,ReversibleTurn} from '../context/reversible';
 import {HISTORY_KEY,readOnlyContinuationOperations,type JournalEvent,type TaskScope,type TaskStatus} from '../context/contracts';
 import {checkedSite,groundedDestination,trustedDestination,rememberSite,SAVED_DESTINATIONS,verifiedNamedLanding,verifiedMailboxLanding,verifiedSiteRecords} from './site-resolver';
@@ -209,7 +210,11 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    }
    sessionAttempts.record(event);
    if(event.phase==='dispatching')lastSessionDispatch=event;
-   if(!options.incognito)await browser.storage.session.set({[sessionAttemptsKey(windowId)]:sessionAttempts.snapshot()});
+   if(!options.incognito){
+    await browser.storage.session.set({[sessionAttemptsKey(windowId)]:sessionAttempts.snapshot()});
+    if(!journal&&options.chatId&&options.turnId)await rememberSessionRelationship(browser.storage.session,windowId,
+     {taskId,conversationId:options.chatId,turnId:options.turnId},event).catch(()=>{});
+   }
   };
   const checkpoint=await browser.storage.session.get(key);
   if(objectRecord(checkpoint[key])&&checkpoint[key].inFlight)options.progress('The earlier action may have run. Check the page before continuing; no earlier step will be replayed.');

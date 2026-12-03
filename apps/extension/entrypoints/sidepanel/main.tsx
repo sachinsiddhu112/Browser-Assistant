@@ -3,6 +3,7 @@ import type {Diagnostic} from '../../core/agent/diagnostics';
 import type {AgentRunResult} from '../../core/agent/runtime';
 import {classifyWorkingTurn,resolveRunTaskContext} from '../../core/context/context-manager';
 import {createIndexedJournal} from '../../core/context/indexeddb';
+import {sessionRelationshipReader} from '../../core/context/session-relationships';
 import {HISTORY_KEY} from '../../core/context/contracts';
 import {contextualOrdinal} from '../../core/agent/item-catalog';
 import {runChromeAgent} from '../../core/agent/chrome-agent';
@@ -393,7 +394,7 @@ function App(){
    }
    const history=async()=>{
     const settings=await browser.storage.local.get(HISTORY_KEY);
-    return settings[HISTORY_KEY]===true?createIndexedJournal(indexedDB):undefined;
+    return settings[HISTORY_KEY]===true?createIndexedJournal(indexedDB):past&&window.id!==undefined?sessionRelationshipReader(browser.storage.session,window.id,past.id):undefined;
    };
    let scope=past?await resolveRunTaskContext(past,goal,liveReference,history):undefined;
    signal.throwIfAborted();

@@ -6,6 +6,7 @@ import {pageCatalogKey,visiblePageLinks} from '../core/page-links';
 import {assertSiteAccess,pageTarget,requireWebTab} from '../core/page-access';
 import {DraftContinuations} from '../core/context/draft-continuation';
 import {SessionResources} from '../core/context/resource-registry';
+import {sessionRelationshipsKey} from '../core/context/session-relationships';
 import {reversibleHistoryKey,reversibleKey} from '../core/context/reversible';
 import {addChatNote,beginChatTurn,chatKey,freshChat,taskKey,WorkingChat,type VerifiedOutcome} from '../core/working-chat';
 import {inspectYouTubePlayer,readYouTubeChoices,sameYouTubeDestination} from '../core/youtube';
@@ -365,7 +366,7 @@ export default defineBackground(()=>{
   const blocked:unknown=changes[BLOCKED_ORIGINS_KEY]?.newValue;
   void resources.invalidate(p=>!Array.isArray(blocked)||blocked.includes(p.origin),'invalidated').catch(()=>{});
  });
- browser.windows.onRemoved.addListener(windowId=>{void serial(async()=>{await browser.storage.session.remove([taskKey(windowId),chatKey(windowId),sessionAttemptsKey(windowId)]);await resources.clear(windowId)}).catch(()=>{})});
+ browser.windows.onRemoved.addListener(windowId=>{void serial(async()=>{await browser.storage.session.remove([taskKey(windowId),chatKey(windowId),sessionAttemptsKey(windowId),sessionRelationshipsKey(windowId)]);await resources.clear(windowId)}).catch(()=>{})});
  // Chrome's automatic side-panel toggle intentionally skips the activeTab grant.
  // Use the normal action click, then open the panel during that same gesture.
  const canOpenPanel=typeof browser.sidePanel.open==='function';
@@ -396,7 +397,7 @@ export default defineBackground(()=>{
     if(req.type==='CHAT_RESET'){
      const before=await readChat(windowId);
      await new DraftContinuations(browser.storage.session).clear(windowId+':'+before.id);
-     await browser.storage.session.remove([chatKey(windowId),taskKey(windowId),reversibleKey(windowId),reversibleHistoryKey(windowId),sessionAttemptsKey(windowId)]);
+     await browser.storage.session.remove([chatKey(windowId),taskKey(windowId),reversibleKey(windowId),reversibleHistoryKey(windowId),sessionAttemptsKey(windowId),sessionRelationshipsKey(windowId)]);
      await resources.clear(windowId);
      return {chat:freshChat()};
     }

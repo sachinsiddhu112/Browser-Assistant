@@ -44,3 +44,8 @@ The unified runtime now constructs the executable registry from actual handlers,
 ## Mixed capability composition
 
 Generic objective proposals can now compose explicitly grounded single tab operations with navigation and other supported objectives; each operation remains locally authorized and dispatches only after dependencies verify. Unsupported quantities or back navigation remain blocked. Added authority and runtime regression coverage. This extends supported compositions rather than claiming unrestricted natural-language planning. Exact-head CI and live acceptance remain unverified.
+
+
+## Relationship-aware candidate selection
+
+Run task now retrieves bounded candidate task links before final reference selection and considers dependency-ready pending requirements for explicit continuation verbs. It still prioritizes explicit lexical and live-document evidence; ties between independent tasks remain ambiguous. Temporary mode stores only scoped task/turn/objective metadata and verified receipts from the mandatory session ledger, with conversation/window isolation and cleanup; durable mode uses IndexedDB. No historical record authorizes a browser action. This is bounded relationship-aware selection, not general semantic retrieval or automatic resumption of older drafts. Temporary multi-turn task persistence, broader semantic reference resolution and historical context beyond the bounded working chat remain incomplete. Added regression coverage for temporary receipts and competing continuation context. Exact-head CI and live acceptance remain to be verified.

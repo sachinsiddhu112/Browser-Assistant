@@ -126,3 +126,25 @@ describe('Run task relationship reader',()=>{
   expect(r.resolved.status).toBe('none');
  });
 });
+
+it('uses pending linked requirements before selecting a recent unrelated turn',async()=>{
+ const first=append(freshChat(),'Open ChatGPT and draft a prompt',{kind:'result',result:'Original draft ready'});
+ const chat=append(first,'Open YouTube',{kind:'result',result:'Unrelated video'});
+ const [origin,other]=chat.turns;
+ const taskId=crypto.randomUUID();
+ const link={id:'origin',turnId:origin.id,taskId,relation:'originated' as const};
+ const reader={
+  linksByTurn:async(_chatId:string,turnId:string)=>turnId===origin.id?[link]:[],
+  linksByTask:async()=>[link],
+  listObjectives:async()=>[
+   {id:taskId+':o1',taskId,requirement:'draft',revision:1,status:'verified' as const,dependsOn:[]},
+   {id:taskId+':o2',taskId,requirement:'send_prompt',revision:1,status:'pending' as const,dependsOn:['o1']},
+  ],
+  receipts:async()=>[],
+ };
+ const resolved=await resolveRunTaskContext(chat,'Now submit it',{now},async()=>reader);
+ expect(resolved.resolved).toMatchObject({status:'selected',turn:{id:origin.id}});
+ expect(resolved.local).toContain('Original draft');
+ expect(resolved.local).not.toContain('Unrelated video');
+ expect(other.id).not.toBe(origin.id);
+});

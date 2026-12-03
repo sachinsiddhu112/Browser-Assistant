@@ -8,7 +8,7 @@ export type TurnIntent='new_task'|'continue_task'|'clarification_answer'|'correc
  'reference_previous_item'|'reference_previous_page'|'question_about_previous_work';
 export type ReferenceCandidate={reference:string;kind:'turn'|'question'|'collection';objectives:readonly string[];collectionKind?:PresentedCollection['kind']};
 export type ReferenceProposal={reference:string};
-export type WorkingContextOptions={tabId?:number;documentId?:string;now?:number;maxAgeMs?:number;proposal?:ReferenceProposal;selectedByUser?:string};
+export type WorkingContextOptions={tabId?:number;documentId?:string;now?:number;maxAgeMs?:number;proposal?:ReferenceProposal;selectedByUser?:string;taskReferences?:ReadonlyMap<string,string>;pendingReferences?:ReadonlySet<string>};
 export type WorkingContextResolution=
  |{status:'none'|'ambiguous';intent:TurnIntent;candidates:ReferenceCandidate[]}
  |{status:'selected';intent:TurnIntent;candidates:ReferenceCandidate[];chat:WorkingChat;turn:WorkingTurn;collections:PresentedCollection[]};
@@ -74,9 +74,10 @@ export function resolveWorkingContext(chat:WorkingChat,input:string,options:Work
   if(intent==='reference_previous_page'&&!turn.note?.page&&!collection&&!turn.note?.verified?.length&&!turn.note?.resourceId)return [];
   if((intent==='continue_task'||intent==='correct_task')&&!turn.note)return [];
   if(current&&intent!=='reference_previous_item'&&!samePage)return [];
-  if(intent==='continue_task'&&!historic&&!matches&&turn.id!==latest?.id&&!samePage)return [];
+  const pendingMatch=intent==='continue_task'&&options.pendingReferences?.has(turn.id);
+  if(intent==='continue_task'&&!historic&&!matches&&turn.id!==latest?.id&&!samePage&&!pendingMatch)return [];
   const score=(intent==='clarification_answer'?10+Number(turn.id===latest?.id):0)+matches*10+(samePage&&current?4:0)+
-   (turn.note?.outcomeKinds?.some(o=>o.status==='pending'||o.status==='partial')&&intent==='continue_task'?2:0);
+   (turn.note?.outcomeKinds?.some(o=>o.status==='pending'||o.status==='partial')&&intent==='continue_task'?2:0)+(pendingMatch?4:0);
   const summary:ReferenceCandidate={reference:turn.id,kind:collection?'collection':turn.note?.kind==='question'?'question':'turn',
    objectives:turn.note?.objectiveKinds??[],...(collection?{collectionKind:collection.kind}:{})};
   return [{turn,collection,score,summary}];
@@ -102,6 +103,7 @@ export function resolveWorkingContext(chat:WorkingChat,input:string,options:Work
  const first=eligible[0];
  // Tie-breaking by recency alone cannot resolve differently scoped historical targets.
  if(!user&&!proposed&&eligible.slice(1).some(other=>other.score===first.score&&
+   !(intent==='continue_task'&&options.taskReferences?.has(first.turn.id)&&options.taskReferences.get(first.turn.id)===options.taskReferences.get(other.turn.id))&&
    (!first.turn.note?.resourceId||first.turn.note.resourceId!==other.turn.note?.resourceId)&&
    (other.collection||first.collection?other.collection?.id!==first.collection?.id:
     (other.turn.resumes??other.turn.id)!==(first.turn.resumes??first.turn.id))))
@@ -132,18 +134,33 @@ export function scopedWorkingContext(chat:WorkingChat,input:string,options:Worki
 export type ContextRelationshipReader=Pick<ContextJournal,'linksByTurn'|'linksByTask'|'listObjectives'|'receipts'>;
 const executionRelation=new Set<TurnTaskRelation>(['originated','continued','corrected','clarified']);
 
-/** Resolve a candidate first. Fetch only the selected task’s relationship rows,
+/** Retrieve candidate links before selecting a reference. Fetch selected task details,
  * then join active objective revisions and verified receipts locally. Never
  * pass task IDs, attempts, or receipts to a planner. */
 export async function resolveRunTaskContext(chat:WorkingChat,input:string,options:WorkingContextOptions={},
  history?:()=>Promise<ContextRelationshipReader|undefined>){
- const initial=resolveWorkingContext(chat,input,options);
- if(initial.status!=='selected'||!history)return workingProjection(initial);
+ let initial=resolveWorkingContext(chat,input,options);
+ if(!history||initial.intent==='new_task'||initial.intent==='undo_action')return workingProjection(initial);
  try{
   const repository=await history();
   if(!repository)return workingProjection(initial);
-  const selectedLinks=(await repository.linksByTurn(chat.id,initial.turn.id)).filter(link=>
-   link.turnId===initial.turn.id&&executionRelation.has(link.relation));
+  const references=initial.intent==='continue_task'?chat.turns.map(t=>t.id):initial.candidates.map(c=>c.reference);
+  const linksByTurn=new Map(await Promise.all(references.map(async turnId=>[turnId,(await repository.linksByTurn(chat.id,turnId)).filter(link=>link.turnId===turnId&&executionRelation.has(link.relation))] as const)));
+  const taskReferences=new Map<string,string>();
+  for(const [turnId,links] of linksByTurn){const ids=[...new Set(links.map(l=>l.taskId))];if(ids.length===1)taskReferences.set(turnId,ids[0])}
+  const pendingReferences=new Set<string>();
+  const desired=/\b(?:send|submit|hit the button)\b/i.test(input)?'send_prompt':/\b(?:summari[sz]e|summary)\b/i.test(input)?'summarize_page':/\b(?:list|results)\b/i.test(input)?'list_items':undefined;
+  if(initial.intent==='continue_task'&&desired){
+   const byTask=new Map<string,Awaited<ReturnType<ContextRelationshipReader['listObjectives']>>>();
+   for(const [turnId,taskId] of taskReferences){
+    if(!byTask.has(taskId))byTask.set(taskId,await repository.listObjectives({taskId,conversationId:chat.id,turnId}));
+    const objectives=byTask.get(taskId)??[];
+    if(objectives.some(o=>o.taskId===taskId&&o.requirement===desired&&o.status==='pending'&&o.dependsOn.every(d=>objectives.some(dep=>dep.taskId===taskId&&(dep.id===d||dep.id===taskId+':'+d)&&dep.status==='verified'))))pendingReferences.add(turnId);
+   }
+  }
+  initial=resolveWorkingContext(chat,input,{...options,taskReferences,pendingReferences});
+  if(initial.status!=='selected')return workingProjection(initial);
+  const selectedLinks=linksByTurn.get(initial.turn.id)??[];
   const taskIds=[...new Set(selectedLinks.map(link=>link.taskId))];
   if(taskIds.length!==1)return workingProjection(initial);
   const scope={taskId:taskIds[0],conversationId:chat.id,turnId:initial.turn.id};
