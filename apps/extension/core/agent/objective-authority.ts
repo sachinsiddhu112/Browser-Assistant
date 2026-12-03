@@ -1,3 +1,4 @@
+import {pageDiscoveryAuthority} from './page-discovery';
 import type {ObjectiveOutputReference} from '@browser-assistant/shared';
 import type {ObjectiveSpec} from './capabilities';
 
@@ -18,6 +19,7 @@ type SourceAuthority=
  | {kind:'tab';operation:TabObjective['operation']}
  | {kind:'draft'}
  | {kind:'summary';count?:number;heading?:string;sectionPosition?:number;paragraphsOnly?:true}
+ | {kind:'page_discovery';query:string}
  | {kind:'list';count:number}
  | {kind:'send'}
  | {kind:'unsupported'};
@@ -123,7 +125,7 @@ export function bindObjectiveAuthority(entries:readonly WireObjective[],goal:str
   const tabAllocation=assignedSearch&&tabObjective(assignedSearch[1]);
   const allocatesTab=tabAllocation&&tabAllocation.operation==='new'&&tabAllocation.count===1;
   const searchClause=allocatesTab?assignedSearch![2]:clause;
-  if(capability==='catalog_search'&&/^\s*(?:please\s+)?(?:search|find|look up)\b/i.test(searchClause)&&typeof args.query==='string'&&
+  if(capability==='catalog_search'&&!pageDiscoveryAuthority(clause)&&/^\s*(?:please\s+)?(?:search|find|look up)\b/i.test(searchClause)&&typeof args.query==='string'&&
    args.query.length<=200&&goalContains(clause,args.query)&&!/@|https?:|[\r\n]/i.test(args.query)){
    const match=/\b(?:search|look up|find)\s+(?:(google|youtube|you tube)\s+)?(?:for\s+)?(.+)$/i.exec(searchClause);
    const query=match?.[2].replace(/\s+(?:in|on)\s+(?:a |the )?(?:new|another|separate|same|current|this|existing) tab$/i,'').trim();

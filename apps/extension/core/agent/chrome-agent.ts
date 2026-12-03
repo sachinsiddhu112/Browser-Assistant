@@ -3,7 +3,8 @@ import {createLocalTaskModel,checkGuidedModel} from '../guided-model';
 import {assertSiteAccess,PAYMENT_BLOCKED} from '../page-access';
 import {createChromeBrowserAdapter,type BrowserAdapter,type BoundDocument} from './browser-adapter';
 import {requestedTab,verifiedNavigationDestination} from '../navigation-intent';
-import {googleResultsPage} from '../page-links';
+import {googleResultsPage,youtubeResultsQuery} from '../page-links';
+import {pageDiscoveryAuthority,capturePageDiscovery} from './page-discovery';
 import {discoverResearchSources,parseResearch,publicResearchUrl,type ResearchSource} from '../research';
 import {applicationIntent} from '../application-intent';
 import type {pendingQuestion,PresentedCollection} from '../working-chat';
@@ -110,6 +111,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   const directDestination=nameReference||ownedGuide?null:groundedDestination(goal);
   const repositoryScope=repositoryComparisonScope(goal);
   const repositoryPair=/^(?:please )?which of these two (?:observed )?repositories has more stars[.!?]*$/i.test(goal.trim());
+  const pageDiscovery=pageDiscoveryAuthority(goal);
   const standaloneSummary=summaryAuthority(goal);
   const undo=requestsUndo(goal),draftFollowup=classifyDraftFollowup(goal);
   // An exact browser Back command is not a request to switch to a saved resource.
@@ -120,7 +122,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   const draftStore=draftScope?new DraftContinuations(browser.storage.session):undefined;
   let retainedDraft:DraftRecord|undefined;
   let local:Awaited<ReturnType<typeof createLocalTaskModel>>|undefined;
-  if(!undo&&!draftFollowup&&!restoreSelection&&!returnResource&&!tabCapability&&!closeTab&&!repositoryPair&&!standaloneSummary?.paragraphsOnly&&!ownedGuide&&(!directDestination?.savedOnly||!!directDestination.follow)&&await checkGuidedModel()==='available'){
+  if(!pageDiscovery&&!undo&&!draftFollowup&&!restoreSelection&&!returnResource&&!tabCapability&&!closeTab&&!repositoryPair&&!standaloneSummary?.paragraphsOnly&&!ownedGuide&&(!directDestination?.savedOnly||!!directDestination.follow)&&await checkGuidedModel()==='available'){
    try{local=await createLocalTaskModel(agentPrompt+' '+dynamicAgentTaskPrompt,signal)}catch{signal.throwIfAborted()}
   }
   let cloudCalls=0,cloudRecoveries=0;
@@ -776,7 +778,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   async function searchDestination(text:string,engine:'google'|'youtube'){
    const planned=focus?.authority.kind==='search'?focus.authority:undefined;
    const scope=planned?{...planned,hasFollowUp:false}:searchScope??publicSearchAuthority(goal,undefined,true);
-   if(protectsInference||!scope||text.length>200||/@|https?:|[\n\r]/.test(text)||!matchesPublicSearch(scope,engine,text))
+   if(pageDiscovery||protectsInference||!scope||text.length>200||/@|https?:|[\n\r]/.test(text)||!matchesPublicSearch(scope,engine,text))
     return status('I could not ground that public search in your request. No search was sent.','blocked');
    const tab=await same(),query=scope.query;
    const effect=JSON.stringify([engine,query.normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase()]);
@@ -899,6 +901,18 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   let cloudSummaryNotice:string|undefined;
   const summarizeObserved=async(observation:AgentContext['observation'],checkSignal:AbortSignal,allowTraversal=false)=>{
      cloudSummaryNotice=undefined;
+     if(focus?.authority.kind==='page_discovery'){
+      cloudSummaryNotice='I couldn’t verify matching content in the current document. No web search was sent.';
+      if(!bound||protectsInference||privateSurface())return;
+      const tab=await same();
+      if(!tab.url)return;
+      const doc=await adapter.bindDocument(bound);
+      const [entry]=await adapter.executeScript({target:doc,func:capturePageDiscovery,args:[tab.url,focus.authority.query]});
+      await same();checkSignal.throwIfAborted();
+      await adapter.bindDocument(doc);await same();
+      if(entry?.documentId!==doc.documentIds[0]||entry.result?.status!=='verified')return;
+      return 'Matching rendered content on the current page (no web search or navigation):\n\n'+entry.result.matches.map(m=>'- '+m.label+' ['+m.kind+'; matched: '+m.terms.join(', ')+']').join('\n');
+     }
      if(focus?.authority.kind==='repository_compare'){
       const evidence=await readRepositoryComparison(checkSignal);
       if(!evidence)return;
@@ -1211,6 +1225,11 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    }else if(restartObjective){inferred=[restartObjective]}
    else if(repositoryPair&&!protectsInference&&!privateSurface()){
     inferred=[{id:'o1',requirement:'compare_repositories',dependsOn:[],source:goal,authority:{kind:'repository_compare'}}];
+   }
+   else if(pageDiscovery){
+    if(protectsInference||privateSurface()||!expected.url?.startsWith('https:'))return {kind:'result',message:'Current-page discovery is unavailable on this protected or unsupported page. No web search was sent.'};
+    inferred=[{id:'o1',requirement:'summarize_page',dependsOn:[],source:goal,authority:{kind:'page_discovery',query:pageDiscovery.query}}];
+    searchScope=undefined;
    }
    else if(standaloneSummary&&!protectsInference&&!privateMailbox(expected.url??'')){
     inferred=[{id:'o1',requirement:'summarize_page',dependsOn:[],source:goal,authority:standaloneSummary}];

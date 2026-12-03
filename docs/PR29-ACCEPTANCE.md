@@ -54,3 +54,8 @@ A bounded session-only provenance record binds a verified same-tab item navigati
 ## Fifth implementation batch: bounded ordinal discovery
 
 The unified YouTube catalog now observes up to 24 rendered, eligible video identities including below-viewport entries, rather than assigning fresh ranks to each viewport. The trusted local ordinal discovery controller supports explicit ranks 1–12 on Google/YouTube result pages. It allows at most three normal journaled scroll tools within an eight-second discovery budget, binds to one tab/document/URL, rejects rank drift or competing groups, and never substitutes another rank. A typed collection consumer remains bound to its fixed collection rather than expanding it. Current-page prefix phrases are accepted by the existing ordinal resolver; general typo normalization remains pending. Added controller regressions for expansion, rank drift, missing slots, changed documents and budgets. Arbitrary virtualized catalogs, broader website adapters, and live verification are pending. Prior CI browser fixture regression requires investigation; no exact-head pass claimed.
+
+
+## Sixth batch: local page discovery
+
+Explicit current-document discovery has separate authority and bounded isolated-world capture of matching rendered headings, links and text with matched terms. It uses the existing verified read objective (currently summary requirement); no web query, click, scroll or model invocation. Public search authority and the actual search handler reject that scope. General website search, cross-page section navigation and dedicated typed receipts remain pending. Fixed missing youtubeResultsQuery import from the preceding batch. Exact-head CI pending.
