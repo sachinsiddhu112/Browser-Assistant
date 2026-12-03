@@ -1,5 +1,6 @@
 import {describe,expect,it} from 'vitest';
-import {readOnlyContinuationObjective as objective} from './read-only-continuation';
+import type {BoundObjective} from '../agent/objective-authority';
+import {correctedReadChild,readOnlyContinuationObjective as objective} from './read-only-continuation';
 
 describe('saved read-only task commands',()=>{
  it('requires a fresh explicit matching command',()=>{
@@ -38,4 +39,18 @@ it('binds the intended count, topic and exact live resource rather than the capa
  expect(original).not.toBe(await fingerprintRead(key,taskId,summary,{...target,url:'https://react.dev/reference'}));
  expect(original).not.toBe(await fingerprintRead(key,taskId,summary,{...target,documentId:'replaced'}));
  expect(original).not.toBe(await fingerprintRead('b'.repeat(64),taskId,summary,target));
+});
+
+it('prepares only one explicitly bound read downstream of a navigation correction',()=>{
+ const nav:BoundObjective={id:'o1',requirement:'navigate',dependsOn:[],source:'Open React',authority:{kind:'navigate',destination:{reference:'React',key:'react',tab:'current',literal:undefined,follow:undefined,explicitSite:true}}};
+ const page={type:'objective_output' as const,objectiveId:'o1',revision:1,outputKey:'page' as const};
+ const summary:BoundObjective={id:'o2',requirement:'summarize_page',dependsOn:['o1'],source:'Summarize this page in three points',
+  authority:{kind:'summary',count:3},input:page};
+ const draft:BoundObjective={id:'o3',requirement:'draft',dependsOn:['o1'],source:'Draft a short message',
+  authority:{kind:'draft'},input:page};
+ expect(correctedReadChild([nav,summary,draft],'o1')).toBe(summary);
+ expect(correctedReadChild([nav,draft],'o1')).toBeUndefined();
+ expect(correctedReadChild([nav,{...summary,input:undefined}],'o1')).toBeUndefined();
+ expect(correctedReadChild([nav,summary,{...summary,id:'o3'}],'o1')).toBeUndefined();
+ expect(correctedReadChild([nav,summary],'o2')).toBeUndefined();
 });

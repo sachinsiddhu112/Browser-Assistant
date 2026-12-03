@@ -490,3 +490,41 @@ test('an inverse receipt requires a distinct linked verified original action',as
  expect(result).toMatchObject({noLink:true,wrongTask:true,wrongReceipt:true,status:'completed'});
  expect(result.reverse).toBe(result.original);
 });
+
+test('a corrected navigation can save a fresh downstream read proof without granting the later write',async({page})=>{
+ const result=await page.evaluate(async(moduleUrl)=>{
+  const {createIndexedJournal}=await import(moduleUrl);
+  const journal:ContextJournal=createIndexedJournal(indexedDB,'corrected-read-rebind');
+  const start={taskId:crypto.randomUUID(),conversationId:crypto.randomUUID(),turnId:crypto.randomUUID()};
+  const graph=[
+   {id:'o1',requirement:'navigate',dependsOn:[]},
+   {id:'o2',requirement:'summarize_page',dependsOn:['o1']},
+   {id:'o3',requirement:'draft',dependsOn:['o2']},
+  ];
+  await journal.begin(start);await journal.stageObjectives(start,graph);
+  await journal.bindReadOnlyIntent(start,'o2','1'.repeat(64));
+  const first={taskId:start.taskId,actionId:1,objectiveId:'o1',objectives:graph,operation:'navigate'};
+  await journal.record(start,{...first,phase:'dispatching'});
+  await journal.record(start,{...first,phase:'not_dispatched'});
+  await journal.finish(start,'partial');
+  const fixed={...start,turnId:crypto.randomUUID()};
+  await journal.linkTurn(fixed,'corrected');
+  await journal.reviseObjectives(fixed,{expectedRevision:1,objectives:graph,changedObjectiveIds:['o1']});
+  const retry={...first,actionId:2,objectiveRevision:2};
+  await journal.record(fixed,{...retry,phase:'dispatching'});
+  await journal.record(fixed,{...retry,phase:'verified',objectiveVerified:true});
+  await journal.bindReadOnlyIntent(fixed,'o2','2'.repeat(64));
+  await journal.finish(fixed,'partial');
+  const oldDenied=await journal.beginReadOnlyContinuation(start.taskId,crypto.randomUUID(),'summarize_page','1'.repeat(64)).then(()=>false,()=>true);
+  const claim=await journal.beginReadOnlyContinuation(start.taskId,crypto.randomUUID(),'summarize_page','2'.repeat(64));
+  const read={taskId:start.taskId,actionId:3,objectiveId:claim.objectiveId,objectiveRevision:claim.objectiveRevision,
+   objectives:graph,operation:'page_summary'};
+  const draftDenied=await journal.record(claim.scope,{...read,operation:'draft',objectiveId:'o3',phase:'dispatching'}).then(()=>false,()=>true);
+  await journal.record(claim.scope,{...read,phase:'dispatching'});
+  await journal.record(claim.scope,{...read,phase:'verified',objectiveVerified:true});
+  await journal.finish(claim.scope,'partial');
+  return {oldDenied,draftDenied,rev:claim.objectiveRevision,prior:claim.verifiedObjectiveIds,
+   receipts:(await journal.receipts(start.taskId)).map(({operation})=>operation)};
+ },journalModule);
+ expect(result).toEqual({oldDenied:true,draftDenied:true,rev:2,prior:['o1'],receipts:['navigate','page_summary']});
+});

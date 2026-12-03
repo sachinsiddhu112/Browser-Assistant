@@ -46,7 +46,7 @@ import {rememberSessionRelationship,sessionSubmissionClaim} from '../context/ses
 import {expectedAfter,readyChanges,requestsUndo,resolveUndo,reversibleHistoryKey,reversibleKey,sameValue,TabChange,ReversibleTurn} from '../context/reversible';
 import {HISTORY_KEY,readOnlyContinuationOperations,type JournalEvent,type TaskScope,type TaskStatus} from '../context/contracts';
 import {checkedSite,groundedDestination,trustedDestination,rememberSite,SAVED_DESTINATIONS,verifiedNamedLanding,verifiedMailboxLanding,verifiedSiteRecords} from './site-resolver';
-import {proveReadIntent,readOnlyContinuationObjective,type ReadOnlySelection} from '../context/read-only-continuation';
+import {correctedReadChild,proveReadIntent,readOnlyContinuationObjective,type ReadOnlySelection} from '../context/read-only-continuation';
 type NavigationOutcome={status:'verified'|'stale'|'uncertain'|'blocked';summary:string;question?:string;
  code?:'NAVIGATION_NOT_DISPATCHED';
  correctNavigation?:(signal:AbortSignal)=>Promise<{status:'verified'|'blocked'|'uncertain';message:string;observationId?:string}>};
@@ -253,6 +253,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   const checkpoint=await browser.storage.session.get(key);
   if(objectRecord(checkpoint[key])&&checkpoint[key].inFlight)options.progress('The earlier action may have run. Check the page before continuing; no earlier step will be replayed.');
   let expected:{id:number;url?:string}|undefined, bound:BoundDocument|undefined;
+  let correctedPage:{tabId:number;url:string;documentId:string;signal:AbortSignal}|undefined;
   let continuationDocumentId:string|undefined;
   let observed:AgentContext['observation'];
   let items:BoundItem[]=[];
@@ -633,7 +634,13 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        if(moved?.id!==undefined&&await waitForTab(moved.id,url=>verifiedNavigationDestination(site.url,url),retrySignal)){
         const reached=await adapter.bindDocument({tabId:moved.id});
         retrySignal.throwIfAborted();
-        if(reached.documentIds[0])return {status:'verified' as const,message:'The approved destination was verified.',observationId:crypto.randomUUID()};
+        if(reached.documentIds[0]){
+         const exact=await same();
+         if(exact.url&&exact.id===moved.id){
+          correctedPage={tabId:exact.id,url:exact.url,documentId:reached.documentIds[0],signal:retrySignal};
+          return {status:'verified' as const,message:'The approved destination was verified.',observationId:crypto.randomUUID()};
+         }
+        }
        }
       }catch{/* Preserve uncertain state for any attempt that may have dispatched. */}
       return dispatched?{status:'uncertain' as const,message:'Navigation may have occurred. Check the tab before trying anything else.'}:
@@ -1290,6 +1297,9 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    const mailFollow=!!directCandidate&&!!directDestination?.follow&&
     privateMailbox(candidates.get(directCandidate)!.site.url)&&requestsTodayApplications(directDestination.follow);
    const mailToday=mailFollow||!directCandidate&&!!expected.url&&privateMailbox(expected.url)&&requestsTodayApplications(goal);
+   const directRead=!restart&&directCandidate&&directDestination?.follow&&!protectsInference&&!privateSurface()&&
+    !privateInferenceSurface(candidates.get(directCandidate)!.site.url)&&!privateMailbox(candidates.get(directCandidate)!.site.url)?
+    (readOnlyContinuationObjective(directDestination.follow,'summarize_page')??readOnlyContinuationObjective(directDestination.follow,'list_items')):undefined;
    let inferred:BoundObjective[]|undefined;
    let currentPresented:PresentedCollection|undefined;
    let dependencyCollection:PresentedCollection|undefined;
@@ -1315,6 +1325,12 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      {id:'o2',requirement:'catalog_search',dependsOn:['o1'],source:goal,authority:{kind:'repository_search',query:repositoryScope.query}},
      {id:'o3',requirement:'compare_repositories',dependsOn:['o2'],source:goal,authority:{kind:'repository_compare'}},
      {id:'o4',requirement:'open_link',dependsOn:['o3'],source:goal,authority:{kind:'repository_open'}},
+    ];
+    searchScope=undefined;
+   }else if(directRead&&directCandidate&&directDestination){
+    inferred=[
+     {id:'o1',requirement:'navigate',dependsOn:[],target:directCandidate,source:goal,authority:{kind:'navigate',destination:directDestination}},
+     {...directRead,id:'o2',dependsOn:['o1'],input:{type:'objective_output',objectiveId:'o1',revision:1,outputKey:'page'}},
     ];
     searchScope=undefined;
    }else if(restartObjective){inferred=[restartObjective]}
@@ -1492,6 +1508,28 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      await recordSessionAttempt(scoped);
      if(journal&&correctionScope){
       await journal.record(correctionScope,scoped);
+      if(event.phase==='verified'&&event.operation==='navigate'&&event.objectiveVerified&&event.objectiveId&&
+         taskStatus==='partial'&&correctedPage&&!protectsInference&&!privateInferenceSurface(correctedPage.url)&&
+         !privateMailbox(correctedPage.url)){
+       const page=correctedPage;
+       correctedPage=undefined;
+       const child=correctedReadChild(inferred??[],event.objectiveId);
+       if(child)try{
+        page.signal.throwIfAborted();
+        const tab=await same();
+        if(tab.id!==page.tabId||tab.url!==page.url||!page.url.startsWith('https:'))throw Error('Changed destination');
+        const document=await adapter.bindDocument({tabId:page.tabId,documentIds:[page.documentId]});
+        if(document.documentIds[0]!==page.documentId)throw Error('Changed document');
+        if(child.authority.kind==='summary'&&(child.authority.heading||child.authority.sectionPosition)){
+         const [section]=await adapter.executeScript({target:document,func:captureSectionEvidence,
+          args:[page.url,child.authority.heading??child.authority.sectionPosition!,child.authority.paragraphsOnly??false]});
+         if(section?.documentId!==page.documentId||section.result?.status!=='verified')throw Error('Section not verified');
+        }
+        const proof=await proveReadIntent(browser.storage.session,browser.storage.local,taskId,child,{...page,windowId},false);
+        await same();page.signal.throwIfAborted();
+        if(proof)await journal.bindReadOnlyIntent(correctionScope,child.id,proof);
+       }catch{/* No continuation is offered without fresh proof; the correction receipt remains valid. */}
+      }
       if(taskStatus)await journal.finish(correctionScope,taskStatus);
      }
     }:undefined,

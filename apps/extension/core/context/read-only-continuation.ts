@@ -1,5 +1,5 @@
 import {presentedCount} from '../agent/item-catalog';
-import {summaryAuthority,type BoundObjective} from '../agent/objective-authority';
+import {objectiveInputs,summaryAuthority,type BoundObjective} from '../agent/objective-authority';
 import type {ReadIntentProof,ReadOnlyContinuationRequirement} from './contracts';
 
 export type ReadOnlySelection={taskId:string;requirement:ReadOnlyContinuationRequirement};
@@ -17,6 +17,21 @@ export function readOnlyContinuationObjective(goal:string,requirement:ReadOnlyCo
  const command=goal.normalize('NFKC').toLowerCase().trim().replace(/[.!?]+$/,'').replace(/\s+/g,' ').trim();
  if(!count||!/^(?:(?:please|can you|could you) )*(?:list|show(?: me)?|tell me what (?:are|is)|what (?:are|is)) (?:the )?(?:first|top) [a-z0-9]+ (?:items|(?:search )?results|links|videos)(?: (?:on|from) (?:this|the current) page)?$/.test(command))return;
  return {...base,requirement,authority:{kind:'list',count}};
+}
+
+/** A corrected page can prepare one directly dependent read for explicit
+ * continuation. Do not reconstruct an effect or choose among ambiguous reads. */
+export function correctedReadChild(graph:readonly BoundObjective[],producer:string):BoundObjective|undefined{
+ const source=graph.find(objective=>objective.id===producer);
+ if(source?.authority.kind!=='navigate'||source.requirement!=='navigate')return;
+ const candidates=graph.filter(objective=>{
+  if(objective.dependsOn.length!==1||objective.dependsOn[0]!==producer)return false;
+  const inputs=objectiveInputs(objective);
+  return inputs.length===1&&inputs[0].objectiveId===producer&&inputs[0].outputKey==='page'&&
+   (objective.requirement==='list_items'&&objective.authority.kind==='list'||
+    objective.requirement==='summarize_page'&&objective.authority.kind==='summary');
+ });
+ return candidates.length===1?candidates[0]:undefined;
 }
 
 type ReadTarget={windowId:number;tabId:number;documentId:string;url:string};

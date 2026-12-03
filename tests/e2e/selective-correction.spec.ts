@@ -73,3 +73,59 @@ test('BA-41: retrying one approved destination does not replay an independent ve
    receipts:[['o1',1,'originated'],['o2',2,'corrected']]});
  }finally{await context.close();await rm(path,{recursive:true,force:true})}
 });
+
+test('a corrected destination makes its matching read available in local history without restarting the task',async()=>{
+ const dir=await mkdtemp(resolve(tmpdir(),'assistant-correction-read-'));
+ const extension=resolve('apps/extension/.output/chrome-mv3-test');
+ const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
+  args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ try{
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  await worker.evaluate(()=>chrome.storage.local.set({'assistant.context.durableHistory':true}));
+  const visits:string[]=[];
+  await context.route('https://example.com/**',r=>{
+   visits.push(new URL(r.request().url()).pathname);
+   return r.fulfill({contentType:'text/html',body:'<main><h1>Documentation</h1><p>One to verify and summarize later.</p></main>'});
+  });
+  const site=await context.newPage();await site.goto('https://example.com/start');
+  const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  await panel.evaluate(()=>{
+   const g=globalThis as any,read=chrome.tabs.get.bind(chrome.tabs);
+   chrome.tabs.get=async id=>{
+    const tab=await read(id);
+    if(g.pauseSource&&tab.url==='https://example.com/start'){
+     g.pauseSource=false;return {...tab,status:'loading'};
+    }
+    return tab;
+   };
+   Object.defineProperty(g,'LanguageModel',{configurable:true,value:{availability:async()=> 'unavailable'}});
+   globalThis.fetch=async()=>{throw Error('Unexpected planner call')};
+  });
+  await panel.getByRole('textbox',{name:'Command'}).fill('Open https://example.com/notes in this tab and then summarize this page in three points');
+  await site.bringToFront();
+  await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  await panel.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>{
+   (globalThis as any).pauseSource=true;button.click();
+  });
+  const retry=panel.getByRole('button',{name:'Retry objective o1'});
+  await expect(retry).toBeVisible();
+  await expect(site).toHaveURL('https://example.com/start');
+  await retry.evaluate((button:HTMLButtonElement)=>button.click());
+  await expect(site).toHaveURL('https://example.com/notes');
+  await expect(panel.locator('.task-outcome summary')).toContainText('partially completed (1/2 verified)');
+  await expect.poll(()=>panel.evaluate(async()=>{
+   const request=indexedDB.open('browser-assistant-context-v1');
+   const db=await new Promise<IDBDatabase>((res,rej)=>{request.onsuccess=()=>res(request.result);request.onerror=()=>rej(request.error)});
+   try{
+    const tx=db.transaction(['objectives','actionReceipts']);
+    const get=(name:string)=>new Promise<any[]>((res,rej)=>{
+     const req=tx.objectStore(name).getAll();req.onsuccess=()=>res(req.result);req.onerror=()=>rej(req.error);
+    });
+    const [objectives,receipts]=await Promise.all([get('objectives'),get('actionReceipts')]);
+    return {steps:objectives.map(({requirement,revision,status,readFingerprint})=>[requirement,revision,status,Boolean(readFingerprint)]),
+     operations:receipts.map(row=>row.operation)};
+   }finally{db.close()}
+  })).toEqual({steps:[['navigate',2,'verified',false],['summarize_page',2,'pending',true]],operations:['navigate']});
+  expect(visits).toEqual(['/start','/notes']);
+ }finally{await context.close();await rm(dir,{recursive:true,force:true})}
+});
