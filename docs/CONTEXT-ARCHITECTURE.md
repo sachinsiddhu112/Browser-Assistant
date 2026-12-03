@@ -265,3 +265,18 @@ Keep local execution ownership even if a future authenticated NestJS service sto
 Use the [50-command benchmark](BROWSER-BENCHMARK.md) to report fixture, provider, and live-site results separately. Run shared/backend/extension type checks and unit tests, the production build, the full Chromium fixture suite, and high-severity dependency audit; see [CI](CI.md). Unit coverage should exercise migration/transition boundaries, stale references, dispatch claims, scope and privacy. Chromium fixtures exercise the model/extension/browser contracts with controlled pages and responses. Live browser verification and real provider verification are separate from tests against synthetic fixtures; report each with revision and deployment evidence, and do not infer either from green CI.
 
 A supported visible-page summary can require an exact point count (one through eight). The on-device model receives a bounded excerpt, the runtime checks the number of distinct returned points and rechecks the excerpt before reporting completion. For an explicitly named section, it also supports a unique rendered heading and bounded prose before the next peer heading, including rendered content below the viewport. Explicit paragraph requests extract a bounded number of rendered paragraphs under the verified heading without inference. An ordinal summary selects a rendered peer section under one content root and uses only its own bounded prose. It refuses ambiguous, hidden, or displaced evidence. For an explicit find-section command on an eligible HTTPS page, it can scroll up to two times on the same active document and recheck the named heading. It never follows links, expands controls, or exports section text to cloud inference. An explicit summary retry is limited to a fresh read of the same document; it does not scroll or replay another objective. Continuation is bounded to the same-session draft and explicit read-only summary and current-page list paths rather than a universal resume mechanism. General cross-tab/page replay, unrelated-task merging, stale editor replacement recovery without trusted identity, background inspection of arbitrary pages, and automatic recovery of uncertain external effects are unsupported. Native local AI is subject to device capability. Private or signed-in sites require permitted observations and explicit review where appropriate. This document does not authorize merge, deployment, publication, or real external submissions.
+
+### Follow-up after the PR #28 review
+
+A saved list or summary can continue only when its slot has an earlier objective
+fingerprint and the new command independently matches the original criteria and
+fresh document. The fingerprint uses a browser-session key and does not persist
+the page address, document identifier, heading, or prompt. Opt-in history can
+therefore bind a read across side-panel reloads, not across browser restarts.
+Unsupported or mismatched continuations leave the original graph unchanged.
+
+The execution journal requires same-revision evidence to save completion even
+for initial graphs. Session mute and zoom history records individual verified
+changes and inverse attempts; independent changes remain available after a
+selective reversal. See the [review follow-up](PR28-REVIEW-FOLLOWUP.md) for
+integration points and still-open work.

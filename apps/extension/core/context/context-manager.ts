@@ -1,6 +1,6 @@
 import {chatSources,cloudConversation,modelContext,pendingQuestion,type PresentedCollection,type WorkingChat} from '../working-chat';
 import {contextualOrdinal,contextualItemPhrase,ownedGuideReference} from '../agent/item-catalog';
-import type {ReversibleTurn} from './reversible';
+import {readyChanges,type ReversibleTurn} from './reversible';
 
 type WorkingTurn=WorkingChat['turns'][number];
 export type TurnIntent='new_task'|'continue_task'|'clarification_answer'|'correct_task'|'undo_action'|
@@ -127,11 +127,11 @@ export function resolveReversibleContext(records:readonly ReversibleTurn[],conve
   ...(/\bzoom(?:ed|ing)?\b/i.test(goal)?['zoom' as const]:[]),
  ];
  const eligible=records.filter(r=>r.conversationId===conversationId&&r.status==='ready'&&r.createdAt<=now&&now-r.createdAt<=30*60_000)
-  .filter(r=>namedProperties.every(property=>r.changes.some(change=>change.property===property)))
+  .filter(r=>readyChanges(r).length&&namedProperties.every(property=>readyChanges(r).some(change=>change.property===property)))
   .sort((a,b)=>b.createdAt-a.createdAt);
  if(!eligible.length)return {status:'none' as const};
  const selected=eligible[0];
  if(eligible.length>1&&(namedProperties.length>0||selected.createdAt===eligible[1].createdAt))return {status:'ambiguous' as const};
  return {status:'selected' as const,record:selected,changes:namedProperties.length?
-  selected.changes.filter(change=>namedProperties.includes(change.property)):selected.changes};
+  readyChanges(selected).filter(change=>namedProperties.includes(change.property)):readyChanges(selected)};
 }

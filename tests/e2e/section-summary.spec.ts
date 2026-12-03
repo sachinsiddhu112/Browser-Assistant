@@ -233,3 +233,73 @@ test('BA-30 and BA-49: answers from a relevant policy section and does not execu
   expect(context.pages()).toHaveLength(count);
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
+
+test('resumes the exact summary after reloading the side panel, not a changed topic, count or page',async()=>{
+ const dir=await mkdtemp(resolve(tmpdir(),'assistant-read-intent-'));
+ const extension=resolve('apps/extension/.output/chrome-mv3-test');
+ const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
+  args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ try{
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  await worker.evaluate(()=>chrome.storage.local.set({'assistant.context.durableHistory':true}));
+  await context.route('https://example.com/**',r=>r.fulfill({contentType:'text/html',body:
+   '<main><h2>React Effects</h2><p>Start a connection.</p><p>Close the connection.</p><h2>React State</h2><p>State is local.</p></main>'}));
+  const source=await context.newPage();await source.goto('https://example.com/react');
+  const unrelated=await context.newPage();await unrelated.goto('https://example.com/unrelated');
+  const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  const install=async(bad:boolean)=>panel.evaluate(bad=>{
+   const state={calls:0};Object.assign(globalThis,{readIntentFixture:state});
+   globalThis.fetch=async()=>{throw Error('No cloud permitted in this case')};
+   Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{availability:async()=> 'available',
+    create:async()=>({destroy(){},prompt:async()=>{
+     state.calls++;
+     return JSON.stringify({points:bad?['One point only']:['Open a connection','Close the connection']});
+    }})}});
+  },bad);
+  const command=panel.getByRole('textbox',{name:'Command'});
+  const goal='Summarize the section about React Effects in two points.';
+  const run=async(text:string,target=source)=>{
+   await command.fill(text);
+   await target.bringToFront();
+   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  };
+  await install(true);
+  await run(goal);
+  await expect(panel.locator('.result-message')).toContainText('couldn’t summarize the verified page');
+  await panel.reload();
+  await install(false);
+  const select=async()=>{
+   await panel.getByRole('button',{name:'More tools'}).click();
+   await panel.getByRole('button',{name:'Review unfinished tasks'}).click();
+   await panel.getByText('Unfinished read-only step').click();
+   await panel.getByRole('button',{name:'Continue this read-only summary'}).click();
+  };
+  for(const [text,target] of [
+   ['Summarize the section about React State in two points.',source],
+   ['Summarize the section about React Effects in one point.',source],
+   [goal,unrelated],
+  ] as const){
+   await select();
+   await run(text,target);
+   await expect(panel.getByText('The page or read criteria do not match the saved objective.',{exact:false})).toBeVisible();
+  }
+  expect(await panel.evaluate(()=>(globalThis as any).readIntentFixture.calls)).toBe(0);
+  await select();
+  await run(goal);
+  await expect(panel.locator('.result-message')).toContainText('2. Close the connection');
+  expect(await panel.evaluate(()=>(globalThis as any).readIntentFixture.calls)).toBe(1);
+  const rows=await panel.evaluate(async()=>{
+   const open=indexedDB.open('browser-assistant-context-v1');
+   const db=await new Promise<IDBDatabase>((resolve,reject)=>{open.onsuccess=()=>resolve(open.result);open.onerror=()=>reject(open.error)});
+   try{
+    const tx=db.transaction(['tasks','turnTaskLinks','objectives'],'readonly');
+    const all=(store:string)=>new Promise<any[]>((resolve,reject)=>{const read=tx.objectStore(store).getAll();read.onsuccess=()=>resolve(read.result);read.onerror=()=>reject(read.error)});
+    return {tasks:(await all('tasks')).map(row=>row.status),links:(await all('turnTaskLinks')).map(row=>row.relation),objects:await all('objectives')};
+   }finally{db.close()}
+  });
+  expect(rows.tasks).toEqual(['completed']);
+  expect(rows.links.sort()).toEqual(['continued','originated']);
+  expect(rows.objects).toEqual([expect.objectContaining({status:'verified',readFingerprint:expect.stringMatching(/^[a-f0-9]{64}$/)})]);
+  expect(JSON.stringify(rows)).not.toMatch(/example\.com|React Effects|Close the connection/);
+ }finally{await context.close();await rm(dir,{recursive:true,force:true})}
+});

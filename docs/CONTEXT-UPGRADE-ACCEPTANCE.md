@@ -34,3 +34,9 @@ This register follows §47 of the supplied Context-Aware, Objective-Driven Agent
 | 28. Dependency audit | Require the exact-head high-severity audit step; do not interpret it as zero findings at every severity. |
 | 29. Real provider and live browser | **Blocked:** no approved isolated staging backend, verified staging-only provider setup, and dedicated authorized live test profile. Do not use production as a substitute. |
 | 30. Limits | Documentation, ledger and draft PR must disclose partial evidence, supported boundaries and untested cases. No merge, deployment or release without distinct authorization. |
+
+## Subsequent review
+
+See the [PR #28 review follow-up](PR28-REVIEW-FOLLOWUP.md) for the bounded
+correctness changes and the unresolved implementation and live verification
+requirements. Previous fixture totals refer to their pinned code revision.

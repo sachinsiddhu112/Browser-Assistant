@@ -63,7 +63,7 @@ type Input={
  tabObjective?:TabObjective;
  standaloneNavigation?:boolean;
  modelObjectives?:readonly BoundObjective[];
- focus?(objective:BoundObjective|undefined):void;
+ focus?(objective:BoundObjective|undefined,active?:{id:string;requirement:string}):void|Promise<void>;
  actualProvider?():PlannerProvider;
  authorizedSearch?:PublicSearchAuthority;
  requiredNavigation?:boolean;
@@ -425,7 +425,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    throw error;
   }
   input.signal.throwIfAborted();
-  input.focus?.(input.modelObjectives?.find(o=>o.id===state.current?.id));
+  await input.focus?.(input.modelObjectives?.find(o=>o.id===state.current?.id),state.current);
   if(input.modelObjectives&&state.active==='unverified_follow_up')return result(state.partial()!,'OUTCOME_UNVERIFIED');
   const allCandidates=input.candidates(),candidates=state.candidatesFor(allCandidates);
   const taskState=state.projection(observation,candidates,input.provider==='cloud');

@@ -105,7 +105,12 @@ test('prunes only safe completed history; partial and uncertain evidence survive
   const conversationId=crypto.randomUUID();
   const scope=()=>({conversationId,taskId:crypto.randomUUID(),turnId:crypto.randomUUID()});
   const completed=scope(),partial=scope(),pending=scope();
-  await journal.begin(completed);await journal.finish(completed,'completed');
+  await journal.begin(completed);
+  const completedEvent={taskId:completed.taskId,actionId:1,objectiveId:'o1',operation:'navigate',
+   objectives:[{id:'o1',requirement:'navigate',dependsOn:[]}]};
+  await journal.record(completed,{...completedEvent,phase:'dispatching'});
+  await journal.record(completed,{...completedEvent,phase:'verified',objectiveVerified:true});
+  await journal.finish(completed,'completed');
   await journal.begin(partial);await journal.finish(partial,'partial');
   await journal.begin(pending);
   const dispatch={taskId:pending.taskId,actionId:1,objectiveId:'o1',operation:'navigate',phase:'dispatching' as const,
@@ -130,7 +135,7 @@ test('enforces the task cap by evicting safe completed records before refusing t
   const scope=()=>({conversationId,taskId:crypto.randomUUID(),turnId:crypto.randomUUID()});
   const evictable=scope();
   await journal.begin(evictable);
-  await journal.finish(evictable,'completed');
+  await journal.finish(evictable,'cancelled');
   const open=indexedDB.open(name);
   const db=await new Promise<IDBDatabase>((resolve,reject)=>{
    open.onsuccess=()=>resolve(open.result);open.onerror=()=>reject(open.error);
@@ -261,6 +266,7 @@ test('claims only a positively pending '+requirement+' after reopening the journ
   const scope={conversationId:crypto.randomUUID(),taskId:crypto.randomUUID(),turnId:crypto.randomUUID()};
   await journal.begin(scope);
   await journal.stageObjectives(scope,[{id:'o1',requirement,dependsOn:[]}]);
+  await journal.bindReadOnlyIntent(scope,'o1','1'.repeat(64));
   await journal.finish(scope,'partial');
   return scope.taskId;
  },{moduleUrl:journalModule,requirement});
@@ -274,7 +280,13 @@ test('claims only a positively pending '+requirement+' after reopening the journ
   const graph=[{id:'o1',requirement:'navigate',dependsOn:[]},{id:'o2',requirement,dependsOn:['o1']}];
   const rejected=(work:Promise<unknown>)=>work.then(()=>false,()=>true);
   async function setup(){const scope=fresh();await journal.begin(scope);await journal.stageObjectives(scope,graph);return scope}
-  const running=await setup(),dependency=await setup(),uncertain=await setup(),blocked=await setup();
+  const running=await setup(),dependency=await setup(),uncertain=await setup(),blocked=await setup(),legacy=await setup();
+  const fingerprint='1'.repeat(64);
+  for(const scope of [running,dependency,uncertain,blocked])await journal.bindReadOnlyIntent(scope,'o2',fingerprint);
+  const legacyEvent={taskId:legacy.taskId,actionId:1,objectiveId:'o1',operation:'navigate',objectives:graph};
+  await journal.record(legacy,{...legacyEvent,phase:'dispatching'});
+  await journal.record(legacy,{...legacyEvent,phase:'verified',objectiveVerified:true});
+  await journal.finish(legacy,'partial');
   const dispatch=(scope:typeof blocked)=>({taskId:scope.taskId,actionId:1,objectiveId:'o1',phase:'dispatching' as const,operation:'navigate',objectives:graph});
   await journal.finish(dependency,'blocked');
   await journal.record(uncertain,dispatch(uncertain));
@@ -283,11 +295,13 @@ test('claims only a positively pending '+requirement+' after reopening the journ
   await journal.record(blocked,{...dispatch(blocked),phase:'verified',objectiveVerified:true});
   await journal.finish(blocked,'blocked');
   const before=await journal.recentInterrupted();
-  const refused=await Promise.all([running,dependency,uncertain].map(s=>rejected(journal.beginReadOnlyContinuation(s.taskId,crypto.randomUUID(),requirement))));
+  const refused=await Promise.all([running,dependency,uncertain].map(s=>rejected(journal.beginReadOnlyContinuation(s.taskId,crypto.randomUUID(),requirement,fingerprint))));
   const turns=[crypto.randomUUID(),crypto.randomUUID()];
   const wrongRequirement=await rejected(journal.beginReadOnlyContinuation(blocked.taskId,crypto.randomUUID(),
-   requirement==='list_items'?'summarize_page':'list_items'));
-  const competing=await Promise.allSettled(turns.map(id=>journal.beginReadOnlyContinuation(blocked.taskId,id,requirement)));
+   requirement==='list_items'?'summarize_page':'list_items',fingerprint));
+  const mismatched=await rejected(journal.beginReadOnlyContinuation(blocked.taskId,crypto.randomUUID(),requirement,'2'.repeat(64)));
+  const unbound=await rejected(journal.beginReadOnlyContinuation(legacy.taskId,crypto.randomUUID(),requirement,fingerprint));
+  const competing=await Promise.allSettled(turns.map(id=>journal.beginReadOnlyContinuation(blocked.taskId,id,requirement,fingerprint)));
   const won=competing.find(r=>r.status==='fulfilled');
   if(won?.status!=='fulfilled')throw Error('No continuation acquired');
   const resumed=won.value;
@@ -300,13 +314,13 @@ test('claims only a positively pending '+requirement+' after reopening the journ
   await journal.record(resumed.scope,{...onlyRead,phase:'verified',objectiveVerified:true});
   await journal.finish(resumed.scope,'completed');
   const receipts=await journal.receipts(blocked.taskId);
-  return {before:before.filter(t=>t.readOnlyContinuation).map(t=>t.readOnlyContinuation),refused,visibleAfterReload,wrongRequirement,
+  return {before:before.filter(t=>t.readOnlyContinuation).map(t=>t.readOnlyContinuation),refused,visibleAfterReload,wrongRequirement,mismatched,unbound,
    race:competing.map(r=>r.status).sort(),resumed,cannotNavigate,cannotReadDifferent,cannotSteal,during,
    done:(await journal.recent(blocked.conversationId))[0]?.status,receipts:receipts.map(r=>r.operation)};
  },{moduleUrl:journalModule,requirement,operation,eligibleTaskId});
  expect(result).toMatchObject({before:[{objectiveId:'o2',objectiveRevision:1,requirement}],refused:[true,true,true],
   race:['fulfilled','rejected'],resumed:{objectiveId:'o2',objectiveRevision:1,verifiedObjectiveIds:['o1'],previousActionId:1},
-  visibleAfterReload:true,wrongRequirement:true,cannotReadDifferent:true,
+  visibleAfterReload:true,wrongRequirement:true,mismatched:true,unbound:true,cannotReadDifferent:true,
   cannotNavigate:true,cannotSteal:true,during:{status:'running',pendingCount:0,receiptCount:1},
   done:'completed',receipts:['navigate',operation]});
 });
@@ -322,9 +336,11 @@ test('continues a chain of saved reads one explicit step at a time without claim
   ];
   await journal.begin(origin);
   await journal.stageObjectives(origin,graph);
+  await journal.bindReadOnlyIntent(origin,'o1','1'.repeat(64));
+  if(graph[1].requirement==='list_items')await journal.bindReadOnlyIntent(origin,'o2','2'.repeat(64));
   await journal.finish(origin,'partial');
   const visible=() => journal.recentInterrupted().then(rows=>rows.find(row=>row.taskId===origin.taskId)?.readOnlyContinuation?.objectiveId);
-  const tryClaim=(requirement:'list_items'|'summarize_page')=>journal.beginReadOnlyContinuation(origin.taskId,crypto.randomUUID(),requirement);
+  const tryClaim=(requirement:'list_items'|'summarize_page')=>journal.beginReadOnlyContinuation(origin.taskId,crypto.randomUUID(),requirement,(requirement==='list_items'?'2':'1').repeat(64));
   const firstVisible=await visible();
   const notReady=await tryClaim('list_items').then(()=>false,()=>true);
   const first=await tryClaim('summarize_page');
@@ -361,8 +377,10 @@ test('continues a ready read in a mixed saved workflow without granting the late
   ];
   await journal.begin(origin);
   await journal.stageObjectives(origin,graph);
+  await journal.bindReadOnlyIntent(origin,'o1','1'.repeat(64));
+  if(graph[1].requirement==='list_items')await journal.bindReadOnlyIntent(origin,'o2','2'.repeat(64));
   await journal.finish(origin,'partial');
-  const resumed=await journal.beginReadOnlyContinuation(origin.taskId,crypto.randomUUID(),'summarize_page');
+  const resumed=await journal.beginReadOnlyContinuation(origin.taskId,crypto.randomUUID(),'summarize_page','1'.repeat(64));
   const attempt={taskId:origin.taskId,actionId:resumed.previousActionId+1,objectiveId:resumed.objectiveId,
    objectiveRevision:resumed.objectiveRevision,objectives:graph,operation:'page_summary',phase:'dispatching' as const};
   const draftDenied=await journal.record(resumed.scope,{...attempt,objectiveId:'o2',operation:'draft'}).then(()=>false,()=>true);
@@ -370,7 +388,7 @@ test('continues a ready read in a mixed saved workflow without granting the late
   await journal.record(resumed.scope,{...attempt,phase:'verified',objectiveVerified:true});
   await journal.finish(resumed.scope,'completed');
   const status=(await journal.recent(origin.conversationId))[0]?.status;
-  const noReadLeft=await journal.beginReadOnlyContinuation(origin.taskId,crypto.randomUUID(),'summarize_page').then(()=>false,()=>true);
+  const noReadLeft=await journal.beginReadOnlyContinuation(origin.taskId,crypto.randomUUID(),'summarize_page','1'.repeat(64)).then(()=>false,()=>true);
   return {status,draftDenied,noReadLeft,operations:(await journal.receipts(origin.taskId)).map(r=>r.operation)};
  },journalModule);
  expect(result).toEqual({status:'partial',draftDenied:true,noReadLeft:true,operations:['page_summary']});
@@ -387,6 +405,8 @@ test('continues a verified draft under the original task and permits one scoped 
   const denied=(p:Promise<unknown>)=>p.then(()=>false,()=>true);
   await journal.begin(origin);
   await journal.stageObjectives(origin,graph);
+  await journal.bindReadOnlyIntent(origin,'o1','1'.repeat(64));
+  if(graph[1].requirement==='list_items')await journal.bindReadOnlyIntent(origin,'o2','2'.repeat(64));
   await journal.finish(origin,'partial');
   const missingDraft=await denied(journal.beginSubmissionContinuation(next,origin.turnId,'o1'));
   const draft={taskId:origin.taskId,actionId:1,objectiveId:'o1',operation:'draft',objectives:graph};
@@ -411,4 +431,21 @@ test('continues a verified draft under the original task and permits one scoped 
  expect(result).toEqual({missingDraft:true,wrongDraft:true,cannotSteal:true,wrongOperation:true,oldTurn:true,secondDispatch:true,
   status:'partial',claim:{objectiveId:'o2',objectiveRevision:1,actionId:2},
   links:['continued','originated'],evidence:[['draft',false],['send_prompt',true]]});
+});
+
+test('refuses an initial task completion without receipts for every active objective',async({page})=>{
+ const status=await page.evaluate(async moduleUrl=>{
+  const {createIndexedJournal}=await import(moduleUrl);
+  const journal:ContextJournal=createIndexedJournal(indexedDB,'initial-completion-evidence');
+  const scope={conversationId:crypto.randomUUID(),taskId:crypto.randomUUID(),turnId:crypto.randomUUID()};
+  const objectives=[{id:'o1',requirement:'navigate',dependsOn:[]},{id:'o2',requirement:'list_items',dependsOn:['o1']}];
+  await journal.begin(scope);
+  await journal.stageObjectives(scope,objectives);
+  const event={taskId:scope.taskId,objectiveId:'o1',actionId:1,operation:'navigate',objectives};
+  await journal.record(scope,{...event,phase:'dispatching'});
+  await journal.record(scope,{...event,phase:'verified',objectiveVerified:true});
+  await journal.finish(scope,'completed');
+  return (await journal.recent(scope.conversationId))[0].status;
+ },journalModule);
+ expect(status).toBe('partial');
 });

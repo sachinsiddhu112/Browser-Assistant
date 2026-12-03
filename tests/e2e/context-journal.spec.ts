@@ -115,6 +115,13 @@ for(const scoped of [false,true])test(scoped
    expect(await read()).toEqual({muted:true,zoom:1.25});
    expect(context.pages()).toHaveLength(originalCount+1);
    await expect(source).toHaveURL('https://example.com/');
+   const inactiveSource=context.pages().at(-1)!;
+   await command.fill('Undo the mute change.');
+   await inactiveSource.bringToFront();
+   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+   await expect(result).toHaveText('Restored the previous task’s 1 change.');
+   expect(await read()).toEqual({muted:false,zoom:1.25});
+   expect(await worker.evaluate(async()=> (await chrome.tabs.query({active:true,lastFocusedWindow:true}))[0]?.id)).not.toBe(id);
    return;
   }
   await run('Revert previous changes.');
