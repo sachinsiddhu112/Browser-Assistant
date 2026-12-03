@@ -1,6 +1,7 @@
 import {AgentDecisionError,agentDecisionSchema,agentPrompt,dynamicAgentDecisionSchema,dynamicAgentTaskPrompt,objectRecord,objectivePlanFormat,objectivePlanPrompt,parseObjectivePlanInput,parseObjectivePlanReply,projectPublicSearchCandidates,type ObjectivePlan,type AgentContext,type AgentContinuity,type AgentDecision} from '@browser-assistant/shared';
 import {createLocalTaskModel,checkGuidedModel} from '../guided-model';
-import {assertSiteAccess,pageTarget,PAYMENT_BLOCKED} from '../page-access';
+import {assertSiteAccess,PAYMENT_BLOCKED} from '../page-access';
+import {createChromeBrowserAdapter,type BrowserAdapter,type BoundDocument} from './browser-adapter';
 import {requestedTab,verifiedNavigationDestination} from '../navigation-intent';
 import {googleResultsPage} from '../page-links';
 import {discoverResearchSources,parseResearch,publicResearchUrl,type ResearchSource} from '../research';
@@ -43,6 +44,7 @@ type NavigationOutcome={status:'verified'|'stale'|'uncertain'|'blocked';summary:
  code?:'NAVIGATION_NOT_DISPATCHED';
  correctNavigation?:(signal:AbortSignal)=>Promise<{status:'verified'|'blocked'|'uncertain';message:string;observationId?:string}>};
 type Options={
+ adapter?:BrowserAdapter;
  windowId:number;goal:string;signal:AbortSignal;previous?:string;incognito?:boolean;chatId?:string;turnId?:string;previousTurnId?:string;targetResource?:string;
  continueReadOnly?:ReadOnlySelection;
  selectSite(name:string,placement:TabPlacement):Promise<SiteIntent>;
@@ -81,6 +83,7 @@ if(typeof browser!=='undefined'){
 export function agentCheckpointKey(windowId:number){return 'assistant.agent.'+windowId}
 export async function runChromeAgent(options:Options):Promise<AgentRunResult & {continuedCollection?:PresentedCollection;resourceId?:string}>{
  const {signal,goal,windowId}=options;
+ const adapter=options.adapter??createChromeBrowserAdapter();
  return navigator.locks.request('browser-assistant-agent-'+windowId,{ifAvailable:true},async lock=>{
   if(!lock)throw new Error('A dynamic task is already running in this window.');
   signal.throwIfAborted();
@@ -210,7 +213,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   };
   const checkpoint=await browser.storage.session.get(key);
   if(objectRecord(checkpoint[key])&&checkpoint[key].inFlight)options.progress('The earlier action may have run. Check the page before continuing; no earlier step will be replayed.');
-  let expected:{id:number;url?:string}|undefined, bound:Awaited<ReturnType<typeof pageTarget>>|undefined;
+  let expected:{id:number;url?:string}|undefined, bound:BoundDocument|undefined;
   let continuationDocumentId:string|undefined;
   let observed:AgentContext['observation'];
   let items:BoundItem[]=[];
@@ -218,7 +221,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   const itemKey=(all:readonly BoundItem[],doc:string,url:string)=>JSON.stringify([doc,url,all.map(({id,url,title,groupId,position,kind})=>[id,url,title,groupId,position,kind])]);
   const active=async()=>{
    signal.throwIfAborted();
-   const [tab]=await browser.tabs.query({active:true,windowId});
+   const [tab]=await adapter.listTabs({active:true,windowId});
    if(tab?.id===undefined)throw new Error('No active tab.');
    await assertTabOriginAllowed(tab);
    if(tab.url?.startsWith('https:'))await assertSiteAccess(tab.url);
@@ -233,7 +236,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   async function reversibleDocument(tab:{id:number;url?:string}){
    if(!options.chatId||!options.turnId||options.incognito||!tab.url?.startsWith('https:'))return;
    try{
-    const {documentIds}=await pageTarget({tabId:tab.id});
+    const {documentIds}=await adapter.bindDocument({tabId:tab.id});
     await same();
     return {tabId:tab.id,url:tab.url,documentId:documentIds[0]};
    }catch{await same();return undefined}
@@ -289,15 +292,15 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    };
    async function validate(change:TabChange,value:boolean|number){
     try{
-     const tab=await browser.tabs.get(change.tabId);
+     const tab=await adapter.getTab(change.tabId);
      if(tab.windowId!==windowId||tab.url!==change.url||tab.pendingUrl||!explicit&&!tab.active)return false;
      await assertTabOriginAllowed(tab,true);
      await assertSiteAccess(change.url);
-     const doc=await pageTarget({tabId:change.tabId,documentIds:[change.documentId]});
+     const doc=await adapter.bindDocument({tabId:change.tabId,documentIds:[change.documentId]});
      if(doc.documentIds[0]!==change.documentId)return false;
-     const fresh=await browser.tabs.get(change.tabId);
+     const fresh=await adapter.getTab(change.tabId);
      if(fresh.windowId!==windowId||fresh.url!==change.url||fresh.pendingUrl||!explicit&&!fresh.active)return false;
-     return sameValue(change.property==='muted'?fresh.mutedInfo?.muted:await browser.tabs.getZoom(change.tabId),value);
+     return sameValue(change.property==='muted'?fresh.mutedInfo?.muted:await adapter.getZoom(change.tabId),value);
     }catch{return false}
    }
    for(const change of latest)if(!await validate(change,change.after))
@@ -342,8 +345,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      if(signal.aborted||!await validate(change,change.after)){await log('not_dispatched');break}
      signal.throwIfAborted();
      dispatchStarted=true;
-     if(change.property==='muted')await browser.tabs.update(change.tabId,{muted:change.before});
-     else await browser.tabs.setZoom(change.tabId,change.before);
+     if(change.property==='muted')await adapter.setMuted(change.tabId,change.before);
+     else await adapter.setZoom(change.tabId,change.before);
      if(!await validate(change,change.before)){
       possible=true;await log('uncertain');break;
      }
@@ -381,8 +384,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    checkSignal.throwIfAborted();
    const current=await active();
    if(!current.url||current.id!==attempt.tabId||new URL(current.url).origin!==new URL(attempt.url).origin)return false;
-   const document=await pageTarget({tabId:attempt.tabId,documentIds:[attempt.documentId]});
-   const [receipt]=await browser.scripting.executeScript({target:document,func:semanticPage,
+   const document=await adapter.bindDocument({tabId:attempt.tabId,documentIds:[attempt.documentId]});
+   const [receipt]=await adapter.executeScript({target:document,func:semanticPage,
     args:[current.url,{kind:'verify_send',id:attempt.observation,element:attempt.element,text:attempt.text}]});
    checkSignal.throwIfAborted();
    const after=await active();
@@ -392,13 +395,13 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   async function verifyAssociatedResponse(checkSignal:AbortSignal):Promise<import('./outcomes').OutcomeCheck>{
      checkSignal.throwIfAborted();
      if(!responseBaseline||!responseBinding||!expected?.url)return {status:'uncertain',message:'This page does not expose response evidence I can verify. Check the AI tab.'};
-     const baseline=responseBaseline,{documentId,prompt}=responseBinding,tab=await same(),doc=await pageTarget({tabId:tab.id,documentIds:[documentId]});
+     const baseline=responseBaseline,{documentId,prompt}=responseBinding,tab=await same(),doc=await adapter.bindDocument({tabId:tab.id,documentIds:[documentId]});
      if(!tab.url)return {status:'uncertain',message:'The conversation is no longer available.'};
      const started=performance.now();
      let previous:ReturnType<typeof captureResponseEvidence>=null, sawBusy=false;
      while(performance.now()-started<4_400){
       checkSignal.throwIfAborted();
-      const [read]=await browser.scripting.executeScript({target:doc,func:captureResponseEvidence,args:[tab.url,prompt]});
+      const [read]=await adapter.executeScript({target:doc,func:captureResponseEvidence,args:[tab.url,prompt]});
       await same();
       if(read?.documentId!==documentId||!read.result)return {status:'uncertain',message:'The conversation changed before its response could be verified.'};
       const current=read.result;
@@ -436,7 +439,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    const checking=draftFollowup==='check_submission'||record.status==='submission_pending'||record.status==='submission_uncertain';
    if(tab.id!==record.tabId||!tab.url||(checking?new URL(tab.url).origin!==new URL(record.url).origin:tab.url!==record.url)||!aiOrigins.has(new URL(record.url).origin))
     return {kind:'result',message:'Return to the original AI tab and conversation before continuing. Nothing was sent.'};
-   const doc=await pageTarget({tabId:tab.id,documentIds:[record.documentId]}).catch(()=>null);
+   const doc=await adapter.bindDocument({tabId:tab.id,documentIds:[record.documentId]}).catch(()=>null);
    if(!doc)return {kind:'result',message:'The original composer document is no longer available. Nothing was sent.'};
    if(checking){
     if(journal&&durableContinuation)await journal.linkTurn(durableContinuation,'reported').catch(()=>{});
@@ -450,7 +453,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    }
    const verify=async()=>{
     await same();
-    const [read]=await browser.scripting.executeScript({target:doc,func:semanticPage,
+    const [read]=await adapter.executeScript({target:doc,func:semanticPage,
      args:[record.url,{kind:'verify_existing_draft',id:record.observationId,element:record.element,text:record.text}]});
     await same();
     return read?.documentId===record.documentId&&read.result?.kind==='verified';
@@ -470,7 +473,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    if(!await verify())
     return {kind:'result',message:'The original draft or send control changed. Nothing was sent.'};
    try{
-    const [baseline]=await browser.scripting.executeScript({target:doc,func:captureResponseEvidence,args:[record.url,record.text]});
+    const [baseline]=await adapter.executeScript({target:doc,func:captureResponseEvidence,args:[record.url,record.text]});
     if(baseline?.documentId===record.documentId&&baseline.result){
      responseBaseline=baseline.result;responseBinding={documentId:record.documentId,prompt:record.text};
     }
@@ -524,7 +527,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    for(let i=0;i<55;i++){
     checkSignal.throwIfAborted();
     signal.throwIfAborted();
-    const tab=await browser.tabs.get(id);
+    const tab=await adapter.getTab(id);
     if(!tab.active||tab.windowId!==windowId)throw new Error('The active tab changed. No later step ran.');
     await assertTabOriginAllowed(tab);
     if(tab.url?.startsWith('https:'))await assertSiteAccess(tab.url);
@@ -550,7 +553,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    const tab=await same();
    await assertSiteAccess(site.url);
    signal.throwIfAborted();
-   const tabBefore=await browser.tabs.get(tab.id);
+   const tabBefore=await adapter.getTab(tab.id);
    if(!tabBefore.active||tabBefore.windowId!==windowId||tabBefore.url!==tab.url)
     return status('The source tab changed. No navigation was attempted.','blocked');
    // Only retry an exact approved destination when no Chrome operation was
@@ -564,18 +567,18 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        retrySignal.throwIfAborted();signal.throwIfAborted();
        const fresh=await active();
        if(fresh.id!==tab.id||fresh.url!==tab.url)return blocked('The original source tab changed. No navigation was attempted.');
-       await pageTarget({tabId:fresh.id,documentIds:[originalDocument]});
+       await adapter.bindDocument({tabId:fresh.id,documentIds:[originalDocument]});
        await assertSiteAccess(site.url);
        if(!await browser.permissions.contains({origins:[site.origin+'/*']}))return blocked('Website permission is no longer available.');
-       const stable=await browser.tabs.get(fresh.id);
+       const stable=await adapter.getTab(fresh.id);
        if(stable.status==='loading'||stable.pendingUrl||!stable.active||stable.windowId!==windowId||stable.url!==tab.url)
         return blocked('The original tab is not ready. No navigation was attempted.');
        retrySignal.throwIfAborted();
        dispatched=true;
-       const moved=site.tab==='current'?await browser.tabs.update(fresh.id,{url:site.url}):
-        await browser.tabs.create({url:site.url,active:true,windowId});
+       const moved=site.tab==='current'?await adapter.navigateTab(fresh.id,site.url):
+        await adapter.createTab(windowId,site.url);
        if(moved?.id!==undefined&&await waitForTab(moved.id,url=>verifiedNavigationDestination(site.url,url),retrySignal)){
-        const reached=await pageTarget({tabId:moved.id});
+        const reached=await adapter.bindDocument({tabId:moved.id});
         retrySignal.throwIfAborted();
         if(reached.documentIds[0])return {status:'verified' as const,message:'The approved destination was verified.',observationId:crypto.randomUUID()};
        }
@@ -586,8 +589,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     return {...status('The source tab is still loading. No navigation was attempted.','blocked'),
      ...(correctNavigation?{code:'NAVIGATION_NOT_DISPATCHED' as const,correctNavigation}:{})};
    }
-   const next=site.tab==='current'?await browser.tabs.update(tab.id,{url:site.url}):
-    await browser.tabs.create({url:site.url,active:true,windowId});
+   const next=site.tab==='current'?await adapter.navigateTab(tab.id,site.url):
+    await adapter.createTab(windowId,site.url);
    const verify=(target:string,landed:string)=>verifiedMailboxLanding(target,landed)||
     (nameKey?verifiedNamedLanding:verifiedNavigationDestination)(target,landed);
    if(next?.id===undefined||!await waitForTab(next.id,url=>verify(site.url,url)))
@@ -637,26 +640,26 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    const preflight=async()=>{
     const tab=await same();
     if(!tab.url||!bound||privateMailbox(tab.url))return null;
-    const verified=await pageTarget(bound);
+    const verified=await adapter.bindDocument(bound);
     await same();
     return {url:tab.url,verified};
    };
    let targetState:Awaited<ReturnType<typeof preflight>>;
    try{targetState=await preflight()}catch(error){throw classifyBrowserPreflight(error)??error}
    if(!targetState)return null;
-   const [result]=await browser.scripting.executeScript({target:targetState.verified,func:semanticPage,args:[targetState.url,{kind,id:d.observation,element:d.element,text,option}]});
+   const [result]=await adapter.executeScript({target:targetState.verified,func:semanticPage,args:[targetState.url,{kind,id:d.observation,element:d.element,text,option}]});
    return result?.result;
   }
-  async function captureCatalog(doc:Awaited<ReturnType<typeof pageTarget>>,url:string,id:string,raw?:Extract<NonNullable<ReturnType<typeof semanticPage>>,{kind:'observation'}>){
+  async function captureCatalog(doc:BoundDocument,url:string,id:string,raw?:Extract<NonNullable<ReturnType<typeof semanticPage>>,{kind:'observation'}>){
    const media=await observeMediaItems(doc,url,id);
    if(media)return media;
    if(googleResultsPage(url)){
-    const [results]=await browser.scripting.executeScript({target:doc,func:discoverResearchSources,args:[false]});
+    const [results]=await adapter.executeScript({target:doc,func:discoverResearchSources,args:[false]});
     if(results?.documentId!==doc.documentIds[0])throw Error('The search catalog changed.');
     return rankedSearchResultItems(results.result,id);
    }
    if(!raw){
-    const [capture]=await browser.scripting.executeScript({target:doc,func:semanticPage,args:[url,{kind:'observe',id}]});
+    const [capture]=await adapter.executeScript({target:doc,func:semanticPage,args:[url,{kind:'observe',id}]});
     if(capture?.documentId!==doc.documentIds[0]||capture.result?.kind!=='observation')throw new Error('The page catalog changed.');
     raw=capture.result;
    }
@@ -677,7 +680,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    try{
     const tab=await same();
     if(!tab.url?.startsWith('https:')||privateMailbox(tab.url)||privateInferenceSurface(tab.url))return;
-    const doc=await pageTarget({tabId:tab.id});await same();
+    const doc=await adapter.bindDocument({tabId:tab.id});await same();
     const resource=resources.record(liveBinding(tab.id,tab.url,doc.documentIds[0]),taskId,'unknown');
     if(!resource)return;
     await sessionResources?.remember(options.chatId,resource).catch(()=>{});
@@ -686,7 +689,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   }
   async function recheckItem(item:BoundItem,tab:{id:number;url?:string},observation:string){
    if(!tab.url||!bound)return false;
-   const doc=await pageTarget(bound);
+   const doc=await adapter.bindDocument(bound);
    if(doc.documentIds[0]!==bound.documentIds[0]||!resourceId||!resources.select(resourceId,liveBinding(tab.id,tab.url,doc.documentIds[0])))return false;
    if(item.nodeRef){
     const current=await target({observation,element:item.nodeRef},'target');
@@ -703,7 +706,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     groundedTextReference(focus?.source??goal,'title',item.title);
    if(ordinal?.scope==='presented'||ordinal&&ordinal.action!==action)return false;
    const documentId=bound.documentIds[0];
-   const live=await pageTarget(bound);
+   const live=await adapter.bindDocument(bound);
    const result=await resolveObservedTarget(observed,items,{expected:{tabId:tab.id,documentId,observationId:observation},
     live:{tabId:live.tabId,documentId:live.documentIds[0]},action,proposedId:item.id,reference});
    if(result.status!=='resolved'||!await recheckItem(item,tab,observation))return false;
@@ -724,7 +727,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     /\b(?:my|our)\b/i.test(focus?.source??goal))return;
    const tab=await same();
    if(tab.id!==receipt.id||tab.url!==receipt.url||!googleResultsPage(tab.url))return;
-   const verified=await pageTarget(doc);
+   const verified=await adapter.bindDocument(doc);
    await same();
    if(verified.documentIds[0]!==receipt.documentId)return;
    return projectPublicSearchCandidates({observationId:context.observation.id,
@@ -744,7 +747,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    await same();
    signal.throwIfAborted();
    attemptedSearches.add(effect);
-   const next=scope.placement==='new'?await browser.tabs.create({windowId,active:true,url}):await browser.tabs.update(tab.id,{url});
+   const next=scope.placement==='new'?await adapter.createTab(windowId,url):await adapter.navigateTab(tab.id,url);
    if(next?.id===undefined||!await waitForTab(next.id,raw=>{
     if(engine==='youtube')return sameYouTubeDestination(raw,url);
     const u=new URL(raw);return u.origin==='https://www.google.com'&&u.pathname==='/search'&&u.searchParams.get('q')===query;
@@ -755,7 +758,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    publicSearchBinding=undefined;
    if(engine==='google'&&(planned||searchScope)&&expected?.url&&expected.id===next.id&&!/\b(?:my|our)\b/i.test(goal)){
     try{
-     const document=await pageTarget({tabId:next.id});
+     const document=await adapter.bindDocument({tabId:next.id});
      const after=await same();
      if(after.url&&googleResultsPage(after.url))publicSearchBinding={id:after.id,url:after.url,documentId:document.documentIds[0]};
     }catch{signal.throwIfAborted()}
@@ -772,9 +775,9 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    if(!bound||!tab.url||!repoQuery&&!repositoryPair||privateSurface()||protectsInference)return;
    const query=repoQuery??new URL(tab.url).searchParams.get('q');
    if(!query)return;
-   const doc=await pageTarget(bound);
+   const doc=await adapter.bindDocument(bound);
    if(repoDocument&&repoDocument!==doc.documentIds[0])return;
-   const [capture]=await browser.scripting.executeScript({target:doc,func:captureRepositoryEvidence,args:[tab.url,query,repositoryPair]});
+   const [capture]=await adapter.executeScript({target:doc,func:captureRepositoryEvidence,args:[tab.url,query,repositoryPair]});
    await same();checkSignal.throwIfAborted();
    if(capture?.documentId!==doc.documentIds[0]||capture.result?.status!=='verified')return;
    repoDocument=doc.documentIds[0];
@@ -790,14 +793,14 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    await assertSiteAccess(destination);
    signal.throwIfAborted();
    repoQuery=searchQuery;
-   const opened=await browser.tabs.update(tab.id,{url:destination});
+   const opened=await adapter.navigateTab(tab.id,destination);
    if(opened?.id!==tab.id||!await waitForTab(tab.id,raw=>{
     const parsed=new URL(raw);
     return parsed.origin==='https://github.com'&&parsed.pathname==='/search'&&
      parsed.searchParams.getAll('q').length===1&&parsed.searchParams.get('q')===searchQuery&&parsed.searchParams.get('type')==='repositories';
    }))return status('The repository search destination could not be verified.','uncertain');
    try{
-    repoDocument=(await pageTarget({tabId:tab.id})).documentIds[0];
+    repoDocument=(await adapter.bindDocument({tabId:tab.id})).documentIds[0];
     await same();
    }catch{signal.throwIfAborted();return status('The repository search document could not be verified.','uncertain')}
    return status('Opened verified public GitHub repository results.');
@@ -813,13 +816,13 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      if(privateMailbox(tab.url))return {...observed,mailbox:true,
       mailContinuation:resumeMail&&options.pendingMail?.page?.tabId===tab.id&&options.pendingMail?.page?.url===tab.url};
      try{
-      bound=await pageTarget({tabId:tab.id});
+      bound=await adapter.bindDocument({tabId:tab.id});
       await same();
       if(continuationDocumentId&&bound.documentIds[0]!==continuationDocumentId)
        throw new BrowserPreflightFailure('BROWSER_CONTEXT_CHANGED','The active page changed after you confirmed it. No summary was read.');
       resources.markActiveTab(windowId,tab.id);
       resourceId=resources.record(liveBinding(tab.id,tab.url,bound.documentIds[0]),taskId,protectsInference?'sensitive':'unknown')?.id;
-      const [observation]=await browser.scripting.executeScript({target:bound,func:semanticPage,args:[tab.url,{kind:'observe',id,preferEditor,draftText:draft?.documentId===bound.documentIds[0]?draft?.text:undefined,allowSend:allowPromptSend()}]});
+      const [observation]=await adapter.executeScript({target:bound,func:semanticPage,args:[tab.url,{kind:'observe',id,preferEditor,draftText:draft?.documentId===bound.documentIds[0]?draft?.text:undefined,allowSend:allowPromptSend()}]});
       if(observation?.result?.kind==='observation'){
        const {id,elements,text,canSend}=observation.result;
        items=await captureCatalog(bound,tab.url,id,observation.result);
@@ -874,7 +877,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      try{
       const count=summary?.count,selector=summary?.heading??summary?.sectionPosition;
       const captureNamed=async()=>{
-       const [entry]=await browser.scripting.executeScript({target:boundDocument,func:captureSectionEvidence,args:[url,selector!,summary?.paragraphsOnly===true]});
+       const [entry]=await adapter.executeScript({target:boundDocument,func:captureSectionEvidence,args:[url,selector!,summary?.paragraphsOnly===true]});
        await same();checkSignal.throwIfAborted();
        if(entry?.documentId===boundDocument.documentIds[0])return entry.result;
       };
@@ -882,9 +885,9 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       if(match?.status==='missing'&&allowTraversal&&publicResearchUrl(url)===url&&
          focus&&/^\s*(?:please\s+)?(?:find|locate)\s/i.test(focus.source)){
        for(let step=0;step<2&&match?.status==='missing';step++){
-        const target=await pageTarget(boundDocument);
+        const target=await adapter.bindDocument(boundDocument);
         await same();checkSignal.throwIfAborted();
-        const [move]=await browser.scripting.executeScript({target,func:(expectedUrl:string)=>{
+        const [move]=await adapter.executeScript({target,func:(expectedUrl:string)=>{
          if(location.href!==expectedUrl||document.visibilityState!=='visible'||document.querySelector('dialog[open],[aria-modal="true"]'))return false;
          const root=document.scrollingElement;
          if(!root||root.scrollHeight-(scrollY+innerHeight)<2)return false;
@@ -916,13 +919,13 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        ...(count?{responseConstraint:{type:'object',additionalProperties:false,required:['points'],properties:{points:{type:'array',maxItems:count,items:{type:'string',maxLength:220}}}}}:{})});
       checkSignal.throwIfAborted();
       await same();
-      const checked=await pageTarget(boundDocument);
+      const checked=await adapter.bindDocument(boundDocument);
       if(checked.documentIds[0]!==boundDocument.documentIds[0])return undefined;
       if(section){
        const fresh=await captureNamed();
        if(fresh?.status!=='verified'||fresh.heading!==section.heading||fresh.excerpts.slice(0,16).map(t=>t.slice(0,450)).join('\n')!==excerpts.join('\n'))return undefined;
       }else{
-       const [fresh]=await browser.scripting.executeScript({target:checked,func:semanticPage,
+       const [fresh]=await adapter.executeScript({target:checked,func:semanticPage,
         args:[url,{kind:'observe',id:crypto.randomUUID()}]});
        await same();checkSignal.throwIfAborted();
        if(fresh?.documentId!==boundDocument.documentIds[0]||fresh.result?.kind!=='observation'||
@@ -946,11 +949,11 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     return {kind:'result',message:'The earlier page is no longer verified in this window. No tab was switched.'};
    let targetTab:{url?:string;windowId?:number;active?:boolean};
    try{
-    targetTab=await browser.tabs.get(previous.tabId);
+    targetTab=await adapter.getTab(previous.tabId);
     await assertTabOriginAllowed(targetTab,true);
     if(!targetTab.url||!targetTab.url.startsWith('https:')||targetTab.windowId!==windowId||privateMailbox(targetTab.url))throw Error();
     await assertSiteAccess(targetTab.url);
-    const doc=await pageTarget({tabId:previous.tabId,documentIds:[previous.documentId]});
+    const doc=await adapter.bindDocument({tabId:previous.tabId,documentIds:[previous.documentId]});
     const observed={...liveBinding(previous.tabId,targetTab.url,doc.documentIds[0]),active:targetTab.active===true};
     if(!resources.select(previous.id,observed))throw Error();
     await same();signal.throwIfAborted();
@@ -959,10 +962,10 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     return {kind:'result',message:'The earlier page closed, navigated, or lost permission. No tab was switched.'};
    }
    try{
-    await browser.tabs.update(previous.tabId,{active:true});
+    await adapter.activateTab(previous.tabId);
     const reached=await active();
     if(reached.id!==previous.tabId||reached.url!==targetTab.url)return {kind:'result',message:'The requested tab switch could not be verified.'};
-    const doc=await pageTarget({tabId:previous.tabId,documentIds:[previous.documentId]});
+    const doc=await adapter.bindDocument({tabId:previous.tabId,documentIds:[previous.documentId]});
     if(doc.documentIds[0]!==previous.documentId)return {kind:'result',message:'The earlier page changed after switching tabs.'};
     expected=reached;
     const after=goal.split(/(?:\s+and(?: then)?\s+|\s+then\s+|[;,]\s*)/i).slice(1);
@@ -991,16 +994,16 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      if(!tab.url?.startsWith('https:')||privateMailbox(tab.url)||privateInferenceSurface(tab.url))
       return {kind:'result',message:'I can’t close this protected or unsupported tab. Use Chrome’s close button.'};
      await assertSiteAccess(tab.url);
-     const others=(await browser.tabs.query({windowId})).filter(row=>row.id!==tab.id);
+     const others=(await adapter.listTabs({windowId})).filter(row=>row.id!==tab.id);
      if(!others.length)return {kind:'result',message:'This is the last tab in the window. Close it in Chrome if you want to close the window.'};
      if(!await options.reviewDraft({origin:new URL(tab.url).origin,label:'Close current tab',
       text:'Unsaved changes on this tab could be lost.',operation:'close_tab'}))
       return {kind:'result',message:'Tab closure was cancelled. Nothing was closed.'};
      const current=await same();
      if(current.id!==tab.id||current.url!==tab.url)return {kind:'result',message:'The active tab changed. Nothing was closed.'};
-     const before=await browser.tabs.get(tab.id);
+     const before=await adapter.getTab(tab.id);
      if(before.pendingUrl||before.status!=='complete')return {kind:'result',message:'This tab is changing. Nothing was closed.'};
-     if(!(await browser.tabs.query({windowId})).some(row=>row.id!==tab.id))
+     if(!(await adapter.listTabs({windowId})).some(row=>row.id!==tab.id))
       return {kind:'result',message:'There is no other tab left in this window. Nothing was closed.'};
      const event={taskId,actionId:1,objectiveId:'o1',operation:'tab_close',
       objectives:[{id:'o1',requirement:'tab',dependsOn:[]}]};
@@ -1020,8 +1023,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        }
        return {kind:'result',message:'The active tab changed. Nothing was closed.'};
       }
-      await browser.tabs.remove(tab.id);
-      if(!(await browser.tabs.query({})).some(row=>row.id===tab.id)){
+      await adapter.closeTab(tab.id);
+      if(!(await adapter.listTabs({})).some(row=>row.id===tab.id)){
        await recordSessionAttempt({...event,phase:'verified',objectiveVerified:true});
        if(journal&&journalScope){
         await journal.record(journalScope,{...event,phase:'verified',objectiveVerified:true});
@@ -1048,7 +1051,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    }
    let restartProof:Awaited<ReturnType<typeof proveReadIntent>>;
    if(restart&&restartObjective){
-    const current=await pageTarget({tabId:expected.id});
+    const current=await adapter.bindDocument({tabId:expected.id});
     const tab=await same();
     if(!tab.url)throw Error('The saved page could not be verified.');
     continuationDocumentId=current.documentIds[0];
@@ -1165,10 +1168,10 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        expansion.ranks=ranks;
        const hasRenderedPrefix=collected.items.every((item,index)=>item.position===index+1);
        if(collected.status==='partial'&&hasRenderedPrefix&&expansion.scrolls<2&&!expansion.stopped){
-        const target=await pageTarget(checkedDocument);
+        const target=await adapter.bindDocument(checkedDocument);
         await same();checkSignal.throwIfAborted();
         expansion.scrolls++;
-        const [probe]=await browser.scripting.executeScript({target,func:(expectedUrl:string)=>{
+        const [probe]=await adapter.executeScript({target,func:(expectedUrl:string)=>{
          if(location.href!==expectedUrl||document.visibilityState!=='visible')return false;
          const root=document.scrollingElement;
          if(!root||root.scrollHeight-(scrollY+innerHeight)<2)return false;
@@ -1189,7 +1192,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        sourceKey:await referenceKey(tab.url),documentId:bound.documentIds[0],createdAt:Date.now(),
        items:await Promise.all(subset.map(async i=>({id:crypto.randomUUID(),identity:await itemIdentity(i),position:i.position})))}:undefined;
       checkSignal.throwIfAborted();
-      const commit=await pageTarget(bound);
+      const commit=await adapter.bindDocument(bound);
       await same();
       if(commit.documentIds[0]!==bound.documentIds[0])return;
       currentPresented=collection;
@@ -1260,15 +1263,15 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      let last:ApplicationEvidence|undefined;
      const first=await same();
      if(!first.url||!privateMailbox(first.url))return {message:'Sign in to Gmail to check application confirmations.',complete:false,verified:false};
-     const doc=await pageTarget({tabId:first.id});
+     const doc=await adapter.bindDocument({tabId:first.id});
      try{for(let page=0;page<3;page++){
       let read:ApplicationEvidence|undefined;
       for(let attempt=0;attempt<10;attempt++){
        checkSignal.throwIfAborted();
        const tab=await active();
        if(tab.id!==first.id||!tab.url||!privateMailbox(tab.url))return report(true);
-       const verifiedDocument=await pageTarget(doc);
-       const [capture]=await browser.scripting.executeScript({target:verifiedDocument,func:captureApplicationEvidence,args:[tab.url,today]});
+       const verifiedDocument=await adapter.bindDocument(doc);
+       const [capture]=await adapter.executeScript({target:verifiedDocument,func:captureApplicationEvidence,args:[tab.url,today]});
        const confirmed=await active();
        if(confirmed.id!==tab.id||confirmed.url!==tab.url)return report(true);
        if(capture?.documentId===doc.documentIds[0]&&capture.result&&!visited.has(capture.result.fingerprint)){
@@ -1283,9 +1286,9 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       pages++;scanned+=read.scanned;ambiguous+=read.ambiguous;hasMore=read.hasMore;
       for(const company of read.companies)companies.set(company.normalize('NFKC').toLowerCase(),company);
       if(!hasMore||page===2)return report(false);
-      const tab=await same(),verifiedDocument=await pageTarget(doc);
+      const tab=await same(),verifiedDocument=await adapter.bindDocument(doc);
       checkSignal.throwIfAborted();
-      const [moved]=await browser.scripting.executeScript({target:verifiedDocument,func:captureApplicationEvidence,args:[tab.url!,today,last.fingerprint]});
+      const [moved]=await adapter.executeScript({target:verifiedDocument,func:captureApplicationEvidence,args:[tab.url!,today,last.fingerprint]});
       if(moved?.documentId!==doc.documentIds[0]||moved.result?.advanced!==true)return report(true);
       // Wait for newly rendered evidence. Never repeat an uncertain click.
      }}catch(error){checkSignal.throwIfAborted();if(!pages)throw error}
@@ -1336,7 +1339,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        checkSignal.throwIfAborted();
        const tab=await same();
        if(!tab.url||tab.id!==prior.tabId||prior.sourceKey!==await referenceKey(tab.url)||privateSurface())return;
-       const page=await pageTarget({tabId:tab.id,documentIds:[prior.documentId]});
+       const page=await adapter.bindDocument({tabId:tab.id,documentIds:[prior.documentId]});
        if(page.documentIds[0]!==prior.documentId)return;
        const snapshot=await observe();
        checkSignal.throwIfAborted();
@@ -1649,7 +1652,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       if(!await recheckItem(item,tab,d.observation))return status('The approved video changed. Nothing played.','blocked');
       await assertSiteAccess(item.url);
       await same();signal.throwIfAborted();
-      await browser.tabs.update(tab.id,{url:item.url});
+      await adapter.navigateTab(tab.id,item.url);
       if(!await waitForTab(tab.id,media.accept))return status('Could not verify that the approved video opened.','uncertain');
       const playback=await verifyMediaPlayback(item,tab.id,same,signal);
       if(playback==='uncertain')return status('Video opened, but playback was not verified. Press Play on the video.','uncertain');
@@ -1669,9 +1672,9 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       const tab=await same();
       // Do not invoke even local generic skills on a private inbox.
       if(!tab.url||!bound||privateMailbox(tab.url))return status('Select a permitted web page.','blocked');
-      const target=await pageTarget(bound);
+      const target=await adapter.bindDocument(bound);
       await same();
-      const [moved]=await browser.scripting.executeScript({target,func:async(direction:string,url:string)=>{
+      const [moved]=await adapter.executeScript({target,func:async(direction:string,url:string)=>{
        if(location.href!==url)return false;
        const before=scrollY;scrollBy({top:Math.round(innerHeight*.78)*(direction==='down'?1:-1),behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
        await new Promise(resolve=>setTimeout(resolve,490));
@@ -1712,8 +1715,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       const tab=await same();
       if(!local||!tab.url||!privateMailbox(tab.url)||!/\b(?:gmail|e-?mails?|mails?|messages?|inbox)\b/i.test(goal))
        return status('Inbox preview needs an explicit request, Gmail, and on-device AI.','blocked');
-      const target=await pageTarget({tabId:tab.id});await same();
-      const [capture]=await browser.scripting.executeScript({target,func:captureMailPreviews,args:[Number(d.count),tab.url]});
+      const target=await adapter.bindDocument({tabId:tab.id});await same();
+      const [capture]=await adapter.executeScript({target,func:captureMailPreviews,args:[Number(d.count),tab.url]});
       await same();
       if(capture?.documentId!==target.documentIds[0]||!Array.isArray(capture.result))
        return status('The inbox list could not be verified. No results were used.','blocked');
@@ -1728,9 +1731,9 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       if(!local||!tab.url||!privateMailbox(tab.url)||!/\b(?:find|search|look for|gmail|e-?mails?|mails?|messages?|inbox)\b/i.test(goal)||
        !normalize(goal).includes(normalize(d.query)))
        return status('Inbox search needs an explicit request, a search term from your command, Gmail, and on-device AI.','blocked');
-      const target=await pageTarget({tabId:tab.id});await same();
+      const target=await adapter.bindDocument({tabId:tab.id});await same();
       const search={query:d.query,application:d.scope==='applications'};
-      const [capture]=await browser.scripting.executeScript({target,func:mailboxPage,args:[tab.url,search]});
+      const [capture]=await adapter.executeScript({target,func:mailboxPage,args:[tab.url,search]});
       await same();
       if(capture?.documentId!==target.documentIds[0]||!capture.result)
        return status('The inbox list could not be verified. No results were used.','blocked');
@@ -1741,19 +1744,19 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       if(!local||!resumeMail||!tab.url||!privateMailbox(tab.url)||!pending?.mail||pending.mail.page>=8||
        !pending.page||tab.id!==pending.page.tabId||tab.url!==pending.page.url)
        return status('No matching inbox continuation was approved. Start a new search.','blocked');
-      const target=await pageTarget({tabId:tab.id,documentIds:[pending.page.documentId]});
+      const target=await adapter.bindDocument({tabId:tab.id,documentIds:[pending.page.documentId]});
       await same();signal.throwIfAborted();
       const {query,application,page,fingerprint}=pending.mail;
       const search={query,application};
-      const [moved]=await browser.scripting.executeScript({target,func:mailboxPage,args:[tab.url,search,true,fingerprint]});
+      const [moved]=await adapter.executeScript({target,func:mailboxPage,args:[tab.url,search,true,fingerprint]});
       if(!moved?.result||moved.documentId!==pending.page.documentId)return status('The inbox page changed. No new page was requested.','blocked');
       for(let i=0;i<38;i++){
        signal.throwIfAborted();
        const activeTab=await active();
        if(activeTab.id!==tab.id||!activeTab.url||!privateMailbox(activeTab.url))break;
        try{
-        const next=await pageTarget({tabId:tab.id});
-        const [capture]=await browser.scripting.executeScript({target:next,func:mailboxPage,args:[activeTab.url,search]});
+        const next=await adapter.bindDocument({tabId:tab.id});
+        const [capture]=await adapter.executeScript({target:next,func:mailboxPage,args:[activeTab.url,search]});
         const after=await active();
         if(after.id!==tab.id||after.url!==activeTab.url)continue;
         if(capture?.documentId===next.documentIds[0]&&capture.result&&capture.result.page!==fingerprint){
@@ -1779,7 +1782,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       const tab=await same();
       signal.throwIfAborted();
       if(d.operation==='new'){
-       const next=await browser.tabs.create({windowId,active:true});
+       const next=await adapter.createTab(windowId);
        // Reconcile this exact returned tab ID; never create a replacement.
        if(next.id===undefined||next.id===tab.id)return status('Could not verify a distinct new tab.','uncertain');
        for(let attempt=0;attempt<4;attempt++){
@@ -1794,33 +1797,33 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        }
        return status('Could not verify the new tab. I didn’t create another.','uncertain');
       }else if(d.operation==='next'||d.operation==='previous'){
-       const tabs=(await browser.tabs.query({windowId})).sort((a,b)=>a.index-b.index);
+       const tabs=(await adapter.listTabs({windowId})).sort((a,b)=>a.index-b.index);
        if(tabs.length<2)return status('There is no other tab in this window.','blocked');
        const index=tabs.findIndex(t=>t.id===tab.id);
        const next=tabs[(index+(d.operation==='next'?1:tabs.length-1))%tabs.length];
        if(index<0||next.id===undefined)return status('Could not resolve the next tab.','stale');
        await assertTabOriginAllowed(next,true);if(next.url?.startsWith('https:'))await assertSiteAccess(next.url);
-       await same();await browser.tabs.update(next.id,{active:true});
+       await same();await adapter.activateTab(next.id);
        const actual=await active();if(actual.id!==next.id)return status('The tab switch could not be verified.','uncertain');
        expected=actual;
        return status(d.operation==='next'?'Switched to the next tab':'Switched to the previous tab');
       }else if(d.operation==='back'){
        return status('The prior destination cannot be checked before Chrome opens it. Use Chrome’s Back button.','blocked');
       }else if(d.operation==='mute'||d.operation==='unmute'){
-       const binding=await reversibleDocument(tab), before=(await browser.tabs.get(tab.id)).mutedInfo?.muted;
-       const muted=d.operation==='mute';signal.throwIfAborted();await browser.tabs.update(tab.id,{muted});await same();
-       if((await browser.tabs.get(tab.id)).mutedInfo?.muted!==muted)return status('The audio setting could not be verified.','uncertain');
+       const binding=await reversibleDocument(tab), before=(await adapter.getTab(tab.id)).mutedInfo?.muted;
+       const muted=d.operation==='mute';signal.throwIfAborted();await adapter.setMuted(tab.id,muted);await same();
+       if((await adapter.getTab(tab.id)).mutedInfo?.muted!==muted)return status('The audio setting could not be verified.','uncertain');
        const afterBinding=await reversibleDocument(tab);
        await captureChange(binding&&afterBinding?.documentId===binding.documentId&&typeof before==='boolean'?{...binding,property:'muted',before,after:muted}:null).catch(()=>{});
        return status(muted?'Tab muted':'Tab unmuted');
       }else{
        if(!tab.url?.startsWith('https:'))return status('Select a regular HTTPS page before zooming.','blocked');
        const binding=await reversibleDocument(tab);
-       const old=await browser.tabs.getZoom(tab.id),zoom=nextZoom(old,d.operation==='zoom_reset'?'reset':d.operation==='zoom_in'?'in':'out');
+       const old=await adapter.getZoom(tab.id),zoom=nextZoom(old,d.operation==='zoom_reset'?'reset':d.operation==='zoom_in'?'in':'out');
        await same();
-       await browser.tabs.setZoomSettings(tab.id,{mode:'automatic',scope:'per-tab'});
-       await browser.tabs.setZoom(tab.id,zoom);
-       await same();if(Math.abs((await browser.tabs.getZoom(tab.id))-zoom)>.01)return status('The zoom level could not be verified.','uncertain');
+       await adapter.enablePerTabZoom(tab.id);
+       await adapter.setZoom(tab.id,zoom);
+       await same();if(Math.abs((await adapter.getZoom(tab.id))-zoom)>.01)return status('The zoom level could not be verified.','uncertain');
        const afterBinding=await reversibleDocument(tab);
        await captureChange(binding&&afterBinding?.documentId===binding.documentId?{...binding,property:'zoom',before:old,after:zoom}:null).catch(()=>{});
        return status('Page zoom is '+Math.round(zoom*100)+'%');
@@ -1846,7 +1849,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       if(!await options.reviewDraft({origin:new URL(tab.url).origin,label:'AI prompt',text:approved.text,operation:'send'}))
        return status('Draft verified but not sent. You declined the send.','blocked');
       try{
-       const [baseline]=await browser.scripting.executeScript({target:bound,func:captureResponseEvidence,args:[tab.url,approved.text]});
+       const [baseline]=await adapter.executeScript({target:bound,func:captureResponseEvidence,args:[tab.url,approved.text]});
        if(baseline?.documentId===approved.documentId){
         responseBaseline=baseline.result??null;responseBinding={documentId:approved.documentId,prompt:approved.text};
        }
@@ -1912,7 +1915,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        if(result?.kind==='unsupported'){await abortKnown();return status('The editor could not be focused or does not support safe entry. Enter the draft manually.','blocked')}
        if(result?.kind!=='changed')return status('Draft could not be verified. Check the page before trying again.','uncertain');
        await same();
-       const [verification]=await browser.scripting.executeScript({target:bound,func:verifyDraft,args:[tab.url,d.observation,d.element,text]});
+       const [verification]=await adapter.executeScript({target:bound,func:verifyDraft,args:[tab.url,d.observation,d.element,text]});
        if(!verification?.result)return status('Draft could not be verified. Check the page before trying again.','uncertain');
        if(retainedDraft&&draftScope&&draftStore)await draftStore.markVerified(draftScope,retainedDraft.id);
        draft={tabId:tab.id,url:tab.url,documentId:bound.documentIds[0],text};

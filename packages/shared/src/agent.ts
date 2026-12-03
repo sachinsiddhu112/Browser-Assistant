@@ -74,6 +74,11 @@ export const agentTaskPhases=['start','resolved','navigated','drafted','sent'] a
 export const agentTaskReadiness=['ready','waiting','unavailable'] as const;
 export type AgentActionKind=AgentDecision['kind'];
 export const agentActionKinds=decisionVariants.map(v=>v.properties.kind.enum[0] as AgentActionKind);
+export function agentToolInputSchema(kind:AgentActionKind){
+ const variant=decisionVariants.find(v=>v.properties.kind.enum[0]===kind);
+ if(!variant)throw new AgentDecisionError('field.kind.enum');
+ return variant;
+}
 export type AgentTaskState={
  objective:typeof agentTaskObjectives[number];
  phase:typeof agentTaskPhases[number];

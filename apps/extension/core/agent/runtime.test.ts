@@ -552,3 +552,25 @@ it('retries only a failed page summary and preserves earlier navigation without 
  expect(navigate).toHaveBeenCalledTimes(1);
  expect(input.tools.draft).not.toHaveBeenCalled();
 });
+
+describe('registered tool execution',()=>{
+ it('rejects malformed tool arguments before checkpoint or dispatch',async()=>{
+  const malformed={kind:'draft',observation:'o',element:'e1',text:'Hello',submit:true} as AgentDecision;
+  const {input}=fixture([malformed,{kind:'draft',observation:'o',element:'e1',text:'Hello'},{kind:'finish',status:'done',message:'Done'}]);
+  await runBrowserAgent(input);
+  expect(input.tools.draft).toHaveBeenCalledTimes(1);
+  expect(input.tools.draft).toHaveBeenCalledWith({kind:'draft',observation:'o',element:'e1',text:'Hello'});
+  expect(input.checkpoint).toHaveBeenCalledTimes(2);
+ });
+ it('rejects ineligible tools and repeated invocation',async()=>{
+  const {ExecutableToolRegistry}=await import('./tool-registry');
+  const {input}=fixture([]);
+  const registry=new ExecutableToolRegistry(input.tools);
+  expect(registry.describe(['tab']).map(row=>row.kind)).toEqual(['tab']);
+  expect(()=>registry.prepare({kind:'tab',operation:'new'},['wait'])).toThrow();
+  const invocation=registry.prepare({kind:'tab',operation:'new'},['tab']);
+  await invocation.execute();
+  await expect(invocation.execute()).rejects.toThrow(/already dispatched/);
+  expect(input.tools.tab).toHaveBeenCalledTimes(1);
+ });
+});

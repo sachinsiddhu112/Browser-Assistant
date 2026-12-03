@@ -1,4 +1,5 @@
 import type {AgentContext,AgentDecision} from '@browser-assistant/shared';
+import {ExecutableToolRegistry,type ToolHandlers,type ToolOutcome as Outcome,type NavigationCorrection} from './tool-registry';
 import type {BoundObjective} from './objective-authority';
 import type {PublicSearchAuthority} from './search-authority';
 import type {JournalEvent} from '../context/contracts';
@@ -13,11 +14,6 @@ import {evaluateOutcomes,outcomeReport,type OutcomeCheck,type OutcomeDefinition,
  type TaskOutcomeReport,type ObjectiveOutcome} from './outcomes';
 
 export class InvalidAgentDecision extends Error {}
-type Action=Exclude<AgentDecision,{kind:'ask'|'finish'}>;
-type NavigationCorrection={status:'verified'|'blocked'|'uncertain';message:string;observationId?:string};
-type Outcome={code?:Diagnostic['code'];status:'verified'|'stale'|'uncertain'|'blocked';summary:string;privateResult?:string;finalResult?:string;
- browserTabId?:number;contextualTargetVerified?:true;correctNavigation?(signal:AbortSignal):Promise<NavigationCorrection>;
- handoff?:true;question?:string;mailQuestion?:{page:NonNullable<ChatNote['page']>;mail:NonNullable<ChatNote['mail']>}};
 type ListRead={observationId:string;titles:readonly string[];positions?:readonly number[];collection?:ChatNote['collection']};
 type ListVerification={
  expectedCount:number;requiresSearch:boolean;
@@ -75,7 +71,7 @@ type Input={
  navigationTargets?:readonly string[];
  candidates():AgentContext['candidates'];
  decide(context:AgentContext,signal:AbortSignal):Promise<AgentDecision>;
- tools:{[K in Action['kind']]:(decision:Extract<Action,{kind:K}>)=>Promise<Outcome>};
+ tools:ToolHandlers;
  progress(message:string):void;
  provider?:PlannerProvider;
  diagnostic?(event:Diagnostic):void;
@@ -91,6 +87,7 @@ export type AgentRunResult=
  |{kind:'result';message:string;private?:true;outcome?:TaskOutcomeReport;collection?:ChatNote['collection'];recheckOutcome?:RecheckOutcome;reconcileOutcome?:RecheckOutcome;correctOutcome?:CorrectOutcome}
  |{kind:'question';message:string;mail?:NonNullable<ChatNote['mail']>;page?:NonNullable<ChatNote['page']>};
 export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
+ const tools=new ExecutableToolRegistry(input.tools);
  const tabPlan=input.tabObjective?[input.tabObjective]:authorizedTabPlan(input.goal);
  if(tabPlan.some(({count})=>!Number.isInteger(count)||count<1)||tabPlan.reduce((n,t)=>n+t.count,0)>8){
   input.diagnostic?.({provider:'deterministic',action:'tab',stage:'validation',verification:'stopped',recovery:0,sideEffect:'none',code:'OBJECTIVE_COUNT_EXCEEDED'});
@@ -615,6 +612,12 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    if(!recover(kind,'validation','ACTION_UNAVAILABLE','That action is unavailable for the current objective and browser state.'))break;
    continue;
   }
+  let invocation:ReturnType<ExecutableToolRegistry['prepare']>;
+  try{invocation=tools.prepare(decision,taskState.availableActions)}
+  catch{
+   if(!recover(kind,'validation','INVALID_TARGET','The registered tool arguments were invalid or unavailable. No action ran.'))break;
+   continue;
+  }
   actions++;
   state.status='running';
   input.progress('Working on step '+actions+': '+kind.replace('_',' '));
@@ -628,9 +631,8 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   input.signal.throwIfAborted();
   await journalPhase('dispatching');
   if(input.signal.aborted){await journalPhase('not_dispatched');input.signal.throwIfAborted()}
-  const tool=input.tools[decision.kind] as (action:Action)=>Promise<Outcome>;
   let outcome:Outcome;
-  try{outcome=await tool(decision)}
+  try{outcome=await invocation.execute()}
   catch(error){
    input.signal.throwIfAborted();
    if(error instanceof BrowserPreflightFailure){
