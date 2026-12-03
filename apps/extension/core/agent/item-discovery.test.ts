@@ -30,3 +30,10 @@ describe('bounded ordinal discovery',()=>{
   expect(timed.inspect(scope,prefix)).toBe('unavailable');
  });
 });
+
+it('rejects duplicated identities and invalid ranks rather than compacting results',()=>{
+ const duplicate={...item(1),id:'e4',position:4};
+ expect(new OrdinalDiscovery().inspect(scope,[...prefix,duplicate])).toBe('ambiguous');
+ expect(new OrdinalDiscovery().inspect(scope,[...prefix,{...item(4),position:0}])).toBe('ambiguous');
+ expect(new OrdinalDiscovery().inspect(scope,[...prefix,{...item(4),position:4.5}])).toBe('ambiguous');
+});
