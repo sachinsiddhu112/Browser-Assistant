@@ -1,7 +1,7 @@
 import {BrowserResourceOutput,type AgentContext,type AgentDecision,type VerifiedObjectiveOutput} from '@browser-assistant/shared';
 import {ObjectiveOutputStore} from './objective-output-store';
 import {ExecutableToolRegistry,type ToolHandlers,type ToolOutcome as Outcome,type NavigationCorrection} from './tool-registry';
-import type {BoundObjective} from './objective-authority';
+import {objectiveInputs,type BoundObjective} from './objective-authority';
 import type {PublicSearchAuthority} from './search-authority';
 import type {JournalEvent} from '../context/contracts';
 
@@ -106,6 +106,12 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
  const outputTaskId=input.taskId??crypto.randomUUID();
  const outputs=new ObjectiveOutputStore(outputTaskId,input.modelObjectives??[]);
  const verifiedIds=()=>new Set(state.objectives.filter(o=>o.status==='verified').map(o=>o.id));
+ const invalidateCorrection=(id:string)=>{
+  if(!input.modelObjectives?.some(o=>o.id===id))return;
+  for(const affected of outputs.invalidate(id,2)){
+   if(affected!==id)outcomeOverrides.set(affected,{status:'invalidated',revision:2,checks:0,code:'DEPENDENCY_INVALIDATED',evidence:undefined,retryEligible:undefined});
+  }
+ };
  const budget=new RecoveryBudget();
  let draftPending=false,sent=false,lastDraftStale=false,actions=0,sequence=input.initialSequence??0;
  let displayList:{message:string;collection?:ChatNote['collection']}|undefined;
@@ -254,6 +260,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    try{
     await input.checkpoint({history,inFlight:true});
     await input.journalCorrection?.({...event,phase:'dispatching'});
+    invalidateCorrection(id);
    }
    catch{return {message:'The correction could not be recorded safely. No navigation was attempted.',outcome:currentReport()}}
    if(signal.aborted){
@@ -305,7 +312,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    const actionId=++sequence;
    const event={taskId:input.taskId??'',actionId,objectiveId:id,operation:'page_summary',
     objectives:state.objectives.map(({id,requirement,dependsOn})=>({id,requirement,dependsOn}))};
-   try{await input.journalCorrection?.({...event,phase:'dispatching'})}
+   try{await input.journalCorrection?.({...event,phase:'dispatching'});invalidateCorrection(id)}
    catch{return {message:'The summary retry could not be recorded safely.',outcome:currentReport()}}
    if(signal.aborted){
     await input.journalCorrection?.({...event,phase:'not_dispatched'},'partial').catch(()=>{});
@@ -356,7 +363,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
     const actionId=++sequence;
     const event={taskId:input.taskId??'',actionId,objectiveId:id,operation:'list_items',
      objectives:state.objectives.map(({id,requirement,dependsOn})=>({id,requirement,dependsOn}))};
-    try{await input.journalCorrection?.({...event,phase:'dispatching'})}
+    try{await input.journalCorrection?.({...event,phase:'dispatching'});invalidateCorrection(id)}
     catch{return unchanged('Could not safely record the corrected list.')}
     if(signal.aborted){
      await input.journalCorrection?.({...event,phase:'not_dispatched'},'partial').catch(()=>{});
@@ -432,9 +439,15 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   }
   input.signal.throwIfAborted();
   const activeBound=input.modelObjectives?.find(o=>o.id===state.current?.id);
-  const dependencyOutput=activeBound?.input?outputs.resolve(activeBound.id,activeBound.input,verifiedIds()):undefined;
-  if(activeBound?.input&&!dependencyOutput)return result('The required verified objective output is missing or stale. No dependent action ran.','OUTCOME_UNVERIFIED');
-  if(dependencyOutput&&dependencyOutput.outputKey!=='collection'&&!await input.validateResourceOutput?.(dependencyOutput))return result('The verified tab or page changed. No dependent action ran.','BROWSER_CONTEXT_CHANGED');
+  const references=activeBound?objectiveInputs(activeBound):[];
+  const dependencyOutputs:VerifiedObjectiveOutput[]=[];
+  for(const ref of references){
+   const output=outputs.resolve(activeBound!.id,ref,verifiedIds());
+   if(!output)return result('The required verified objective output is missing or stale. No dependent action ran.','OUTCOME_UNVERIFIED');
+   if(output.outputKey!=='collection'&&!await input.validateResourceOutput?.(output))return result('The verified tab or page changed. No dependent action ran.','BROWSER_CONTEXT_CHANGED');
+   dependencyOutputs.push(output);
+  }
+  const dependencyOutput=dependencyOutputs[0];
   await input.focus?.(activeBound,state.current,dependencyOutput);
   if(input.modelObjectives&&state.active==='unverified_follow_up')return result(state.partial()!,'OUTCOME_UNVERIFIED');
   const sectionCandidate=state.active==='summarize_page'?await input.prepareSectionNavigation?.(observation,input.signal):undefined;
@@ -473,7 +486,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    if(read.observationId!==observation.id||!validListRead(read,expectedCount))
     return result('The list evidence did not match the browser observation.','OBSERVATION_MISMATCH');
    const actualCount=read.titles.length,match=actualCount===expectedCount;
-   const requiredOutput=input.modelObjectives?.some(o=>o.input?.objectiveId===objective.id);
+   const requiredOutput=input.modelObjectives?.some(o=>objectiveInputs(o).some(ref=>ref.objectiveId===objective.id&&ref.outputKey==='collection'));
    if(match&&requiredOutput&&(!read.collection||read.collection.items.length!==actualCount))
     return result('The requested list has no verified collection identity for the next objective. No item was opened.','OUTCOME_UNVERIFIED');
    if(!match&&await retryListRead('The visible list is shorter than requested. Checking the current page again.'))continue;
@@ -718,7 +731,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   await journalPhase('verified',objectiveId&&state.objectives.find(o=>o.id===objectiveId)?.status==='verified'?true:undefined);
   history.push({kind,status:'verified',summary:outcome.summary});
   await input.checkpoint({history,inFlight:false,receipt:{actionId:sequence,kind,objectiveId:receipt.objectiveId}});
-  const outputKey=input.modelObjectives?.find(o=>o.input?.objectiveId===objectiveId)?.input?.outputKey;
+  const outputKey=input.modelObjectives?.flatMap(objectiveInputs).find(ref=>ref.objectiveId===objectiveId)?.outputKey;
   if(objectiveId&&verifiedIds().has(objectiveId)&&outputKey&&outputKey!=='collection'){
    const captured=BrowserResourceOutput.safeParse(await input.captureResourceOutput?.(outputKey,outcome.browserTabId));
    if(!captured.success||captured.data.outputKey!==outputKey)return result('The action was verified, but its resource could not be bound. No dependent action ran.','OUTCOME_UNVERIFIED');
