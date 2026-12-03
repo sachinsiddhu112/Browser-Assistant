@@ -1,6 +1,3 @@
-Warning: truncated output (original token count: 28745)
-Total output lines: 1627
-
 import {AgentDecisionError,agentDecisionSchema,agentPrompt,dynamicAgentDecisionSchema,dynamicAgentTaskPrompt,objectRecord,objectivePlanFormat,objectivePlanPrompt,parseObjectivePlanInput,parseObjectivePlanReply,projectPublicSearchCandidates,type ObjectivePlan,type AgentContext,type AgentContinuity,type AgentDecision} from '@browser-assistant/shared';
 import {createLocalTaskModel,checkGuidedModel} from '../guided-model';
 import {assertSiteAccess,pageTarget} from '../page-access';
@@ -808,7 +805,49 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      {id:'o1',requirement:'navigate',dependsOn:[],target:directCandidate,source:goal,authority:{kind:'navigate',destination:directDestination!}},
      {id:'o2',requirement:'catalog_search',dependsOn:['o1'],source:goal,authority:{kind:'repository_search',query:repositoryScope.query}},
      {id:'o3',requirement:'compare_repositories',dependsOn:['o2'],source:goal,authority:{kind:'repository_compare'}},
-     {i…745 tokens truncated…ervation'],checkSignal:AbortSignal,allowExpansion:boolean){
+     {id:'o4',requirement:'open_link',dependsOn:['o3'],source:goal,authority:{kind:'repository_open'}},
+    ];
+    searchScope=undefined;
+   }else if(restartObjective){inferred=[restartObjective]}
+   else if(standaloneSummary&&!protectsInference&&!privateMailbox(expected.url??'')){
+    inferred=[{id:'o1',requirement:'summarize_page',dependsOn:[],source:goal,authority:standaloneSummary}];
+   }else if(!tabCapability&&!requestedSource&&!mailToday&&!protectsInference&&!privateSurface()&&!reference&&!nameReference&&(!searchScope||compoundSearchObjectives(goal))&&!navigationTargets.length&&
+    possibleCompound(goal)&&(!knownScope.required.length||knownScope.required.includes('unverified_follow_up'))){
+    try{
+     const input=parseObjectivePlanInput({mode:'objectives',version:1,goal:maskCloudText(goal),
+      snapshot:{surface:expected.url?.startsWith('https:')?'public':'blank',
+       capabilities:['navigate','catalog_search','list_items','open_link','play_media','draft','send_prompt','summarize_page','unsupported'],selectors:[]}});
+     let proposal:ObjectivePlan|undefined;
+     if(local){
+      let session:Awaited<ReturnType<typeof createLocalTaskModel>>|undefined;
+      try{
+       session=await createLocalTaskModel(objectivePlanPrompt,signal);
+       const raw=await session.prompt(JSON.stringify(input),{signal:AbortSignal.any([signal,AbortSignal.timeout(8_000)]),
+        responseConstraint:objectivePlanFormat(input).schema});
+       proposal=parseObjectivePlanReply(JSON.parse(raw),input);
+      }catch{signal.throwIfAborted()}finally{session?.destroy()}
+     }
+     if(!proposal)proposal=await proposeCloudObjectives(input,signal);
+     const candidatesToCheck:string[]=[];
+     inferred=bindObjectiveAuthority(proposal.objectives,goal,destination=>{
+      const trusted=trustedDestination(destination,localSaved,verifiedInChat);
+      if(!trusted||privateMailbox(trusted.site.url))return;
+      const id=add(trusted.site,destination.reference,trusted.source==='saved'||trusted.source==='conversation');
+      candidatesToCheck.push(trusted.site.url);
+      return id;
+     });
+     for(const url of candidatesToCheck)await assertSiteAccess(url);
+     if(searchScope&&inferred.every(objective=>objective.authority.kind!=='unsupported'))searchScope=undefined;
+    }catch{signal.throwIfAborted();inferred=undefined}
+   }
+   const plannedList=inferred?.find(o=>o.authority.kind==='list')?.authority;
+   const listCount=plannedList?.kind==='list'?plannedList.count:requestedCount;
+   // Continuation of a user-authorized list, not a planner-issued scroll.
+   // Keep rank evidence local and never merge results across documents.
+   let listExpansion:{documentId:string;ranks:Map<number,string>;scrolls:number;stopped:boolean;drifted:boolean}|undefined;
+   const receipts:{actionId:number;kind:string;objectiveId?:string}[]=[];
+   let correctionScope:TaskScope|undefined,correctionRevision:number|undefined;
+   async function verifyList(observation:AgentContext['observation'],checkSignal:AbortSignal,allowExpansion:boolean){
       if(!listCount)return;
       checkSignal.throwIfAborted();
       const tab=await same();
