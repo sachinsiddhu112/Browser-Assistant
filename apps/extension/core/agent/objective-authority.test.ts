@@ -192,3 +192,30 @@ it('binds a visible-page read to verified playback rather than to the search res
  expect(graph[2]).toMatchObject({authority:{kind:'page_discovery',query:'Playback details'},
   input:{objectiveId:'o2',outputKey:'playback_page',revision:1}});
 });
+
+describe('novel compound command acceptance (local authority and dependency contracts)',()=>{
+ const cases=[
+  ['Find eviction policies within this document; then zoom in on this tab','summarize_page,tab','read_page'],
+  ['Find retry budget on this page; then mute this tab; then zoom out on this page','summarize_page,tab,tab','read_page,read_page'],
+  ['Find the Storage limits heading and show the next two paragraphs; then reset the tab zoom','summarize_page,tab','read_page'],
+  ['Summarize the third section in four points; then unmute this tab','summarize_page,tab','read_page'],
+  ['Search Google for Rust lifetime elision; then find Handbook on this page','catalog_search,summarize_page','page'],
+  ['Search YouTube for Berlin tram sounds; then play the second video; then find Credits on this page','catalog_search,play_media,summarize_page','page,playback_page'],
+  ['Search Google for CSS anchor positioning; then list the first three results; then open the second result','catalog_search,list_items,open_link','page,collection'],
+  ['Open GitHub in this tab; then find Changelog in this document; then zoom in','navigate,summarize_page,tab','page,read_page'],
+  ['Open a blank tab; then mute this tab; then zoom out','tab,tab,tab','tab,tab'],
+  ['Search Google for SQLite covering indexes; then open the third result in a new tab; then summarize the second section in three points','catalog_search,open_link,summarize_page','page,page'],
+ ] as const;
+ it.each(cases)('%s', (command,requirements,resources)=>{
+  const proposal=localObjectiveProposal(command);
+  expect(proposal).toBeDefined();
+  const graph=bindObjectiveAuthority(proposal!,command,()=> 'site-1');
+  expect(graph.map(o=>o.requirement).join(',')).toBe(requirements);
+  expect(graph.slice(1).map(o=>o.input?.outputKey).join(',')).toBe(resources);
+  for(const [index,step] of graph.entries()){
+   expect(command).toContain(step.source);
+   if(index>0)expect(step.dependsOn).toContain(graph[index-1].id);
+   if(step.input)expect(step.dependsOn).toContain(step.input.objectiveId);
+  }
+ });
+});

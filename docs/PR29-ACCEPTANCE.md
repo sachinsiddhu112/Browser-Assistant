@@ -170,15 +170,15 @@ Explicit “open this permitted website, then search this site” requests now k
 | Plan | Integrated and under test | Still open |
 | --- | --- | --- |
 | A. Semantic intent | Scoped structured turns, bounded local compound compilation, validated provider proposals and ordinal repair | General semantic normalization across effects and open-ended compositions |
-| B. Typed composition | Exact producer/revision/key binding for tab, page and collection outputs; verified prerequisites and transitive invalidation | Additional typed outputs and general independent scheduling |
+| B. Typed composition | Exact producer/revision/key binding for tab, pinned page, playback, local read and collection outputs; verified prerequisites and transitive invalidation | Typed submission outputs, corrected output rebinding and general independent scheduling |
 | C. Continuation | Explicit pending read/draft continuation and a fresh read proof after a verified navigation correction | General dependency rebinding and safe continuation across other effects |
 | D. Item discovery | Bounded ranked discovery for public result and rendered link groups; overlap proof for supported recycled lists | Broader exact-title/descriptive discovery beyond the initial catalog and more adapters |
 | E. Site/document discovery | Distinct public, page-local and validated same-origin GET flows; named-site navigation gates native search | Broader authorized multi-page discovery and verified semantic summary shapes |
 | F. Gmail evidence | Local dated previews, bounded paging, evidence classes, and explicitly reviewed single unread receipt | Progressive evidence review across a shortlist, broader local extraction and complete scan coverage accounting |
 | G. Provenance | Canonical public search restoration and exact document-bound reuse of still-live public source tabs | General same-tab restoration and ambiguous historical resource selection |
-| H. Dispatch | Dependency and receipt gates, terminal uncertainty in reviewed paths, additional Gmail/search accounting | Complete audit and unification of remaining legacy and nested effects |
+| H. Dispatch | Dependency and receipt gates, terminal uncertainty for reviewed search/navigation/playback and scroll paths, additional Gmail accounting | Complete audit and unification of remaining legacy and nested effects |
 | I. Diagnostics | Build/contract identity, structural counts and selected terminal/revision events | Complete provider/recovery and terminal-event coverage |
-| Acceptance | Existing Chromium fixture suite and added regressions | Latest-head Actions verification, plan matrix/novel-command coverage and deferred live acceptance |
+| Acceptance | Chromium suite, workflow matrix and ten novel compound authority/graph contracts | Exact-head Actions, additional exact browser workflows rather than analogs, and deferred live acceptance |
 
 CI on `971b2fe` identified two distinct failures: the destination parser left “then” in the follow-up after a comma, and the return fixture counted unrelated asset requests while expecting the new tab's initial request to be intercepted. The parser now consumes the transition and keeps the actual follow-up verbatim. The return fixture counts committed navigations on the original tab and still verifies the URL of both tabs. Neither change removes an authorization or runtime assertion.
 
@@ -199,3 +199,31 @@ Dependent objectives now consume a page document pinned when the authorized navi
 
 ### Typed current-document reads
 Verified rendered matches, paragraph excerpts, and local or explicitly approved summaries can publish a local `read_page` output for a dependent tab setting. It carries the exact read observation, document and route fingerprint, evidence kind and count, never matched text. A missing match, missing proof or same-URL document replacement blocks the setting. This evidence does not authorize navigation, sends or transferring page text to a planner.
+
+### Requested workflow coverage (fixtures and contracts)
+These entries point to relevant checked-in tests, not live website acceptance. A close analog or contract-only test is listed as such; it is not end-to-end evidence for that workflow.
+
+| # | Scenario | Coverage |
+| --- | --- | --- |
+| 1 | Mute and zoom once | Chromium: `context-journal.spec.ts` |
+| 2 | Revert preceding settings | Chromium: `context-journal.spec.ts` |
+| 3 | Separate tab and search Agents-Kart | Chromium: `context-journal.spec.ts` |
+| 4 | Return and select third result | Chromium analog: return to retained public catalog and select a different ranked link in `public-page-return.spec.ts`; not a universal same-tab guarantee |
+| 5 | YouTube event loop and first video | Chromium: `visible-items.spec.ts` verifies on-page advancing playback and approval |
+| 6 | Fourth video below initial viewport | Bounded runtime discovery test in `runtime.test.ts`; Chromium covers ranked recycled article links in `virtualized-items.spec.ts`, not this exact video scenario |
+| 7 | Typo-heavy fourth-video request | Exact spelling in `ordinal-language.test.ts`; interpretation contract, not browser playback |
+| 8 | Gmail companies applied to today | Chromium dated-local-preview flow in `intent-reliability.spec.ts`; separately approved body evidence in `open-mail-evidence.spec.ts`; no full progressive body scan |
+| 9 | NestJS search, list three, open second | Chromium: `reviewed-search-objective.spec.ts` |
+| 10 | Open previously presented item | Chromium: `search-followup.spec.ts`, including DOM reordering |
+| 11 | Repeat from unrelated starting sites | Related start-tab fixtures in `new-tab-search.spec.ts` and `reviewed-search-objective.spec.ts`; no parameterized repeat of the exact same compound task yet |
+| 12 | React official docs, useEffect, exactly five points | Chromium: `section-summary.spec.ts`; summary provider mocked |
+| 13 | Search current page without public search | Local `page-discovery.test.ts` plus Chromium discovery after verified playback in `visible-items.spec.ts`; not the exact useEffect utterance in Chromium |
+| 14 | Nonexistent rank stays incomplete | Chromium: `search-followup.spec.ts` |
+| 15 | Competing historical collections clarify | Chromium: `search-followup.spec.ts` |
+| 16 | ChatGPT draft, approve, submit and verify associated response | Chromium: `destination-continuity.spec.ts`, with fixture AI responses |
+| 17 | GitHub repository comparison | Chromium: `repository-benchmark.spec.ts` |
+| 18 | Correct short list and reference a newly verified item | Chromium targeted retry and subsequent reference paths in `search-followup.spec.ts` |
+| 19 | Invalidate upstream receipt and reject stale downstream | `objective-output-store.test.ts` plus Chromium journal transaction in `context-journal-migration.spec.ts`; no generic corrected consumer rebind |
+| 20 | Cancel after dispatch and preserve uncertainty | Exact runtime unit regression; Chromium restart/no-replay analog in `interrupted-history.spec.ts` |
+
+Ten additional compound requests in `objective-authority.test.ts` exercise exact typed producer and consumer bindings, order and source spans. They are contract tests, not ten browser executions. The four-step search/play/read/zoom path in `visible-items.spec.ts` exercises a composed chain in Chromium.

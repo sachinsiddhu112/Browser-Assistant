@@ -874,3 +874,27 @@ it.each(['verified','replaced','unbound','not_found'] as const)('requires a veri
   expect(result).not.toMatchObject({outcome:{status:'completed'}});
  }
 });
+
+it('records cancellation after browser dispatch as uncertain, with no repeat or dependent read',async()=>{
+ const {controller,input}=fixture([{kind:'navigate',candidate:'site-1'},{kind:'navigate',candidate:'site-1'}]);
+ const events:JournalEvent[]=[];
+ const navigate=vi.fn(async()=>{
+  expect(events.at(-1)).toMatchObject({operation:'navigate',phase:'dispatching'});
+  controller.abort();
+  controller.signal.throwIfAborted();
+  return {status:'verified' as const,summary:'Unexpected success'};
+ });
+ const summarizePage=vi.fn(async()=> 'This read should not happen');
+ await expect(runBrowserAgent({...input,taskId:'cancel-after-dispatch',goal:'Open example.com; then summarize this page',
+  navigationTargets:['site-1'],tools:{...input.tools,navigate},summarizePage,journal:async e=>{events.push(e)},
+  modelObjectives:[
+   {id:'o1',requirement:'navigate',dependsOn:[],source:'Open example.com',target:'site-1',authority:{kind:'navigate',destination:{reference:'example.com',key:'example com',tab:'new',literal:'https://example.com',follow:undefined,explicitSite:true}}},
+   {id:'o2',requirement:'summarize_page',dependsOn:['o1'],source:'summarize this page',authority:{kind:'summary'},
+    input:{type:'objective_output',objectiveId:'o1',revision:1,outputKey:'page'}},
+  ],
+ })).rejects.toThrow();
+ expect(navigate).toHaveBeenCalledOnce();
+ expect(summarizePage).not.toHaveBeenCalled();
+ expect(events.map(e=>[e.operation,e.phase])).toEqual([['navigate','dispatching'],['navigate','uncertain']]);
+ expect(input.checkpoint).toHaveBeenLastCalledWith(expect.objectContaining({inFlight:true}));
+});
