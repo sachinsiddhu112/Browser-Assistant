@@ -99,3 +99,12 @@ The shared ordinal parser now has conservative one-edit repair for grammar words
 ## Fourteenth batch: nonadjacent typed resource dependencies
 
 The authority binder now carries a verified tab, page or collection output across intervening document-preserving mute and zoom operations, adding the producer as an explicit dependency while preserving sequential execution. New tab allocation, navigation and unknown effects remain barriers. Existing runtime output capture and live revalidation continue to apply. Added authority regression tests for page binding across settings and isolation after new-tab allocation. Commits 97557aaae5ac8508bd911836baf22698021df89f and ecca87327ad75d828901c5017865ade6365d82a5. Exact-head CI not yet verified. General arbitrary graph composition and revision-aware persistence remain partial.
+
+
+## Fifteenth batch: cross-tab search provenance
+
+Verified item navigation can retain a separate source tab and exact source document. The restoration handler can activate that source only after same-window, exact URL/document, permission and origin checks, with fresh verification after activation. Changed or inaccessible source tabs block rather than silently replacing the destination. Regression coverage checks destination identity, scope and expiry. Commits e2d3fb8, 4439313, daee8c2. Exact-head CI and live integration not verified. Arbitrary non-search restoration remains partial.
+
+## Sixteenth batch: descriptive section link discovery
+
+The existing isolated-world section link reader now prioritizes exact labels and otherwise accepts a unique same-origin destination whose rendered label contains the complete normalized requested phrase. Existing review, revalidation, single-navigation budget and section evidence checks remain. Commit 5eb9ec5. General website search and model-assisted semantic discovery remain partial; no exact-head test pass claimed.
