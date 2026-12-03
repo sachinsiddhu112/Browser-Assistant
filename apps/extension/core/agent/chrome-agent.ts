@@ -1,3 +1,4 @@
+import {captureNativeSearchResult,captureNativeSearchRoute,hasNativeSearchScope,nativeSearchAuthority} from './native-search';
 import {AgentDecisionError,agentDecisionSchema,agentPrompt,dynamicAgentDecisionSchema,dynamicAgentTaskPrompt,objectRecord,objectivePlanFormat,objectivePlanPrompt,parseObjectivePlanInput,parseObjectivePlanReply,projectPublicSearchCandidates,type ObjectivePlan,type AgentContext,type AgentContinuity,type AgentDecision} from '@browser-assistant/shared';
 import {createLocalTaskModel,checkGuidedModel} from '../guided-model';
 import {assertSiteAccess,PAYMENT_BLOCKED} from '../page-access';
@@ -129,6 +130,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   const repositoryScope=repositoryComparisonScope(goal);
   const repositoryPair=/^(?:please )?which of these two (?:observed )?repositories has more stars[.!?]*$/i.test(goal.trim());
   const pageDiscovery=pageDiscoveryAuthority(goal);
+  const nativeScope=hasNativeSearchScope(goal)&&!pageDiscovery;
   const standaloneSummary=summaryAuthority(goal);
   const undo=requestsUndo(goal),draftFollowup=classifyDraftFollowup(goal);
   // An exact browser Back command is not a request to switch to a saved resource.
@@ -139,7 +141,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   const draftStore=draftScope?new DraftContinuations(browser.storage.session):undefined;
   let retainedDraft:DraftRecord|undefined;
   let local:Awaited<ReturnType<typeof createLocalTaskModel>>|undefined;
-  if(!pageDiscovery&&!undo&&!draftFollowup&&!restoreSelection&&!returnResource&&!tabCapability&&!closeTab&&!repositoryPair&&!standaloneSummary?.paragraphsOnly&&!ownedGuide&&(!directDestination?.savedOnly||!!directDestination.follow)&&await checkGuidedModel()==='available'){
+  if(!nativeScope&&!pageDiscovery&&!undo&&!draftFollowup&&!restoreSelection&&!returnResource&&!tabCapability&&!closeTab&&!repositoryPair&&!standaloneSummary?.paragraphsOnly&&!ownedGuide&&(!directDestination?.savedOnly||!!directDestination.follow)&&await checkGuidedModel()==='available'){
    try{local=await createLocalTaskModel(agentPrompt+' '+dynamicAgentTaskPrompt,signal)}catch{signal.throwIfAborted()}
   }
   let cloudCalls=0,cloudRecoveries=0;
@@ -1104,6 +1106,57 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     signal.throwIfAborted();return {kind:'result',message:switchVerified?'Returned to the earlier page. The follow-up work could not be verified.':switchDispatched?'The tab switch is unverified. It was not repeated.':'The tab switch could not be safely authorized or recorded. Nothing was switched.'};
    }
   }
+  async function runNativeSiteSearch():Promise<AgentRunResult>{
+   const authority=nativeSearchAuthority(goal),tab=await same();
+   const absent={kind:'result' as const,message:'No unambiguous site search was available on this page. Nothing was sent to a public search engine.'};
+   if(!authority||!tab.url?.startsWith('https:')||protectsInference||privateSurface())return absent;
+   const from=tab.url,doc=await adapter.bindDocument({tabId:tab.id});
+   const capture=async()=>{
+    await same();
+    const [observation]=await adapter.executeScript({target:doc,func:captureNativeSearchRoute,args:[from,authority.query]});
+    await same();signal.throwIfAborted();
+    return observation?.documentId===doc.documentIds[0]?observation.result?.url:undefined;
+   };
+   const destination=await capture();
+   if(!destination)return absent;
+   const target=new URL(destination),source=new URL(from);
+   if(target.origin!==source.origin||target.href===from||target.searchParams.size!==1)return absent;
+   await assertSiteAccess(destination);
+   const event={taskId,actionId:1,objectiveId:'o1',operation:'search',
+    objectives:[{id:'o1',requirement:'search',dependsOn:[]}]};
+   const record=async(phase:JournalEvent['phase'])=>{
+    const update:JournalEvent={...event,phase,...(phase==='verified'?{objectiveVerified:true as const}:{})};
+    await recordSessionAttempt(update);
+    if(journal&&journalScope)await journal.record(journalScope,update);
+   };
+   let reserved=false,dispatched=false,verified=false;
+   try{
+    if(journal&&journalScope){await journal.begin(journalScope);await journal.stageObjectives(journalScope,event.objectives)}
+    reserved=true;await record('dispatching');
+    if(await capture()!==destination)throw Error('Search control changed');
+    await same();signal.throwIfAborted();
+    dispatched=true;
+    await adapter.navigateTab(tab.id,destination);
+    if(!await waitForTab(tab.id,raw=>raw===destination))throw Error('Search destination unverified');
+    const reached=await adapter.bindDocument({tabId:tab.id});
+    if(reached.documentIds[0]===doc.documentIds[0])throw Error('No new search document');
+    const [evidence]=await adapter.executeScript({target:reached,func:captureNativeSearchResult,args:[destination]});
+    await same();signal.throwIfAborted();
+    if(evidence?.documentId!==reached.documentIds[0]||evidence.result!==true)throw Error('Search results unverified');
+    await record('verified');verified=true;
+    if(journal&&journalScope)await journal.finish(journalScope,'completed').catch(()=>{});
+    options.diagnostic?.({provider:'deterministic',action:'search',stage:'completion',verification:'verified',dispatchState:'verified',
+     terminalReason:'verified',recovery:0,taskId,objectiveId:'o1'});
+    return {kind:'result',message:'Verified the search results page on this website.'};
+   }catch{
+    if(reserved&&!verified)await record(dispatched?'uncertain':'not_dispatched').catch(()=>{});
+    if(journal&&journalScope)await journal.finish(journalScope,dispatched?'uncertain':'blocked').catch(()=>{});
+    options.diagnostic?.({provider:'deterministic',action:'search',stage:'completion',verification:dispatched?'uncertain':'stopped',
+     dispatchState:dispatched?'uncertain':'not_dispatched',terminalReason:dispatched?'uncertain':'blocked',recovery:0,taskId,objectiveId:'o1'});
+    signal.throwIfAborted();
+    return dispatched?{kind:'result',message:'The site search may have run, but I couldn’t verify its results. It was not repeated.'}:absent;
+   }
+  }
   let journalStarted=false;
   try{
    expected=await active();
@@ -1112,6 +1165,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    if(restart&&(!journal||!options.turnId||!restartObjective||protectsInference||!expected.url?.startsWith('https:')||privateMailbox(expected.url)))
     throw Error('Continue this task on a permitted HTTPS page with a fresh command for the selected read-only step.');
    if(!restart){
+    if(nativeScope)return await runNativeSiteSearch();
     if(closeTab){
      const tab=await same();
      if(!tab.url?.startsWith('https:')||privateMailbox(tab.url)||privateInferenceSurface(tab.url))

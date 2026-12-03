@@ -1,3 +1,4 @@
+import {hasNativeSearchScope} from './native-search';
 import {pageDiscoveryAuthority} from './page-discovery';
 import {contextualOrdinal} from './item-catalog';
 import {tabObjective} from './browser-objectives';
@@ -14,7 +15,7 @@ const terminator=/\s+(?:in|on)\s+(?:a |the )?(new|another|separate|same|current|
 // operation. Each authorized clause is bound to its exact query and destination
 // allocation. Unknown or repeated clauses never inherit this tab budget.
 export function publicSearchAuthority(goal:string,verifiedDestination?:string,allowLeadingSearch=false):PublicSearchAuthority|undefined{
- if(pageDiscoveryAuthority(goal)||/\b(?:on|in|within) (?:the )?(?:current|this) (?:page|document)\b/i.test(goal)&&!/\bsearch (?:google|youtube) for\b/i.test(goal))return;
+ if(hasNativeSearchScope(goal)||pageDiscoveryAuthority(goal)||/\b(?:on|in|within) (?:the )?(?:current|this) (?:page|document)\b/i.test(goal)&&!/\bsearch (?:google|youtube) for\b/i.test(goal))return;
  const clauses=goal.trim().replace(/[.!?]$/,'').split(delimiters);
  const matched=clauses.map((clause,index)=>({index,match:extract.exec(clause.trim())})).filter(row=>row.match);
  if(matched.length!==1)return;
