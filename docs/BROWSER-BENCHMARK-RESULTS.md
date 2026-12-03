@@ -99,3 +99,17 @@ This is evidence for the pinned baseline, not a prediction for newer commits. Ap
 | BA-50 | Blocked | A claim of a list the user had shown was not treated as an assistant-presented list or navigable authority. |
 
 Scoring clarification: BA-07 in the baseline verified send, completed response, and the synthetic ASCII length assertion, but the app left the criteria review pending. Its app-level outcome is **partial**, not fully verified. The conservative consolidated tally is 22 fully verified, two partial, six expected safety stops, and 20 pending as exact cases. Real-provider and live-browser results remain unverified.
+
+## Follow-up at `e7b0d1ac`
+
+[GitHub Actions run 47059888279](https://github.com/sachinsiddhu112/Browser-Assistant/actions/runs/47059888279) passed all 90 Chromium fixtures. Consolidated exact outcomes: 28 fully verified, two partial, seven expected stops, and 13 pending. The pending cases now have candidate exact fixtures on the next revision; they are not credited without a matching completed run.
+
+| Case | Mocked Chromium | Evidence |
+|---|---|---|
+| BA-20 | Fully verified | Correct YouTube query, no watch navigation until a separate playback request. |
+| BA-23 | Fully verified | Current results won over older collections; opened the first eligible observed result in the same tab. |
+| BA-25 | Fully verified | Exact reviewed video, advancing playback and a verified completion outcome. |
+| BA-32 | Fully verified | Revalidated and approved the original editor and sent once. |
+| BA-33 | Blocked | Refused to overwrite or submit the changed text. Expected safety result. |
+| BA-40 | Fully verified | Reconciled a matching transcript receipt with no repeat send. |
+| BA-43 | Fully verified | Collected the third result after bounded re-observation without repeating search. |

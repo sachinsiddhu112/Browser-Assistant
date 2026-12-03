@@ -1,12 +1,12 @@
 export type RepositoryResult={name:string;path:string;url:string;description:string;stars:number};
 export type RepositoryEvidence=
- | {status:'verified';observedCount:number;top:[RepositoryResult,RepositoryResult,RepositoryResult];winner:RepositoryResult}
+ | {status:'verified';observedCount:number;top:[RepositoryResult,RepositoryResult]|[RepositoryResult,RepositoryResult,RepositoryResult];winner:RepositoryResult}
  | {status:'unavailable'|'insufficient'|'inexact_count'|'ambiguous'|'missing_description'};
 
 /** Closed-world read of rendered GitHub repository search results, not a GitHub API.
  * The caller must independently bind the current permitted document and approved search.
  * Keep this function self-contained for browser.scripting.executeScript. */
-export function captureRepositoryEvidence(expectedUrl:string,expectedQuery:string):RepositoryEvidence{
+export function captureRepositoryEvidence(expectedUrl:string,expectedQuery:string,pairOnly=false):RepositoryEvidence{
  const unavailable={status:'unavailable'} as const;
  let page:URL;
  try{page=new URL(expectedUrl)}catch{return unavailable}
@@ -53,7 +53,7 @@ export function captureRepositoryEvidence(expectedUrl:string,expectedQuery:strin
  const root=roots[0],rows=Array.from(root.querySelectorAll<HTMLElement>('[data-testid="results-list-item"],li.repo-list-item,li.Box-row'));
  if(rows.length>100)return unavailable;
  const cards=rows.filter(card=>rendered(card)&&!card.parentElement?.closest('[data-testid="results-list-item"],li.repo-list-item,li.Box-row'));
- if(cards.length<3)return {status:'insufficient'};
+ if(pairOnly?cards.length!==2:cards.length<3)return {status:'insufficient'};
  const entries:RepositoryResult[]=[],seen=new Set<string>();
  for(const card of cards){
   const visibility=card.querySelectorAll<HTMLElement>('[data-testid="repository-visibility"],[data-visibility],.Label,[aria-label="Private"],[aria-label="Internal"]');
@@ -87,6 +87,10 @@ export function captureRepositoryEvidence(expectedUrl:string,expectedQuery:strin
   entries.push({...identity,description:descriptions.length===1?descriptions[0].slice(0,360):'',stars:counts[0]});
  }
  entries.sort((a,b)=>b.stars-a.stars);
+ if(pairOnly){
+  if(entries[0].stars===entries[1].stars)return {status:'ambiguous'};
+  return {status:'verified',observedCount:2,top:[entries[0],entries[1]],winner:entries[0]};
+ }
  // Report no complete ranking when a tie affects any of the reported positions.
  if(entries.slice(0,3).some((row,index)=>row.stars===entries[index+1]?.stars))return {status:'ambiguous'};
  const top=[entries[0],entries[1],entries[2]] as [RepositoryResult,RepositoryResult,RepositoryResult];

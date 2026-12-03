@@ -283,3 +283,45 @@ test('BA-21/22/23/24/37/50: preserve sparse ranks, clarify competing lists, and 
   expect(context.pages()).toHaveLength(count);
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
+
+test('BA-45: bounded provider recovery makes one grounded browser search',async()=>{
+ const dir=await mkdtemp(resolve(tmpdir(),'assistant-search-provider-recovery-'));
+ const extension=resolve('apps/extension/.output/chrome-mv3-test');
+ const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
+  args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ try{
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  const page=await context.newPage();
+  await context.route('https://example.com/',r=>r.fulfill({contentType:'text/html',body:'<main>Starting page</main>'}));
+  const searches:string[]=[];
+  await context.route('https://www.google.com/search?**',r=>{
+   searches.push(new URL(r.request().url()).searchParams.get('q')??'');
+   return r.fulfill({contentType:'text/html',body:'<main id="search">Search results fixture</main>'});
+  });
+  await page.goto('https://example.com/');
+  const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  await panel.evaluate(()=>{
+   const s:{attempts:{id:string;recovery?:string}[]}={attempts:[]};Object.assign(window,{providerFixture:s});
+   Object.defineProperty(window,'LanguageModel',{configurable:true,value:{availability:async()=> 'unavailable'}});
+   globalThis.fetch=async(_url,init)=>{
+    const b=JSON.parse(String(init?.body));
+    s.attempts.push({id:b.observation.id,recovery:b.recovery?.code});
+    if(s.attempts.length===1)return Response.json({code:'TRANSIENT_INFERENCE',retryable:true},{status:503});
+    return Response.json({decision:b.history.some((r:any)=>r.kind==='search'&&r.status==='verified')?
+     {kind:'finish',status:'done',message:'Search results opened.'}:
+     {kind:'search',text:'Agent tool contracts',placement:'current'}});
+   };
+  });
+  const count=context.pages().length;
+  await panel.getByRole('textbox',{name:'Command'}).fill('Search Google for Agent tool contracts.');
+  await page.bringToFront();await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  await expect(page).toHaveURL('https://www.google.com/search?q=Agent%20tool%20contracts');
+  await expect(panel.locator('.result-message')).toContainText('Search results opened.');
+  const attempts=await panel.evaluate(()=>((window as any).providerFixture.attempts) as {id:string;recovery?:string}[]);
+  expect(attempts).toHaveLength(3);
+  expect(attempts[1].recovery).toBe('TRANSIENT_INFERENCE');
+  expect(attempts[0].id).not.toBe(attempts[1].id);
+  expect(searches).toEqual(['Agent tool contracts']);
+  expect(context.pages()).toHaveLength(count);
+ }finally{await context.close();await rm(dir,{recursive:true,force:true})}
+});

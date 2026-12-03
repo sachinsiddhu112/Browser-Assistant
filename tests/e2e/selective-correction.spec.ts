@@ -3,7 +3,7 @@ import {resolve} from 'node:path';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 
-test('retrying one approved destination does not replay an independent verified navigation',async()=>{
+test('BA-41: retrying one approved destination does not replay an independent verified navigation',async()=>{
  const path=await mkdtemp(resolve(tmpdir(),'assistant-correction-'));
  const extension=resolve('apps/extension/.output/chrome-mv3-test');
  const context=await chromium.launchPersistentContext(path,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
@@ -46,7 +46,10 @@ test('retrying one approved destination does not replay an independent verified 
   await expect(panel.locator('.task-outcome summary')).toContainText('partially completed (1/2 verified)');
   await expect(source).toHaveURL('https://example.com/first');
   expect(requests).toEqual(['https://example.com/start','https://example.com/first']);
-  await panel.getByRole('button',{name:'Retry objective o2'}).evaluate((button:HTMLButtonElement)=>button.click());
+  await expect(panel.getByRole('button',{name:'Retry objective o2'})).toBeVisible();
+  await panel.getByRole('textbox',{name:'Command'}).fill('Try the failed step again.');
+  await source.bringToFront();
+  await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
   await expect(source).toHaveURL('https://example.com/second');
   await expect(panel.locator('.task-outcome summary')).toContainText('completed (2/2 verified)');
   expect(requests).toEqual(['https://example.com/start','https://example.com/first','https://example.com/second']);

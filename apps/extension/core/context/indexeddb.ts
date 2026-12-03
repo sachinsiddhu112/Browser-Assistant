@@ -140,7 +140,7 @@ export function createIndexedJournal(factory:IDBFactory,name='browser-assistant-
  }
  const objectiveId=(scope:TaskScope,local:string)=>scope.taskId+':'+local;
  function readOnlyEligibility(task:Task,rows:Objective[],attempts:Attempt[]){
-  if(task.summaryClaim||task.readOnlyClaim||!resumableStatuses.some(status=>status===task.status)||attempts.some(pendingAttempt))return;
+  if(task.summaryClaim||task.readOnlyClaim||task.submissionClaim||!resumableStatuses.some(status=>status===task.status)||attempts.some(pendingAttempt))return;
   const active=rows.filter(o=>o.status!=='retired');
   const pending=active.filter(o=>o.status!=='verified');
   // A mixed workflow can continue its unique ready read, but a later
@@ -232,6 +232,52 @@ export function createIndexedJournal(factory:IDBFactory,name='browser-assistant-
    const {candidate,...details}=eligible;
    return {scope,...candidate,...details};
   }),
+  beginSubmissionContinuation:(scope,originalTurnId,draftObjectiveId)=>transact(true,async db=>{
+   const original={...scope,turnId:originalTurnId};
+   const task=await requireScope(db,original);
+   if(!validId(scope.turnId)||task.activeTurnId!==originalTurnId||task.summaryClaim||task.readOnlyClaim||task.submissionClaim||
+    !resumableStatuses.some(status=>status===task.status)||
+    (await db.get('conversationTurns',scope.turnId))||(await db.all('turnTaskLinks','taskId',scope.taskId)).length>=MAX_TASK_TURNS)throw error();
+   const [raw,attempts,receipts]=await Promise.all([
+    db.all('objectives','taskId',task.id),db.all('actionAttempts','taskId',task.id),db.all('actionReceipts','taskId',task.id),
+   ]);
+   if(attempts.some(pendingAttempt))throw error();
+   const rows=raw.filter(row=>row.status!=='retired');
+   const drafts=rows.filter(o=>o.requirement==='draft'&&(draftObjectiveId==='draft'||o.id===objectiveId(scope,draftObjectiveId))&&
+    o.status==='verified'&&receipts.some(r=>r.objectiveId===o.id&&r.operation==='draft'&&r.executedInTurnId===originalTurnId&&
+      (r.objectiveRevision??1)===o.revision));
+   if(drafts.length!==1)throw error();
+   const deps=new Set<string>();
+   function verifiedAncestors(objective:Objective,seen=new Set<string>()):boolean{
+    if(seen.has(objective.id))return false;
+    const path=new Set(seen);path.add(objective.id);
+    for(const dependency of objective.dependsOn){
+     const parent=rows.find(row=>row.id===dependency);
+     if(!parent||parent.status!=='verified'||!verifiedAncestors(parent,path))return false;
+     deps.add(parent.id);
+    }
+    return true;
+   }
+   const sends=rows.filter(o=>o.requirement==='send_prompt'&&o.status==='pending');
+   if(sends.length!==1||!verifiedAncestors(sends[0])||!deps.has(drafts[0].id))throw error();
+   const local=(id:string)=>id.startsWith(task.id+':')?id.slice(task.id.length+1):'';
+   const ordered=new Set<string>(),objectives:ObjectiveSpec[]=[],remaining=[...rows];
+   while(remaining.length){
+    const index=remaining.findIndex(o=>o.dependsOn.every(d=>ordered.has(d)));
+    if(index<0)throw error();
+    const [row]=remaining.splice(index,1);
+    objectives.push({id:local(row.id),requirement:row.requirement,dependsOn:row.dependsOn.map(local)});
+    ordered.add(row.id);
+   }
+   validateObjectiveSpecs(objectives);
+   const actionId=1+Math.max(0,...attempts.map(a=>Number(local(a.id))));
+   if(!Number.isSafeInteger(actionId)||actionId>MAX_ACTIONS)throw error();
+   const claim={objectiveId:local(sends[0].id),objectiveRevision:sends[0].revision,actionId},t=now();
+   await db.add('conversationTurns',{id:scope.turnId,conversationId:scope.conversationId,createdAt:t});
+   await db.add('turnTaskLinks',{id:scope.taskId+':'+scope.turnId,turnId:scope.turnId,taskId:scope.taskId,relation:'continued'});
+   await db.put('tasks',{...task,activeTurnId:scope.turnId,submissionClaim:claim,status:'running',updatedAt:t});
+   return {scope,claim,objectives};
+  }),
   linkTurn:(scope,relation)=>transact(true,async db=>{
    if(!validId(scope.turnId)||!relations.has(relation))throw error();
    const task=await db.get('tasks',scope.taskId);
@@ -240,7 +286,7 @@ export function createIndexedJournal(factory:IDBFactory,name='browser-assistant-
    const existing=await db.get('turnTaskLinks',id);
    if(existing?.relation===relation)return; // Idempotent, never gives superseded turns control again.
    if(existing||(await db.all('turnTaskLinks','taskId',scope.taskId)).length>=MAX_TASK_TURNS)throw error();
-   if(activeRelations.has(relation)&&(task.summaryClaim||task.readOnlyClaim||(await pendingFor(db,scope.taskId)).length))
+   if(activeRelations.has(relation)&&(task.summaryClaim||task.readOnlyClaim||task.submissionClaim||(await pendingFor(db,scope.taskId)).length))
     throw new Error('An earlier action remains uncertain. The task was not continued.');
    const turn=await db.get('conversationTurns',scope.turnId);
    if(turn&&turn.conversationId!==scope.conversationId)throw error();
@@ -346,6 +392,9 @@ export function createIndexedJournal(factory:IDBFactory,name='browser-assistant-
    const claim=task.readOnlyClaim;
    if(task.summaryClaim||claim&&(task.status!=='running'||event.operation!==readOnlyContinuationOperations[claim.requirement]||
       event.objectiveId!==claim.objectiveId||event.objectiveRevision!==claim.objectiveRevision))throw error();
+   const sendClaim=task.submissionClaim;
+   if(sendClaim&&(task.status!=='running'||event.operation!=='send_prompt'||event.actionId!==sendClaim.actionId||
+      event.objectiveId!==sendClaim.objectiveId||event.objectiveRevision!==sendClaim.objectiveRevision))throw error();
    const t=now(),id=attemptIdentity(scope.taskId,event.actionId);
    const objective=objectiveId(scope,event.objectiveId??'unscoped-'+event.actionId);
    const previous=await db.get('actionAttempts',id);
@@ -357,7 +406,7 @@ export function createIndexedJournal(factory:IDBFactory,name='browser-assistant-
      const oid=objectiveId(scope,spec.id);
      const existing=await db.get('objectives',oid),dependsOn=spec.dependsOn.map(d=>objectiveId(scope,d));
      if(!existing){
-      if(claim||task.revision!==1)throw error();
+      if(claim||sendClaim||task.revision!==1)throw error();
       const row:Objective={id:oid,taskId:scope.taskId,requirement:spec.requirement,dependsOn,revision:1,status:'pending',sourceTurnId:scope.turnId};
       await db.add('objectives',row);
       await db.add('objectiveRevisions',revisionSnapshot(row,task.revision,t));
@@ -365,13 +414,13 @@ export function createIndexedJournal(factory:IDBFactory,name='browser-assistant-
     }
     let current=await db.get('objectives',objective);
     if(!current){
-     if(claim||task.revision!==1)throw error();
+     if(claim||sendClaim||task.revision!==1)throw error();
      current={id:objective,taskId:scope.taskId,requirement:'unscoped_action',dependsOn:[],revision:1,status:'pending',sourceTurnId:scope.turnId};
      await db.add('objectives',current);
      await db.add('objectiveRevisions',revisionSnapshot(current,task.revision,t));
     }
     if(current.status!=='pending'||current.revision!==(event.objectiveRevision??1))throw error();
-    if(claim||task.revision>1)for(const dependency of current.dependsOn)
+    if(claim||sendClaim||task.revision>1)for(const dependency of current.dependsOn)
      if((await db.get('objectives',dependency))?.status!=='verified')throw error();
     const attempt:Attempt={id,objectiveId:objective,objectiveRevision:current.revision,taskId:scope.taskId,
      executedInTurnId:scope.turnId,operation:event.operation,status:'prepared',createdAt:t};
@@ -402,9 +451,9 @@ export function createIndexedJournal(factory:IDBFactory,name='browser-assistant-
    const task=await requireScope(db,scope);
    if(task.activeTurnId!==scope.turnId)throw error();
    const possible=(await pendingFor(db,scope.taskId)).length>0;
-   const revalidation=(task.revision>1||Boolean(task.summaryClaim||task.readOnlyClaim))&&status==='completed'&&(await db.all('objectives','taskId',task.id))
+   const revalidation=(task.revision>1||Boolean(task.summaryClaim||task.readOnlyClaim||task.submissionClaim))&&status==='completed'&&(await db.all('objectives','taskId',task.id))
     .some(o=>o.status!=='retired'&&o.status!=='verified');
-   await db.put('tasks',{...task,summaryClaim:undefined,readOnlyClaim:undefined,status:possible?'uncertain':revalidation?'partial':status,updatedAt:now()});
+   await db.put('tasks',{...task,summaryClaim:undefined,readOnlyClaim:undefined,submissionClaim:undefined,status:possible?'uncertain':revalidation?'partial':status,updatedAt:now()});
   }),
   recent:conversationId=>transact(false,async db=>(await db.all('tasks','conversationId',conversationId)).sort((a,b)=>b.updatedAt-a.updatedAt).slice(0,24)),
   receipts:taskId=>transact(false,db=>db.all('actionReceipts','taskId',taskId)),

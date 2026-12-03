@@ -74,3 +74,33 @@ for(const tied of [false,true])test('BA-10: compares rendered repository evidenc
   expect(await panel.evaluate(()=>(globalThis as any).repoFixture.planner)).toBe(0);
  }finally{await context.close();await rm(profile,{recursive:true,force:true})}
 });
+
+test('BA-29: compares the two observed public repositories without navigating',async()=>{
+ const profile=await mkdtemp(resolve(tmpdir(),'assistant-repository-pair-'));
+ const extension=resolve('apps/extension/.output/chrome-mv3-test');
+ const context=await chromium.launchPersistentContext(profile,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
+  args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ try{
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  const url='https://github.com/search?type=repositories&q=framework%20is%3Apublic';
+  let requests=0;
+  await context.route('https://github.com/**',r=>{
+   requests++;
+   const card=(name:string,stars:string)=>'<div data-testid="results-list-item"><a href="/'+name+'">'+name+
+    '</a><a href="/'+name+'/stargazers">'+stars+'</a></div>';
+   return r.fulfill({contentType:'text/html',body:'<main><p>Unrelated score: 922337</p><div data-testid="results-list">'+
+    card('acme/starter','31')+card('example/framework','275')+'</div></main>'});
+  });
+  const page=await context.newPage();await page.goto(url);
+  const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  await panel.evaluate(()=>{globalThis.fetch=async()=>{throw Error('Repository comparison requires no inference')}});
+  const count=context.pages().length;
+  await panel.getByRole('textbox',{name:'Command'}).fill('Which of these two observed repositories has more stars?');
+  await page.bringToFront();await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  await expect(panel.locator('.result-message')).toContainText('example/framework has more observed stars: 275 vs 31 for acme/starter');
+  await expect(panel.locator('.task-outcome summary')).toContainText('completed (1/1 verified)');
+  await expect(page).toHaveURL(url);
+  expect(context.pages()).toHaveLength(count);
+  expect(requests).toBe(1);
+ }finally{await context.close();await rm(profile,{recursive:true,force:true})}
+});

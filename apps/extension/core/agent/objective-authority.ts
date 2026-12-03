@@ -71,6 +71,7 @@ export function summaryAuthority(clause:string):Extract<SourceAuthority,{kind:'s
 
  if(/^(?:please\s+)?summari[sz]e (?:it|the (?:page|article|documentation|results)|this (?:page|article))$/i.test(body))return base;
  const heading=(
+  /^(?:please\s+)?what does (?:this|the) page say about (.{1,88})$/i.exec(body)?.[1]??
   /^(?:please\s+)?summari[sz]e (?:the )?section (?:about|on|titled|called) (.{1,88})$/i.exec(body)?.[1]??
   /^(?:please\s+)?(?:find|locate) (?:the )?section (?:about|on|titled|called) (.{1,88}?),?\s+and\s+summari[sz]e it$/i.exec(body)?.[1]
  )?.trim().replace(/^["“']|["”']$/g,'').replace(/,$/,'').trim();

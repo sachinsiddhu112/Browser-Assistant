@@ -91,6 +91,12 @@ export function trustedDestination(request:NonNullable<ReturnType<typeof grounde
   const site=checkedSite(request.literal,request.tab,request.follow);
   return site?{site,source:'explicit' as const}:undefined;
  }
+ // A request for the named official publisher must not inherit a similarly
+ // named saved or previously visited third-party destination.
+ if(!request.savedOnly&&request.key==='official react documentation'){
+  const site=checkedSite('https://react.dev/',request.tab,request.follow);
+  return site?{site,source:'known_origin' as const}:undefined;
+ }
  for(const [source,records] of [['saved',saved],['conversation',conversation]] as const){
   if(request.savedOnly&&source!=='saved')break;
   const matches=records.filter(record=>record.key===request.key||record.aliases?.includes(request.key));

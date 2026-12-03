@@ -201,3 +201,13 @@ export async function reconcilePresentedPhrase(collection:PresentedCollection,ph
  if(matches.length!==1)return {error:matches.length?'REFERENCE_AMBIGUOUS':'REFERENCE_TARGET_CHANGED'} as const;
  return {item:matches[0]};
 }
+
+/** Match explicit possessive references; actual title and origin still need live evidence. */
+export function ownedGuideReference(goal:string){
+ const match=/^(?:please )?open its ((?:installation|setup|getting started) guide)[.!?]*$/i.exec(goal.trim());
+ return match?.[1].toLowerCase();
+}
+
+export function unresolvedDeicticItem(goal:string){
+ return /^(?:please )?(?:open|visit|view|play|watch) (?:that one|that item|that link|that result|that video)[.!?]*$/i.test(goal.trim());
+}

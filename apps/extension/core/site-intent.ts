@@ -10,6 +10,7 @@ const knownSites:Record<string,string>={
  'youtube':'https://www.youtube.com/',
  'google mail':'https://mail.google.com/',
  'github':'https://github.com/',
+ 'official react documentation':'https://react.dev/',
  'google drive':'https://drive.google.com/',
  'google calendar':'https://calendar.google.com/',
  'google maps':'https://maps.google.com/',

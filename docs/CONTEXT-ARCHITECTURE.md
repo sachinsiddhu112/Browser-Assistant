@@ -210,6 +210,8 @@ sequenceDiagram
 
 A previous draft approval is never authorization to send. An uncertain send exposes only read-only checking; it is not eligible for another click. Supported adapters require their own observed submission and response evidence. A completed response is not the same as user acceptance.
 
+When execution history is enabled and the original draft has a matching durable receipt, a newly reviewed send claims only the pending send objective on that task. The later turn and dispatch intent are recorded before the Chrome click. A verified submission receives a receipt on the same task; the runtime separately attempts a same-document read-only response check. Other pending objectives stay open. A possibly dispatched write never gains replay authority through this claim.
+
 ### 7. Navigation invalidates historical context
 ```mermaid
 sequenceDiagram

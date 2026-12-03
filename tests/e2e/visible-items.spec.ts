@@ -209,3 +209,30 @@ test('BA-20/25: resolves page items, searches YouTube without autoplay and verif
 
 // A five-second 32×32 VP8 test clip generated from a solid color.
 const TEST_VIDEO='GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAWCEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHWTbuMU6uEElTDZ1OsggEjTbuMU6uEHFO7a1OsggVs7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmsCrXsYMPQkBNgIxMYXZmNjEuNy4xMDNXQYxMYXZmNjEuNy4xMDNEiYhAs4gAAAAAABZUrmvIrgEAAAAAAAA/14EBc8WIhZtkF/OMOEicgQAitZyDdW5kiIEAhoVWX1ZQOIOBASPjg4QHc1lA4JCwgSC6gSCagQJVsIRVuYEBElTDZ/tzc59jwIBnyJlFo4dFTkNPREVSRIeMTGF2ZjYxLjcuMTAzc3PWY8CLY8WIhZtkF/OMOEhnyKFFo4dFTkNPREVSRIeUTGF2YzYxLjE5LjEwMSBsaWJ2cHhnyKFFo4hEVVJBVElPTkSHkzAwOjAwOjA1LjAwMDAwMDAwMAAfQ7Z1Q8PngQCjvYEAAIDQAgCdASogACAAAEcIhYWIhYSIAgICdaoD+AIIIQg9AP7/TRL//FhX8WFfxYV/8WFf/PzO7cX85gCjlYEAfQCxAQAFEKwAGAAYWC/0AAhwAKOVgQD6ALEBAAUQrAAYABhYL/QACHAAo5WBAXcAsQEABRCsABgAGFgv9AAIcACjlYEB9ACxAQAFEKwAGAAYWC/0AAhwAKOVgQJxALEBAAUQrAAYABhYL/QACHAAo5WBAu4AsQEABRCsABgAGFgv9AAIcACjlYEDawCxAQAFEBAUYABhYL/QACHAAKOVgQPoALEBAAUQrAAYABhYL/QACHAAo5WBBGUAsQEABRCsABgAGFgv9AAIcACjlYEE4gCxAQAFEKwAGAAYWC/0AAhwAKOVgQVfALEBAAUQrAAYABhYL/QACHAAo5WBBdwAsQEABRCsABgAGFgv9AAIcACjlYEGWQCxAQAFEKwAGAAYWC/0AAhwAKOVgQbWALEBAAUQrAAYABhYL/QACHAAo5WBB1MAsQEABRCsABgAGFgv9AAIcACjlYEH0ACxAQAFEKwAGAAYWC/0AAhwAKOVgQhNALEBAAUQrAAYABhYL/QACHAAo5WBCMoAsQEABRAQFGAAYWC/0AAhwACjlYEJRwCxAQAFEKwAGAAYWC/0AAhwAKOVgQnEALEBAAUQrAAYABhYL/QACHAAo5WBCkEAsQEABRCsABgAGFgv9AAIcACjlYEKvgCxAQAFEKwAGAAYWC/0AAhwAKOVgQs7ALEBAAUQrAAYABhYL/QACHAAo5WBC7gAsQEABRCsABgAGFgv9AAIcACjlYEMNQCxAQAFEKwAGAAYWC/0AAhwAKOVgQyyALEBAAUQrAAYABhYL/QACHAAo5WBDS8AsQEABRCsABgAGFgv9AAIcACjlYENrACxAQAFEKwAGAAYWC/0AAhwAKOVgQ4pALEBAAUQEBRgAGFgv9AAIcAAo5WBDqYAsQEABRCsABgAGFgv9AAIcACjlYEPIwCxAQAFEKwAGAAYWC/0AAhwAKOVgQ+gALEBAAUQrAAYABhYL/QACHAAo5WBEB0AsQEABRCsABgAGFgv9AAIcACjlYEQmgCxAQAFEKwAGAAYWC/0AAhwAKOVgREXALEBAAUQrAAYABhYL/QACHAAo5WBEZQAsQEABRCsABgAGFgv9AAIcACjlYESEQCxAQAFEKwAGAAYWC/0AAhwAKOVgRKOALEBAAUQrAAYABhYL/QACHAAo5WBEwsAsQEABRCsABgAGFgv9AAIcAAcU7trkbuPs4EAt4r3gQHxggGj8IED';
+
+test('BA-38: identical visible titles require a choice without opening either guide',async()=>{
+ const dir=await mkdtemp(resolve(tmpdir(),'assistant-duplicate-title-'));
+ const extension=resolve('apps/extension/.output/chrome-mv3-test');
+ const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
+  args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ try{
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  const url='https://example.com/catalog';
+  await context.route(url,r=>r.fulfill({contentType:'text/html',body:'<main><article>'+
+   '<a href="/alpha-one"><h3>Alpha Guide</h3></a><a href="/alpha-two"><h3>Alpha Guide</h3></a></article></main>'}));
+  const page=await context.newPage();await page.goto(url);
+  const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  await panel.evaluate(()=>{globalThis.fetch=async()=>{throw Error('Duplicate titles require local choice, not inference')}});
+  const count=context.pages().length;
+  await panel.getByRole('textbox',{name:'Command'}).fill('Open the Alpha guide.');
+  await page.bringToFront();await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  const choices=panel.getByRole('region',{name:'Choose a visible item'});
+  await expect(choices.getByRole('button',{name:/Alpha Guide/i})).toHaveCount(2);
+  await expect(choices).toContainText('/alpha-one');
+  await expect(choices).toContainText('/alpha-two');
+  await expect(page).toHaveURL(url);
+  expect(context.pages()).toHaveLength(count);
+  await choices.getByRole('button',{name:'Cancel'}).evaluate((button:HTMLButtonElement)=>button.click());
+  await expect(page).toHaveURL(url);
+ }finally{await context.close();await rm(dir,{recursive:true,force:true})}
+});

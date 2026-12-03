@@ -16,7 +16,7 @@ const streaming=terminal!=='no-response';
 const lateSubmission=terminal==='late-submission';
 test(followup==='send'?'BA-32: resumes and approves a verified draft once':
  followup==='drift'?'BA-33: a changed draft is not sent or overwritten':
- followup==='reconcile'?'BA-40: rechecks a possible submission without dispatching again':
+ followup==='reconcile'?'BA-40/42: rechecks a possible submission without dispatching again':
  benchmark?'BA-07: benchmark ChatGPT draft, one approved send, and independently verified response':'the '+provider+' planner waits for a delayed editor and recovers on the verified destination'+(streaming?' with response evidence: '+terminal:''),async()=>{
  const goal=benchmark?'Open ChatGPT in a new tab, type a prompt asking it to write a morning post for X under 280 characters, submit it, and verify that a response is generated.':
   'Open ChatGPT in new tab and ask for writing a morning post for X';
@@ -30,6 +30,7 @@ test(followup==='send'?'BA-32: resumes and approves a verified draft once':
  try{
   if(benchmark)await context.route(/^https?:\/\//,route=>route.abort());
   const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  if(followup==='send')await worker.evaluate(()=>chrome.storage.local.set({'assistant.context.durableHistory':true}));
   const source=await context.newPage();
   await source.route('https://example.org/**',route=>route.fulfill({contentType:'text/html; charset=utf-8',body:'<main><h1>Starting page</h1></main>'}));
   await source.goto('https://example.org/');
@@ -210,9 +211,31 @@ test(followup==='send'?'BA-32: resumes and approves a verified draft once':
    await expect(review).toContainText('Previously approved AI prompt');
    await expect(destination.locator('body')).not.toHaveAttribute('data-sends');
    await review.getByRole('button',{name:'Send prompt'}).evaluate((button:HTMLButtonElement)=>button.click());
+   await expect(destination.getByRole('button',{name:'Stop generating'})).toBeVisible();
+   await destination.evaluate(()=>(window as any).finishFixtureResponse());
    await expect(panel.locator('.result-message')).toContainText('approved prompt submission was verified');
+   await expect(panel.locator('.result-message')).toContainText('A new response finished in the AI tab.');
    await expect(destination.locator('body')).toHaveAttribute('data-sends','1');
    await expect(destination.locator('body')).toHaveAttribute('data-writes','1');
+   const history=await panel.evaluate(async()=>{
+    const open=indexedDB.open('browser-assistant-context-v1');
+    const db=await new Promise<IDBDatabase>((resolve,reject)=>{open.onsuccess=()=>resolve(open.result);open.onerror=()=>reject(open.error)});
+    try{
+     const tx=db.transaction(['turnTaskLinks','actionReceipts']);
+     const all=(name:string)=>new Promise<any[]>((resolve,reject)=>{
+      const rows=tx.objectStore(name).getAll();rows.onsuccess=()=>resolve(rows.result);rows.onerror=()=>reject(rows.error);
+     });
+     const [links,receipts]=await Promise.all([all('turnTaskLinks'),all('actionReceipts')]);
+     return {links,receipts};
+    }finally{db.close()}
+   });
+   const original=history.links.find(link=>link.relation==='originated');
+   const continued=history.links.find(link=>link.relation==='continued');
+   expect(continued?.taskId).toBe(original?.taskId);
+   expect(continued?.turnId).not.toBe(original?.turnId);
+   expect(history.receipts.filter(row=>row.operation==='send_prompt')).toMatchObject([
+    {taskId:original?.taskId,executedInTurnId:continued?.turnId},
+   ]);
    return;
   }
   await review.getByRole('button',{name:'Send prompt'}).evaluate((button:HTMLButtonElement)=>button.click());
@@ -223,6 +246,12 @@ test(followup==='send'?'BA-32: resumes and approves a verified draft once':
    await expect(check).toBeVisible({timeout:15000});
    await expect(panel.locator('.task-outcome summary')).toContainText('uncertain (2/5 verified)');
    await expect(destination.locator(submitted)).toHaveCount(0);
+   if(followup==='reconcile'){
+    await submitFollowup('Try the failed step again.');
+    await expect(panel.locator('.result-message')).toContainText('The original action may already have run');
+    await expect(destination.locator('body')).toHaveAttribute('data-sends','1');
+    await expect(check).toBeVisible();
+   }
    await check.evaluate((button:HTMLButtonElement)=>button.click());
    await expect(panel.locator('.result-message')).toContainText('The original submission is still unverified.');
    await expect(check).toBeEnabled();

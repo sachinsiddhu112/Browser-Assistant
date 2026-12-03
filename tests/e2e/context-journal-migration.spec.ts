@@ -375,3 +375,40 @@ test('continues a ready read in a mixed saved workflow without granting the late
  },journalModule);
  expect(result).toEqual({status:'partial',draftDenied:true,noReadLeft:true,operations:['page_summary']});
 });
+
+test('continues a verified draft under the original task and permits one scoped send receipt',async({page})=>{
+ const result=await page.evaluate(async(moduleUrl)=>{
+  const {createIndexedJournal}=await import(moduleUrl);
+  const journal:ContextJournal=createIndexedJournal(indexedDB,'durable-send-continuation');
+  const origin={taskId:crypto.randomUUID(),conversationId:crypto.randomUUID(),turnId:crypto.randomUUID()};
+  const next={...origin,turnId:crypto.randomUUID()};
+  const graph=[{id:'o1',requirement:'draft',dependsOn:[]},
+   {id:'o2',requirement:'send_prompt',dependsOn:['o1']},{id:'o3',requirement:'summarize_page',dependsOn:['o2']}];
+  const denied=(p:Promise<unknown>)=>p.then(()=>false,()=>true);
+  await journal.begin(origin);
+  await journal.stageObjectives(origin,graph);
+  await journal.finish(origin,'partial');
+  const missingDraft=await denied(journal.beginSubmissionContinuation(next,origin.turnId,'o1'));
+  const draft={taskId:origin.taskId,actionId:1,objectiveId:'o1',operation:'draft',objectives:graph};
+  await journal.record(origin,{...draft,phase:'dispatching'});
+  await journal.record(origin,{...draft,phase:'verified',objectiveVerified:true});
+  await journal.finish(origin,'partial');
+  const wrongDraft=await denied(journal.beginSubmissionContinuation(next,origin.turnId,'o3'));
+  const {scope,claim,objectives}=await journal.beginSubmissionContinuation(next,origin.turnId,'o1');
+  const send={taskId:scope.taskId,...claim,operation:'send_prompt',objectives};
+  const cannotSteal=await denied(journal.linkTurn({...next,turnId:crypto.randomUUID()},'continued'));
+  const wrongOperation=await denied(journal.record(scope,{...send,operation:'draft',phase:'dispatching'}));
+  const oldTurn=await denied(journal.record(origin,{...send,phase:'dispatching'}));
+  await journal.record(scope,{...send,phase:'dispatching'});
+  const secondDispatch=await denied(journal.record(scope,{...send,phase:'dispatching'}));
+  await journal.record(scope,{...send,phase:'verified',objectiveVerified:true});
+  await journal.finish(scope,'completed');
+  return {missingDraft,wrongDraft,cannotSteal,wrongOperation,oldTurn,secondDispatch,
+   status:(await journal.recent(origin.conversationId))[0]?.status,claim,
+   links:(await journal.linksByTask(scope)).map(row=>row.relation).sort(),
+   evidence:(await journal.receipts(origin.taskId)).map(row=>[row.operation,row.executedInTurnId===scope.turnId])};
+ },journalModule);
+ expect(result).toEqual({missingDraft:true,wrongDraft:true,cannotSteal:true,wrongOperation:true,oldTurn:true,secondDispatch:true,
+  status:'partial',claim:{objectiveId:'o2',objectiveRevision:1,actionId:2},
+  links:['continued','originated'],evidence:[['draft',false],['send_prompt',true]]});
+});

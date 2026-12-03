@@ -78,16 +78,24 @@ These fixtures document coverage, not production results. Use the workflow run f
 | BA-06 exact wording | `intent-reliability.spec.ts` | Private seeded email rows and date evidence; no actual inbox access or model exposure. |
 | BA-07 exact wording | `destination-continuity.spec.ts`, “BA-07” | Intercepted AI site and deterministic model. Separate draft/send approvals and independent response evidence; the character constraint is left for review, not automatic verification. |
 | BA-08 exact wording | `reviewed-search-objective.spec.ts`, “benchmark BA-08” | Intercepted homepage, search results and destination; model responses mocked. Checks all four outcomes in one run, with no extra tab or search. |
+| BA-13 exact wording | `tab-benchmark.spec.ts` | Fresh approval; cancel closes nothing; approved closure affects only the bound tab. |
 | BA-09 exact wording | `section-summary.spec.ts`, “benchmark G” | Intercepted search and documentation pages, deterministic cloud/local responses. Verifies one new search tab, two bounded public candidates, fresh destination approval, verified navigation, and five points from the specific section without exporting its text. |
 | BA-10 exact wording | `repository-benchmark.spec.ts`, positive and tied-winner cases | Intercepted public search. Verifies exactly ranked, rendered cards and descriptions; no live GitHub markup or global ranking claim. |
 | BA-11, BA-12, BA-14, BA-15, BA-18 exact wording | `tab-benchmark.spec.ts` | Verifies tab count, active tab, audio/zoom settings and no automatic Back dispatch; BA-18 remains a manual handoff. |
-| BA-16, BA-17 exact wording | `named-navigation.spec.ts` | Verifies literal address and tab placement; checks unique saved-alias binding and the no-match path without discovery. |
+| BA-16, BA-17, BA-26 exact wording | `named-navigation.spec.ts` | Verifies literal address and tab placement; checks unique saved-alias binding, no-match behavior and the named official origin. |
 | BA-27, BA-28 exact wording | `section-summary.spec.ts` | Uses verified named paragraphs and rendered peer-heading order; page excerpts stay on device. |
-| BA-32, BA-33, BA-40 exact wording | `destination-continuity.spec.ts` | Fresh approval for the original draft; unchanged drifted text; read-only check after one possible submit. |
+| BA-29 exact wording | `repository-benchmark.spec.ts` | Only a verified pair of visible public repository star counts; no navigation or inference. |
+| BA-30, BA-49 exact wording | `section-summary.spec.ts` | Relevant policy section, private-marked content omitted, no execution of page instructions. |
+| BA-31, BA-39 exact wording | `named-navigation.spec.ts` | Same-origin guide from a current verified resource; stale and unbound references ask without navigation. |
+| BA-32/33/40/42 exact wording | `destination-continuity.spec.ts` | Fresh approval for the original draft; unchanged drifted text; read-only check after one possible submit, and no automatic replay of uncertain dispatch. |
 | BA-34, BA-35, BA-36 exact wording | `context-journal.spec.ts` | Restores verified prior settings or zoom alone; refuses to undo a non-reversible new tab. BA-36 does not earn completion. |
+| BA-45 exact wording | `search-followup.spec.ts` | Retry a bounded transient provider failure, then verify exactly one search. |
+| BA-46, BA-47 exact wording | `dynamic-agent.spec.ts` and `website-access.spec.ts` | No Gmail inference without authorized local processing; known payment destination is blocked. |
 | BA-48 exact wording | `named-navigation.spec.ts` | Models a revoked and denied Chrome grant; no navigation or verified receipt is expected. |
 | BA-20, BA-25 exact wording | `visible-items.spec.ts` | Independent search and playback requests; playback requires review and advancing fixture time. |
 | BA-19, BA-21/22/23/24/37/43/50 exact wording | `search-followup.spec.ts` | Delayed second result, sparse organic ranks, preserved presented identity, and refusal or clarification without dispatch. |
+| BA-38 exact wording | `visible-items.spec.ts` | Two identical visible titles require a user choice before dispatch. |
+| BA-41 exact wording | `selective-correction.spec.ts` | Command retries only an eligible pre-dispatch failure while preserving independent verified receipts. |
 | BA-43 subset: delayed, scroll-revealed and reordered results | `search-followup.spec.ts`, context modes | Fixture only. Confirms one search, bounded collection, and an explicit partial result if ranks change; does not certify Google’s current production markup. |
 | Dedicated interruption checks | `context-journal-migration.spec.ts` and `interrupted-history.spec.ts` | Local Chromium storage and test pages. No replay of a historical send is permitted. |
 

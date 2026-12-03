@@ -58,3 +58,35 @@ for(const [id,goal,expected,verified] of [
   if(id==='BA-12')expect(state.active).toBe(nextId);
  }finally{await context.close();await rm(directory,{recursive:true,force:true})}
 });
+
+test('BA-13: requires approval before closing only the bound tab',async()=>{
+ const directory=await mkdtemp(resolve(tmpdir(),'assistant-close-tab-'));
+ const extension=resolve('apps/extension/.output/chrome-mv3-test');
+ const context=await chromium.launchPersistentContext(directory,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
+  args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ try{
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  await context.route('https://example.com/**',r=>r.fulfill({contentType:'text/html',body:'<h1>Tab fixture</h1>'}));
+  const source=await context.newPage();await source.goto('https://example.com/source');
+  const survivor=await context.newPage();await survivor.goto('https://example.com/survivor');
+  const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  const count=context.pages().length,review=panel.getByRole('region',{name:'Tab closure review'});
+  const submit=async()=>{
+   await panel.getByRole('textbox',{name:'Command'}).fill('Close this tab.');
+   await source.bringToFront();await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  };
+  await submit();
+  await expect(review).toContainText('Unsaved changes');
+  expect(context.pages()).toHaveLength(count);
+  await review.getByRole('button',{name:'Cancel'}).evaluate((b:HTMLButtonElement)=>b.click());
+  await expect(panel.locator('.result-message')).toContainText('Nothing was closed');
+  await submit();
+  await expect(review).toBeVisible();
+  const closed=source.waitForEvent('close');
+  await review.getByRole('button',{name:'Close this tab'}).evaluate((b:HTMLButtonElement)=>b.click());
+  await closed;
+  await expect(panel.locator('.result-message')).toContainText('Closed the reviewed tab');
+  await expect(survivor).toHaveURL('https://example.com/survivor');
+  expect(context.pages()).toHaveLength(count-1);
+ }finally{await context.close();await rm(directory,{recursive:true,force:true})}
+});

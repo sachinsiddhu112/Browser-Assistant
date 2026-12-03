@@ -123,7 +123,9 @@ export function semanticPage(expectedUrl:string,request:PageRequest){
   host.baAgentObservation={id:request.id,map};
   // No form values, hidden content, entire DOM, or URLs in the model observation.
   const text=Array.from(document.querySelectorAll<HTMLElement>('main h1,main h2,main p,article h1,article p')).slice(0,100)
-   .filter(x=>visible(x)&&!x.closest('form,[contenteditable]')).slice(0,8).map(x=>clean(x.innerText)).filter(Boolean);
+   .filter(x=>visible(x)&&!x.closest('form,[contenteditable],[data-private],[data-sensitive],[data-message-author-role]')&&
+    !x.querySelector('input,textarea,[contenteditable],[data-private],[data-sensitive]'))
+   .slice(0,8).map(x=>clean(x.innerText)).filter(Boolean);
   const groups=new Map<Element,string>();
   const items=Array.from(map).flatMap(([id,entry])=>{
    if(entry.kind!=='link'||!entry.target||!entry.group)return [];

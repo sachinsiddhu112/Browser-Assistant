@@ -54,3 +54,14 @@ describe('browser resource registry',()=>{
   expect(registry.listForTask('task')).toEqual([]);
  });
 });
+
+it('preserves a revocation tombstone and requires a fresh resource after access is restored',()=>{
+ const registry=new BrowserResourceRegistry('browser-a',()=>100);
+ const previous=registry.record(current(),'task')!;
+ registry.invalidateLive();
+ expect(registry.get(previous.id)?.status).toBe('invalidated');
+ expect(registry.select(previous.id,current())).toBeUndefined();
+ const fresh=registry.record(current(),'new-task')!;
+ expect(fresh.id).not.toBe(previous.id);
+ expect(registry.get(previous.id)?.status).toBe('invalidated');
+});

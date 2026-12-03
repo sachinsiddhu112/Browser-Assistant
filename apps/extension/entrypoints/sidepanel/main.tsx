@@ -177,10 +177,10 @@ function App(){
  const clearOutcomeActions=()=>{responseRecheck.current=undefined;submissionRecheck.current=undefined;objectiveCorrection.current=undefined};
  const [executionLog,setExecutionLog]=useState<Diagnostic[]>([]);
  const [diagnosticCopy,setDiagnosticCopy]=useState('');
- const [composerReview,setComposerReview]=useState<{origin:string;label:string;text:string;operation:'draft'|'send'|'select'|'expand'|'play'}|null>(null);
+ const [composerReview,setComposerReview]=useState<{origin:string;label:string;text:string;operation:'draft'|'send'|'select'|'expand'|'play'|'close_tab'}|null>(null);
  const [composerText,setComposerText]=useState('');
  const composerGate=useRef<((allow:boolean|string)=>void)|null>(null);
- function approveComposer(draft:{origin:string;label:string;text:string;operation:'draft'|'send'|'select'|'expand'|'play'},signal:AbortSignal){
+ function approveComposer(draft:{origin:string;label:string;text:string;operation:'draft'|'send'|'select'|'expand'|'play'|'close_tab'},signal:AbortSignal){
   signal.throwIfAborted();
   return new Promise<boolean|string>(resolve=>{
    const abort=()=>complete(false);
@@ -315,6 +315,18 @@ function App(){
  async function run(){
   const goal=command.trim();
   if(startingChat.current||resetting||!goal||guidedAbort.current||research.busy||research.review||application.busy||application.review||pending||preparing||listening||session&&!terminal(session))return;
+  if(!continueReadOnly&&/^(?:please\s+)?(?:try|retry) the failed step(?: again)?[.!?]*$/i.test(goal)){
+   const retryable=taskOutcome?.objectives.filter(row=>row.retryEligible&&row.status!=='verified')??[];
+   if(taskOutcome?.status==='uncertain'){
+    setIntentQuestion('');
+    setMailAnswer({id:crypto.randomUUID(),text:'The original action may already have run. Check its outcome; nothing was repeated.'});
+    return;
+   }
+   if(objectiveCorrection.current&&retryable.length===1){await checkOutcome('correction',retryable[0].id);return}
+   setIntentQuestion(retryable.length>1?'Which failed objective should I retry? Select its retry button.':
+    'There’s no verified-safe failed step to retry. Nothing was repeated.');
+   return;
+  }
   if(continueReadOnly&&!readOnlyContinuationObjective(goal,continueReadOnly.requirement)){
    setError('Enter a new command for the selected read-only step, or cancel to start an unrelated task.');
    return;
@@ -550,11 +562,11 @@ function App(){
    {draftNotice&&<p className="muted helper">{draftNotice}</p>}
   </form>
 
-  {composerReview&&<section className="card review" aria-label={composerReview.operation==='expand'?'Disclosure review':composerReview.operation==='play'?'Media review':'Review browser draft'}>
-   <h2>{composerReview.operation==='send'?'Send this prompt to the AI site?':composerReview.operation==='select'?'Select this option?':composerReview.operation==='expand'?'Expand this section?':composerReview.operation==='play'?'Play the selected video?':'Enter this draft without sending?'}</h2>
+  {composerReview&&<section className="card review" aria-label={composerReview.operation==='expand'?'Disclosure review':composerReview.operation==='play'?'Media review':composerReview.operation==='close_tab'?'Tab closure review':'Review browser draft'}>
+   <h2>{composerReview.operation==='send'?'Send this prompt to the AI site?':composerReview.operation==='select'?'Select this option?':composerReview.operation==='expand'?'Expand this section?':composerReview.operation==='play'?'Play the selected video?':composerReview.operation==='close_tab'?'Close this tab?':'Enter this draft without sending?'}</h2>
    <p>{composerReview.label} on {composerReview.origin}</p>
    {composerReview.operation==='draft'?<label>Draft text<textarea aria-label="Draft text" value={composerText} maxLength={800} onChange={e=>setComposerText(e.currentTarget.value)}/></label>:<p>{composerReview.text}</p>}
-   <button type="button" className="primary" disabled={composerReview.operation==='draft'&&!composerText.trim()} onClick={()=>composerGate.current?.(composerReview.operation==='draft'?composerText:true)}>{composerReview.operation==='send'?'Send prompt':composerReview.operation==='select'?'Select option':composerReview.operation==='expand'?'Expand and continue':composerReview.operation==='play'?'Play this video':'Enter draft'}</button>
+   <button type="button" className="primary" disabled={composerReview.operation==='draft'&&!composerText.trim()} onClick={()=>composerGate.current?.(composerReview.operation==='draft'?composerText:true)}>{composerReview.operation==='send'?'Send prompt':composerReview.operation==='select'?'Select option':composerReview.operation==='expand'?'Expand and continue':composerReview.operation==='play'?'Play this video':composerReview.operation==='close_tab'?'Close this tab':'Enter draft'}</button>
    <button type="button" className="quiet" onClick={()=>composerGate.current?.(false)}>Cancel</button>
   </section>}
   {siteReview&&<section className="card review" aria-label="Website access review">

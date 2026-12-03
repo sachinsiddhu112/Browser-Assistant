@@ -1,5 +1,5 @@
 import {chatSources,cloudConversation,modelContext,pendingQuestion,type PresentedCollection,type WorkingChat} from '../working-chat';
-import {contextualOrdinal,contextualItemPhrase} from '../agent/item-catalog';
+import {contextualOrdinal,contextualItemPhrase,ownedGuideReference} from '../agent/item-catalog';
 import type {ReversibleTurn} from './reversible';
 
 type WorkingTurn=WorkingChat['turns'][number];
@@ -26,6 +26,7 @@ const terms=(value:string)=>termTokens(value).filter(word=>!stopTerms.has(word))
 export function classifyWorkingTurn(chat:WorkingChat,input:string):TurnIntent{
  if(/\b(?:undo|revert|reverse)\b/i.test(input))return 'undo_action';
  if(/\b(?:open (?:a|two|three|[0-9]+) new tabs?|search (?:google|youtube) for)\b/i.test(input)&&!previous.test(input))return 'new_task';
+ if(ownedGuideReference(input))return 'reference_previous_page';
  if(contextualOrdinal(input)||contextualItemPhrase(input)||itemSelection.test(input)&&itemReference.test(input)||/\b(?:the|that) (?:result|link|video) you (?:showed|found|listed)\b/i.test(input))return 'reference_previous_item';
  if(pendingQuestion(chat)&&(pendingAnswer.test(input)||/^(?:the|a|an)\s+[\p{L}\p{N} -]{2,70}[.!]?$/iu.test(input.trim()))&&!(/\b(?:new tab|new search|instead|then|open|search|click|scroll|send|undo|show|summari[sz]e)\b/i.test(input)))return 'clarification_answer';
  if(/\b(?:correct (?:the|that)|instead of|change (?:the|that|my)|replace (?:the|that|my))\b/i.test(input))return 'correct_task';
@@ -68,6 +69,7 @@ export function resolveWorkingContext(chat:WorkingChat,input:string,options:Work
   const earlier=historic||matches>0;
   if(intent==='clarification_answer'&&(!question||turn.id!==question.id&&turn.resumes!==question.id||turn.note?.kind!=='question'))return [];
   if(intent==='reference_previous_item'&&(!collection||!earlier&&!current&&turn.id!==latest?.id))return [];
+  if(ownedGuideReference(input)&&(turn.id!==latest?.id||!turn.note?.resourceId))return [];
   if(intent==='reference_previous_page'&&!turn.note?.page&&!collection&&!turn.note?.verified?.length&&!turn.note?.resourceId)return [];
   if((intent==='continue_task'||intent==='correct_task')&&!turn.note)return [];
   if(current&&intent!=='reference_previous_item'&&!samePage)return [];

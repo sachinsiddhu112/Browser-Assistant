@@ -238,5 +238,18 @@ test('unified engine finds matching Gmail previews without model or chat exposur
   await expect.poll(async()=>JSON.stringify(await worker.evaluate(()=>chrome.storage.session.get(null)))).toContain('private inbox result was shown locally');
   const stored=await worker.evaluate(()=>chrome.storage.session.get(null));
   expect(JSON.stringify(stored)).not.toContain('Private fixture details');
+  await panel.evaluate(()=>{
+   Object.defineProperty(window,'LanguageModel',{configurable:true,value:{availability:async()=> 'unavailable'}});
+   Object.assign(window,{privateRequests:0});
+   globalThis.fetch=async()=>{(window as any).privateRequests++;throw Error('Private Gmail request must not use cloud')};
+  });
+  await panel.getByRole('textbox',{name:'Command'}).fill('Find my last job application confirmation in Gmail.');
+  await inbox.bringToFront();
+  await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  await expect(panel.locator('.result-message')).toContainText('This step needs private processing');
+  await expect(panel.locator('.result-message')).not.toContainText('Private fixture details');
+  expect(await panel.evaluate(()=>(window as any).privateRequests)).toBe(0);
+  await expect(inbox).toHaveURL('https://mail.google.com/mail/u/0/#inbox');
+
  }finally{await ctx.close();await rm(dir,{recursive:true,force:true})}
 });

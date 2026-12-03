@@ -89,6 +89,10 @@ export class BrowserResourceRegistry {
   for(const item of this.pages.values())if(item.origin===origin&&liveDocument(item))item.status='invalidated';
  }
 
+ invalidateLive() {
+  for(const item of this.pages.values())if(liveDocument(item))item.status='invalidated';
+ }
+
  markActiveTab(windowId:number,tabId:number){
   for(const item of this.pages.values())if(item.windowId===windowId&&liveDocument(item))
    item.status=item.tabId===tabId?'active':'inactive';

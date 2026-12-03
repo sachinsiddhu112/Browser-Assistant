@@ -92,3 +92,11 @@ it('binds an explicitly saved alias to the local mapping and never substitutes a
  expect(trustedDestination(request,[stored,{...stored,key:'other docs'}],[])).toBeUndefined();
  expect(trustedDestination(groundedDestination('Open my saved GitHub website in this tab.')!,[],[])).toBeUndefined();
 });
+
+it('uses the exact official origin for a named official documentation request',()=>{
+ const wanted=groundedDestination('Open the official React documentation.')!;
+ const spoof={key:wanted.key,url:'https://react.dev.example.org/',at:Date.now()};
+ expect(trustedDestination(wanted,[spoof],[spoof])).toMatchObject({
+  source:'known_origin',site:{url:'https://react.dev/',tab:'new'},
+ });
+});
