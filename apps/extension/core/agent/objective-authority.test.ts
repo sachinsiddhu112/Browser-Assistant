@@ -66,7 +66,9 @@ it('preserves the search → presented list → exact ordinal operation dependen
   {id:'o1',requirement:'navigate',target:'google-home'},
   {id:'o2',requirement:'catalog_search',dependsOn:['o1'],authority:{query:'NestJS documentation',placement:'current'}},
   {id:'o3',requirement:'list_items',dependsOn:['o2']},
-  {id:'o4',requirement:'open_link',dependsOn:['o3'],authority:{position:2,placement:'current'}},
+  {id:'o4',requirement:'open_link',dependsOn:['o3','o2'],authority:{position:2,placement:'current'},
+   input:{type:'objective_output',objectiveId:'o3',revision:1,outputKey:'collection'},
+   additionalInputs:[{type:'objective_output',objectiveId:'o2',revision:1,outputKey:'page'}]},
  ]);
  expect(bindObjectiveAuthority(entries.filter(e=>e.id!=='o3'),line,()=> 'google-home')[0].requirement).toBe('unverified_follow_up');
 });
