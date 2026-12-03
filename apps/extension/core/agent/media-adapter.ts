@@ -21,18 +21,20 @@ export function mediaDestination(item:BoundItem){
  return id&&/^[\w-]{11}$/.test(id)?{accept:(url:string)=>sameYouTubeDestination(url,item.url),id}:null;
 }
 
-export async function verifyMediaPlayback(item:BoundItem,tabId:number,active:()=>Promise<Active>,signal:AbortSignal){
- const media=mediaDestination(item);
+export async function verifyMediaPlayback(item:BoundItem,source:Bound,active:()=>Promise<Active>,signal:AbortSignal){
+ const media=mediaDestination(item),{tabId,documentIds}=source;
  if(!media)return 'uncertain' as const;
  let attempted=false,last:number|undefined;
  for(let i=0;i<32;i++){
   signal.throwIfAborted();
   const current=await active();
   if(current.id!==tabId||!current.url||!media.accept(current.url))break;
-  const target=await pageTarget({tabId});
+  const target=await pageTarget({tabId,documentIds});
+  if(target.documentIds[0]!==documentIds[0])break;
   await active();signal.throwIfAborted();
   const [r]=await browser.scripting.executeScript({target,func:inspectYouTubePlayer,args:[media.id,!attempted]});
-  await active();
+  const fresh=await active();signal.throwIfAborted();
+  if(r?.documentId!==documentIds[0]||fresh.id!==tabId||!fresh.url||!media.accept(fresh.url))break;
   if(r?.result?.state==='blocked')return 'autoplay-blocked' as const;
   if(r?.result?.state==='attempted')attempted=true;
   if(r?.result?.state==='running'){

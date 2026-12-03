@@ -42,7 +42,7 @@ test('BA-20/25: resolves page items, searches YouTube without autoplay and verif
     <ytd-video-renderer><a id="video-title" href="/watch?v=lmnopqrstuv">Second song</a></ytd-video-renderer>
     <ytd-video-renderer><a id="video-title" href="/watch?v=zyxwvutsrqp">Third song</a></ytd-video-renderer>
     <ytd-video-renderer hidden><a id="video-title" href="/watch?v=abcdefghij0">Invisible song</a></ytd-video-renderer></main>`:
-     '<main><div id="movie_player"><video autoplay muted playsinline src="/fixture.webm"></video></div></main>';
+     '<main><h1>Playback details</h1><p>Playback details for this fixture.</p><div id="movie_player"><video autoplay muted playsinline src="/fixture.webm"></video></div></main>';
    return r.fulfill({contentType:'text/html',body});
   });
   const site=await context.newPage();
@@ -199,6 +199,17 @@ test('BA-20/25: resolves page items, searches YouTube without autoplay and verif
   await expect(panel.getByRole('status')).toContainText('The video is playing muted',{timeout:12000});
   await expect(panel.locator('.task-outcome summary')).toContainText('completed (1/1 verified)');
   expect(loads).toEqual(['zyxwvutsrqp','lmnopqrstuv','abcdefghijk','abcdefghijk']);
+  const plannerBefore=await panel.evaluate(()=>(globalThis as any).itemRequests.length);
+  await run('Search YouTube for JavaScript closures; then play the first video; then find Playback details on this page');
+  await expect(review).toContainText('First song');
+  expect(loads).toHaveLength(4);
+  await approve();
+  await expect(site).toHaveURL('https://www.youtube.com/watch?v=abcdefghijk');
+  await expect(panel.locator('.task-outcome summary')).toContainText('completed (3/3 verified)');
+  await expect(panel.locator('.result-message')).toContainText('Matching rendered content on the current page');
+  await expect(panel.locator('.result-message')).toContainText('Playback details');
+  expect(loads).toEqual(['zyxwvutsrqp','lmnopqrstuv','abcdefghijk','abcdefghijk','abcdefghijk']);
+  expect(await panel.evaluate(()=>(globalThis as any).itemRequests.length)).toBe(plannerBefore);
   const sent=JSON.stringify(await panel.evaluate(()=>(globalThis as any).itemRequests));
   expect(sent).not.toContain('https://example.org/beta');
   expect(sent).not.toContain('Third song');

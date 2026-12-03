@@ -1564,6 +1564,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    let sectionNavigation:{candidate:string;url:string;sourceUrl:string;documentId:string;tabId:number;heading:string}|undefined;
    let sectionNavigationAttempted=false;
    const sectionSearchRequested=()=>focus?.authority.kind==='summary'&&!!focus.authority.heading&&!focus.authority.paragraphsOnly&&/^\s*(?:please\s+)?(?:find|locate)\s/i.test(focus.source);
+   let verifiedPlaybackPage:{tabId:number;url:string;documentId:string}|undefined;
    const result=await runBrowserAgent({
     signal,goal,taskId,navigationTargets,tabObjective:tabCapability,modelObjectives:inferred,initialSequence:resumed?.previousActionId,
     captureResourceOutput:async(kind,browserTabId)=>{
@@ -1571,8 +1572,12 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       const tab=await same();
       if(kind==='tab')return browserTabId===tab.id?{outputKey:'tab',tab:{tabId:tab.id,windowId}}:undefined;
       if(!tab.url?.startsWith('https:')||protectsInference||privateSurface())return;
-      const doc=await adapter.bindDocument({tabId:tab.id});await same();
-      return {outputKey:'page',page:{tabId:tab.id,windowId,documentId:doc.documentIds[0],sourceKey:await referenceKey(tab.url)}};
+      const played=kind==='playback_page'?verifiedPlaybackPage:undefined;
+      if(kind==='playback_page'&&(!played||played.tabId!==tab.id||played.url!==tab.url||browserTabId!==tab.id))return;
+      const doc=await adapter.bindDocument({tabId:tab.id,...(played?{documentIds:[played.documentId]}:{})});await same();
+      if(played&&doc.documentIds[0]!==played.documentId)return;
+      const page={tabId:tab.id,windowId,documentId:doc.documentIds[0],sourceKey:await referenceKey(tab.url)};
+      return kind==='playback_page'?{outputKey:'playback_page',page}:{outputKey:'page',page};
      }catch{signal.throwIfAborted();return undefined}
     },
     validateResourceOutput:async(output)=>{
@@ -2188,12 +2193,20 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       const source={tabId:tab.id,url:tab.url,documentId:bound.documentIds[0]};
       await adapter.navigateTab(tab.id,item.url);
       if(!await waitForTab(tab.id,media.accept))return status('Could not verify that the approved video opened.','uncertain');
-      const playback=await verifyMediaPlayback(item,tab.id,same,signal);
+      const playerTab=await same(),player=await adapter.bindDocument({tabId:tab.id});
+      if(!playerTab.url||playerTab.id!==tab.id||!media.accept(playerTab.url))
+       return status('The selected video page changed before playback could be verified.','uncertain');
+      const playback=await verifyMediaPlayback(item,player,same,signal);
       if(playback==='uncertain')return status('Video opened, but playback was not verified. Press Play on the video.','uncertain');
       if(playback==='autoplay-blocked')return status('The video page opened, but Chrome blocked autoplay. Press Play on the video.','uncertain');
+      await adapter.bindDocument(player);
+      const reached=await same();
+      verifiedPlaybackPage={tabId:tab.id,url:playerTab.url,documentId:player.documentIds[0]};
+      if(reached.id!==verifiedPlaybackPage.tabId||reached.url!==verifiedPlaybackPage.url)
+       return status('The selected video page changed before playback could be verified.','uncertain');
       await rememberItemNavigation(source);
       const message=playback==='muted'?'The video is playing muted. Unmute it on YouTube to listen.':'Selected video is playing.';
-      return {...status(message),finalResult:message,contextualTargetVerified:contextualItem===item.id?true:undefined};
+      return {...status(message),finalResult:message,browserTabId:tab.id,contextualTargetVerified:contextualItem===item.id?true:undefined};
      },
 
      expand:async d=>{

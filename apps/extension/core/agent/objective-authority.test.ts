@@ -182,3 +182,13 @@ it('compiles a relative search result into a reviewed item instead of a site cal
  const invented={id:'o2',capability:'navigate',dependsOn:['o1'],source:'open the official website',args:{destination:'official',placement:'new'}};
  expect(bindObjectiveAuthority([proposal![0],invented],goal,()=> 'wrong-site')[1].authority).toEqual({kind:'unsupported'});
 });
+
+it('binds a visible-page read to verified playback rather than to the search results',()=>{
+ const goal='Search YouTube for event loops; then play the first video; then find Playback details on this page';
+ const proposal=localObjectiveProposal(goal);
+ expect(proposal?.map(o=>o.capability)).toEqual(['catalog_search','play_media','summarize_page']);
+ const graph=bindObjectiveAuthority(proposal!,goal,()=>undefined);
+ expect(graph[1].input).toMatchObject({objectiveId:'o1',outputKey:'page'});
+ expect(graph[2]).toMatchObject({authority:{kind:'page_discovery',query:'Playback details'},
+  input:{objectiveId:'o2',outputKey:'playback_page',revision:1}});
+});

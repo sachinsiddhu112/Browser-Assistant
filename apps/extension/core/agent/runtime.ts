@@ -64,7 +64,7 @@ type Input={
  tabObjective?:TabObjective;
  standaloneNavigation?:boolean;
  modelObjectives?:readonly BoundObjective[];
- captureResourceOutput?(kind:'tab'|'page',browserTabId?:number):Promise<BrowserResourceOutput|undefined>;
+ captureResourceOutput?(kind:BrowserResourceOutput['outputKey'],browserTabId?:number):Promise<BrowserResourceOutput|undefined>;
  validateResourceOutput?(output:Exclude<VerifiedObjectiveOutput,{outputKey:'collection'}>):Promise<boolean>;
  focus?(objective:BoundObjective|undefined,active?:{id:string;requirement:string},dependencyOutput?:VerifiedObjectiveOutput):void|Promise<void>;
  actualProvider?():PlannerProvider;

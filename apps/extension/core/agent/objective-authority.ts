@@ -1,5 +1,5 @@
 import {pageDiscoveryAuthority} from './page-discovery';
-import type {ObjectiveOutputReference} from '@browser-assistant/shared';
+import type {BrowserResourceOutput,ObjectiveOutputReference} from '@browser-assistant/shared';
 import type {ObjectiveSpec} from './capabilities';
 
 import {groundedDestination} from './site-resolver';
@@ -26,13 +26,15 @@ type SourceAuthority=
  | {kind:'unsupported'};
 export type BoundObjective=ObjectiveSpec & {source:string;authority:SourceAuthority;input?:ObjectiveOutputReference;additionalInputs?:readonly ObjectiveOutputReference[]};
 export function objectiveInputs(o:BoundObjective):readonly ObjectiveOutputReference[]{return [...(o.input?[o.input]:[]),...(o.additionalInputs??[])];}
-export function resourceOutputKind(o:BoundObjective):'tab'|'page'|undefined{
+export function resourceOutputKind(o:BoundObjective):BrowserResourceOutput['outputKey']|undefined{
  const a=o.authority;
  return a.kind==='tab'&&a.operation==='new'?'tab':
+  a.kind==='item'&&a.action==='play'&&o.requirement==='play_media'?'playback_page':
   a.kind==='navigate'||a.kind==='restore_search'||a.kind==='search'||a.kind==='reviewed_search_item'||a.kind==='item'&&a.action==='open'?'page':undefined;
 }
-export function acceptsResourceOutput(o:BoundObjective,key:'tab'|'page'){
+export function acceptsResourceOutput(o:BoundObjective,key:BrowserResourceOutput['outputKey']){
  const a=o.authority;
+ if(key==='playback_page'&&a.kind!=='tab')return ['list','summary','page_discovery'].includes(a.kind);
  if(a.kind==='navigate')return key==='tab'&&a.destination.tab==='current';
  if(a.kind==='tab')return ['mute','unmute','zoom_in','zoom_out','zoom_reset','reset_zoom'].includes(a.operation);
  if(a.kind==='search')return a.placement==='current';
@@ -62,7 +64,7 @@ function objectiveClauses(goal:string){
 export const possibleCompound=(goal:string)=>objectiveClauses(goal).length>1;
 export function compoundSearchObjectives(goal:string){
  const clauses=objectiveClauses(goal);
- return clauses.length>=3&&clauses.some(source=>summaryAuthority(source)!==undefined||presentedCount(source)!==undefined);
+ return clauses.length>=3&&clauses.some(source=>summaryAuthority(source)!==undefined||pageDiscoveryAuthority(source)!==undefined||presentedCount(source)!==undefined);
 }
 
 const trim=(t:string)=>t.trim().replace(/[.!?]+$/,'').trim();

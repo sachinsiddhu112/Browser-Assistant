@@ -818,3 +818,33 @@ describe('journaled section and list discovery',()=>{
   expect(events.map(e=>e.phase)).toEqual(['dispatching','not_dispatched']);
  });
 });
+
+it.each(['verified','replaced','uncertain'] as const)('binds the later read to %s playback evidence',async mode=>{
+ const {input}=fixture([{kind:'play_media',observation:'o',element:'video'}]);
+ const player={tabId:9,windowId:1,documentId:'video-doc',sourceKey:'a'.repeat(64)};
+ const play=vi.fn(async()=>mode==='uncertain'?{status:'uncertain' as const,summary:'Playback unverified'}:
+  {status:'verified' as const,summary:'Playing',contextualTargetVerified:true as const,browserTabId:9});
+ const capture=vi.fn(async()=>({outputKey:'playback_page' as const,page:player}));
+ const validate=vi.fn(async()=>mode==='verified');
+ const summarizePage=vi.fn(async()=> 'Visible playback page details');
+ const result=await runBrowserAgent({...input,goal:'Play the first video; then summarize this page',
+  modelObjectives:[
+   {id:'o1',requirement:'play_media',dependsOn:[],source:'Play the first video',authority:{kind:'item',action:'play',position:1,placement:'current'}},
+   {id:'o2',requirement:'summarize_page',dependsOn:['o1'],source:'summarize this page',authority:{kind:'summary'},
+    input:{type:'objective_output',outputKey:'playback_page',objectiveId:'o1',revision:1}},
+  ],observe:async()=>({...observation,resolvedItem:'video',elements:[{id:'video',kind:'link',purpose:'video_result'}],
+   items:[{id:'video',observationId:'o',title:'First video',kind:'video',position:1,groupId:'g1',collection:'content'}]}),
+  tools:{...input.tools,play_media:play},captureResourceOutput:capture,validateResourceOutput:validate,summarizePage});
+ expect(play).toHaveBeenCalledTimes(1);
+ if(mode!=='uncertain'){
+  expect(capture).toHaveBeenCalledWith('playback_page',9);
+  expect(validate).toHaveBeenCalledWith(expect.objectContaining({outputKey:'playback_page',page:player,objectiveId:'o1',actionId:1,revision:1}));
+ }else expect(capture).not.toHaveBeenCalled();
+ if(mode==='verified'){
+  expect(summarizePage).toHaveBeenCalledTimes(1);
+  expect(result).toMatchObject({outcome:{status:'completed',verified:2}});
+ }else{
+  expect(summarizePage).not.toHaveBeenCalled();
+  expect(result).not.toMatchObject({outcome:{status:'completed'}});
+ }
+});
