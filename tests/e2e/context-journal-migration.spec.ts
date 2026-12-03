@@ -357,7 +357,7 @@ test('continues a ready read in a mixed saved workflow without granting the late
   const origin={taskId:crypto.randomUUID(),conversationId:crypto.randomUUID(),turnId:crypto.randomUUID()};
   const graph=[
    {id:'o1',requirement:'summarize_page',dependsOn:[]},
-   {id:'o2',requirement:'draft',dependsOn:['o1']},
+   {id:'o2',requirement:'draft',dependsOn:[]},
   ];
   await journal.begin(origin);
   await journal.stageObjectives(origin,graph);

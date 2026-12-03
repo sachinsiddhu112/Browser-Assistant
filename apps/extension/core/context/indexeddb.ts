@@ -148,7 +148,8 @@ export function createIndexedJournal(factory:IDBFactory,name='browser-assistant-
   // execute any other objective in this turn.
   if(!pending.length||pending.some(row=>row.status!=='pending'))return;
   const verified=new Set(active.filter(row=>row.status==='verified').map(row=>row.id));
-  const ready=pending.filter(row=>row.dependsOn.every(id=>verified.has(id)));
+  const ready=pending.filter(row=>(row.requirement==='summarize_page'||row.requirement==='list_items')&&
+   row.dependsOn.every(id=>verified.has(id)));
   if(ready.length!==1)return;
   const objective=ready[0],requirement=objective.requirement;
   if(requirement!=='summarize_page'&&requirement!=='list_items')return;

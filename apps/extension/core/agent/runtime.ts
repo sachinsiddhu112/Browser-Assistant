@@ -58,6 +58,7 @@ type Input={
  reconcileSubmission?(signal:AbortSignal):Promise<OutcomeCheck & {observationId?:string}>;
  listOutcome?:ListVerification;
  summaryFailureMessage?():string|undefined;
+ retrySummary?(signal:AbortSignal):Promise<{summary:string;observationId:string}|undefined>;
  summarizePage?(observation:AgentContext['observation'],signal:AbortSignal):Promise<string|undefined>;
  tabObjective?:TabObjective;
  standaloneNavigation?:boolean;
@@ -280,6 +281,42 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   };
   return {...initial,correctOutcome};
  }
+ function offerSummaryCorrection(id:string,priorObservationId:string,message:string){
+  const retry=input.retrySummary;
+  if(!retry)return result(message,'OUTCOME_UNVERIFIED');
+  outcomeOverrides.set(id,{retryEligible:true,code:'OUTCOME_UNVERIFIED'});
+  const initial=result(message,'OUTCOME_UNVERIFIED');
+  let spent=false;
+  const correctOutcome:CorrectOutcome=async(requested,signal)=>{
+   if(spent||requested.length!==1||requested[0]!==id||state.current?.id!==id)
+    return {message:'That summary is not eligible for retry.',outcome:currentReport()};
+   spent=true;
+   outcomeOverrides.set(id,{code:'OUTCOME_UNVERIFIED'});
+   if(signal.aborted)return {message:'Summary retry cancelled.',outcome:currentReport()};
+   const fresh=await retry(signal).catch(()=>undefined);
+   if(signal.aborted||!fresh?.summary||!fresh.observationId||fresh.observationId===priorObservationId)
+    return {message:'The summary could not be verified on the original page. Nothing else was retried.',outcome:currentReport()};
+   const actionId=++sequence;
+   const event={taskId:input.taskId??'',actionId,objectiveId:id,operation:'page_summary',
+    objectives:state.objectives.map(({id,requirement,dependsOn})=>({id,requirement,dependsOn}))};
+   try{await input.journalCorrection?.({...event,phase:'dispatching'})}
+   catch{return {message:'The summary retry could not be recorded safely.',outcome:currentReport()}}
+   if(signal.aborted){
+    await input.journalCorrection?.({...event,phase:'not_dispatched'},'partial').catch(()=>{});
+    return {message:'Summary retry cancelled.',outcome:currentReport()};
+   }
+   const receipt=state.verify('page_summary',fresh.observationId,actionId,undefined,false,true);
+   outcomeOverrides.set(id,{status:'verified',revision:2,checks:2,evidence:{kind:'read',revision:2,attempt:2,observationId:fresh.observationId}});
+   const report=currentReport();
+   const saved=await Promise.all([
+    input.checkpoint({history,inFlight:false,receipt:{actionId,kind:'page_summary',objectiveId:receipt.objectiveId,read:true}}),
+    input.journalCorrection?.({...event,phase:'verified',objectiveVerified:true},report.status==='completed'?'completed':'partial'),
+   ]).then(()=>true,()=>false);
+   return {message:fresh.summary+(!saved?' The confirmed result could not be recorded for later use.':'')+
+    (report.status==='completed'?'':'\n\nNo other objective was retried.'),outcome:report};
+  };
+  return {...initial,correctOutcome};
+ }
  function offerListCorrection(id:string,prior:ListRead,expectedCount:number,message:string){
   const recheck=input.listOutcome?.recheck;
   if(!recheck||!prior.titles.length)return result(message,'EXPECTED_COUNT_MISMATCH');
@@ -444,7 +481,10 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    const objective=state.current!;
    const summary=await input.summarizePage(observation,input.signal);
    input.signal.throwIfAborted();
-   if(!summary)return result(input.summaryFailureMessage?.()??'I couldn’t summarize the verified page with an available private model. No page text was sent to the cloud.','OUTCOME_UNVERIFIED');
+   if(!summary){
+    const message=input.summaryFailureMessage?.()??'I couldn’t summarize the verified page with an available private model. No page text was sent to the cloud.';
+    return objective.requirement==='summarize_page'?offerSummaryCorrection(objective.id,observation.id,message):result(message,'OUTCOME_UNVERIFIED');
+   }
    await journalRead('page_summary',objective.id);
    const receipt=state.verify('page_summary',observation.id,sequence,undefined,false,true);
    await input.checkpoint({history,inFlight:false,receipt:{actionId:sequence,kind:'page_summary',objectiveId:receipt.objectiveId,read:true}});

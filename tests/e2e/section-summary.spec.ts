@@ -37,9 +37,15 @@ test('a counted on-device summary uses only the requested visible section and ve
   await run();
   await expect(result).toContainText('couldn’t summarize the verified page');
   await expect(panel.locator('.task-outcome summary')).not.toContainText('completed (1/1 verified)');
+  await panel.evaluate(()=>(globalThis as any).summaryFixture.bad=false);
+  await page.bringToFront();
+  await panel.getByRole('button',{name:'Retry objective o1'}).evaluate((button:HTMLButtonElement)=>button.click());
+  await expect(result).toContainText('2. Close the connection');
+  await expect(panel.locator('.task-outcome summary')).toContainText('completed (1/1 verified)');
+  await expect(panel.getByRole('button',{name:'Retry objective o1'})).toHaveCount(0);
   const {calls,cloud}=await panel.evaluate(()=>(globalThis as any).summaryFixture);
   expect(cloud).toBe(0);
-  expect(calls).toEqual(Array.from({length:2},()=>({instruction:'Summarize the visible document',count:2,
+  expect(calls).toEqual(Array.from({length:3},()=>({instruction:'Summarize the visible document',count:2,
    excerpts:['Start by opening a connection.','End by closing the connection.']})));
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
@@ -59,8 +65,10 @@ test('benchmark G: one new search tab, reviewed official documentation, and five
    '<main><div id="search"><a href="https://example.org/blog"><h3>Third-party tutorial</h3></a>'+
    '<a href="'+docs+'"><h3>useEffect – React</h3></a></div><p>SEARCH-BODY-ONLY</p></main>'})});
   await context.route(docs,r=>{visits++;return r.fulfill({contentType:'text/html; charset=utf-8',body:
-   '<main><h1>React API</h1><h2>useEffect</h2>'+excerpts.map(line=>'<p>'+line+'</p>').join('')+
-   '<h2>Another Hook</h2><p>UNRELATED-APPENDIX</p></main>'})});
+   '<main><h1>React API</h1><div style="height:240vh"></div><div id="lazy"></div></main>'+
+   '<script>addEventListener("scroll",()=>{if(scrollY>0)document.querySelector("#lazy").innerHTML='+JSON.stringify(
+    '<h2>useEffect</h2>'+excerpts.map(line=>'<p>'+line+'</p>').join('')+'<h2>Another Hook</h2><p>UNRELATED-APPENDIX</p>')+
+    '},{once:true})</script>'})});
   const starter=await context.newPage();await starter.goto('https://example.com/start');
   const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
   const goal='Open a new tab, search for React official documentation, open the official website, find the section about useEffect, and summarize it in five points.';

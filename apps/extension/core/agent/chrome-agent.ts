@@ -657,7 +657,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      }
      return observed;
     };
-  const summarizeObserved=async(observation:AgentContext['observation'],checkSignal:AbortSignal)=>{
+  let summaryRetryTarget:{tabId:number;url:string;documentId:string}|undefined;
+  const summarizeObserved=async(observation:AgentContext['observation'],checkSignal:AbortSignal,allowTraversal=false)=>{
      if(focus?.authority.kind==='repository_compare'){
       const evidence=await readRepositoryComparison(checkSignal);
       if(!evidence)return;
@@ -666,18 +667,39 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        (index+1)+'. '+row.name+' ('+row.stars+' stars): '+row.description).join('\n');
      }
      if(!bound||protectsInference)return undefined;
-     const tab=await same(),document=bound;
+     const tab=await same(),boundDocument=bound;
      if(!tab.url||privateMailbox(tab.url))return undefined;
      const url=tab.url,summary=focus?.authority.kind==='summary'?focus.authority:undefined;
      let summarizer:Awaited<ReturnType<typeof createLocalTaskModel>>|undefined;
      try{
       const count=summary?.count;
       const captureNamed=async()=>{
-       const [entry]=await browser.scripting.executeScript({target:document,func:captureSectionEvidence,args:[url,summary!.heading!]});
+       const [entry]=await browser.scripting.executeScript({target:boundDocument,func:captureSectionEvidence,args:[url,summary!.heading!]});
        await same();checkSignal.throwIfAborted();
-       if(entry?.documentId===document.documentIds[0]&&entry.result?.status==='verified')return entry.result;
+       if(entry?.documentId===boundDocument.documentIds[0])return entry.result;
       };
-      const section=summary?.heading?await captureNamed():undefined;
+      let match=summary?.heading?await captureNamed():undefined;
+      if(match?.status==='missing'&&allowTraversal&&publicResearchUrl(url)===url&&
+         focus&&/^\s*(?:please\s+)?(?:find|locate)\s/i.test(focus.source)){
+       for(let step=0;step<2&&match?.status==='missing';step++){
+        const target=await pageTarget(boundDocument);
+        await same();checkSignal.throwIfAborted();
+        const [move]=await browser.scripting.executeScript({target,func:(expectedUrl:string)=>{
+         if(location.href!==expectedUrl||document.visibilityState!=='visible'||document.querySelector('dialog[open],[aria-modal="true"]'))return false;
+         const root=document.scrollingElement;
+         if(!root||root.scrollHeight-(scrollY+innerHeight)<2)return false;
+         scrollBy({top:Math.round(innerHeight*.9),behavior:'instant'});
+         return true;
+        },args:[url]});
+        if(move?.documentId!==boundDocument.documentIds[0]||!move.result)break;
+        for(let attempt=0;attempt<3&&match?.status==='missing';attempt++){
+         await new Promise<void>(resolve=>setTimeout(resolve,120));
+         checkSignal.throwIfAborted();await same();
+         match=await captureNamed();
+        }
+       }
+      }
+      const section=match?.status==='verified'?match:undefined;
       if(summary?.heading&&!section)return undefined;
       const excerpts=(section?.excerpts??observation.text??[]).slice(0,16).map(t=>t.slice(0,450));
       if(!excerpts.length)return undefined;
@@ -687,16 +709,16 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        ...(count?{responseConstraint:{type:'object',additionalProperties:false,required:['points'],properties:{points:{type:'array',maxItems:count,items:{type:'string',maxLength:220}}}}}:{})});
       checkSignal.throwIfAborted();
       await same();
-      const checked=await pageTarget(document);
-      if(checked.documentIds[0]!==document.documentIds[0])return undefined;
+      const checked=await pageTarget(boundDocument);
+      if(checked.documentIds[0]!==boundDocument.documentIds[0])return undefined;
       if(section){
        const fresh=await captureNamed();
-       if(!fresh||fresh.heading!==section.heading||fresh.excerpts.slice(0,16).map(t=>t.slice(0,450)).join('\n')!==excerpts.join('\n'))return undefined;
+       if(fresh?.status!=='verified'||fresh.heading!==section.heading||fresh.excerpts.slice(0,16).map(t=>t.slice(0,450)).join('\n')!==excerpts.join('\n'))return undefined;
       }else{
        const [fresh]=await browser.scripting.executeScript({target:checked,func:semanticPage,
         args:[url,{kind:'observe',id:crypto.randomUUID()}]});
        await same();checkSignal.throwIfAborted();
-       if(fresh?.documentId!==document.documentIds[0]||fresh.result?.kind!=='observation'||
+       if(fresh?.documentId!==boundDocument.documentIds[0]||fresh.result?.kind!=='observation'||
           fresh.result.text.slice(0,16).map(t=>t.slice(0,450)).join('\n')!==excerpts.join('\n'))return undefined;
       }
       if(count){
@@ -1112,7 +1134,24 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     },
     summaryFailureMessage:()=>focus?.authority.kind==='repository_compare'?
      'I couldn’t verify three comparable rendered repositories and a unique highest star count. No repository was opened.':undefined,
-    summarizePage:summarizeObserved,
+    summarizePage:async(observation,checkSignal)=>{
+     const tab=await same();
+     summaryRetryTarget=!resumed&&focus?.authority.kind==='summary'&&bound&&tab.url&&!protectsInference&&!privateMailbox(tab.url)?
+      {tabId:tab.id,url:tab.url,documentId:bound.documentIds[0]}:undefined;
+     return summarizeObserved(observation,checkSignal,!resumed);
+    },
+    retrySummary:resumed?undefined:async checkSignal=>{
+     const target=summaryRetryTarget;
+     if(!target)return;
+     checkSignal.throwIfAborted();
+     const tab=await same();
+     if(tab.id!==target.tabId||tab.url!==target.url)return;
+     const fresh=await observe();
+     checkSignal.throwIfAborted();
+     if(bound?.documentIds[0]!==target.documentId)return;
+     const summary=await summarizeObserved(fresh,checkSignal);
+     return summary?{summary,observationId:fresh.id}:undefined;
+    },
     verifyPromptResponse:async(checkSignal)=>{
      checkSignal.throwIfAborted();
      if(!responseBaseline||!responseBinding||!expected?.url)return {status:'uncertain',message:'This page does not expose response evidence I can verify. Check the AI tab.'};

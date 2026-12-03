@@ -523,3 +523,32 @@ it.each(['grows','drifts','cancelled'] as const)('selectively rechecks only the 
  expect(input.decide).toHaveBeenCalledTimes(1);
  expect(verify).toHaveBeenCalledTimes(3);
 });
+
+it('retries only a failed page summary and preserves earlier navigation without running later writes',async()=>{
+ const {input}=fixture([{kind:'navigate',candidate:'site-1'}]);
+ const retrySummary=vi.fn(async()=>({summary:'One grounded result.',observationId:'fresh-summary'}));
+ const journalCorrection=vi.fn(async()=>{});
+ const navigate=vi.fn(async()=>({status:'verified' as const,summary:'Opened the approved page.'}));
+ const result=await runBrowserAgent({...input,goal:'Open the site, summarize the page, then draft a message',taskId:'fixture',
+  modelObjectives:[
+   {id:'o1',requirement:'navigate',dependsOn:[],source:'Open the site',target:'site-1',
+    authority:{kind:'navigate',destination:{reference:'example.org',key:'example org',tab:'current',literal:undefined,follow:undefined,explicitSite:true}}},
+   {id:'o2',requirement:'summarize_page',dependsOn:['o1'],source:'summarize the page',authority:{kind:'summary'}},
+   {id:'o3',requirement:'unverified_follow_up',dependsOn:['o2'],source:'draft a message',authority:{kind:'unsupported'}},
+  ],
+  summarizePage:async()=>undefined,retrySummary,journalCorrection,tools:{...input.tools,navigate}});
+ if(result.kind!=='result'||!result.correctOutcome)throw Error('Summary retry was not offered');
+ expect(result.outcome?.objectives[1]).toMatchObject({id:'o2',retryEligible:true});
+ await result.correctOutcome(['o1'],new AbortController().signal);
+ expect(retrySummary).not.toHaveBeenCalled();
+ const retried=await result.correctOutcome(['o2'],new AbortController().signal);
+ expect(retried).toMatchObject({message:'One grounded result.\n\nNo other objective was retried.',
+  outcome:{status:'partially_completed',verified:2,required:3}});
+ expect(retried.outcome.objectives[0]).toEqual(result.outcome?.objectives[0]);
+ expect(retried.outcome.objectives[1]).toMatchObject({status:'verified',evidence:{kind:'read',observationId:'fresh-summary'}});
+ expect(journalCorrection).toHaveBeenCalledTimes(2);
+ await result.correctOutcome(['o2'],new AbortController().signal);
+ expect(retrySummary).toHaveBeenCalledTimes(1);
+ expect(navigate).toHaveBeenCalledTimes(1);
+ expect(input.tools.draft).not.toHaveBeenCalled();
+});
