@@ -191,3 +191,5 @@ For approved unread review, the body read now binds to the reviewed, untruncated
 
 ### Typed playback-page dependency
 A verified play objective can now publish a local `playback_page` result bound to the exact document on which the approved player clock advanced. A dependent visible-page read or tab setting must consume that exact verified producer and revalidate its tab, route and document. Autoplay denial, an uncertain clock, or a changed document never authorizes the next objective. The read covers visible page content only; it does not transcribe video or send playback evidence to a provider. This does not enable independent scheduling or replay of playback.
+
+Legacy document scrolls distinguish a proven pre-dispatch stop (no space, inactive document or modal) from a possible effect without valid directed movement. Ranked and ordinary scrolls retain uncertainty if Chrome loses the response or the page changes after dispatch. Playback likewise retains uncertainty if document or tab confirmation fails after issuing the navigation; no dependent action or automatic replay follows.

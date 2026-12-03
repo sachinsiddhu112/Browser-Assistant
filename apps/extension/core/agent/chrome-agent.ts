@@ -24,7 +24,7 @@ import {assertTabOriginAllowed,BLOCKED_ORIGINS_KEY} from '../blocked-origins';
 import {approvesNextMailPage,captureMailPreviews,captureApplicationEvidence,type ApplicationEvidence,requestsTodayApplications,requestsOpenApplicationMessage,requestsUnreadApplicationReview,captureUnreadApplicationReview,mailboxPage,privateMailbox} from '../private-mail';
 import {parseNamedSite,parseSiteIntent,type SiteIntent,type TabPlacement} from '../site-intent';
 import {captureResponseEvidence} from './response-evidence';
-import {semanticPage,verifyDraft,scrollObservedRankedList} from './semantic-page';
+import {semanticPage,verifyDraft,scrollObservedRankedList,scrollObservedDocument} from './semantic-page';
 import {explicitDestinationSequence,TaskState} from './task-state';
 import {runBrowserAgent,type AgentRunResult,type DiscoveryScroll} from './runtime';
 import {bindObjectiveAuthority,localObjectiveProposal,possibleCompound,compoundSearchObjectives,summaryAuthority,type BoundObjective} from './objective-authority';
@@ -2191,22 +2191,26 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       await assertSiteAccess(item.url);
       await same();signal.throwIfAborted();
       const source={tabId:tab.id,url:tab.url,documentId:bound.documentIds[0]};
-      await adapter.navigateTab(tab.id,item.url);
-      if(!await waitForTab(tab.id,media.accept))return status('Could not verify that the approved video opened.','uncertain');
-      const playerTab=await same(),player=await adapter.bindDocument({tabId:tab.id});
-      if(!playerTab.url||playerTab.id!==tab.id||!media.accept(playerTab.url))
-       return status('The selected video page changed before playback could be verified.','uncertain');
-      const playback=await verifyMediaPlayback(item,player,same,signal);
-      if(playback==='uncertain')return status('Video opened, but playback was not verified. Press Play on the video.','uncertain');
-      if(playback==='autoplay-blocked')return status('The video page opened, but Chrome blocked autoplay. Press Play on the video.','uncertain');
-      await adapter.bindDocument(player);
-      const reached=await same();
-      verifiedPlaybackPage={tabId:tab.id,url:playerTab.url,documentId:player.documentIds[0]};
-      if(reached.id!==verifiedPlaybackPage.tabId||reached.url!==verifiedPlaybackPage.url)
-       return status('The selected video page changed before playback could be verified.','uncertain');
-      await rememberItemNavigation(source);
-      const message=playback==='muted'?'The video is playing muted. Unmute it on YouTube to listen.':'Selected video is playing.';
-      return {...status(message),finalResult:message,browserTabId:tab.id,contextualTargetVerified:contextualItem===item.id?true:undefined};
+      try{
+       await adapter.navigateTab(tab.id,item.url);
+       if(!await waitForTab(tab.id,media.accept))return status('Could not verify that the approved video opened.','uncertain');
+       const playerTab=await same(),player=await adapter.bindDocument({tabId:tab.id});
+       if(!playerTab.url||playerTab.id!==tab.id||!media.accept(playerTab.url))
+        return status('The selected video page changed before playback could be verified.','uncertain');
+       const playback=await verifyMediaPlayback(item,player,same,signal);
+       if(playback==='uncertain')return status('Video opened, but playback was not verified. Press Play on the video.','uncertain');
+       if(playback==='autoplay-blocked')return status('The video page opened, but Chrome blocked autoplay. Press Play on the video.','uncertain');
+       await adapter.bindDocument(player);
+       const reached=await same();
+       verifiedPlaybackPage={tabId:tab.id,url:playerTab.url,documentId:player.documentIds[0]};
+       if(reached.id!==verifiedPlaybackPage.tabId||reached.url!==verifiedPlaybackPage.url)
+        return status('The selected video page changed before playback could be verified.','uncertain');
+       await rememberItemNavigation(source);
+       const message=playback==='muted'?'The video is playing muted. Unmute it on YouTube to listen.':'Selected video is playing.';
+       return {...status(message),finalResult:message,browserTabId:tab.id,contextualTargetVerified:contextualItem===item.id?true:undefined};
+      }catch{
+       return status('The video may have opened or played, but its result could not be verified. The action was not repeated.','uncertain');
+      }
      },
 
      expand:async d=>{
@@ -2227,24 +2231,21 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       const target=await adapter.bindDocument(bound);
       await same();signal.throwIfAborted();
       const rankedGroup=scoped&&items.find(item=>item.collection==='content'&&item.logicalSize!==undefined)?.groupId;
-      if(rankedGroup&&scoped){
-       const [result]=await adapter.executeScript({target,func:scrollObservedRankedList,args:[tab.url,scoped.observationId,rankedGroup]});
+      try{
+       const [result]=rankedGroup&&scoped?
+        await adapter.executeScript({target,func:scrollObservedRankedList,args:[tab.url,scoped.observationId,rankedGroup]}):
+        await adapter.executeScript({target,func:scrollObservedDocument,args:[tab.url,d.direction]});
        if(result?.documentId!==target.documentIds[0]||result.result==='uncertain')
-        return status('The ranked list did not produce verified movement. Nothing was opened.','uncertain');
-       if(result.result!=='verified')return status('The ranked list changed before dispatch. Nothing was scrolled.','blocked');
+        return status('The page may have scrolled, but the movement could not be verified. It was not repeated.','uncertain');
+       if(result.result==='not_dispatched')
+        return status('The page was not ready or had no room to scroll in that direction. Nothing was scrolled.','blocked');
+       if(result.result!=='verified')return status('The scroll result was missing. It was not repeated.','uncertain');
+       await adapter.bindDocument(target);
        await same();
-       return status('Scroll completed on the verified ranked list.');
+       return status(rankedGroup?'Scroll completed on the verified ranked list.':'Scroll completed on the verified tab.');
+      }catch{
+       return status('The scroll may have run before the page changed. It was not repeated.','uncertain');
       }
-      const [moved]=await adapter.executeScript({target,func:async(direction:string,url:string)=>{
-       if(location.href!==url||document.visibilityState!=='visible'||document.querySelector('dialog[open],[aria-modal="true"]'))return false;
-       const before=scrollY;scrollBy({top:Math.round(innerHeight*.78)*(direction==='down'?1:-1),behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
-       await new Promise(resolve=>setTimeout(resolve,490));
-       return Math.abs(scrollY-before)>1;
-      },args:[d.direction,tab.url]});
-      if(moved?.documentId!==target.documentIds[0])return status('The page changed during scrolling. No item was opened.','uncertain');
-      if(!moved?.result)return status('The page did not scroll in that direction.','blocked');
-      await same();
-      return status('Scroll completed on the verified tab.');
      },
      research:async d=>{
       if(protectsInference||!/\b(?:research|compare|comparison|differences|look up)\b/i.test(goal)||

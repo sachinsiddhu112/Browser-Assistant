@@ -327,3 +327,17 @@ export async function scrollObservedRankedList(expectedUrl:string,observationId:
  await new Promise(resolve=>setTimeout(resolve,150));
  return group.isConnected&&location.href===expectedUrl&&scrollY>before?'verified' as const:'uncertain' as const;
 }
+
+/** Isolated world: distinguish a provably untouched page from a scroll whose
+ * movement could not be measured after dispatch. */
+export async function scrollObservedDocument(expectedUrl:string,direction:'up'|'down'){
+ if((direction!=='up'&&direction!=='down')||location.href!==expectedUrl||document.visibilityState!=='visible'||
+    document.querySelector('dialog[open],[aria-modal="true"]'))return 'not_dispatched' as const;
+ const root=document.scrollingElement,before=scrollY,sign=direction==='down'?1:-1;
+ const remaining=sign===1?(root?.scrollHeight??0)-before-innerHeight:before;
+ if(!root||remaining<2||innerHeight<2)return 'not_dispatched' as const;
+ scrollBy({top:Math.round(innerHeight*.78)*sign,behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
+ await new Promise(resolve=>setTimeout(resolve,490));
+ return location.href===expectedUrl&&document.visibilityState==='visible'&&
+  root===document.scrollingElement&&(scrollY-before)*sign>1?'verified' as const:'uncertain' as const;
+}
