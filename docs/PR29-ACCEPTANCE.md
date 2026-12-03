@@ -29,3 +29,11 @@ Base: merged PR #28, main 6f532dd9c2edb26f549832891a3f1284f7136733. This is an i
 | Real-provider and live acceptance | Not run |
 
 No benchmark expectation changes. Preserve the original BA-1 results ledger. No merge or deployment authorized. Live tests require a matched extension/backend and an authorized reachable browser profile; controlled fixtures are not live-site evidence.
+
+
+## Second implementation batch
+
+- The unified runtime consumes the active bound search authority (or the existing task-level authorized search) directly, preserving the exact query, engine and placement. No second model decision is needed. The existing handler authorization, dispatch ledger and destination verification remain authoritative. No broader search authority was added. Regression tests cover Google/YouTube, navigation dependency, and uncertainty without replay.
+- Fresh self-contained search classification is now shared with the Chrome agent, which excludes historical item/collection references for these commands, and the side panel discards historical ordinal scope for new tasks. Existing explicit historical references and current-page binding are preserved. This is bounded deterministic classification, not full semantic intent parsing or typed objective outputs.
+- Corrected the missing `group` field in the first batch's runtime test (first CI typecheck failure); updated the existing grounded-tab test to require zero model calls, consistent with the new execution contract. No benchmark expectations changed.
+- Exact-head CI and live-browser verification remain required. Full clarification lifecycle and arbitrary command composition remain pending.

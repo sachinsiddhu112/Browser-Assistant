@@ -378,8 +378,8 @@ function App(){
     chatTurn.current=started.turn?.id;past=WorkingChat.parse(started.past);
     setChat(WorkingChat.parse(started.chat));
    }else chatTurn.current=undefined;
-   const ordinalScope=contextualOrdinal(goal)?.scope;
    const referenceIntent=past?classifyWorkingTurn(past,goal):undefined;
+   const ordinalScope=referenceIntent==='new_task'?undefined:contextualOrdinal(goal)?.scope;
    let liveReference:{tabId:number;documentId:string}|undefined;
    if(referenceIntent==='reference_previous_page'||referenceIntent==='reference_previous_item'){
     const [tab]=await browser.tabs.query({active:true,windowId:window.id});
@@ -425,7 +425,7 @@ function App(){
    }
    const targetResource=scope?.resolved.status==='selected'&&scope.resolved.intent==='reference_previous_page'?
     scope.resolved.turn.note?.resourceId:undefined;
-   const collections=ordinalScope==='current'?[]:scope?.collections??[];
+   const collections=ordinalScope==='current'||referenceIntent==='new_task'?[]:scope?.collections??[];
    if(ordinalScope==='presented'&&!collections.length){
     setIntentQuestion('I can’t verify which earlier list you mean. Name the search or open the result list again.');
     return;

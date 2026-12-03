@@ -440,14 +440,14 @@ it('rejects an explicit count outside the browser limit without planning or exec
 });
 
 it.each([['Put me in an empty tab',1],['Give me three fresh browser tabs',3]] as const)(
- 'bounds model-driven tab dispatch for %s to %s verified receipts',async(goal,count)=>{
+ 'executes grounded tab dispatch for %s to %s verified receipts without a model',async(goal,count)=>{
   const {input}=fixture([]);
   const decide=vi.fn(async()=>({kind:'tab',operation:'new'} as const));
   let id=100;
   const tab=vi.fn(async()=>({status:'verified' as const,summary:'Opened a blank new tab',browserTabId:id++}));
   const result=await runBrowserAgent({...input,goal,decide,tools:{...input.tools,tab}});
   expect(result).toMatchObject({outcome:{status:'completed',required:count,verified:count}});
-  expect(decide).toHaveBeenCalledTimes(count);
+  expect(decide).not.toHaveBeenCalled();
   expect(tab).toHaveBeenCalledTimes(count);
  });
 
@@ -609,7 +609,7 @@ describe('live failure regressions: deterministic tab progression',()=>{
   expect(result).not.toMatchObject({outcome:{status:'completed'}});
  });
  it('does not verify completion on a missing catalog item',async()=>{
-  const {input}=fixture([{kind:'resolve_item',observation:'o',referenceType:'position',value:'4'}]);
+  const {input}=fixture([{kind:'resolve_item',observation:'o',referenceType:'position',value:'4',group:''}]);
   const resolve_item=vi.fn(async()=>({status:'blocked' as const,code:'INVALID_TARGET' as const,summary:'No eligible visible item matched.'}));
   const diagnostic=vi.fn();
   const result=await runBrowserAgent({...input,goal:'Play the fourth video',contextualAction:'play_media',
@@ -620,5 +620,42 @@ describe('live failure regressions: deterministic tab progression',()=>{
   expect(input.tools.play_media).not.toHaveBeenCalled();
   expect(result).not.toMatchObject({outcome:{status:'completed'}});
   expect(diagnostic.mock.calls.some(([d])=>d.stage==='completion'&&d.verification==='verified')).toBe(false);
+ });
+});
+
+describe('deterministic grounded search',()=>{
+ it.each(['google','youtube'] as const)('preserves the exact authorized %s query and allocation without a provider decision',async engine=>{
+  const {input}=fixture([]);
+  const query='React official documentation';
+  const result=await runBrowserAgent({...input,goal:'Open a new tab and search '+engine+' for '+query,
+   authorizedSearch:{engine,query,placement:'new',hasFollowUp:false}});
+  expect(input.decide).not.toHaveBeenCalled();
+  const chosen=engine==='google'?input.tools.search:input.tools.youtube_search;
+  expect(chosen).toHaveBeenCalledTimes(1);
+  expect(chosen).toHaveBeenCalledWith({kind:engine==='google'?'search':'youtube_search',text:query,placement:'new'});
+  expect(result).toMatchObject({outcome:{status:'completed',verified:1}});
+ });
+ it('consumes a bound search objective after navigation and does not reconstruct its query',async()=>{
+  const {input}=fixture([{kind:'navigate',candidate:'site-1'}]);
+  const {bindObjectiveAuthority}=await import('./objective-authority');
+  const goal='Open Google in this tab; then search for React official documentation';
+  const modelObjectives=bindObjectiveAuthority([
+   {id:'o1',capability:'navigate',dependsOn:[],source:'Open Google in this tab',args:{destination:'Google',placement:'current'}},
+   {id:'o2',capability:'catalog_search',dependsOn:['o1'],source:'search for React official documentation',args:{query:'React official documentation',placement:'current'}},
+  ],goal,()=> 'site-1');
+  const result=await runBrowserAgent({...input,goal,modelObjectives});
+  expect(input.tools.navigate).toHaveBeenCalledTimes(1);
+  expect(input.tools.search).toHaveBeenCalledWith({kind:'search',text:'React official documentation',placement:'current'});
+  expect(input.decide).toHaveBeenCalledTimes(1);
+  expect(result).toMatchObject({outcome:{status:'completed',verified:2}});
+ });
+ it('does not replay an uncertain authorized search',async()=>{
+  const {input}=fixture([]);
+  const search=vi.fn(async()=>({status:'uncertain' as const,summary:'Search destination was not verified'}));
+  const result=await runBrowserAgent({...input,goal:'Open a new tab and search Google for React',
+   authorizedSearch:{engine:'google',query:'React',placement:'new',hasFollowUp:false},tools:{...input.tools,search}});
+  expect(input.decide).not.toHaveBeenCalled();
+  expect(search).toHaveBeenCalledTimes(1);
+  expect(result).not.toMatchObject({outcome:{status:'completed'}});
  });
 });

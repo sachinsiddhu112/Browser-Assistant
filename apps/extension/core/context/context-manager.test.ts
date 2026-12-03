@@ -160,3 +160,18 @@ it('does not load historical collections for a fresh named-site search with an i
  expect(accesses).toBe(0);
  expect(resolveWorkingContext(chat,'Open the second result you showed earlier',{now}).status).toBe('ambiguous');
 });
+
+it.each([
+ 'Search Google for NestJS documentation, list the first three results, and open the second result.',
+ 'Search YouTube for JavaScript event loop and play the first video.',
+ 'Search for React documentation and open the first result.',
+ 'Open a new tab and search for Redis Sentinel, then open the third result.',
+])('isolates the new result scope for %s',async command=>{
+ let chat=append(freshChat(),'Find NestJS documentation',{kind:'result',result:'Earlier list',collection:collection(1,'old-1')});
+ chat=append(chat,'Find React documentation',{kind:'result',result:'Another list',collection:collection(2,'old-2')});
+ let accessed=0;
+ const scoped=await resolveRunTaskContext(chat,command,{now},async()=>{accessed++;return undefined});
+ expect(scoped.resolved).toMatchObject({status:'none',intent:'new_task'});
+ expect(scoped.collections).toEqual([]);
+ expect(accessed).toBe(0);
+});

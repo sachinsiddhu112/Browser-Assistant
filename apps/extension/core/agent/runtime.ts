@@ -519,7 +519,11 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    // The authorized sequence, not another provider prediction, determines the next tab effect.
    // Only verified tab receipts advance the sequence. Keep the existing dispatch gate below.
    const nextTab=approvedTabSteps[state.receipts.filter(r=>r.kind==='tab').length];
-   const trusted:AgentDecision|undefined=state.active==='tab'&&nextTab?{kind:'tab',operation:nextTab}:input.deterministicPlan?.(context);
+   const authority=input.modelObjectives?.find(o=>o.id===state.current?.id)?.authority;
+   const search=authority?.kind==='search'?authority:!input.modelObjectives?.length?input.authorizedSearch:undefined;
+   const trusted:AgentDecision|undefined=state.active==='tab'&&nextTab?{kind:'tab',operation:nextTab}:
+    state.active==='catalog_search'&&search?{kind:search.engine==='youtube'?'youtube_search':'search',text:search.query,placement:search.placement}:
+    input.deterministicPlan?.(context);
    deterministic=!!trusted;
    decision=trusted??await input.decide(context,input.signal);
   }

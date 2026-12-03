@@ -34,7 +34,7 @@ import {PlannerFailure,type Diagnostic} from './diagnostics';
 import {maskCloudText} from '../cloud-client';
 import {classifyDraftFollowup,DraftContinuations,type DraftRecord} from '../context/draft-continuation';
 import {BrowserResourceRegistry,SessionResources,type LiveResource} from '../context/resource-registry';
-import {resolveReversibleContext} from '../context/context-manager';
+import {resolveReversibleContext,isSelfContainedSearchTask} from '../context/context-manager';
 import {createIndexedJournal} from '../context/indexeddb';
 import {SessionAttempts,sessionAttemptsKey} from '../context/session-attempts';
 import {rememberSessionRelationship,sessionSubmissionClaim} from '../context/session-relationships';
@@ -102,7 +102,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    return {kind:'result',message:PAYMENT_BLOCKED};
   const closeTab=/^(?:please )?close (?:this|the current) tab[.!?]*$/i.test(goal.trim());
   const tabCapability=tabObjective(goal);
-  const nameReference=contextualItemPhrase(goal);
+  const freshSearchTask=isSelfContainedSearchTask(goal);
+  const nameReference=freshSearchTask?undefined:contextualItemPhrase(goal);
   const directDestination=nameReference||ownedGuide?null:groundedDestination(goal);
   const repositoryScope=repositoryComparisonScope(goal);
   const repositoryPair=/^(?:please )?which of these two (?:observed )?repositories has more stars[.!?]*$/i.test(goal.trim());
@@ -131,9 +132,9 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   let submissionChecks=0;
   let contextualItem:string|undefined;
   let contextFailure:{message:string;code:'INVALID_TARGET'}|undefined;
-  const reference=contextualOrdinal(goal);
+  const reference=freshSearchTask?undefined:contextualOrdinal(goal);
   const requestedCount=presentedCount(goal);
-  const collectionChoices=options.incognito?[]:options.presented??[];
+  const collectionChoices=options.incognito||freshSearchTask?[]:options.presented??[];
   const actionChoices=collectionChoices.filter(c=>(reference??nameReference)?.action==='play'?c.kind==='video_results':
    /\b(?:result|search)\b/i.test(goal)?c.kind==='search_results':/\blink\b/i.test(goal)?c.kind==='visible_items':true);
   const saved=actionChoices.length===1?actionChoices[0]:undefined;
