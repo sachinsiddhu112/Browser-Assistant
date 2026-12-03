@@ -1420,50 +1420,68 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     standaloneNavigation:!!directCandidate&&(!directDestination?.follow||mailFollow),
     requiredNavigation:!!directCandidate||!!directDestination?.explicitSite,
     authorizedSearch:searchScope,
-    mailApplications:mailToday?async checkSignal=>{
+    mailApplications:mailToday?async(checkSignal,advance)=>{
      const date=new Date(),today=[date.getFullYear(),String(date.getMonth()+1).padStart(2,'0'),String(date.getDate()).padStart(2,'0')].join('-');
      const companies=new Map<string,string>(),visited=new Set<string>();
      let pages=0,scanned=0,ambiguous=0,missingDate=0,missingEmployer=0,hasMore=false;
      const report=(partial:boolean)=>{
       const scope='Checked '+scanned+' rendered email rows across '+pages+(pages===1?' page':' pages')+' for confirmation emails dated '+today+' (local time).';
       const found=companies.size?' Employers named in those confirmations: '+[...companies.values()].join(', ')+'.':' No company could be verified from those rows.';
-      const remainder=(ambiguous?' '+ambiguous+' possible confirmations lacked verified evidence ('+missingDate+' date, '+missingEmployer+' employer). Message bodies were not inspected.':'')+
+      const remainder=(ambiguous?' '+ambiguous+' possible confirmations lacked verified evidence ('+missingDate+' date, '+missingEmployer+' employer).':'')+
+       ' Message bodies were not inspected.'+
        (hasMore||partial?' More rows or pages may be available; they weren’t checked.':'');
       return {message:scope+found+remainder+' Email dates do not verify when you submitted an application. Applications without a receipt in these rows were not checked.',
        complete:!ambiguous&&!hasMore&&!partial,verified:pages>0};
      };
-     let last:ApplicationEvidence|undefined;
      const first=await same();
      if(!first.url||!privateMailbox(first.url))return {message:'Sign in to Gmail to check application confirmations.',complete:false,verified:false};
      const doc=await adapter.bindDocument({tabId:first.id});
-     try{for(let page=0;page<3;page++){
-      let read:ApplicationEvidence|undefined;
+     const readNewPage=async():Promise<ApplicationEvidence|undefined>=>{
       for(let attempt=0;attempt<10;attempt++){
        checkSignal.throwIfAborted();
        const tab=await active();
-       if(tab.id!==first.id||!tab.url||!privateMailbox(tab.url))return report(true);
+       if(tab.id!==first.id||!tab.url||!privateMailbox(tab.url))return;
        const verifiedDocument=await adapter.bindDocument(doc);
        const [capture]=await adapter.executeScript({target:verifiedDocument,func:captureApplicationEvidence,args:[tab.url,today]});
        const confirmed=await active();
-       if(confirmed.id!==tab.id||confirmed.url!==tab.url)return report(true);
+       if(confirmed.id!==tab.id||confirmed.url!==tab.url)return;
        if(capture?.documentId===doc.documentIds[0]&&capture.result&&!visited.has(capture.result.fingerprint)){
-        read=capture.result;expected=confirmed;break;
+        expected=confirmed;return capture.result;
        }
        await new Promise(resolve=>setTimeout(resolve,180));
       }
-      if(!read){
-       return pages?report(true):{message:'No rendered Gmail message list could be verified. Open your inbox and try again.',complete:false,verified:false};
+     };
+     try{
+      let read=await readNewPage();
+      if(!read)return {message:'No rendered Gmail message list could be verified. Open your inbox and try again.',complete:false,verified:false};
+      while(read){
+       const currentPage=read;
+       visited.add(currentPage.fingerprint);
+       pages++;scanned+=currentPage.scanned;ambiguous+=currentPage.ambiguous;missingDate+=currentPage.missingDate??0;
+       missingEmployer+=currentPage.missingEmployer??0;hasMore=currentPage.hasMore;
+       for(const company of currentPage.companies)companies.set(company.normalize('NFKC').toLowerCase(),company);
+       if(!hasMore||pages===3)return report(false);
+       const tab=await same(),verifiedDocument=await adapter.bindDocument(doc);
+       if(!tab.url||!privateMailbox(tab.url))return report(true);
+       const sourceUrl=tab.url;
+       let next:ApplicationEvidence|undefined;
+       const phase=await advance(async()=>{
+        checkSignal.throwIfAborted();
+        const latest=await same();
+        if(latest.url!==sourceUrl)return 'not_dispatched';
+        // The isolated script rebinds the exact rendered list fingerprint and
+        // will not click a changed or ambiguous Next control.
+        const [moved]=await adapter.executeScript({target:verifiedDocument,func:captureApplicationEvidence,args:[sourceUrl,today,currentPage.fingerprint]});
+        if(moved?.documentId!==doc.documentIds[0])return 'uncertain';
+        if(moved.result===null)return 'not_dispatched';
+        if(moved.result?.advanced!==true)return 'uncertain';
+        next=await readNewPage();
+        return next?'verified':'uncertain';
+       });
+       if(phase!=='verified'||!next)return report(true);
+       read=next;
       }
-      last=read;visited.add(read.fingerprint);
-      pages++;scanned+=read.scanned;ambiguous+=read.ambiguous;missingDate+=read.missingDate??0;missingEmployer+=read.missingEmployer??0;hasMore=read.hasMore;
-      for(const company of read.companies)companies.set(company.normalize('NFKC').toLowerCase(),company);
-      if(!hasMore||page===2)return report(false);
-      const tab=await same(),verifiedDocument=await adapter.bindDocument(doc);
-      checkSignal.throwIfAborted();
-      const [moved]=await adapter.executeScript({target:verifiedDocument,func:captureApplicationEvidence,args:[tab.url!,today,last.fingerprint]});
-      if(moved?.documentId!==doc.documentIds[0]||moved.result?.advanced!==true)return report(true);
-      // Wait for newly rendered evidence. Never repeat an uncertain click.
-     }}catch(error){checkSignal.throwIfAborted();if(!pages)throw error}
+     }catch(error){checkSignal.throwIfAborted();if(!pages)throw error}
      return report(true);
     }:undefined,
     navigationPlacement:directDestination?.tab,

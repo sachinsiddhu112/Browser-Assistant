@@ -1,4 +1,5 @@
 import {ObjectiveOutputReference,VerifiedObjectiveOutput,type ObjectiveOutputReference as Reference,type VerifiedObjectiveOutput as Output} from '@browser-assistant/shared';
+import {validateObjectiveSpecs} from '../context/contracts';
 import {resourceOutputKind,acceptsResourceOutput,objectiveInputs,type BoundObjective} from './objective-authority';
 
 /** Per-run verified output store. No durable references or model-supplied
@@ -7,7 +8,19 @@ export class ObjectiveOutputStore{
  private readonly outputs=new Map<string,Output>();
  private readonly revisions=new Map<string,number>();
  constructor(private readonly taskId:string,private readonly graph:readonly BoundObjective[]){
-  for(const objective of graph)this.revisions.set(objective.id,1);
+  validateObjectiveSpecs(graph);
+  for(const objective of graph){
+   const declared=new Set<string>();
+   for(const input of objectiveInputs(objective)){
+    const ref=ObjectiveOutputReference.parse(input),producer=graph.find(item=>item.id===ref.objectiveId);
+    const allowed=ref.outputKey==='collection'?objective.authority.kind==='item'&&producer?.requirement==='list_items':
+     !!producer&&resourceOutputKind(producer)===ref.outputKey&&acceptsResourceOutput(objective,ref.outputKey);
+    if(!allowed||!objective.dependsOn.includes(ref.objectiveId)||!this.revisions.has(ref.objectiveId)||ref.revision!==1||
+     declared.has(ref.objectiveId+':'+ref.outputKey))throw Error('Invalid declared objective input');
+    declared.add(ref.objectiveId+':'+ref.outputKey);
+   }
+   this.revisions.set(objective.id,1);
+  }
  }
  /** Invalidate the corrected producer and every transitive dependent. The
   * caller must independently rebind revised inputs and verify new receipts. */

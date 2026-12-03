@@ -1,3 +1,4 @@
+import type {JournalEvent} from '../context/contracts';
 import {describe,expect,it,vi} from 'vitest';
 import {parseAgentDecision,type AgentDecision} from '@browser-assistant/shared';
 import {runBrowserAgent} from './runtime';
@@ -703,4 +704,62 @@ it('blocks a dependent tab operation when the verified page has changed',async()
  expect(input.tools.navigate).toHaveBeenCalledOnce();
  expect(input.tools.tab).not.toHaveBeenCalled();
  expect(result).toMatchObject({outcome:{status:'partially_completed',verified:1}});
+});
+
+describe('private mailbox pagination dispatch accounting',()=>{
+ it('journals each page advance before clicking and verifies only a refreshed page',async()=>{
+  const {input}=fixture([]);
+  const events:JournalEvent[]=[];
+  const dispatch=vi.fn(async()=>{
+   expect(events.at(-1)).toMatchObject({operation:'mail_page_advance',phase:'dispatching',objectiveId:'o2'});
+   return 'verified' as const;
+  });
+  const result=await runBrowserAgent({...input,taskId:crypto.randomUUID(),standaloneNavigation:true,
+   deterministicPlan:()=>({kind:'navigate',candidate:'site-1'}),journal:async event=>{events.push(event)},
+   mailApplications:async(_signal,advance)=>{
+    expect(await advance(dispatch)).toBe('verified');
+    expect(await advance(dispatch)).toBe('verified');
+    expect(await advance(dispatch)).toBe('not_dispatched');
+    return {message:'Synthetic private employer names',complete:true,verified:true};
+   }});
+  const pages=events.filter(row=>row.operation==='mail_page_advance');
+  expect(pages.map(row=>row.phase)).toEqual(['dispatching','verified','dispatching','verified']);
+  expect(pages[0].actionId).not.toBe(pages[2].actionId);
+  expect(pages.every(row=>!row.objectiveVerified)).toBe(true);
+  expect(result).toMatchObject({private:true,outcome:{status:'completed'}});
+  expect(JSON.stringify(events)).not.toContain('Synthetic private employer names');
+  expect(input.decide).not.toHaveBeenCalled();
+  expect(dispatch).toHaveBeenCalledTimes(2);
+ });
+ it('does not retry or claim completeness after a possible unverified click',async()=>{
+  const {input}=fixture([]);
+  const events:JournalEvent[]=[];
+  const dispatch=vi.fn(async()=> 'uncertain' as const);
+  const result=await runBrowserAgent({...input,taskId:crypto.randomUUID(),standaloneNavigation:true,
+   deterministicPlan:()=>({kind:'navigate',candidate:'site-1'}),journal:async event=>{events.push(event)},
+   mailApplications:async(_signal,advance)=>{
+    expect(await advance(dispatch)).toBe('uncertain');
+    expect(await advance(dispatch)).toBe('not_dispatched');
+    return {message:'One page inspected',complete:false,verified:true};
+   }});
+  expect(events.filter(row=>row.operation==='mail_page_advance').map(row=>row.phase)).toEqual(['dispatching','uncertain']);
+  expect(events.some(row=>row.operation==='mail_applications'&&row.phase==='verified')).toBe(false);
+  expect(result).toMatchObject({private:true,outcome:{status:'uncertain'}});
+  expect(dispatch).toHaveBeenCalledTimes(1);
+ });
+});
+
+it('fails closed on an invalid objective graph before observing, planning or dispatching',async()=>{
+ const {input}=fixture([]);
+ const observe=vi.fn(input.observe);
+ const diagnostic=vi.fn();
+ const result=await runBrowserAgent({...input,observe,diagnostic,modelObjectives:[
+  {id:'o1',requirement:'tab',dependsOn:['o2'],source:'Open a tab',authority:{kind:'tab',operation:'new'}},
+  {id:'o2',requirement:'tab',dependsOn:['o1'],source:'Mute the tab',authority:{kind:'tab',operation:'mute'}},
+ ]});
+ expect(result.message).toContain('No browser action ran');
+ expect(observe).not.toHaveBeenCalled();
+ expect(input.decide).not.toHaveBeenCalled();
+ expect(input.tools.tab).not.toHaveBeenCalled();
+ expect(diagnostic).toHaveBeenCalledWith(expect.objectContaining({stage:'validation',terminalReason:'blocked',sideEffect:'none'}));
 });

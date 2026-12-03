@@ -86,3 +86,10 @@ describe('multiple prerequisites and revision invalidation',()=>{
   expect(store.invalidate('o4',2)).toEqual(['o4']);
  });
 });
+
+it('rejects malformed ordered graphs and substituted declared inputs before dispatch',()=>{
+ expect(()=>new ObjectiveOutputStore(taskId,[graph[1],graph[0]])).toThrow('Invalid journal objective graph');
+ expect(()=>new ObjectiveOutputStore(taskId,[graph[0],graph[0]])).toThrow('Invalid journal objective graph');
+ expect(()=>new ObjectiveOutputStore(taskId,[graph[0],{...graph[1],input:{...graph[1].input!,outputKey:'page'}}])).toThrow('Invalid declared objective input');
+ expect(()=>new ObjectiveOutputStore(taskId,[graph[0],{...graph[1],additionalInputs:[graph[1].input!]}])).toThrow('Invalid declared objective input');
+});

@@ -68,7 +68,7 @@ type Input={
  actualProvider?():PlannerProvider;
  authorizedSearch?:PublicSearchAuthority;
  requiredNavigation?:boolean;
- mailApplications?(signal:AbortSignal):Promise<{message:string;complete:boolean;verified:boolean}>;
+ mailApplications?(signal:AbortSignal,advance:(dispatch:()=>Promise<MailPageDispatch>)=>Promise<MailPageDispatch>):Promise<{message:string;complete:boolean;verified:boolean}>;
  navigationPlacement?:'new'|'current';
  deterministicPlan?(context:AgentContext):AgentDecision|undefined;
  ordinalDiscovery?:boolean;
@@ -88,6 +88,7 @@ type Input={
 type OutcomeContinuation={message:string;outcome:TaskOutcomeReport;collection?:ChatNote['collection'];recheckOutcome?:RecheckOutcome;reconcileOutcome?:RecheckOutcome};
 export type RecheckOutcome=(signal:AbortSignal)=>Promise<OutcomeContinuation>;
 export type CorrectOutcome=(objectiveIds:readonly string[],signal:AbortSignal)=>Promise<OutcomeContinuation>;
+type MailPageDispatch='verified'|'not_dispatched'|'uncertain';
 export type AgentRunResult=
  |{kind:'handoff';message?:never}
  |{kind:'result';message:string;private?:true;outcome?:TaskOutcomeReport;collection?:ChatNote['collection'];recheckOutcome?:RecheckOutcome;reconcileOutcome?:RecheckOutcome;correctOutcome?:CorrectOutcome}
@@ -102,9 +103,15 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
  const approvedTabSteps=tabPlan.flatMap(({operation,count})=>Array<TabObjective['operation']>(count).fill(operation));
  const history:AgentContext['history']=[];
  const performed=new Set<string>();
- const state=new TaskState(input.goal,input.navigationTargets,{tabPlan,ordinalDiscovery:input.ordinalDiscovery,modelObjectives:input.modelObjectives,authorizedSearch:input.authorizedSearch,standaloneNavigation:input.standaloneNavigation,requiredNavigation:input.requiredNavigation,mailApplications:!!input.mailApplications,list:input.listOutcome,contextualAction:input.contextualAction});
  const outputTaskId=input.taskId??crypto.randomUUID();
- const outputs=new ObjectiveOutputStore(outputTaskId,input.modelObjectives??[]);
+ let outputs:ObjectiveOutputStore;
+ try{outputs=new ObjectiveOutputStore(outputTaskId,input.modelObjectives??[])}
+ catch{
+  input.diagnostic?.({provider:'deterministic',action:'plan',stage:'validation',verification:'stopped',recovery:0,
+   sideEffect:'none',code:'OUTCOME_UNVERIFIED',terminalReason:'blocked'});
+  return {kind:'result',message:'The proposed objective graph was invalid. No browser action ran.'};
+ }
+ const state=new TaskState(input.goal,input.navigationTargets,{tabPlan,ordinalDiscovery:input.ordinalDiscovery,modelObjectives:input.modelObjectives,authorizedSearch:input.authorizedSearch,standaloneNavigation:input.standaloneNavigation,requiredNavigation:input.requiredNavigation,mailApplications:!!input.mailApplications,list:input.listOutcome,contextualAction:input.contextualAction});
  const verifiedIds=()=>new Set(state.objectives.filter(o=>o.status==='verified').map(o=>o.id));
  const invalidateCorrection=(id:string)=>{
   if(!input.modelObjectives?.some(o=>o.id===id))return;
@@ -535,8 +542,32 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   if(state.active==='mail_applications'&&input.mailApplications){
    deterministic=true;
    const objectiveId=state.current!.id;
-   let mail;
-   try{mail=await input.mailApplications(input.signal)}
+   let mail,uncertainPage=false,advances=0;
+   const advance=async(dispatch:()=>Promise<MailPageDispatch>):Promise<MailPageDispatch>=>{
+    if(!input.journal||!input.taskId||advances>=2||uncertainPage)return 'not_dispatched';
+    input.signal.throwIfAborted();
+    advances++;
+    const event={taskId:input.taskId,actionId:++sequence,objectiveId,operation:'mail_page_advance',
+     objectives:state.objectives.map(({id,requirement,dependsOn})=>({id,requirement,dependsOn}))};
+    await input.journal({...event,phase:'dispatching'});
+    emit({action:'mail_applications',stage:'execution',dispatchState:'dispatching',verification:'not_attempted'});
+    let phase:MailPageDispatch='not_dispatched';
+    try{
+     await input.checkpoint({history,inFlight:true});
+     input.signal.throwIfAborted();
+     phase='uncertain'; // after calling the dispatcher, an exception cannot prove no click
+     phase=await dispatch();
+    }finally{
+     uncertainPage=phase==='uncertain';
+     try{await input.journal({...event,phase})}
+     catch(error){uncertainPage=phase!=='not_dispatched';throw error}
+     await input.checkpoint({history,inFlight:uncertainPage});
+     emit({action:'mail_applications',stage:'execution',dispatchState:phase,
+      verification:phase==='verified'?'verified':phase==='uncertain'?'uncertain':'stopped'});
+    }
+    return phase;
+   };
+   try{mail=await input.mailApplications(input.signal,advance)}
    catch(error){
     input.signal.throwIfAborted();
     const code=classifyBrowserPreflight(error)?.code??'OUTCOME_UNVERIFIED';
@@ -544,7 +575,12 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
     mail={message:'The Gmail list could not be verified safely.',complete:false,verified:false};
    }
    input.signal.throwIfAborted();
+   if(uncertainPage){
+    outcomeOverrides.set(objectiveId,{status:'uncertain',code:'RECONCILIATION_REQUIRED',retryEligible:undefined});
+    return {...result(mail.message+' The Gmail page change could not be verified and was not repeated.','RECONCILIATION_REQUIRED'),private:true};
+   }
    if(mail.complete){
+    sequence++;
     await journalRead('mail_applications',objectiveId);
     state.verify('mail_applications',observation.id,sequence,undefined,false,true);
     await input.checkpoint({history,inFlight:false,receipt:{actionId:sequence,kind:'mail_applications',objectiveId,read:true}});

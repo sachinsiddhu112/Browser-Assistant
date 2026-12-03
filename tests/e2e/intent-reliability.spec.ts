@@ -90,6 +90,16 @@ test('the extension stops after the verified tab count and checks dated Gmail re
   await expect(source).toHaveURL('https://example.org/');
   expect(context.pages()).toHaveLength(baseline+6);
   await expect(result).toContainText('Email dates do not verify when you submitted');
+  const attempts=await panel.evaluate(async()=>{
+   const {id}=await chrome.windows.getCurrent();
+   const key='assistant.dispatch.attempts.'+id;
+   return (await chrome.storage.session.get(key))[key]?.attempts??[];
+  });
+  expect(attempts.filter((row:{operation:string})=>row.operation==='mail_page_advance')).toMatchObject([
+   {phase:'verified'},{phase:'uncertain'},
+  ]);
+  expect(JSON.stringify(attempts)).not.toMatch(/Acme|Zenith|Northwind|YesterdayCo/);
+  await expect(result).toContainText('page change could not be verified and was not repeated');
   await openMailbox(gmailTask,'<main aria-label="Inbox"></main><script>'+
    'setTimeout(()=>document.querySelector("main").innerHTML='+JSON.stringify('<table>'+row('Application received: DelayedCo',dates.today)+'</table>')+',850);</script>');
   await expect(result).toContainText('Employers named in those confirmations: DelayedCo');
