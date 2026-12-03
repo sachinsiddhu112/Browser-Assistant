@@ -2,16 +2,18 @@ import {z} from 'zod';
 // Metadata only. Callers must supply a fresh permission-checked observation.
 // History is never executable by itself, even in the same browser session.
 export type ResourceScope={browserSessionId:string;windowId:number;tabId:number;documentId:string};
-export type LiveResource=ResourceScope&{origin:string;permission:boolean;blocked:boolean;observedAt:number;active?:boolean};
+export type LiveResource=ResourceScope&{origin:string;permission:boolean;blocked:boolean;observedAt:number;active?:boolean;sourceKey?:string};
 export type ResourceClass='public'|'private'|'sensitive'|'unknown';
 export type PageResource=ResourceScope&{
- id:string;origin:string;taskIds:string[];classification:ResourceClass;
+ id:string;origin:string;sourceKey?:string;taskIds:string[];classification:ResourceClass;
  observedAt:number;status:'active'|'inactive'|'navigated'|'closed'|'invalidated';
 };
 const liveDocument=(p:PageResource)=>p.status==='active'||p.status==='inactive';
 const MAX_RESOURCES=48;
 const MAX_TASK_LINKS=10;
 const MAX_LIVE_AGE=30_000;
+const MAX_RESTORE_AGE=15*60_000;
+const validSourceKey=(key:string)=>/^[0-9a-f]{64}$/.test(key);
 
 const validOrigin=(value:string)=>{
  try{const url=new URL(value);return url.protocol==='https:'&&url.origin===value}catch{return false}
@@ -38,7 +40,7 @@ export class BrowserResourceRegistry {
   return live.browserSessionId===this.browserSessionId&&live.permission===true&&live.blocked===false&&
    Number.isSafeInteger(live.windowId)&&live.windowId>=0&&Number.isSafeInteger(live.tabId)&&live.tabId>=0&&
    typeof live.documentId==='string'&&live.documentId.length>0&&live.documentId.length<=100&&
-   age>=0&&age<=MAX_LIVE_AGE&&validOrigin(live.origin);
+   age>=0&&age<=MAX_LIVE_AGE&&validOrigin(live.origin)&&(live.sourceKey===undefined||validSourceKey(live.sourceKey));
  }
 
  record(live:LiveResource,taskId:string,classification:ResourceClass='unknown'):PageResource|undefined {
@@ -53,7 +55,7 @@ export class BrowserResourceRegistry {
    id:previous?.id??crypto.randomUUID(),browserSessionId:this.browserSessionId,windowId:live.windowId,
    tabId:live.tabId,documentId:live.documentId,origin:live.origin,classification:classificationToKeep,
    taskIds:[...new Set([taskId,...(previous?.taskIds??[])])].slice(0,MAX_TASK_LINKS),
-   observedAt:live.observedAt,status:live.active===false?'inactive':'active',
+   ...(live.sourceKey?{sourceKey:live.sourceKey}:{}),observedAt:live.observedAt,status:live.active===false?'inactive':'active',
   };
   this.pages.set(item.id,item);
   if(live.active===true)this.markActiveTab(live.windowId,live.tabId);
@@ -85,9 +87,17 @@ export class BrowserResourceRegistry {
   return this.get(id);
  }
 
+ /** A live tab and document can survive pushState; historical navigation
+  * additionally requires the exact route that was actually observed. */
+ selectForRestoration(id:string,fresh:LiveResource){
+  const saved=this.pages.get(id);
+  if(!saved?.sourceKey||!fresh.sourceKey||this.clock()-saved.observedAt>MAX_RESTORE_AGE)return;
+  return this.select(id,fresh);
+ }
+
  private invalidateChangedDocument(live:LiveResource){
   for(const item of this.pages.values())if(item.tabId===live.tabId&&item.windowId===live.windowId&&liveDocument(item)&&item.observedAt<=live.observedAt&&
-   (!sameDocument(item,live)||item.origin!==live.origin))item.status='navigated';
+   (!sameDocument(item,live)||item.origin!==live.origin||item.sourceKey!==live.sourceKey))item.status='navigated';
  }
 
  invalidateTab(tabId:number,status:'closed'|'navigated'|'invalidated'='invalidated') {
@@ -117,7 +127,7 @@ const chatStorageKey=(windowId:number)=>'assistant.chat.'+windowId;
 const resourceSchema=z.object({
  id:z.string().uuid(),browserSessionId:z.string().uuid(),windowId:z.number().int().nonnegative(),
  tabId:z.number().int().nonnegative(),documentId:z.string().min(1).max(100),
- origin:z.string().max(500).refine(validOrigin),taskIds:z.array(z.string().uuid()).min(1).max(MAX_TASK_LINKS),
+ origin:z.string().max(500).refine(validOrigin),sourceKey:z.string().refine(validSourceKey).optional(),taskIds:z.array(z.string().uuid()).min(1).max(MAX_TASK_LINKS),
  classification:z.enum(['public','unknown']),observedAt:z.number().int().nonnegative(),
  status:z.enum(['active','inactive','navigated','closed','invalidated']),
 }).strict();
@@ -161,7 +171,7 @@ export class SessionResources {
    const existing=snapshot.pages.find(p=>p.id===page.id);
    if(existing&&(!liveDocument(existing)||existing.observedAt>page.observedAt))return;
    const pages=snapshot.pages.filter(p=>p.id!==page.id).map(p=>liveDocument(p)&&p.tabId===page.tabId&&
-    (p.documentId!==page.documentId||p.origin!==page.origin)?{...p,status:'navigated' as const}:p);
+    (p.documentId!==page.documentId||p.origin!==page.origin||p.sourceKey!==page.sourceKey)?{...p,status:'navigated' as const}:p);
    pages.push(parsed.data);
    pages.sort((a,b)=>Number(liveDocument(b))-Number(liveDocument(a))||b.observedAt-a.observedAt);
    await this.storage.set({[key]:{...snapshot,pages:pages.slice(0,MAX_RESOURCES)}});

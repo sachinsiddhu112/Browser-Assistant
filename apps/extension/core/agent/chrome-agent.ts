@@ -723,9 +723,9 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     return [{...item,observationId:id,kind:item.card?'card' as const:'link' as const,nodeRef:item.id,position}];
    });
   }
-  const liveBinding=(tabId:number,url:string,documentId:string):LiveResource=>({
+  const liveBinding=async(tabId:number,url:string,documentId:string):Promise<LiveResource>=>({
    browserSessionId:resources.browserSessionId,windowId,tabId,documentId,origin:new URL(url).origin,
-   observedAt:Date.now(),permission:true,blocked:false,active:true,
+   sourceKey:await referenceKey(url),observedAt:Date.now(),permission:true,blocked:false,active:true,
   });
   async function rememberReachedResource():Promise<string|undefined>{
    if(!options.chatId||options.incognito||protectsInference)return;
@@ -733,7 +733,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     const tab=await same();
     if(!tab.url?.startsWith('https:')||privateMailbox(tab.url)||privateInferenceSurface(tab.url))return;
     const doc=await adapter.bindDocument({tabId:tab.id});await same();
-    const resource=resources.record(liveBinding(tab.id,tab.url,doc.documentIds[0]),taskId,'unknown');
+    const resource=resources.record(await liveBinding(tab.id,tab.url,doc.documentIds[0]),taskId,'unknown');
     if(!resource)return;
     await sessionResources?.remember(options.chatId,resource).catch(()=>{});
     return resource.id;
@@ -754,7 +754,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   async function recheckItem(item:BoundItem,tab:{id:number;url?:string},observation:string){
    if(!tab.url||!bound)return false;
    const doc=await adapter.bindDocument(bound);
-   if(doc.documentIds[0]!==bound.documentIds[0]||!resourceId||!resources.select(resourceId,liveBinding(tab.id,tab.url,doc.documentIds[0])))return false;
+   if(doc.documentIds[0]!==bound.documentIds[0]||!resourceId||!resources.select(resourceId,await liveBinding(tab.id,tab.url,doc.documentIds[0])))return false;
    if(item.nodeRef){
     const current=await target({observation,element:item.nodeRef},'target');
     if(current?.kind!=='link'||current.url!==item.url)return false;
@@ -885,7 +885,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       if(continuationDocumentId&&bound.documentIds[0]!==continuationDocumentId)
        throw new BrowserPreflightFailure('BROWSER_CONTEXT_CHANGED','The active page changed after you confirmed it. No summary was read.');
       resources.markActiveTab(windowId,tab.id);
-      resourceId=resources.record(liveBinding(tab.id,tab.url,bound.documentIds[0]),taskId,protectsInference?'sensitive':'unknown')?.id;
+      resourceId=resources.record(await liveBinding(tab.id,tab.url,bound.documentIds[0]),taskId,protectsInference?'sensitive':'unknown')?.id;
       const [observation]=await adapter.executeScript({target:bound,func:semanticPage,args:[tab.url,{kind:'observe',id,preferEditor,draftText:draft?.documentId===bound.documentIds[0]?draft?.text:undefined,allowSend:allowPromptSend()}]});
       if(observation?.result?.kind==='observation'){
        const {id,elements,text,canSend,page}=observation.result;
@@ -1056,8 +1056,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     if(!targetTab.url||!targetTab.url.startsWith('https:')||targetTab.windowId!==windowId||privateMailbox(targetTab.url))throw Error();
     await assertSiteAccess(targetTab.url);
     const doc=await adapter.bindDocument({tabId:previous.tabId,documentIds:[previous.documentId]});
-    const observed={...liveBinding(previous.tabId,targetTab.url,doc.documentIds[0]),active:targetTab.active===true};
-    if(!resources.select(previous.id,observed))throw Error();
+    const observed={...await liveBinding(previous.tabId,targetTab.url,doc.documentIds[0]),active:targetTab.active===true};
+    if(!resources.selectForRestoration(previous.id,observed))throw Error();
     await same();signal.throwIfAborted();
    }catch{
     signal.throwIfAborted();resources.invalidateTab(previous.tabId);
@@ -1106,7 +1106,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     signal.throwIfAborted();return {kind:'result',message:switchVerified?'Returned to the earlier page. The follow-up work could not be verified.':switchDispatched?'The tab switch is unverified. It was not repeated.':'The tab switch could not be safely authorized or recorded. Nothing was switched.'};
    }
   }
-  async function runNativeSiteSearch():Promise<AgentRunResult>{
+  async function runNativeSiteSearch():Promise<AgentRunResult & {resourceId?:string}>{
    const authority=nativeSearchAuthority(goal),tab=await same();
    const absent={kind:'result' as const,message:'No unambiguous site search was available on this page. Nothing was sent to a public search engine.'};
    if(!authority||!tab.url?.startsWith('https:')||protectsInference||privateSurface())return absent;
@@ -1147,7 +1147,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     if(journal&&journalScope)await journal.finish(journalScope,'completed').catch(()=>{});
     options.diagnostic?.({provider:'deterministic',action:'search',stage:'completion',verification:'verified',dispatchState:'verified',
      terminalReason:'verified',recovery:0,taskId,objectiveId:'o1'});
-    return {kind:'result',message:'Verified the search results page on this website.'};
+    return {kind:'result',message:'Verified the search results page on this website.',resourceId:await rememberReachedResource()};
    }catch{
     if(reserved&&!verified)await record(dispatched?'uncertain':'not_dispatched').catch(()=>{});
     if(journal&&journalScope)await journal.finish(journalScope,dispatched?'uncertain':'blocked').catch(()=>{});
@@ -1644,7 +1644,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      if(ownedGuide){
       const tab=await same();
       const source=tab.url&&bound&&options.targetResource&&!protectsInference&&!privateSurface()?
-       resources.select(options.targetResource,liveBinding(tab.id,tab.url,bound.documentIds[0])):undefined;
+       resources.selectForRestoration(options.targetResource,await liveBinding(tab.id,tab.url,bound.documentIds[0])):undefined;
       if(!source||source.classification==='private'||source.classification==='sensitive')
        return {kind:'ask',message:'Which site’s guide do you mean?'};
       const candidates=items.filter(item=>item.kind!=='video'&&item.collection==='content'&&

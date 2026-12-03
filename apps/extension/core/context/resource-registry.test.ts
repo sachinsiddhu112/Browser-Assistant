@@ -112,3 +112,24 @@ describe('session resource metadata',()=>{
   expect(rows[sessionResourceKey(1)]).toBeUndefined();
  });
 });
+
+it('checks historical route identity, including pushState, and expires old observations',()=>{
+ let now=100;
+ const registry=new BrowserResourceRegistry('browser-a',()=>now);
+ const a='a'.repeat(64),b='b'.repeat(64);
+ const first=registry.record(current({sourceKey:a}),'task-a')!;
+ expect(registry.selectForRestoration(first.id,current({sourceKey:a}))).toMatchObject({id:first.id});
+ expect(registry.selectForRestoration(first.id,current({sourceKey:b}))).toBeUndefined();
+ expect(registry.get(first.id)?.status).toBe('navigated');
+ const second=registry.record(current({sourceKey:b}),'task-b')!;
+ expect(second.id).not.toBe(first.id);
+ now+=15*60_000+1;
+ expect(registry.selectForRestoration(second.id,current({sourceKey:b,observedAt:now}))).toBeUndefined();
+});
+
+it('does not make previously persisted hashless records or malformed hashes executable',()=>{
+ const registry=new BrowserResourceRegistry('browser-a',()=>100);
+ const old=registry.record(current(),'old-task')!;
+ expect(registry.selectForRestoration(old.id,current())).toBeUndefined();
+ expect(registry.record(current({sourceKey:'not a URL fingerprint'}),'task')).toBeUndefined();
+});
