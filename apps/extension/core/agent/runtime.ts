@@ -105,12 +105,12 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
  const budget=new RecoveryBudget();
  let draftPending=false,sent=false,lastDraftStale=false,actions=0,sequence=input.initialSequence??0;
  let displayList:{message:string;collection?:ChatNote['collection']}|undefined;
- let deterministic=false;
+ let deterministic=false,providerDecisions=0;
  let correlationId:string|undefined,listReadAttempts=0;
  let lastListObservationId:string|undefined;
  const outcomeOverrides=new Map<string,Partial<ObjectiveOutcome>>();
  const emit=(event:Omit<Diagnostic,'provider'|'recovery'>)=>input.diagnostic?.({provider:deterministic?'deterministic':input.actualProvider?.()??input.provider??'on-device',
-  recovery:budget.total,taskId:input.taskId,actionId:sequence,objective:state.active??state.objective,objectiveId:state.current?.id,...event});
+  recovery:budget.total,taskId:input.taskId,actionId:sequence,objective:state.active??state.objective,objectiveId:state.current?.id,...(state.current?{objectiveRevision:1}:{}),providerDecisions,...event});
  const actionObjectives=(code?:Diagnostic['code']):Array<OutcomeDefinition & {action:NonNullable<OutcomeDefinition['action']>}>=>{
   return state.objectives.map(o=>{
    const {label,requirement}=capabilityRegistry[o.requirement];
@@ -538,6 +538,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
     state.active==='catalog_search'&&search?{kind:search.engine==='youtube'?'youtube_search':'search',text:search.query,placement:search.placement}:
     input.deterministicPlan?.(context);
    deterministic=!!trusted;
+   if(!trusted)providerDecisions++;
    decision=trusted??await input.decide(context,input.signal);
   }
   catch(error){
@@ -556,7 +557,8 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   }
   input.signal.throwIfAborted();
   correlationId=input.correlation?.();
-  emit({action:decision.kind,stage:'planning',verification:'not_attempted',correlationId,durationMs:Math.round(performance.now()-plannerStarted)});
+  const itemAuthority=input.modelObjectives?.find(o=>o.id===state.current?.id)?.authority;
+   emit({action:decision.kind,stage:'planning',verification:'not_attempted',correlationId,durationMs:Math.round(performance.now()-plannerStarted),observedItemCount:observation.items?.length,requestedPosition:itemAuthority?.kind==='item'?itemAuthority.position:input.authorizedSearch?.result?.position});
   if(sent&&decision.kind!=='finish'&&decision.kind!=='wait')return result('Prompt submission verified. No further action ran.');
   if(decision.kind==='ask'){
    if(/\?\s*$/.test(decision.message)&&!/^\s*(?:(?:please|can you|could you|would you)\s+)*(?:write|draft|compose|generate|create|tell me|explain|summari[sz]e)\b/i.test(decision.message)){
@@ -652,6 +654,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   };
   input.signal.throwIfAborted();
   await journalPhase('dispatching');
+  emit({action:kind,stage:'execution',verification:'not_attempted',dispatchState:'dispatching',objectiveId});
   if(input.signal.aborted){await journalPhase('not_dispatched');input.signal.throwIfAborted()}
   let outcome:Outcome;
   try{outcome=await invocation.execute()}

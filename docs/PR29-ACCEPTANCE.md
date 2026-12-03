@@ -69,3 +69,8 @@ Expanded dated receipt extraction to full title/datetime/aria-label stamps, incl
 ## Eighth batch: reference review lifecycle and deterministic CI assertions
 
 Historical collection selection is now one-shot, with a per-picker token, abort settlement and stale-button rejection. Choices include collection kind, count, local creation time and tab identity, and unavailable source documents are disabled. Before continuation the panel checks the current chat and turn and rebinds the selected source document; the existing runtime still verifies item identity and permissions. Browser integration coverage for the new lifecycle remains to be run. Updated obsolete model-call assertions in three Chromium fixture files, preserving browser-effect and privacy checks. Prior logs also identify a separate compound-navigation review failure, not fixed here. Exact-head CI pending.
+
+
+## Ninth batch: diagnostic evidence
+
+Runtime diagnostics now record the current execution graph revision (1), model-decision request count (not all provider calls), observed item count, bound requested rank, and dispatch reservation. The panel adds locally interpreted reference scope and client contract version 1, exports manifest version and retains up to 80 events. No goals, queries, URLs, model replies or page/email text added. Exact build commit, backend-reported version, full terminal dispatch accounting and comprehensive provider metrics remain pending. Previous head passed typecheck, unit tests, build and initial Chromium regression; full exact-head CI pending.

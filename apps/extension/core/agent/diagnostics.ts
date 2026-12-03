@@ -22,6 +22,13 @@ export type Diagnostic={
  requestedCount?:number;
  verifiedCount?:number;
  durationMs?:number;
+ objectiveRevision?:number;
+ referenceScope?:'none'|'current_page'|'historical_collection'|'previous_resource'|'task_output'|'user_presented'|'unresolved';
+ requestedPosition?:number;
+ observedItemCount?:number;
+ providerDecisions?:number;
+ dispatchState?:'dispatching'|'not_dispatched'|'verified'|'uncertain';
+ clientContractVersion?:1;
  sideEffect?:'none'|'possible'|'confirmed';
  correlationId?:string;
  validationStage?:Stage;

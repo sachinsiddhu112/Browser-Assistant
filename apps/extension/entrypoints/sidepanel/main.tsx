@@ -462,7 +462,7 @@ function App(){
    }
    const result=await runChromeAgent({windowId:window.id,goal,signal,incognito:window.incognito,continueReadOnly,
     chatId:past?.id,turnId:chatTurn.current,targetResource,previousTurnId:past?.turns.at(-1)?.id,previous:scope?.local,progress:setAgentProgress,
-    diagnostic:event=>setExecutionLog(items=>[...items.slice(-39),event]),
+    diagnostic:event=>setExecutionLog(items=>[...items.slice(-79),{...event,referenceScope:interpreted?.reference.scope,clientContractVersion:1}]),
     selectSite:(name,placement)=>withApproval(()=>chooseSiteForPlan(name,placement,signal)),
     selectItem:items=>withApproval(()=>pickItem(items,signal)),
     reviewSite:(site,permission,remember,discover)=>withApproval(()=>reviewPlanSite(site,permission,signal,remember,discover)),
@@ -725,11 +725,11 @@ function App(){
    {!!executionLog.length&&<details className="execution-log">
     <summary>Execution log</summary>
     <p className="muted helper">This task only. No commands, draft text, or page contents are recorded here.</p>
-    <button type="button" className="quiet" onClick={()=>void navigator.clipboard.writeText(JSON.stringify(executionLog,null,2)).then(()=>setDiagnosticCopy('Copied.'),()=>setDiagnosticCopy('Could not copy the report.'))}>Copy diagnostic report</button>
+    <button type="button" className="quiet" onClick={()=>void navigator.clipboard.writeText(JSON.stringify({extensionVersion:browser.runtime.getManifest().version,events:executionLog},null,2)).then(()=>setDiagnosticCopy('Copied.'),()=>setDiagnosticCopy('Could not copy the report.'))}>Copy diagnostic report</button>
     {diagnosticCopy&&<small aria-live="polite">{diagnosticCopy}</small>}
     <ol>{executionLog.map((row,index)=><li key={index}>
      <div>{row.provider} · {row.action} · {row.stage}{row.objective&&<> · {row.objective}</>}{row.resolutionSource&&<> · {row.resolutionSource}</>}</div>
-     <small>{row.verification.replace('_',' ')} · {row.recovery} recoveries{row.code&&<> · {row.code}</>}{row.validationStage&&<> · {row.validationStage}</>}{row.validationRule&&<> · {row.validationRule}</>}{row.durationMs!==undefined&&<> · {row.durationMs} ms</>}{row.eligibleControls!==undefined&&<> · {row.eligibleControls} controls</>}</small>
+     <small>{row.verification.replace('_',' ')} · {row.recovery} recoveries{row.code&&<> · {row.code}</>}{row.validationStage&&<> · {row.validationStage}</>}{row.validationRule&&<> · {row.validationRule}</>}{row.durationMs!==undefined&&<> · {row.durationMs} ms</>}{row.eligibleControls!==undefined&&<> · {row.eligibleControls} controls</>}{row.observedItemCount!==undefined&&<> · {row.observedItemCount} items</>}{row.requestedPosition!==undefined&&<> · requested rank {row.requestedPosition}</>}{row.providerDecisions!==undefined&&<> · {row.providerDecisions} model decision requests</>}{row.dispatchState&&<> · {row.dispatchState}</>}</small>
      {row.correlationId&&<div><small>Request ID: <code>{row.correlationId}</code></small></div>}
     </li>)}</ol>
    </details>}
