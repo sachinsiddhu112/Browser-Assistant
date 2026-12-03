@@ -126,7 +126,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   const tabCapability=tabObjective(goal);
   const freshSearchTask=isSelfContainedSearchTask(goal);
   const nameReference=freshSearchTask?undefined:contextualItemPhrase(goal);
-  const directDestination=nameReference||ownedGuide?null:groundedDestination(goal);
+  const reference=freshSearchTask||restoreSelection?undefined:contextualOrdinal(goal);
+  const directDestination=nameReference||ownedGuide||reference?null:groundedDestination(goal);
   const repositoryScope=repositoryComparisonScope(goal);
   const repositoryPair=/^(?:please )?which of these two (?:observed )?repositories has more stars[.!?]*$/i.test(goal.trim());
   const pageDiscovery=pageDiscoveryAuthority(goal);
@@ -157,7 +158,6 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   let submissionChecks=0;
   let contextualItem:string|undefined;
   let contextFailure:{message:string;code:'INVALID_TARGET'}|undefined;
-  const reference=freshSearchTask||restoreSelection?undefined:contextualOrdinal(goal);
   const requestedCount=presentedCount(goal);
   const collectionChoices=options.incognito||freshSearchTask||restoreSelection?[]:options.presented??[];
   const actionChoices=collectionChoices.filter(c=>(reference??nameReference)?.action==='play'?c.kind==='video_results':

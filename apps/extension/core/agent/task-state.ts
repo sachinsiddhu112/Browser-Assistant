@@ -63,7 +63,7 @@ export class TaskState {
    approvedPromptChain?['navigate','draft','send_prompt']:
    next?['navigate','draft',...(/^(?:ask|prompt|send|submit)$/i.test(next[1])?['send_prompt' as const]:[])]:
    directDraft.test(goal)?['draft']:site&&!site.goal||parseNamedSite(goal)?['navigate']:[];
-  if(!scope.tabPlan?.length&&scope.requiredNavigation&&!required.includes('navigate'))required.unshift('navigate');
+  if(!scope.tabPlan?.length&&!scope.contextualAction&&scope.requiredNavigation&&!required.includes('navigate'))required.unshift('navigate');
   if(scope.authorizedSearch&&!required.includes('catalog_search')){
    const after=required.lastIndexOf('navigate')+1;
    required.splice(after,0,'catalog_search');
