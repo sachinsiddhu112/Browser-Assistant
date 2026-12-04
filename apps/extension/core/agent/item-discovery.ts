@@ -19,17 +19,18 @@ export class OrdinalDiscovery{
   if(!Number.isSafeInteger(scope.position)||scope.position<1||scope.position>12)return 'unavailable';
   if(this.scope&&JSON.stringify(this.scope)!==JSON.stringify(scope)){this.stopped=true;return 'changed'}
   if(!this.scope){this.scope={...scope};this.started=this.clock()}
+  if(this.clock()-this.started>=8000){this.stopped=true;return 'unavailable'}
   const rows=items.filter(i=>i.collection==='content'&&(scope.kind==='content_link'?i.kind==='link'||i.kind==='card':i.kind===scope.kind));
   // A generic document must expose a real content group before scrolling.
   if(scope.kind==='content_link'&&!rows.length)return this.ranks.size?'changed':'unavailable';
-  if(new Set(rows.map(i=>i.groupId)).size>1)return 'ambiguous';
+  if(new Set(rows.map(i=>i.groupId)).size>1){this.stopped=true;return 'ambiguous'}
   const ranked=rows.some(row=>row.logicalSize!==undefined);
   const first=rows[0];
   if(first&&this.renderedGroup!==undefined&&first.groupId!==this.renderedGroup){
    this.stopped=true;return 'changed';
   }
   if(ranked&&(!first?.logicalSize||!Number.isSafeInteger(first.logicalSize)||first.logicalSize>99999||
-   rows.some(row=>row.logicalSize!==first.logicalSize)))return 'ambiguous';
+   rows.some(row=>row.logicalSize!==first.logicalSize))){this.stopped=true;return 'ambiguous'}
   if(this.ranks.size&&(ranked!==!!this.logical||this.logical&&
     (first?.groupId!==this.logical.group||first.logicalSize!==this.logical.size))){
    this.stopped=true;return 'changed';
@@ -37,9 +38,9 @@ export class OrdinalDiscovery{
   const fresh=new Map<number,string>();
   const identities=new Set<string>();
   for(const row of rows){
-   if(!Number.isSafeInteger(row.position)||row.position<1||row.logicalSize!==undefined&&row.position>row.logicalSize||fresh.has(row.position))return 'ambiguous';
+   if(!Number.isSafeInteger(row.position)||row.position<1||row.logicalSize!==undefined&&row.position>row.logicalSize||fresh.has(row.position)){this.stopped=true;return 'ambiguous'}
    const key=JSON.stringify([row.url,row.title.normalize('NFKC').trim()]);
-   if(identities.has(key))return 'ambiguous';
+   if(identities.has(key)){this.stopped=true;return 'ambiguous'}
    identities.add(key);
    fresh.set(row.position,key);
   }
