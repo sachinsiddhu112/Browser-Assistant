@@ -1,9 +1,10 @@
+import {attachSafetyPath} from './command-metrics';
 import {chromium,expect,test} from '@playwright/test';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
 
-test('stopping after an issued navigation preserves uncertainty and blocks the dependent read',async()=>{
+test('stopping after an issued navigation preserves uncertainty and blocks the dependent read',async({},testInfo)=>{
  const dir=await mkdtemp(resolve(tmpdir(),'assistant-cancel-after-dispatch-'));
  const extension=resolve('apps/extension/.output/chrome-mv3-test');
  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
@@ -75,10 +76,12 @@ test('stopping after an issued navigation preserves uncertainty and blocks the d
    attempts:[{id:before.attempts[0].id,operation:'navigate',status:'uncertain',taskId:before.tasks[0].id}],
    receipts:[],
   });
-  expect((await ledger()).receipts).toEqual([]);
-  expect(await panel.evaluate(()=>{
+  const after=await ledger();
+  expect(after.receipts).toEqual([]);
+  const calls=await panel.evaluate(()=>{
    const {dispatches,reads,cloud}=(globalThis as any).cancelFixture;return {dispatches,reads,cloud};
-  })).toEqual({dispatches:1,reads:0,cloud:0});
+  });
+  expect(calls).toEqual({dispatches:1,reads:0,cloud:0});
   expect(visits).toEqual([target]);
 
   // A fresh panel exposes the durable uncertainty without replaying or
@@ -94,5 +97,10 @@ test('stopping after an issued navigation preserves uncertainty and blocks the d
   await expect(history.getByRole('button',{name:'Continue this read-only summary'})).toHaveCount(0);
   await expect(page).toHaveURL(target);
   expect(visits).toEqual([target]);
+  await attachSafetyPath(testInfo,'cancel_after_navigation_dispatch','uncertain',{
+   navigationDispatches:calls.dispatches,navigationsObserved:visits.length,verifiedReceipts:after.receipts.length,
+   uncertainAttempts:after.attempts.filter(row=>row.status==='uncertain').length,
+   dependentModelReads:calls.reads,cloudRequests:calls.cloud,verifiedObjectives:0,
+  });
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });

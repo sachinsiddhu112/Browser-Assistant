@@ -1,3 +1,4 @@
+import {attachSafetyPath} from './command-metrics';
 import {chromium,expect,test} from '@playwright/test';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -136,7 +137,7 @@ test('BA-13: requires approval before closing only the bound tab',async()=>{
  }finally{await context.close();await rm(directory,{recursive:true,force:true})}
 });
 
-test('a same-URL document replacement after a verified read cannot authorize zoom',async()=>{
+test('a same-URL document replacement after a verified read cannot authorize zoom',async({},testInfo)=>{
  const directory=await mkdtemp(resolve(tmpdir(),'assistant-stale-tab-dependency-'));
  const extension=resolve('apps/extension/.output/chrome-mv3-test');
  const context=await chromium.launchPersistentContext(directory,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
@@ -178,6 +179,10 @@ test('a same-URL document replacement after a verified read cannot authorize zoo
   await expect(panel.locator('.task-outcome summary')).toContainText('partially completed (1/2 verified)');
   await expect(page).toHaveURL(url);
   await expect(page.getByRole('heading')).toHaveText('Replacement content');
-  expect(await panel.evaluate(()=>(window as any).staleReadFixture)).toEqual({reloads:1,writes:0});
+  const measured=await panel.evaluate(()=>(window as any).staleReadFixture);
+  expect(measured).toEqual({reloads:1,writes:0});
+  await attachSafetyPath(testInfo,'replaced_read_document_before_zoom','partial',{
+   dependentWriteCalls:measured.writes,verifiedObjectives:1,
+  });
  }finally{await context.close();await rm(directory,{recursive:true,force:true})}
 });

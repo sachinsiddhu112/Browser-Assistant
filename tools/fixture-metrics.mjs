@@ -46,13 +46,29 @@ function legacyCommandSample(run){
  if(!commandOutcomes.includes(parsed?.outcome)||!sampleFields.every(key=>validCount(parsed[key])))return null;
  return {outcome:parsed.outcome,...Object.fromEntries(sampleFields.map(key=>[key,parsed[key]]))};
 }
+const safetyPaths={cancel_after_navigation_dispatch:'uncertain',replaced_read_document_before_zoom:'partial'};
+const safetyCounts=['navigationDispatches','navigationsObserved','verifiedReceipts','uncertainAttempts',
+ 'dependentModelReads','cloudRequests','dependentWriteCalls','verifiedObjectives'];
+function safetySamples(run){
+ if(run?.status!=='passed'||!Array.isArray(run.attachments))return [];
+ const samples=new Map(),duplicates=new Set();
+ for(const entry of run.attachments){
+  if(entry?.name!=='verified-browser-safety-path-v1')continue;
+  const parsed=attachmentObject(entry);
+  if(typeof parsed?.path!=='string'||!Object.hasOwn(safetyPaths,parsed.path)||
+    parsed.outcome!==safetyPaths[parsed.path]||!safetyCounts.every(key=>parsed[key]===undefined||validCount(parsed[key])))continue;
+  if(samples.has(parsed.path)){duplicates.add(parsed.path);continue}
+  samples.set(parsed.path,{outcome:parsed.outcome,...Object.fromEntries(safetyCounts.map(key=>[key,parsed[key]??null]))});
+ }
+ return [...samples].filter(([id])=>!duplicates.has(id));
+}
 const percentile=(ordered,fraction)=>ordered.length?ordered[Math.max(0,Math.ceil(fraction*ordered.length)-1)]:null;
 
 export function fixtureMetrics(report,commit){
  if(!/^[a-f0-9]{40}$/i.test(commit??'')||!Array.isArray(report?.suites))
   throw Error('Provide a Playwright JSON report and the exact 40-character tested commit.');
  const overall=Object.fromEntries(outcomes.map(status=>[status,0]));
- const cases=new Map(),durations=[],measuredCommands=new Map();
+ const cases=new Map(),durations=[],measuredCommands=new Map(),measuredSafetyPaths=new Map();
  let unknown=0,attempts=0;
  function walk(suite){
   for(const spec of suite.specs??[]){
@@ -72,6 +88,10 @@ export function fixtureMetrics(report,commit){
      const samples=measuredCommands.get(sampleId)??[];
      samples.push(sample);measuredCommands.set(sampleId,samples);
     }
+    for(const run of runs)for(const [path,sample] of safetySamples(run)){
+     const samples=measuredSafetyPaths.get(path)??[];
+     samples.push(sample);measuredSafetyPaths.set(path,samples);
+    }
    }
   }
   for(const child of suite.suites??[])walk(child);
@@ -86,6 +106,10 @@ export function fixtureMetrics(report,commit){
   measuredCommandSamples:{
    scope:'explicitly_instrumented_passed_fixture_attempts_only',
    taggedCases:Object.fromEntries([...measuredCommands].sort(([a],[b])=>a.localeCompare(b))),
+  },
+  measuredSafetyPaths:{
+   scope:'explicitly_instrumented_passed_fault_injection_attempts_only',
+   scenarios:Object.fromEntries([...measuredSafetyPaths].sort(([a],[b])=>a.localeCompare(b))),
   },
   // Playwright pass/fail cannot establish the browser task outcome or its counters.
   taskOutcomes:null,wrongTargets:null,unauthorizedEffects:null,duplicateEffects:null,modelCalls:null,

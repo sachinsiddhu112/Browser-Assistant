@@ -14,3 +14,14 @@ export function measureCommand(){
   body:JSON.stringify({id,outcome,taskResultMs:Math.round(performance.now()-start),...counts}),
  });
 }
+
+type SafetyPath='cancel_after_navigation_dispatch'|'replaced_read_document_before_zoom';
+type SafetyCounts=Partial<Record<'navigationDispatches'|'navigationsObserved'|'verifiedReceipts'|'uncertainAttempts'|
+ 'dependentModelReads'|'cloudRequests'|'dependentWriteCalls'|'verifiedObjectives',number>>;
+
+/** Separate evidence from successful fault injection; never a command pass. */
+export function attachSafetyPath(info:TestInfo,path:SafetyPath,outcome:'partial'|'uncertain',counts:SafetyCounts){
+ return info.attach('verified-browser-safety-path-v1',{
+  contentType:'application/json',body:JSON.stringify({path,outcome,...counts}),
+ });
+}

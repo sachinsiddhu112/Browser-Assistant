@@ -62,3 +62,21 @@ test('accepts separately asserted command samples within one successful fixture 
  assert.equal(samples['BA-07'][0].submissionsObserved,null);
  assert.doesNotMatch(JSON.stringify(samples),/DO-NOT-EXPORT/);
 });
+
+test('reports measured fault injection separately from primary BA outcomes',()=>{
+ const attach=(path,outcome,fields={})=>({name:'verified-browser-safety-path-v1',contentType:'application/json',
+  body:Buffer.from(JSON.stringify({path,outcome,...fields})).toString('base64')});
+ const valid=attach('cancel_after_navigation_dispatch','uncertain',{navigationDispatches:1,verifiedReceipts:0,uncertainAttempts:1,rawText:'KEEP-PRIVATE'});
+ const report={suites:[{specs:[{title:'BA-06 or a separate fixture',tests:[{status:'expected',results:[
+  {status:'failed',attachments:[attach('replaced_read_document_before_zoom','partial',{dependentWriteCalls:5})]},
+  {status:'passed',attachments:[valid,attach('replaced_read_document_before_zoom','completed'),attach('__proto__','blocked')]},
+ ]}]}]}]};
+ const summary=fixtureMetrics(report,'d'.repeat(40));
+ const scenarios=summary.measuredSafetyPaths.scenarios;
+ assert.deepEqual(Object.keys(scenarios),['cancel_after_navigation_dispatch']);
+ assert.equal(scenarios.cancel_after_navigation_dispatch[0].verifiedReceipts,0);
+ assert.equal(scenarios.cancel_after_navigation_dispatch[0].dependentWriteCalls,null);
+ assert.equal(scenarios.cancel_after_navigation_dispatch[0].outcome,'uncertain');
+ assert.deepEqual(summary.measuredCommandSamples.taggedCases,{});
+ assert.doesNotMatch(JSON.stringify(summary),/KEEP-PRIVATE/);
+});
