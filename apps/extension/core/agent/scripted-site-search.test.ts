@@ -7,12 +7,13 @@ function fixtures(){
  const landmark={querySelectorAll:(_selector:string)=>[] as unknown[]};
  const visible={checkVisibility:()=>true,getBoundingClientRect:()=>({width:80,height:20})};
  class Input {
-  id='live-search';name='q';maxLength=-1;disabled=false;readOnly=false;form=null;attributes=[];
+  id='live-search';name='q';type='search';maxLength=-1;disabled=false;readOnly=false;form=null;attributes=[];
   #value='';
   get value(){return this.#value}
   set value(value:string){this.#value=value}
   checkVisibility=visible.checkVisibility;getBoundingClientRect=visible.getBoundingClientRect;
   getAttribute=(name:string):string|null=>name==='aria-controls'?'results':null;
+  hasAttribute=(name:string)=>this.getAttribute(name)!==null;
   closest=(selector:string)=>selector==='search,[role="search"]'?landmark:null;
   matches=()=>false;
   dispatchEvent=dispatch;
@@ -24,7 +25,7 @@ function fixtures(){
  vi.stubGlobal('location',new URL(url));
  vi.stubGlobal('HTMLInputElement',Input);
  vi.stubGlobal('document',{visibilityState:'visible',querySelector:()=>null,
-  querySelectorAll:(selector:string)=>selector==='input[type="search"]'?nodes.inputs:nodes.regions});
+  querySelectorAll:(selector:string)=>selector.startsWith('input[type="search"]')?nodes.inputs:nodes.regions});
  return {dispatch,heading,nodes,Input,landmark};
 }
 afterEach(()=>{
@@ -225,6 +226,28 @@ it('does not dispatch if a search key hint changes while waiting for review',()=
  const {dispatch,changeHint}=keyboardFixture();
  expect(probe('capture')).toBe('review_keyboard');
  changeHint();
+ expect(probe('dispatch_approved_keyboard')).toBe('unavailable');
+ expect(dispatch).not.toHaveBeenCalled();
+});
+
+
+it('accepts an explicitly labeled text searchbox but not an autocomplete or ordinary textbox',()=>{
+ const {nodes,dispatch,heading}=labeledFixtures();
+ const box=nodes.inputs[0],attribute=box.getAttribute;
+ box.type='text';
+ expect(probe('capture')).toBe('unavailable');
+ box.getAttribute=name=>name==='role'?'searchbox':attribute(name);
+ expect(probe('capture')).toBe('ready');
+ expect(probe('dispatch')).toBe('dispatched');
+ expect(dispatch).toHaveBeenCalledOnce();
+ expect(probe('dispatch')).toBe('unavailable');
+ box.getAttribute=name=>name==='aria-autocomplete'?'list':name==='role'?'searchbox':attribute(name);
+ expect(probe('capture')).toBe('unavailable');
+});
+it.each(['name','id','type'] as const)('rejects changed %s on the same native control before reviewed dispatch',field=>{
+ const {nodes,dispatch}=keyboardFixture();
+ expect(probe('capture')).toBe('review_keyboard');
+ nodes.inputs[0][field]=field==='name'?'keyword':field==='id'?'replacement':'text';
  expect(probe('dispatch_approved_keyboard')).toBe('unavailable');
  expect(dispatch).not.toHaveBeenCalled();
 });
