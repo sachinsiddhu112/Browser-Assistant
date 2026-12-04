@@ -30,7 +30,13 @@ export async function verifyInactiveSection(
   if(target.tabId!==tabId||target.documentIds.length!==1||target.documentIds[0]!==documentId)return false;
   const [capture]=await adapter.executeScript({target,func:captureSectionEvidence,args:[url,heading,false]});
   signal.throwIfAborted();
-  return capture?.documentId===documentId&&capture.result?.status==='verified'&&
-   await sectionContentKey(capture.result)===source.read.contentKey&&matches(await adapter.getTab(tabId))&&await allowed(url);
+  if(capture?.documentId!==documentId||capture.result?.status!=='verified'||
+     await sectionContentKey(capture.result)!==source.read.contentKey||!matches(await adapter.getTab(tabId))||!await allowed(url))return false;
+  // The route alone cannot distinguish a same-address reload that happened
+  // while the content digest or permission check was awaiting completion.
+  const current=await adapter.bindDocument(target);
+  signal.throwIfAborted();
+  return current.tabId===tabId&&current.documentIds.length===1&&current.documentIds[0]===documentId&&
+   matches(await adapter.getTab(tabId));
  }catch{signal.throwIfAborted();return false}
 }
