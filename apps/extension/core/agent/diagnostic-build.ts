@@ -16,7 +16,7 @@ const id=z.string().refine(value=>!!safeCorrelation(value));
 const objectiveId=z.string().regex(/^o[1-9][0-9]?$/);
 const diagnosticEvent=z.object({
  provider:z.enum(['on-device','cloud','deterministic']),
- action:z.string().refine(value=>[...agentActionKinds,'plan','observe','list_items','mail_applications'].includes(value)),
+ action:z.string().refine(value=>[...agentActionKinds,'plan','observe','list_items','mail_applications','summarize_page'].includes(value)),
  stage:z.enum(['planning','validation','execution','verification','observation','authorization','completion']),
  verification:z.enum(['verified','not_attempted','uncertain','stopped']),
  recovery:count,
@@ -40,6 +40,7 @@ const diagnosticEvent=z.object({
  observedItemCount:optional(count),
  taskRelationship:optional(TurnIntentKind),
  plannerRequest:optional(z.enum(['cloud_step','cloud_objectives','on_device_step','on_device_objectives'])),
+ processorRequest:optional(z.enum(['cloud_summary','on_device_summary'])),
  contextBytes:optional(z.number().int().min(1).max(128_000)),
  providerDecisions:optional(count),
  deterministicDecisions:optional(count),

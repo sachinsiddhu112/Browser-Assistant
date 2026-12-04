@@ -12,7 +12,7 @@ export type Diagnostic={
  backendContractVersion?:1;
  backendBuildCommit?:string;
  provider:PlannerProvider;
- action:AgentDecision['kind']|'plan'|'observe'|'list_items'|'mail_applications';
+ action:AgentDecision['kind']|'plan'|'observe'|'list_items'|'mail_applications'|'summarize_page';
  stage:'planning'|'validation'|'execution'|'verification'|'observation'|'authorization'|'completion';
  code?:PlannerCode|OutcomeCode|typeof localDiagnosticCodes[number];
  verification:'verified'|'not_attempted'|'uncertain'|'stopped';
@@ -34,6 +34,7 @@ export type Diagnostic={
  observedItemCount?:number;
  taskRelationship?:TurnIntentKind;
  plannerRequest?:'cloud_step'|'cloud_objectives'|'on_device_step'|'on_device_objectives';
+ processorRequest?:'cloud_summary'|'on_device_summary';
  contextBytes?:number;
  providerDecisions?:number;
  deterministicDecisions?:number;

@@ -49,3 +49,17 @@ it('counts only instrumented payload sizes and keeps request classes separate',(
  expect(report.events[0]).toMatchObject({taskRelationship:'new_task'});
  expect(report.events[2].contextBytes).toBeUndefined();
 });
+
+it('attributes public summarization only to its own provider and request type without exporting excerpts',()=>{
+ const report=diagnosticBuildReport('1.0','a'.repeat(40),[
+  {...base,provider:'cloud',action:'summarize_page',processorRequest:'cloud_summary',contextBytes:85,
+   wireBody:'NEVER-EXPORT-APPROVED-EXCERPTS'} as Diagnostic,
+  {...base,provider:'on-device',action:'summarize_page',processorRequest:'on_device_summary'},
+  {...base,provider:'cloud',action:'plan',stage:'planning',plannerRequest:'cloud_step',contextBytes:43},
+  {...base,provider:'deterministic',action:'summarize_page',processorRequest:'cloud_summary',contextBytes:1000},
+ ]);
+ expect(report.metrics.retainedSummaryRequestEvents).toEqual({cloud:1,onDevice:1});
+ expect(report.metrics.publicSummaryBodyBytes).toEqual({samples:1,total:85,max:85});
+ expect(report.metrics.publicPlannerBodyBytes).toEqual({samples:1,total:43,max:43});
+ expect(JSON.stringify(report)).not.toMatch(/NEVER-EXPORT-APPROVED-EXCERPTS|wireBody/);
+});

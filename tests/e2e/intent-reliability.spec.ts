@@ -166,7 +166,7 @@ test('BA-06 completes a bounded Gmail report when adjacent dated rows arrive aft
   const row=(subject:string,date:string)=>'<tr class="zA zE"><td><span class="bog">'+subject+'</span><time datetime="'+date+'">Date</time></td></tr>';
   const first=row('Application received: Acme',dates.today)+row('Thanks for applying to YesterdayCo',dates.yesterday);
   const second=row('Thanks for applying to Acme',dates.today)+row('Application received: Northwind',dates.today);
-  const measure=measureCommand(),before=context.pages().length;
+  const measure=measureCommand('delayed_gmail_pagination'),before=context.pages().length;
   const inbox='https://mail.google.com/mail/u/0/#inbox',opened=context.waitForEvent('page');
   await panel.getByRole('textbox',{name:'Command'}).fill("Open Gmail in a new tab, check today's job application confirmation emails, and list the company names.");
   await source.bringToFront();await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());

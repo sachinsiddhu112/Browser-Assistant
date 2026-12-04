@@ -7,11 +7,11 @@ type Outcome='completed'|'partial'|'blocked'|'uncertain';
 
 /** Only attach already asserted measurements. Do not include the command,
  * fixture URLs, provider requests, outcomes' raw text or full diagnostics. */
-export function measureCommand(){
+export function measureCommand(variant:'primary'|'delayed_gmail_pagination'='primary'){
  const start=performance.now();
  return (info:TestInfo,id:string,outcome:Outcome,counts:Counts)=>info.attach('verified-browser-command-metrics-v2',{
   contentType:'application/json',
-  body:JSON.stringify({id,outcome,taskResultMs:Math.round(performance.now()-start),...counts}),
+  body:JSON.stringify({id,outcome,variant,taskResultMs:Math.round(performance.now()-start),...counts}),
  });
 }
 

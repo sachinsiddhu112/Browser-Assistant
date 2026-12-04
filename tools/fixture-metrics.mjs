@@ -14,6 +14,7 @@ const scopedCounts=['verifiedObjectives','tabsCreated','navigationsObserved','pl
  'submissionsObserved','responsesVerified','cloudRequests','onDeviceRequests','readRows','readPages','resultItems','summaryPoints',
  'muteChangesVerified','zoomChangesVerified'];
 const validCount=value=>Number.isSafeInteger(value)&&value>=0;
+const originalIds=Array.from({length:10},(_,i)=>'BA-'+String(i+1).padStart(2,'0'));
 
 function commandSamples(run,legacyId){
  if(run?.status!=='passed'||!Array.isArray(run.attachments))return [];
@@ -27,8 +28,11 @@ function commandSamples(run,legacyId){
   const parsed=attachmentObject(entry);
   if(typeof parsed?.id!=='string'||!benchmarkId.test(parsed.id)||!commandOutcomes.includes(parsed.outcome)||
     !validCount(parsed.taskResultMs)||!scopedCounts.every(key=>parsed[key]===undefined||validCount(parsed[key])))continue;
+  if(parsed.variant!==undefined&&parsed.variant!=='primary'&&
+    !(parsed.variant==='delayed_gmail_pagination'&&parsed.id==='BA-06'))continue;
   if(samples.has(parsed.id)){duplicates.add(parsed.id);continue}
   samples.set(parsed.id,{outcome:parsed.outcome,taskResultMs:parsed.taskResultMs,
+   ...(parsed.variant===undefined?{}:{variant:parsed.variant}),
    ...Object.fromEntries(scopedCounts.map(key=>[key,parsed[key]??null]))});
  }
  return [...samples].filter(([id])=>!duplicates.has(id));
@@ -63,6 +67,30 @@ function safetySamples(run){
  return [...samples].filter(([id])=>!duplicates.has(id));
 }
 const percentile=(ordered,fraction)=>ordered.length?ordered[Math.max(0,Math.ceil(fraction*ordered.length)-1)]:null;
+
+// Never choose the best case of several runs or conflate a passing test
+// (which may measure an expected safety stop) with a completed command.
+function originalBenchmark(measuredCommands){
+ const missing=[],ambiguous=[],latencies=[];
+ const outcomes=Object.fromEntries(commandOutcomes.map(outcome=>[outcome,0]));
+ const cases=Object.fromEntries(originalIds.map(id=>{
+  const primaries=(measuredCommands.get(id)??[]).filter(sample=>sample.variant==='primary');
+  if(!primaries.length)missing.push(id);
+  if(primaries.length>1)ambiguous.push(id);
+  if(primaries.length!==1)return [id,null];
+  const {outcome,taskResultMs}=primaries[0];
+  outcomes[outcome]++;
+  latencies.push(taskResultMs);
+  return [id,{outcome,taskResultMs}];
+ }));
+ latencies.sort((a,b)=>a-b);
+ const complete=missing.length===0&&ambiguous.length===0;
+ return {scope:'exactly_one_explicit_primary_controlled_sample_per_original_command',
+  complete,expectedCases:originalIds.length,measuredCases:latencies.length,missing,ambiguous,cases,outcomes,
+  fullyVerifiedRate:complete?outcomes.completed/originalIds.length:null,
+  partialRate:complete?outcomes.partial/originalIds.length:null,
+  taskLatencyMs:{samples:latencies.length,p50:percentile(latencies,.5),p95:percentile(latencies,.95)}};
+}
 
 export function fixtureMetrics(report,commit){
  if(!/^[a-f0-9]{40}$/i.test(commit??'')||!Array.isArray(report?.suites))
@@ -111,6 +139,7 @@ export function fixtureMetrics(report,commit){
    scope:'explicitly_instrumented_passed_fault_injection_attempts_only',
    scenarios:Object.fromEntries([...measuredSafetyPaths].sort(([a],[b])=>a.localeCompare(b))),
   },
+  originalBenchmark:originalBenchmark(measuredCommands),
   // Playwright pass/fail cannot establish the browser task outcome or its counters.
   taskOutcomes:null,wrongTargets:null,unauthorizedEffects:null,duplicateEffects:null,modelCalls:null,
   contextBytes:null,dispatchAttempts:null,selectiveRecoveries:null,
@@ -119,8 +148,14 @@ export function fixtureMetrics(report,commit){
 
 if(process.argv[1]&&fileURLToPath(import.meta.url)===resolve(process.argv[1])){
  try{
-  const [, , path, commit]=process.argv;
+  const [, , path, commit, mode]=process.argv;
   const report=JSON.parse(readFileSync(path,'utf8'));
-  process.stdout.write(JSON.stringify(fixtureMetrics(report,commit),null,2)+'\n');
+  const metrics=fixtureMetrics(report,commit);
+  process.stdout.write(JSON.stringify(metrics,null,2)+'\n');
+  if(mode==='--require-primary'&&!metrics.originalBenchmark.complete){
+   const {missing,ambiguous}=metrics.originalBenchmark;
+   throw Error('Original controlled command evidence is incomplete (missing: '+missing.join(', ')+
+    '; ambiguous: '+ambiguous.join(', ')+'). Incomplete browser outcomes are valid samples; missing evidence is not.');
+  }
  }catch(error){process.stderr.write('Unable to summarize the fixture report: '+error.message+'\n');process.exitCode=1}
 }

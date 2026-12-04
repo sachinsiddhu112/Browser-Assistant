@@ -34,6 +34,18 @@ test('a counted on-device summary uses only the requested visible section and ve
   await expect(result).toContainText('Summary of the visible section');
   await expect(result).toContainText('2. Close the connection');
   await expect(panel.locator('.task-outcome summary')).toContainText('completed (1/1 verified)');
+  await panel.evaluate(()=>{
+   Object.defineProperty(navigator.clipboard,'writeText',{configurable:true,value:async(value:string)=>{
+    Object.assign(window,{sectionDiagnosticReport:value});
+   }});
+  });
+  await panel.locator('.execution-log summary').click();
+  await panel.getByRole('button',{name:'Copy diagnostic report'}).click();
+  await expect(panel.getByText('Copied.',{exact:true})).toBeVisible();
+  const copied=await panel.evaluate(()=>(window as Window & {sectionDiagnosticReport:string}).sectionDiagnosticReport);
+  expect(JSON.parse(copied).metrics).toMatchObject({retainedSummaryRequestEvents:{cloud:0,onDevice:1},
+   retainedPlannerRequestEvents:{cloud:0,onDevice:0},publicSummaryBodyBytes:null});
+  expect(copied).not.toMatch(/Message lifecycle|opening a connection|closing the connection|NEVER-SEND/);
   await panel.evaluate(()=>(globalThis as any).summaryFixture.bad=true);
   await run();
   await expect(result).toContainText('couldn’t summarize the verified page');

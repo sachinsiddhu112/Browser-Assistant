@@ -80,3 +80,33 @@ test('reports measured fault injection separately from primary BA outcomes',()=>
  assert.deepEqual(summary.measuredCommandSamples.taggedCases,{});
  assert.doesNotMatch(JSON.stringify(summary),/KEEP-PRIVATE/);
 });
+
+test('scores exactly ten explicit primary cases without promoting successful variants or uncertain outcomes',()=>{
+ const attach=(id,outcome,variant='primary')=>({
+  name:'verified-browser-command-metrics-v2',contentType:'application/json',
+  body:Buffer.from(JSON.stringify({id,outcome,variant,taskResultMs:40})).toString('base64'),
+ });
+ const ids=Array.from({length:10},(_,i)=>'BA-'+String(i+1).padStart(2,'0'));
+ const row=(...attachments)=>({title:'browser task',tests:[{status:'expected',results:[{status:'passed',attachments}]}]});
+ const cases=ids.map(id=>row(attach(id,id==='BA-06'?'uncertain':id==='BA-07'?'partial':'completed')));
+ cases.push(row(attach('BA-06','completed','delayed_gmail_pagination')));
+ cases.push(row(attach('BA-07','completed','not_a_valid_variant')));
+ const report={suites:[{specs:cases}]};
+ const exact=fixtureMetrics(report,'e'.repeat(40));
+ assert.deepEqual(exact.originalBenchmark.outcomes,{completed:8,partial:1,blocked:0,uncertain:1});
+ assert.deepEqual(exact.originalBenchmark.cases['BA-06'],{outcome:'uncertain',taskResultMs:40});
+ assert.equal(exact.originalBenchmark.fullyVerifiedRate,.8);
+ assert.equal(exact.originalBenchmark.partialRate,.1);
+ assert.equal(exact.originalBenchmark.complete,true);
+ assert.equal(exact.measuredCommandSamples.taggedCases['BA-06'].length,2);
+ assert.equal(exact.taskOutcomes,null);
+
+ cases.splice(0,1);
+ cases.push(row(attach('BA-02','uncertain')));
+ const incomplete=fixtureMetrics(report,'e'.repeat(40)).originalBenchmark;
+ assert.deepEqual(incomplete.missing,['BA-01']);
+ assert.deepEqual(incomplete.ambiguous,['BA-02']);
+ assert.equal(incomplete.measuredCases,8);
+ assert.equal(incomplete.fullyVerifiedRate,null);
+ assert.equal(incomplete.complete,false);
+});
