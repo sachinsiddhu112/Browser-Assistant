@@ -69,7 +69,7 @@ export class SessionAttempts {
    throw Error('Invalid auxiliary action scope. The enclosing objective was not verified.');
   if(event.phase==='dispatching'){
    const rows=[...this.attempts.values()];
-   const verified=(id:string,seen:ReadonlySet<string>):boolean=>{
+   const verified=(id:string,seen:ReadonlySet<string>,beforeAction:number):boolean=>{
     if(seen.has(id))return false;
     const spec=event.objectives.find(o=>o.id===id);
     if(!spec)return false;
@@ -77,11 +77,13 @@ export class SessionAttempts {
     const latest=Math.max(0,...attempts.map(row=>row.objectiveRevision));
     // Once a local revision has started, inherited or older receipts
     // cannot verify that objective. A safe retry must earn a new receipt.
-    const proof=latest===0?this.inheritedVerified.includes(id):
-     attempts.some(row=>row.objectiveRevision===latest&&row.phase==='verified'&&row.objectiveVerified);
-    return proof&&spec.dependsOn.every(dep=>verified(dep,new Set([...seen,id])));
+    if(latest===0)return this.inheritedVerified.includes(id)&&
+     spec.dependsOn.every(dep=>verified(dep,new Set([...seen,id]),0));
+    const proof=attempts.filter(row=>row.objectiveRevision===latest&&row.phase==='verified'&&row.objectiveVerified&&row.actionId<beforeAction)
+     .sort((a,b)=>b.actionId-a.actionId)[0];
+    return !!proof&&spec.dependsOn.every(dep=>verified(dep,new Set([...seen,id]),proof.actionId));
    };
-   if(current?.dependsOn.some(dep=>!verified(dep,new Set())))
+   if(current?.dependsOn.some(dep=>!verified(dep,new Set(),event.actionId)))
     throw Error('A required objective has not been verified. No action ran.');
    if(current&&rows.some(row=>row.objectiveId===current.id&&row.objectiveRevision>revision))
     throw Error('An outdated objective revision cannot dispatch. No action ran.');
