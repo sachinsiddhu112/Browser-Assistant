@@ -242,6 +242,12 @@ The additional changes need exact-head CI. No live provider or account acceptanc
 - Compound compilation and authority binding now share the existing browser-level capability language normalizer for individually grounded tab settings. Equivalent authored phrases such as quieting the current tab, making the page a little larger, and restoring normal zoom compose with existing verified navigation. This does not introduce a second workflow or allow model-supplied quantities.
 - Unit regressions cover provider-assisted numbered plans, omitted/reordered sources, repeated reads, counted settings and alternative phrasing. The existing numbered model-assisted Chromium fixture exercises the final Run task path. Exact-head CI is still required.
 
+### Phase 1 — conditional settings and literal item references
+
+- Run task compiles a supported exact rendered heading predicate into a verified read objective. An explicitly ordered sound and zoom sequence consumes the heading receipt and checks the same heading witness again at each dispatch. Conflicting settings prompt a focused clarification. Unsupported conditions and consequent actions stop before effects.
+- Title and descriptive item references bind placement from the authored clause outside the item label. Explicit current-document references stay out of historical selection, even when their quoted title mentions earlier results or an undo. Quoted search operands do not turn an otherwise fresh search into a historical reference. On-device compound proposal lanes share the same request and response validation code. The read-only and mixed compound lanes use the same explicit cloud disclosure review, document revalidation and rejection of unintended escalation after invalid on-device interpretation. Compound reads are routed before standalone page discovery, so the second read cannot disappear into the first read's query.
+- `conditional-read.test.ts`, `public-graph-runtime.test.ts`, and `objective-authority.test.ts` cover normalization, conflicting settings, provider-free execution, changed heading evidence and literal labels. The Chromium fixture in `conditional-read.spec.ts` additionally checks actual zoom and mute state. Phase 1 remains partial while broader semantic resource binding and browser acceptance are pending.
+
 ## Historical implementation notes
 
 ## First implementation batch

@@ -8,7 +8,7 @@ import {SubmittedTurnEvidence,type BrowserResourceOutput,type VerifiedObjectiveO
 import {scriptedSiteSuggestions} from './scripted-site-suggestions';
 import {scriptedSiteSearch,type ScriptedSearchOperation} from './scripted-site-search';
 import {awaitNativeSearchObservation,captureNativeSearchResult,captureNativeSearchRoute,hasNativeSearchScope,isScriptedSearchRoute,nativeSearchAuthority} from './native-search';
-import {AgentDecisionError,agentDecisionSchema,agentPrompt,dynamicAgentDecisionSchema,dynamicAgentTaskPrompt,objectRecord,objectivePlanFormat,objectivePlanPrompt,parseObjectivePlanInput,parseObjectivePlanReply,projectPublicSearchCandidates,type ObjectivePlan,type AgentContext,type AgentContinuity,type AgentDecision} from '@browser-assistant/shared';
+import {AgentDecisionError,agentDecisionSchema,agentPrompt,dynamicAgentDecisionSchema,dynamicAgentTaskPrompt,objectRecord,objectivePlanFormat,objectivePlanPrompt,parseObjectivePlanInput,parseObjectivePlanReply,projectPublicSearchCandidates,type ObjectivePlan,type ObjectivePlanInput,type AgentContext,type AgentContinuity,type AgentDecision} from '@browser-assistant/shared';
 import {createLocalTaskModel,checkGuidedModel} from '../guided-model';
 import {assertSiteAccess,PAYMENT_BLOCKED} from '../page-access';
 import {bindPageProof,createChromeBrowserAdapter,type BrowserAdapter,type BoundDocument,type PageProof} from './browser-adapter';
@@ -133,8 +133,9 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   const alreadyCompiled=reflowCandidate?localObjectiveProposal(goal):undefined;
   const effectReflow=reflowCandidate&&!alreadyCompiled;
   const conditional=conditionalReadIntent(goal);
+  if(conditional?.kind==='clarify')return {kind:'question',message:conditional.message};
   if(conditional?.kind==='unsupported')return {kind:'result',private:true,
-   message:'For a condition about an exact rendered heading on the current page, I can quote its next one to four paragraphs, or mute or unmute this tab. No action ran.'};
+   message:'For a condition about an exact rendered heading on the current page, I can quote its next one to four paragraphs, or change the sound or zoom on this tab. No action ran.'};
   const conditionalSetting=conditional?.kind==='conditional_setting'?conditional:undefined;
   if(contextualOrdinal(goal)?.scope==='user_presented')
    return {kind:'question',message:'I don’t have a verified list you shared earlier. Open the list or share the exact result again.'};
@@ -206,15 +207,16 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   const restoreSelection=returnAndSelect(goal);
   const tabCapability=effectReflow?undefined:tabObjective(goal);
   const freshSearchTask=isSelfContainedSearchTask(goal);
-  const nameReference=freshSearchTask||semanticOrdinal||retainedRead?undefined:contextualItemPhrase(goal);
-  const reference=freshSearchTask||restoreSelection||retainedRead?undefined:deterministicOrdinal??semanticOrdinal;
   const standaloneNamed=namedItemAuthority(goal);
+  const nameReference=freshSearchTask||semanticOrdinal||retainedRead||standaloneNamed?undefined:contextualItemPhrase(goal);
+  const reference=freshSearchTask||restoreSelection||retainedRead||standaloneNamed?undefined:deterministicOrdinal??semanticOrdinal;
   const directDestination=effectReflow||retainedRead||nameReference||ownedGuide||reference||standaloneNamed?null:groundedDestination(goal);
   const repositoryScope=repositoryComparisonScope(goal);
   const repositoryPair=/^(?:please )?which of these two (?:observed )?repositories has more stars[.!?]*$/i.test(goal.trim());
   const quoteCompound=exactExcerptFlowRequest(goal);
   const headingCompound=exactHeadingCompoundRequest(goal)||quoteCompound;
-  const pageDiscovery=headingCompound||effectReflow||retainedRead?undefined:pageDiscoveryAuthority(goal);
+  const semanticReadCompound=!privateInferenceIntent(goal,options.incognito)&&possibleModelObjectiveCompound(goal);
+  const pageDiscovery=headingCompound||effectReflow||semanticReadCompound||retainedRead?undefined:pageDiscoveryAuthority(goal);
   const nativeScope=!effectReflow&&!headingCompound&&!retainedRead&&hasNativeSearchScope(goal)&&!pageDiscovery;
   const namedGmailScan=gmailApplicationQuestion(goal);
   const mailCriteria=applicationEvidenceCriteria(namedGmailScan??directDestination?.follow??goal);
@@ -234,7 +236,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   const localCompound=!protectsInference&&possibleCompound(goal)?alreadyCompiled??localObjectiveProposal(goal):undefined;
   if(orderedSequence&&!localCompound&&!effectReflow)return {kind:'result',
    message:'I couldn’t verify the full ordered request. Number the steps in order and use explicit actions. No step ran.'};
-  const standaloneSummary=effectReflow||localCompound||headingCompound?undefined:summaryAuthority(goal);
+  const standaloneSummary=effectReflow||semanticReadCompound||localCompound||headingCompound?undefined:summaryAuthority(goal);
   const undo=requestsUndo(goal),draftFollowup=classifyDraftFollowup(goal);
   // An exact browser Back command is not a request to switch to a saved resource.
   const returnResource=!retainedRead&&!restoreSelection&&tabCapability?.operation!=='back'&&
@@ -2110,6 +2112,30 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     if(!headingPlanPage)
      return {kind:'result',message:'That heading and paragraph request needs an eligible current page. No step ran.'};
    }
+   async function interpretLocalObjectives(input:ObjectivePlanInput,requestSignal:AbortSignal,instructions=''){
+    const session=await createLocalTaskModel(objectivePlanPrompt+instructions,requestSignal);
+    try{
+     const payload=JSON.stringify(input);
+     notePlannerRequest('on_device_objectives',new TextEncoder().encode(payload).byteLength);
+     const raw=await session.prompt(payload,{signal:requestSignal,responseConstraint:objectivePlanFormat(input).schema});
+     requestSignal.throwIfAborted();
+     return parseObjectivePlanReply(JSON.parse(raw),input);
+    }finally{session.destroy()}
+   }
+   async function interpretApprovedCloudObjectives(input:ObjectivePlanInput,source:PageProof|undefined){
+    if(!options.reviewCloudObjectives||input.goal!==goal||
+       !publicObjectiveDisclosure(goal,{incognito:options.incognito,privateSurface:privateSurface()}))return;
+    if(!await options.reviewCloudObjectives({origin:PLANNER_ORIGIN,text:input.goal},signal))return;
+    signal.throwIfAborted();
+    const check=AbortSignal.any([signal,AbortSignal.timeout(16_000)]);
+    const current=await same();
+    if(privateSurface()||source&&!await bindPageProof(adapter,same,current.id,check,source))return;
+    const proposal=await proposeCloudObjectives(input,check,notePlannerResponse,bytes=>notePlannerRequest('cloud_objectives',bytes));
+    check.throwIfAborted();
+    if(source&&!await bindPageProof(adapter,same,current.id,check,source))return;
+    await same();
+    return proposal;
+   }
    if(orderedSequence&&privateSurface())return {kind:'result',private:true,
     message:'Ordered actions aren’t available on this protected page. No step ran.'};
    if(conditionalSetting){
@@ -2119,9 +2145,11 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     inferred=[
      {id:'o1',requirement:'summarize_page',dependsOn:[],source:goal,
       authority:{kind:'exact_heading',heading:conditionalSetting.predicate.heading}},
-     {id:'o2',requirement:'tab',dependsOn:['o1'],source:goal,
-      authority:{kind:'tab',operation:conditionalSetting.consequent.operation},
-      input:{type:'objective_output',objectiveId:'o1',revision:1,outputKey:'read_page'}},
+     ...conditionalSetting.consequent.operations.map((operation,index):BoundObjective=>({
+      id:'o'+(index+2),requirement:'tab',dependsOn:index===0?['o1']:['o1','o'+(index+1)],source:goal,
+      authority:{kind:'tab',operation},
+      input:{type:'objective_output',objectiveId:'o1',revision:1,outputKey:'read_page'},
+     })),
     ];
     searchScope=undefined;
    }else if(effectReflow){
@@ -2130,38 +2158,29 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     const {id,url}=expected;
     const blank=!url||url==='about:blank'||url==='chrome://newtab/';
     if(!blank&&(!url||!replayableCatalogUrl(url)&&publicResearchUrl(url)!==url))return stop();
-    let interpreter:Awaited<ReturnType<typeof createLocalTaskModel>>|undefined;
     try{
      // The request has no observation contents, previous turns or selectors.
      // A provider proposes intent only; local binding remains authoritative.
-     let check=AbortSignal.any([signal,AbortSignal.timeout(8_000)]);
+     const check=AbortSignal.any([signal,AbortSignal.timeout(8_000)]);
      const before=blank?undefined:await bindPageProof(adapter,same,id,check);
      if(!blank&&!before)return stop();
      const input=parseObjectivePlanInput({mode:'objectives',version:1,goal,snapshot:{
       surface:blank?'blank':'public',capabilities:publicReflowCapabilities,selectors:[]}});
      let proposal:ObjectivePlan;
      if(await checkGuidedModel()==='available'){
-      interpreter=await createLocalTaskModel(objectivePlanPrompt+' Copy every complete request instruction verbatim in written order; use one objective per instruction and omit only the transition words between them. Preserve explicit quantities and tab placement. Never supply selectors or decide what else to do.',check);
-      const payload=JSON.stringify(input);
-      notePlannerRequest('on_device_objectives',new TextEncoder().encode(payload).byteLength);
-      const raw=await interpreter.prompt(payload,{signal:check,responseConstraint:objectivePlanFormat(input).schema});
-      check.throwIfAborted();
-      proposal=parseObjectivePlanReply(JSON.parse(raw),input);
+      proposal=await interpretLocalObjectives(input,check,
+       ' Copy every complete request instruction verbatim in written order; use one objective per instruction and omit only the transition words between them. Preserve explicit quantities and tab placement. Never supply selectors or decide what else to do.');
      }else{
       // No automatic escalation after an invalid local proposal. Cloud
       // interpretation is only an unavailable-device fallback, reviewed
       // separately from website access and every subsequent browser effect.
-      if(!options.reviewCloudObjectives||!publicObjectiveDisclosure(goal,{incognito:options.incognito,privateSurface:privateSurface()}))return stop();
       check.throwIfAborted();
-      if(!await options.reviewCloudObjectives({origin:PLANNER_ORIGIN,text:input.goal},signal))return stop();
-      signal.throwIfAborted();
-      check=AbortSignal.any([signal,AbortSignal.timeout(16_000)]);
-      await same();
-      if(before&&!await bindPageProof(adapter,same,id,check,before)||privateSurface())return stop();
-      proposal=await proposeCloudObjectives(input,check,notePlannerResponse,bytes=>notePlannerRequest('cloud_objectives',bytes));
+      const approved=await interpretApprovedCloudObjectives(input,before);
+      if(!approved)return stop();
+      proposal=approved;
      }
-     check.throwIfAborted();
-     if(before&&!await bindPageProof(adapter,same,id,check,before))return stop();
+     const bindingCheck=AbortSignal.any([signal,AbortSignal.timeout(5_000)]);
+     if(before&&!await bindPageProof(adapter,same,id,bindingCheck,before))return stop();
      await same();
      const sites:string[]=[];
      inferred=bindObjectiveAuthority(proposal.objectives,goal,destination=>{
@@ -2172,9 +2191,9 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      },{allowPublicEffectReflow:true});
      if(inferred.some(objective=>objective.authority.kind==='unsupported'))return stop();
      for(const site of sites)await assertSiteAccess(site);
-     if(before&&!await bindPageProof(adapter,same,id,check,before))return stop();
+     if(before&&!await bindPageProof(adapter,same,id,bindingCheck,before))return stop();
      searchScope=undefined;
-    }catch{signal.throwIfAborted();return stop()}finally{interpreter?.destroy()}
+    }catch{signal.throwIfAborted();return stop()}
    }else if(numberedTabRead&&!restart){
     if(options.incognito||protectsInference||privateSurface())return {kind:'result',message:'Switch-and-read is unavailable for protected tasks. No tab was switched.'};
     try{numberedTabProof=await checkNumberedTab(numberedTabRead.index);await same()}
@@ -2231,7 +2250,9 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    else if(repositoryPair&&!protectsInference&&!privateSurface()){
     inferred=[{id:'o1',requirement:'compare_repositories',dependsOn:[],source:goal,authority:{kind:'repository_compare'}}];
    }
-   else if(standaloneNamed&&!protectsInference&&!privateSurface()){
+   else if(standaloneNamed){
+    if(protectsInference||privateSurface())return {kind:'result',private:true,
+     message:'I couldn’t verify the named item on an eligible page. Nothing was opened or played.'};
     inferred=[{id:'o1',requirement:standaloneNamed.action==='play'?'play_media':'open_link',dependsOn:[],source:goal,authority:standaloneNamed}];
     searchScope=undefined;
    }else if(pageDiscovery){
@@ -2242,7 +2263,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    else if(standaloneSummary&&!protectsInference&&!privateMailbox(expected.url??'')){
     inferred=[{id:'o1',requirement:'summarize_page',dependsOn:[],source:goal,authority:standaloneSummary}];
    }else if(!tabCapability&&!requestedSource&&!mailToday&&!protectsInference&&!privateSurface()&&!reference&&!nameReference&&(!searchScope||orderedSequence||compoundSearchObjectives(goal))&&!navigationTargets.length&&
-    (localCompound||possibleCompound(goal)&&(!knownScope.required.length||knownScope.required.includes('unverified_follow_up'))||possibleModelObjectiveCompound(goal))){
+    (localCompound||possibleCompound(goal)&&(!knownScope.required.length||knownScope.required.includes('unverified_follow_up'))||semanticReadCompound)){
     try{
      const localProposal=localCompound??localObjectiveProposal(goal);
      let proposal:ObjectivePlan|undefined;
@@ -2252,20 +2273,16 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
         capabilities:headingCompound?['summarize_page','unsupported']:
          ['navigate','catalog_search','list_items','open_link','play_media','tab','draft','send_prompt','summarize_page','unsupported'],selectors:[]}});
       if(local){
-       let session:Awaited<ReturnType<typeof createLocalTaskModel>>|undefined;
        try{
         const check=AbortSignal.any([signal,AbortSignal.timeout(8_000)]);
-        session=await createLocalTaskModel(objectivePlanPrompt+(headingCompound?
-         ' For exact heading, quote, and excerpt-summary requests, use ordered summarize_page objectives. Copy each complete instruction verbatim; each deictic read depends on the immediately preceding read. Keep a combined exact heading-and-quote request in one objective.':''),
-         check);
-        const payload=JSON.stringify(input);
-        notePlannerRequest('on_device_objectives',new TextEncoder().encode(payload).byteLength);
-        const raw=await session.prompt(payload,{signal:check,responseConstraint:objectivePlanFormat(input).schema});
-        check.throwIfAborted();
-        proposal=parseObjectivePlanReply(JSON.parse(raw),input);
-       }catch{signal.throwIfAborted()}finally{session?.destroy()}
+        proposal=await interpretLocalObjectives(input,check,headingCompound?
+         ' For exact heading, quote, and excerpt-summary requests, use ordered summarize_page objectives. Copy each complete instruction verbatim; each deictic read depends on the immediately preceding read. Keep a combined exact heading-and-quote request in one objective.':'');
+       }catch{signal.throwIfAborted()}
       }
-      if(!proposal&&!headingCompound)proposal=await proposeCloudObjectives(input,signal,notePlannerResponse,bytes=>notePlannerRequest('cloud_objectives',bytes));
+      if(!local&&!headingCompound){
+       const source=input.snapshot.surface==='public'?await bindPageProof(adapter,same,expected.id,signal):undefined;
+       if(source||input.snapshot.surface==='blank')proposal=await interpretApprovedCloudObjectives(input,source);
+      }
      }
      if(!localProposal&&!proposal)throw Error('No verified read plan');
      const candidatesToCheck:string[]=[];
@@ -2280,6 +2297,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      if(searchScope&&inferred.every(objective=>objective.authority.kind!=='unsupported'))searchScope=undefined;
     }catch{signal.throwIfAborted();inferred=undefined}
    }
+   if(semanticReadCompound&&!effectReflow&&!headingCompound&&(!inferred||inferred.some(step=>step.authority.kind==='unsupported')))
+    return {kind:'result',message:'I couldn’t verify every read in that request. No unsupported action was run.'};
    if(headingCompound){
     const kinds=inferred?.map(o=>o.authority.kind).join(':');
     if(quoteCompound?kinds!=='quoted_section:excerpt_summary':
@@ -3707,7 +3726,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        const original=headingPlanPage;
        if(!original||tab.id!==original.tabId||tab.url!==original.url||dependency?.outputKey!=='read_page'||
           dependency.read.kind!=='exact_heading'||!dependency.read.topicKey||dependency.page.documentId!==original.documentId||
-          d.operation!==conditionalSetting.consequent.operation||!await bindLanding(tab.id,original))return false;
+          !focus||focus.authority.kind!=='tab'||d.operation!==focus.authority.operation||!await bindLanding(tab.id,original))return false;
        const doc=await adapter.bindDocument({tabId:tab.id,documentIds:[original.documentId]});
        const [proof]=await adapter.executeScript({target:doc,func:captureSectionEvidence,
         args:[original.url,conditionalSetting.predicate.heading,true,true,0,true]});
@@ -3772,9 +3791,10 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
          if(Math.abs(zoom-old)<.005)return status('This tab reached the zoom limit. No further zoom change was made.','blocked');
         }
         if(!await valid())return changed();
+        if(!await conditionalMatch())return status('The conditional heading changed. No tab setting was attempted.','blocked');
         signal.throwIfAborted();
         dispatched=true;await adapter.enablePerTabZoom(tab.id);
-        if(signal.aborted||!await valid())return uncertain();
+        if(signal.aborted||!await valid()||!await conditionalMatch())return uncertain();
         await adapter.setZoom(tab.id,zoom);
         if(Math.abs((await adapter.getZoom(tab.id))-zoom)>.01||!await valid())return uncertain();
         const afterBinding=await reversibleDocument(tab);

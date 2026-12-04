@@ -183,6 +183,20 @@ it('distinguishes fresh task outputs, current pages and earlier collections',()=
  expect(resolveStructuredTurnIntent(chat,'Open the second result you showed earlier')).toMatchObject({relationship:'reference_previous_item',reference:{scope:'historical_collection'}});
 });
 
+it('keeps authored current-document references out of historical resolution',()=>{
+ const chat=append(freshChat(),'Show documentation results',{kind:'result',result:'Results listed',collection:collection(3,'old-doc')});
+ for(const command of [
+  'Within this page, open the article whose title contains “previous results”',
+  'Open the link with the title “Undo the previous change”',
+ ]){
+  expect(resolveStructuredTurnIntent(chat,command)).toMatchObject({relationship:'new_task',reference:{scope:'current_page'}});
+  expect(scopedWorkingContext(chat,command,{now}).collections).toEqual([]);
+ }
+ expect(resolveStructuredTurnIntent(chat,'Search Google for “Python previous releases”, then open the second result.')).toMatchObject({
+  relationship:'new_task',reference:{scope:'task_output'},
+ });
+});
+
 it('treats a list produced and consumed in the same command as fresh even with old lists',()=>{
  const first=append(freshChat(),'Show TypeScript results',{kind:'result',result:'Results listed',collection:collection(3,'doc-a')});
  const chat=append(first,'Show React results',{kind:'result',result:'Results listed',collection:collection(4,'doc-b')});

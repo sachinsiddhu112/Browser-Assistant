@@ -1,6 +1,6 @@
 import {semanticOrdinalAnchor} from '../agent/semantic-ordinal';
-import {localObjectiveProposal} from '../agent/objective-authority';
-import {StructuredTurnIntent,type TurnIntentKind} from '@browser-assistant/shared';
+import {localObjectiveProposal,namedItemAuthority} from '../agent/objective-authority';
+import {objectiveClauseMask,StructuredTurnIntent,type TurnIntentKind} from '@browser-assistant/shared';
 import {chatSources,cloudConversation,modelContext,pendingQuestion,type PresentedCollection,type WorkingChat} from '../working-chat';
 import {contextualOrdinal,contextualItemPhrase,ownedGuideReference} from '../agent/item-catalog';
 import {currentRankReference} from '../agent/structured-rank';
@@ -35,7 +35,8 @@ const terms=(value:string)=>termTokens(value).filter(word=>!stopTerms.has(word))
 /** Classification only: this never grants search or navigation authority.
  * A new search creates an in-task result scope, not an earlier collection. */
 export function isSelfContainedSearchTask(input:string){
- if(previous.test(input)||/\b(?:undo|revert|reverse|instead of|go back|return to|switch back|continue|resume)\b/i.test(input))return false;
+ const authored=objectiveClauseMask(input);
+ if(authored===undefined||previous.test(authored)||/\b(?:undo|revert|reverse|instead of|go back|return to|switch back|continue|resume)\b/i.test(authored))return false;
  const destination=groundedDestination(input);
  if(destination?.explicitSite&&destination.follow&&publicSearchAuthority(destination.follow,undefined,true))return true;
  return !!publicSearchAuthority(input,undefined,true);
@@ -51,6 +52,7 @@ function selfContainedPresentation(input:string){
 }
 
 export function classifyWorkingTurn(chat:WorkingChat,input:string):TurnIntent{
+ if(namedItemAuthority(input))return 'new_task';
  if(readResumeCommand(input))return 'continue_task';
  if(/\b(?:undo|revert|reverse)\b/i.test(input))return 'undo_action';
  if(/\b(?:open (?:a|two|three|[0-9]+) new tabs?|search (?:google|youtube) for)\b/i.test(input)&&!previous.test(input))return 'new_task';
@@ -74,7 +76,7 @@ export function resolveStructuredTurnIntent(chat:WorkingChat,input:string):Struc
  const relationship=classifyWorkingTurn(chat,input);
  const ordinal=contextualOrdinal(input);
  const scope=relationship==='new_task'?(isSelfContainedSearchTask(input)||selfContainedPresentation(input)?'task_output':
-  ordinal?.scope==='current'||semanticOrdinalAnchor(input)||currentPage.test(input)?'current_page':'none'):
+  ordinal?.scope==='current'||semanticOrdinalAnchor(input)||namedItemAuthority(input)||currentPage.test(input)?'current_page':'none'):
   relationship==='continue_task'&&readResumeCommand(input)?'current_page':
   relationship==='reference_previous_page'?'previous_resource':
   relationship==='reference_previous_item'?(ordinal?.scope==='user_presented'?'user_presented':

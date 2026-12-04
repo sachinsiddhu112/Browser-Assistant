@@ -1,4 +1,5 @@
 import {objectiveClauseMask,objectiveQuoteEnds} from '@browser-assistant/shared';
+import {authorizedTabPlan,type TabObjective} from './browser-objectives';
 import type {SectionEvidence} from './section-evidence';
 
 export type ConditionalRead={
@@ -9,9 +10,13 @@ export type ConditionalRead={
 export type ConditionalSetting={
  kind:'conditional_setting';
  predicate:ConditionalRead['predicate'];
- consequent:{kind:'tab_setting';operation:'mute'|'unmute'};
+ consequent:{kind:'tab_settings';operations:readonly ConditionalTabOperation[]};
 };
-type ConditionalIntent=ConditionalRead|ConditionalSetting|{kind:'unsupported'};
+type ConditionalTabOperation=Extract<TabObjective['operation'],'mute'|'unmute'|'zoom_in'|'zoom_out'|'zoom_reset'>;
+const isConditionalTabOperation=(operation:TabObjective['operation']):operation is ConditionalTabOperation=>
+ operation==='mute'||operation==='unmute'||operation==='zoom_in'||operation==='zoom_out'||operation==='zoom_reset';
+
+type ConditionalIntent=ConditionalRead|ConditionalSetting|{kind:'unsupported'}|{kind:'clarify';message:string};
 const introductory=/^(?:if|unless|provided that|in case|depending on|only if)\b/i;
 const additional=/^when\b[^,]+,\s*(?:then\s+)?(?:open|click|send|read|show|quote|summari[sz]e|list|mute|unmute)\b|\bonly if\b|(?:;|,\s*then)\s*(?:if|unless|provided that)\b/i;
 const amount='(one|two|three|four|[1-4])';
@@ -35,7 +40,7 @@ export function conditionalReadIntent(goal:string):ConditionalIntent|undefined{
  const masked=objectiveClauseMask(command);
  if(!introductory.test(command)&&!additional.test(masked??command))return;
  if(masked===undefined)return {kind:'unsupported'};
- let heading:string|undefined,value:string|undefined,setting:'mute'|'unmute'|undefined;
+ let heading:string|undefined,value:string|undefined,settings:ConditionalTabOperation[]=[];
  const inverted=invertedAction.exec(command);
  if(inverted){heading=literalHeading(inverted[2]);value=inverted[1]}
  else{
@@ -43,18 +48,27 @@ export function conditionalReadIntent(goal:string):ConditionalIntent|undefined{
   const delimiter=masked.indexOf(',');
   const follow=delimiter>=0?command.slice(delimiter+1).trim():'';
   const action=leadingAction.exec(follow);
-  const tabSetting=/^(mute|unmute) (?:this|the current) tab$/i.exec(follow);
+  const plan=authorizedTabPlan(follow);
+  const operations=plan.flatMap(({operation,count})=>isConditionalTabOperation(operation)&&count===1?[operation]:[]);
+  const settingPlan=operations.length>0&&operations.length===plan.length;
   const condition=delimiter>=0?command.slice(0,delimiter).trim():'';
   const first=/^if (?:the )?heading\s+(.+?)\s+is (?:visible|rendered) on (?:this|the current) page$/i.exec(condition);
   const second=/^if (?:this|the current) page has (?:a|the) (?:visible|rendered) heading (?:called|titled|named)\s+(.+)$/i.exec(condition);
-  if((action||tabSetting)&&(first||second)){
+  if((action||settingPlan)&&(first||second)){
    heading=literalHeading((first??second)![1]);value=action?.[1];
-   setting=tabSetting?.[1].toLowerCase() as typeof setting;
+   if(heading&&settingPlan){
+    const audio=operations.filter(operation=>operation==='mute'||operation==='unmute');
+    if(new Set(audio).size>1)return {kind:'clarify',message:'If that heading is visible, should I mute or unmute this tab?'};
+    const zoom=operations.filter(operation=>operation!=='mute'&&operation!=='unmute');
+    if(new Set(zoom).size>1)return {kind:'clarify',message:'If that heading is visible, should I zoom in, zoom out, or reset zoom?'};
+    if(audio.length>1||zoom.length>1)return {kind:'unsupported'};
+    settings=operations;
+   }
   }
  }
  if(!heading)return {kind:'unsupported'};
  const predicate={kind:'exact_rendered_heading' as const,scope:'current_main_document' as const,heading};
- if(setting)return {kind:'conditional_setting',predicate,consequent:{kind:'tab_setting',operation:setting}};
+ if(settings.length)return {kind:'conditional_setting',predicate,consequent:{kind:'tab_settings',operations:settings}};
  if(!value)return {kind:'unsupported'};
  const count=Number(value)||['one','two','three','four'].indexOf(value.toLowerCase())+1;
  return {kind:'conditional_read',predicate,consequent:{kind:'quote_section_paragraphs',count}};

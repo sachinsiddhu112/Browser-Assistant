@@ -120,5 +120,17 @@ test('one explicit conditional mute consumes the same verified rendered heading 
   expect(context.pages()).toHaveLength(tabs);
   expect(await panel.evaluate(()=>(globalThis as any).conditionalSettingFixture)).toMatchObject(
    {displaced:true,reads:3,writes:1,local:0,cloud:0});
+
+  await panel.evaluate(()=>{
+   const state=(globalThis as any).conditionalSettingFixture;state.reads=0;state.mutate=false;
+  });
+  await panel.getByRole('textbox',{name:'Command'}).fill(
+   'If this page has a rendered heading titled “Install”, make this page a little larger and unmute this tab.');
+  await page.bringToFront();await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  await expect(outcome).toContainText('completed (3/3 verified)');
+  expect(await muted()).toBe(false);
+  expect(await worker.evaluate(tabId=>chrome.tabs.getZoom(tabId),tabId)).toBeGreaterThan(1);
+  expect(await panel.evaluate(()=>(globalThis as any).conditionalSettingFixture)).toMatchObject(
+   {reads:5,writes:2,local:0,cloud:0});
  }finally{await context.close();await rm(directory,{recursive:true,force:true})}
 });

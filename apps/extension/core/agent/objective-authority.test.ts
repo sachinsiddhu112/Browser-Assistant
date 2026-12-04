@@ -241,6 +241,19 @@ it('normalizes conversational wrappers while binding exact titles to a verified 
  expect(namedItemAuthority('Open the link titled Release notes and send it')).toBeUndefined();
 });
 
+it('binds placement from the instruction outside the item title',()=>{
+ expect(namedItemAuthority('Open the article with the title “Open in a new tab” on this page')).toMatchObject({
+  title:'Open in a new tab',placement:'current',
+ });
+ expect(namedItemAuthority('Within this page, open the article whose title contains “Getting started”')).toMatchObject({
+  title:'Getting started',placement:'current',match:'description',
+ });
+ expect(namedItemAuthority('Open the article titled Docs in this tab in a new tab')).toBeUndefined();
+ expect(namedItemAuthority('Open the article described as server rendering in a separate tab')).toMatchObject({
+  title:'server rendering',placement:'new',match:'description',
+ });
+});
+
 it('binds an explicit description without inventing a target',()=>{
  expect(namedItemAuthority('Open the article about server rendering on this page')).toEqual({kind:'named_item',title:'server rendering',action:'open',placement:'current',match:'description'});
 });

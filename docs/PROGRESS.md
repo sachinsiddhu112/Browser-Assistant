@@ -9,6 +9,8 @@ Recent follow-through adds a locally grounded structured ordinal lane, same-docu
 
 The Phase 0 [baseline record](PR29-ACCEPTANCE.md#phase-0--baseline-stabilization) documents the two long-chain Chromium fixture failures and the corrected markup used to exercise saved-read continuation across reloads.
 
+Phase 1 now supports a bounded sequence of sound and zoom changes tied to one verified public heading. The [acceptance register](PR29-ACCEPTANCE.md#phase-1--conditional-settings-and-literal-item-references) records the covered cases and remaining semantic scope.
+
 ## 0.11.0 — Adaptive ordered plans and local inbox lookup
 
 Initial planning receives a coarse browser-view type. Verified steps run without further model calls. The executor requests a bounded replacement plan on classified deviations (invalid plan, external tab change, or an unexpected destination), reporting completed and remaining action identifiers without URLs, text or private page contents. It does not automatically retry opaque browser failures. Literal typed/search values and verified target/permission checks are retained; descriptive page operations can be rephrased within the original goal.

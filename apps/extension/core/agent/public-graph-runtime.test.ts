@@ -12,7 +12,7 @@ const reflow=search+', once you’re done with that, '+read+'; then '+mute+'.';
 const section='Summarize the section about Storage limits in two points; then open a new tab; then search YouTube for tutorials about that section in this tab';
 const condition='If this page has a rendered heading titled “Install”, mute this tab.';
 const unused=async()=>{throw Error('Unexpected browser operation');};
-function fixture({changeSection=false,displace=false,wrongPlacement=false,missing=false}={}){
+function fixture({changeSection=false,displace=false,wrongPlacement=false,missing=false,displaceAfterZoom=false,readReview}: {changeSection?:boolean;displace?:boolean;wrongPlacement?:boolean;missing?:boolean;displaceAfterZoom?:boolean;readReview?:'approve'|'cancel'|'invalid-local'}={}){
  const memory:Record<string,unknown>={};
  vi.stubGlobal('navigator',{locks:{request:async (_name:unknown,_options:unknown,callback:(lock:object)=>Promise<unknown>)=>callback({})}});
  vi.stubGlobal('browser',{storage:{local:{get:async()=>({})},session:{
@@ -32,9 +32,18 @@ function fixture({changeSection=false,displace=false,wrongPlacement=false,missin
   if(input.instruction==='Summarize the visible document')return JSON.stringify({points:['Ten slots.','Reset after expiry.']});
   throw Error('Unexpected planner call');
  });
- const external=vi.fn(unused);
+ const firstRead='Find Handbook on this page',secondRead='find Appendix on this page';
+ const reviewedReadGoal=firstRead+' and once you’re done with that, '+secondRead+'.';
+ const review=vi.fn(async()=>readReview==='approve');
+ const external=vi.fn(async(_url:unknown,init?:RequestInit)=>{
+  const input=JSON.parse(String(init?.body));
+  if(readReview!=='approve'||input.mode!=='objectives'||input.goal!==reviewedReadGoal)throw Error('Unexpected cloud objective call');
+  return Response.json({decision:{version:1,objectives:[firstRead,secondRead].map((source,index)=>({
+   id:'o'+(index+1),capability:'summarize_page',dependsOn:index?['o1']:[],source,args:{instruction:source},
+  }))}});
+ });
  vi.stubGlobal('fetch',external);
- vi.stubGlobal('LanguageModel',{availability:async()=> 'available',create:async()=>({destroy(){},prompt:prompts})});
+ vi.stubGlobal('LanguageModel',{availability:async()=>readReview==='approve'||readReview==='cancel'?'unavailable':'available',create:async()=>({destroy(){},prompt:prompts})});
  const tabs=new Map<number,BrowserTab>([[1,{id:1,index:0,windowId:8,active:true,url:docs,status:'complete',mutedInfo:{muted:false}}]]);
  const get=(id:number)=>tabs.get(id)!;
  let created=false,predicateReads=0;
@@ -48,6 +57,9 @@ function fixture({changeSection=false,displace=false,wrongPlacement=false,missin
   tabs.set(id,{...get(id),url});return get(id);
  });
  const setMuted=vi.fn(async(id:number,muted:boolean)=>{tabs.set(id,{...get(id),mutedInfo:{muted}});return get(id);});
+ let zoom=1;
+ const setZoom=vi.fn(async(_id:number,value:number)=>{zoom=value});
+ const enablePerTabZoom=vi.fn(async(_id:number)=>{});
  const doc=(id:number)=>get(id).url===docs?'d1':id===1?'d2':'d3';
  const executeScript=(async({func,target,args}:any)=>{
   const documentId=doc(target.tabId);
@@ -61,7 +73,7 @@ function fixture({changeSection=false,displace=false,wrongPlacement=false,missin
     excerpts:created&&changeSection?['Changed excerpt.']:['Ten slots.','Reset after expiry.']}}];
    predicateReads++;
    return [{documentId,result:missing?{status:'missing'}:{status:'verified',heading:'Install',excerpts:[],
-    headingWitness:displace&&predicateReads>2?'replaced':'original'}}];
+    headingWitness:displace&&predicateReads>2||displaceAfterZoom&&predicateReads>4?'replaced':'original'}}];
   }
   throw Error('Unexpected DOM tool: '+func.name);
  }) as BrowserAdapter['executeScript'];
@@ -73,17 +85,42 @@ function fixture({changeSection=false,displace=false,wrongPlacement=false,missin
    if(documentIds&&!documentIds.includes(id))throw Error('Document changed');
    return {tabId,documentIds:[id]};
   },
-  activateTab:unused,closeTab:unused,getZoom:unused,setZoom:unused,enablePerTabZoom:unused,
+  activateTab:unused,closeTab:unused,getZoom:async()=>zoom,setZoom,enablePerTabZoom,
  };
  const task=(goal:string)=>runChromeAgent({adapter,goal,windowId:8,signal:new AbortController().signal,
   selectSite:unused,selectItem:unused,reviewSite:unused,reviewDraft:unused,startResearch:unused,startApplication:unused,startYouTube:unused,
-  progress:()=>{},
+  progress:()=>{},reviewCloudObjectives:readReview?review:undefined,
  });
- return {task,prompts,external,createTab,navigateTab,setMuted,get};
+ return {task,prompts,external,review,reviewedReadGoal,createTab,navigateTab,setMuted,setZoom,get};
 }
 
 afterEach(()=>vi.unstubAllGlobals());
 describe('public objective compositions run through the Chrome agent',()=>{
+ it.each([false,true])('executes ordered conditional settings against one pinned heading (drift %s)',async displaceAfterZoom=>{
+  const f=fixture({displaceAfterZoom});
+  const result=await f.task('If this page has a rendered heading titled “Install”, make this page a little larger and quiet this tab.');
+  expect(result).toMatchObject({kind:'result',outcome:{
+   status:displaceAfterZoom?'partially_completed':'completed',verified:displaceAfterZoom?2:3,required:3,
+  }});
+  expect(f.setZoom).toHaveBeenCalledExactlyOnceWith(1,1.1);
+  if(displaceAfterZoom)expect(f.setMuted).not.toHaveBeenCalled();
+  else expect(f.setMuted).toHaveBeenCalledExactlyOnceWith(1,true);
+  expect(f.prompts).not.toHaveBeenCalled();
+  expect(f.external).not.toHaveBeenCalled();
+  expect(f.navigateTab).not.toHaveBeenCalled();
+ });
+ it.each(['approve','cancel','invalid-local'] as const)('reviews public read interpretation before cloud disclosure: %s',async readReview=>{
+  const f=fixture({readReview});
+  const result=await f.task(f.reviewedReadGoal);
+  if(readReview==='approve'){
+   expect(result).toMatchObject({kind:'result',outcome:{status:'completed',verified:2,required:2}});
+   expect(f.external).toHaveBeenCalledTimes(1);
+  }else{
+   expect(f.external).not.toHaveBeenCalled();
+  }
+  expect(f.review).toHaveBeenCalledTimes(readReview==='invalid-local'?0:1);
+  expect(f.navigateTab).not.toHaveBeenCalled();
+ });
  it('executes one bounded mixed plan through typed observations instead of a second planner',async()=>{
   const f=fixture();
   const output=await f.task(reflow);

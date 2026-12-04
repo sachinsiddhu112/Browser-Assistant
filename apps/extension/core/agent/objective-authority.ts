@@ -156,15 +156,19 @@ const reviewedResultReference=/^(?:the\s+)?(?:official (?:website|site|documenta
 const independentMarker=/^separately(?:,\s*|\s+)/i;
 const stripPoliteness=(source:string)=>source.replace(independentMarker,'').replace(/^(?:(?:please|could you|can you|would you mind|would you|I'd like you to|I would like you to)\s+)+/i,'').replace(/\s+please$/i,'').trim();
 export function namedItemAuthority(source:string):Extract<SourceAuthority,{kind:'named_item'}>|undefined{
- const phrase=stripPoliteness(trim(source));
- if(forbidden.test(phrase))return;
- const row=/^(open|view|play|watch) (?:the )?(link|item|result|article|video) (titled|named|called|about) (.+?)(?: on (?:this|the current) page)?(?: in (?:a |the )?(?:new|another|same|current|this) tab)?$/i.exec(phrase);
+ const phrase=stripPoliteness(trim(source)).replace(/^(?:on|within) (?:this|the current) (?:page|document),\s*/i,'');
+ const masked=clauseMask(phrase);
+ if(masked===undefined||forbidden.test(masked))return;
+ const row=/^(open|view|play|watch) (?:the )?(link|item|result|article|video) (titled|named|called|with the title|about|described as|whose title contains) (.+?)(?: on (?:this|the current) page)?(?: in ((?:a |the )?(?:new|another|separate|same|current|this) tab))?$/i.exec(phrase);
  if(!row)return;
  const action=/^(?:play|watch)$/i.test(row[1])?'play':'open';
  if((action==='play')!==/^video$/i.test(row[2]))return;
- const match=/^about$/i.test(row[3])?'description':undefined;
- const title=row[4].trim().replace(/^["“']|["”']$/g,'').trim();
- const placement=requestedTab(phrase,'current');
+ const match=/^(?:about|described as|whose title contains)$/i.test(row[3])?'description':undefined;
+ const operand=row[4].trim();
+ const maskedOperand=clauseMask(operand);
+ if(maskedOperand===undefined||/\b(?:current|this|same|existing|new|another|separate) tab\b/i.test(maskedOperand))return;
+ const title=operand.replace(/^["“']|["”']$/g,'').trim();
+ const placement=requestedTab(row[5]??'','current');
  if(!title||match&&title.length<3||title.length>100||/[@<>;\r\n]|https?:|\b(?:then|and\s+(?:open|click|submit|play|send|search|type))\b/i.test(title)||action==='play'&&placement!=='current')return;
  return {kind:'named_item',action,title,placement,...(match?{match}:{})};
 }

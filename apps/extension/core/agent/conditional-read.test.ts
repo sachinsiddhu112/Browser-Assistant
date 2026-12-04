@@ -26,15 +26,29 @@ describe('bounded structured conditional read',()=>{
  it.each(['mute','unmute'] as const)('binds only the explicitly requested same-tab setting: %s',operation=>{
   const predicate={kind:'exact_rendered_heading',scope:'current_main_document',heading:'Install, version 2'};
   expect(conditionalReadIntent('If this page has a rendered heading titled “Install, version 2”, '+operation+' this tab.')).toEqual(
-   {kind:'conditional_setting',predicate,consequent:{kind:'tab_setting',operation}});
+   {kind:'conditional_setting',predicate,consequent:{kind:'tab_settings',operations:[operation]}});
+ });
+ it('uses the ordinary settings normalizer without inventing another effect',()=>{
+  expect(conditionalReadIntent('If this page has a rendered heading titled “Install”, make this page a little larger and quiet this tab.')).toMatchObject({
+   kind:'conditional_setting',consequent:{kind:'tab_settings',operations:['zoom_in','mute']},
+  });
  });
  it.each([
+  'If the heading “Install” is visible on this page, zoom in twice.',
   'If the heading “Install” is visible on this page, mute the other tab.',
   'If the heading “Install” is visible on this page, mute this tab and open a tab.',
   'If the heading “Install” is visible on another page, mute this tab.',
   'When the heading is visible, mute this tab.',
  ])('rejects wider settings or unverified branches: %s',goal=>{
   expect(conditionalReadIntent(goal)).toEqual({kind:'unsupported'});
+ });
+ it.each([
+  ['mute this tab and unmute this tab','should I mute or unmute'],
+  ['zoom in and reset page zoom','should I zoom in, zoom out, or reset zoom'],
+ ])('clarifies conflicting conditional settings: %s',(action,question)=>{
+  expect(conditionalReadIntent('If the heading “Install” is visible on this page, '+action+'.')).toMatchObject({
+   kind:'clarify',message:expect.stringContaining(question),
+  });
  });
  it('does not classify quoted prose or ordinary questions as conditional work',()=>{
   expect(conditionalReadIntent('Search Google for “only if written”')).toBeUndefined();
