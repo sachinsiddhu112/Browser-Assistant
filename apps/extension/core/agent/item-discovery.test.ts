@@ -83,3 +83,21 @@ it('rejects changed containers, moving identities, and mismatched logical sizes'
  }
  expect(new OrdinalDiscovery().inspect(virtualScope,[ranked(1),ranked(2,{logicalSize:3})])).toBe('ambiguous');
 });
+
+
+it('seals a discovery after competing groups or duplicate identities appear',()=>{
+ for(const ambiguous of [[...prefix,{...item(4),groupId:'other'}],[...prefix,{...item(1),position:4}]]){
+  const discovery=new OrdinalDiscovery();
+  expect(discovery.reserve(scope,prefix)).toBe(true);
+  expect(discovery.inspect(scope,ambiguous)).toBe('ambiguous');
+  expect(discovery.inspect(scope,[...prefix,item(4)])).toBe('changed');
+  expect(discovery.reserve(scope,prefix)).toBe(false);
+ }
+});
+it('does not grant selection authority to a late target outside the discovery lifetime',()=>{
+ let now=0;const discovery=new OrdinalDiscovery(()=>now);
+ expect(discovery.reserve(scope,prefix)).toBe(true);
+ now=8001;
+ expect(discovery.inspect(scope,[...prefix,item(4)])).toBe('unavailable');
+ expect(discovery.reserve(scope,prefix)).toBe(false);
+});
