@@ -64,3 +64,24 @@ it('claims only a receipt-backed, pending read in the same unresolved task',asyn
  await rememberSessionRelationship(storage,1,next,read,scope.turnId);
  expect(await claim()).toBeUndefined();
 });
+
+it('recognizes the latest continuation and preserves all inherited verified receipts',async()=>{
+ const original={conversationId:crypto.randomUUID(),turnId:crypto.randomUUID(),taskId:crypto.randomUUID()};
+ const first={...original,turnId:crypto.randomUUID()},second={...original,turnId:crypto.randomUUID()};
+ const data:Record<string,unknown>={[chatKey(1)]:{id:original.conversationId}};
+ const storage={get:async(key:string|string[])=>Object.fromEntries((Array.isArray(key)?key:[key]).map(k=>[k,data[k]])),
+  set:async(values:Record<string,unknown>)=>{Object.assign(data,structuredClone(values))}};
+ const event:JournalEvent={taskId:original.taskId,actionId:1,objectiveId:'o1',operation:'navigate',phase:'verified',objectiveVerified:true,
+  objectives:[{id:'o1',requirement:'navigate',dependsOn:[]},{id:'o2',requirement:'summarize_page',dependsOn:['o1']},
+   {id:'o3',requirement:'summarize_page',dependsOn:['o2']}]};
+ await rememberSessionRelationship(storage,1,original,event);
+ expect(await sessionReadClaim(storage,1,second,original.turnId,'o3','summarize_page')).toBeUndefined();
+ const resumed={...event,actionId:2,objectiveId:'o2',operation:'page_summary'};
+ await rememberSessionRelationship(storage,1,first,{...resumed,phase:'dispatching',objectiveVerified:undefined},original.turnId);
+ expect(await sessionReadClaim(storage,1,second,first.turnId,'o3','summarize_page')).toBeUndefined();
+ await rememberSessionRelationship(storage,1,first,resumed,original.turnId);
+ expect(await sessionReadClaim(storage,1,second,original.turnId,'o3','summarize_page')).toBeUndefined();
+ expect(await sessionReadClaim(storage,1,second,first.turnId,'o3','summarize_page')).toMatchObject({
+  objectiveId:'o3',previousActionId:2,verifiedObjectiveIds:['o1','o2'],
+ });
+});

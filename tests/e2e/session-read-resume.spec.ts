@@ -2,9 +2,11 @@ import {expect,test,chromium} from '@playwright/test';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
+import {HISTORY_KEY} from '../../apps/extension/core/context/contracts';
 
-for(const mode of ['reload','replace','retry'] as const)test('session read continuation: '+mode,async()=>{
+for(const mode of ['reload','replace','retry','dependent','durable-dependent'] as const)test('session read continuation: '+mode,async()=>{
  const replaceDocument=mode==='replace';
+ const dependent=mode==='dependent'||mode==='durable-dependent';
  const dir=await mkdtemp(resolve(tmpdir(),'assistant-read-resume-'));
  const extension=resolve('apps/extension/.output/chrome-mv3-test');
  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
@@ -24,12 +26,14 @@ for(const mode of ['reload','replace','retry'] as const)test('session read conti
    globalThis.fetch=async()=>{throw Error('Unexpected planner call')};
   });
   await isolate();
+  if(mode==='durable-dependent')await panel.evaluate(key=>chrome.storage.local.set({[key]:true}),HISTORY_KEY);
   const run=async(command:string)=>{
    await panel.getByRole('textbox',{name:'Command'}).fill(command);
    await site.bringToFront();
    await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
   };
-  await run('Open https://example.com/notes in this tab and then find useEffect on this page');
+  await run(dependent?'1. Open https://example.com/notes in this tab; 2. Find useEffect on this page; 3. Find cleanup guidance on this page':
+   'Open https://example.com/notes in this tab and then find useEffect on this page');
   await panel.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
   await expect(site).toHaveURL('https://example.com/notes');
   await expect(panel.locator('.task-outcome summary')).toContainText('partially completed');
@@ -49,6 +53,14 @@ for(const mode of ['reload','replace','retry'] as const)test('session read conti
   }else{
    await expect(panel.locator('.result-message').last()).toContainText('useEffect cleans up the prior subscription');
    expect(visits).toEqual(['/start','/notes']);
+   if(dependent){
+    await expect(panel.locator('.result-message').last()).toContainText('The next read is pinned to this document.');
+    await site.evaluate(()=>{const p=document.createElement('p');p.textContent='Cleanup guidance for custom subscriptions.';document.querySelector('main')!.replaceChildren(p)});
+    await panel.reload();await isolate();
+    await run('Continue the unfinished task.');
+    await expect(panel.locator('.result-message').last()).toContainText('Cleanup guidance for custom subscriptions.');
+    expect(visits).toEqual(['/start','/notes']);
+   }
   }
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });

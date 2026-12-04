@@ -91,3 +91,11 @@ it('requires the exact reached query and rejects stale or ambiguous rendered evi
  fixtures([],'5 search results',reached,['C++ & React','Unrelated']);expect(captureNativeSearchResult(reached)).toBe(false);
  fixtures([],'5 search results',reached);expect(captureNativeSearchResult(reached)).toBe(false);
 });
+
+it('grounds site suggestions without granting public search or selection',()=>{
+ const goal='Show search suggestions for C++ & React on this site';
+ expect(nativeSearchAuthority(goal)).toEqual({query:'C++ & React',suggestions:true});
+ expect(publicSearchAuthority(goal,undefined,true)).toBeUndefined();
+ expect(nativeSearchAuthority('Show suggestions for React and select the first on this site')).toBeUndefined();
+ expect(nativeSearchAuthority('Search this site for C++ & React')).toEqual({query:'C++ & React'});
+});

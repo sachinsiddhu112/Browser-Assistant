@@ -4,7 +4,7 @@ export type SectionEvidence=
 
 /** Isolated-world read-only capture. Keep this function self-contained for executeScript.
  * An authorized call site must still enforce origin, document and provider policy. */
-export function captureSectionEvidence(expectedUrl:string,heading:string|number,paragraphsOnly=false):SectionEvidence{
+export function captureSectionEvidence(expectedUrl:string,heading:string|number,paragraphsOnly=false,exactHeading=false,exactParagraphLimit=4):SectionEvidence{
  let url:URL;
  try{url=new URL(expectedUrl)}catch{return {status:'unavailable'}}
  if(url.protocol!=='https:'||url.username||url.password||location.href!==expectedUrl||
@@ -28,6 +28,15 @@ export function captureSectionEvidence(expectedUrl:string,heading:string|number,
   return !!(rect.width&&rect.height);
  };
  const mains='main,article,[role="main"]';
+ if(exactHeading){
+  // A definite miss is only about eligible rendered headings in the current
+  // primary document. Incomplete or inaccessible page state is not a miss.
+  const roots=Array.from(document.querySelectorAll<HTMLElement>(mains));
+  if(typeof heading!=='string'||!paragraphsOnly||!Number.isInteger(exactParagraphLimit)||exactParagraphLimit<1||exactParagraphLimit>4||document.readyState!=='complete'||document.visibilityState!=='visible'||
+     roots.length>80||!roots.some(rendered)||document.querySelector('dialog[open],[aria-modal="true"]')||
+     roots.some(root=>rendered(root)&&(root.matches('[aria-busy="true"]')||
+      root.querySelector('[aria-busy="true"],[data-loading="true"],[role="progressbar"],iframe'))))return {status:'unavailable'};
+ }
  const regions='section:is([aria-label],[aria-labelledby]),article:is([aria-label],[aria-labelledby]),[role="region"]:is([aria-label],[aria-labelledby])';
  const candidates=document.querySelectorAll<HTMLElement>('main :is('+headingSelector+'),article :is('+headingSelector+'),[role="main"] :is('+headingSelector+')');
  // A truncated index cannot establish uniqueness.
@@ -43,6 +52,11 @@ export function captureSectionEvidence(expectedUrl:string,heading:string|number,
   if(roots.size>1)return {status:'ambiguous'};
   const level=Math.min(...sections.map(h=>levelFor(h.node)));
   selected=sections.filter(h=>levelFor(h.node)===level)[heading-1];
+ }else if(exactHeading){
+  const key=(label:string)=>clean(label.normalize('NFC')).toLocaleLowerCase('en');
+  const matches=eligible.filter(candidate=>key(candidate.label)===key(heading));
+  if(matches.length>1)return {status:'ambiguous'};
+  selected=matches[0];
  }else{
   const needle=normalized(heading),phrase=terms(needle);
   if(!phrase)return {status:'missing'};
@@ -111,12 +125,14 @@ export function captureSectionEvidence(expectedUrl:string,heading:string|number,
   if(node.querySelector(excluded)||node.querySelector('p,blockquote,li,dd'))continue;
   const text=clean(node.innerText);
   if(!text)continue;
-  const excerpt=text.slice(0,Math.min(420,1800-total)).trimEnd();
+  const limit=Math.min(420,1800-total);
+  if(exactHeading&&text.length>limit)return {status:'unavailable'};
+  const excerpt=text.slice(0,limit).trimEnd();
   if(!excerpt)break;
   excerpts.push(excerpt);total+=excerpt.length;
-  if(excerpts.length>=8||total>=1800)break;
+  if(excerpts.length>=(exactHeading?exactParagraphLimit:8)||total>=1800)break;
  }
- return excerpts.length?{status:'verified',heading:selected.label.slice(0,200),excerpts}:{status:'unavailable'};
+ return excerpts.length||exactHeading?{status:'verified',heading:selected.label.slice(0,200),excerpts}:{status:'unavailable'};
 }
 
 /** Read only: an exact, uniquely identified same-origin documentation link.

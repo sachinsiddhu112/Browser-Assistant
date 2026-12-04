@@ -88,3 +88,39 @@ test('ambiguous review is captured locally and rebinds exact account, thread, an
  expect((await select(shortlist.reviews[1]))?.review.kind).toBe('clicked');
  expect(await clicked()).toEqual(['#inbox/uncertain02']);
 });
+
+test('structured body confirmation requires co-located visible status and employer spans plus the independent header date',async({page})=>{
+ const thread=url+'/structuredThread01';
+ const box=(heading:string,body:string)=>'<section><h3>'+heading+'</h3>'+body+'</section>';
+ const field=(label:string,value:string)=>'<p><strong>'+label+':</strong> '+value+'</p>';
+ const solid=box('Application details','<table><tr><th>Employer</th><td>Example Systems</td></tr>'+
+  '<tr><th>Application status</th><td>Successfully submitted</td></tr></table>');
+ const status=field('Application status','Received');
+ const employer=field('Company','Example Systems');
+ let body=solid,header=today;
+ await page.route('https://mail.google.com/**',route=>route.fulfill({contentType:'text/html; charset=utf-8',body:
+  '<main><h2 class="hP">Candidate portal receipt</h2><article data-message-id="message-1"><time datetime="'+header+'">Date</time>'+
+  '<div class="a3s aiL">'+body+'</div></article></main>'}));
+ const capture=async()=>{
+  if(page.url()===thread)await page.reload();else await page.goto(thread);
+  await install(page);
+  return await page.evaluate(({thread,today})=>(globalThis as any).verifyMail(thread,today,null,true),{thread,today});
+ };
+ expect(await capture()).toMatchObject({companies:['Example Systems'],verifiedReceiptRows:1});
+ body='<p>Your application was successfully submitted to <strong>Example Systems</strong> for the engineer role.</p>';
+ expect(await capture()).toMatchObject({companies:['Example Systems']});
+ body=box('Submission summary',employer+status);
+ expect(await capture()).toMatchObject({companies:['Example Systems']});
+ body=box('Application details',employer)+box('Submission status',status);
+ expect(await capture()).toMatchObject({companies:[]});
+ body=box('Application details',employer+field('Application status','<a href="/private">Received</a>'));
+ expect(await capture()).toMatchObject({companies:[]});
+ body='<blockquote class="gmail_quote">'+solid+'</blockquote>'+box('Application details',status);
+ expect(await capture()).toMatchObject({companies:[]});
+ body=solid+box('Submission summary',field('Company','Rival Organization')+status);
+ expect(await capture()).toMatchObject({companies:[],missingEmployer:1});
+ body=solid+box('Submission summary',employer+field('Status','Pending'));
+ expect(await capture()).toMatchObject({companies:[],missingEmployer:1});
+ body=solid;header='9:00 AM';
+ expect(await capture()).toMatchObject({companies:[],missingDate:1});
+});

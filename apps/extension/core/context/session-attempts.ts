@@ -1,4 +1,4 @@
-import {MAX_SECTION_LINKS,SECTION_LINK_OPERATION,canTransition,validateJournalEvent,type JournalEvent,type TaskScope} from './contracts';
+import {MAX_ACTIONS,MAX_SECTION_LINKS,SECTION_LINK_OPERATION,canTransition,validateJournalEvent,type JournalEvent,type TaskScope} from './contracts';
 
 type SessionAttempt=Pick<JournalEvent,'taskId'|'objectiveId'|'actionId'|'operation'|'phase'> & {
  objectiveRevision:number;objectiveVerified?:true;
@@ -14,7 +14,29 @@ const auxiliaryDispatch=new Map<string,{requirements:readonly string[];limit:num
  ['mail_page_advance',{requirements:['mail_applications'],limit:2}],
 ]);
 export const sessionAttemptsKey=(windowId:number)=>'assistant.dispatch.attempts.'+windowId;
+// The legacy background and the side-panel agent own separate task identities.
+// Keep the latest scoped snapshot for each lane rather than racing to overwrite it.
+export const guidedSessionAttemptsKey=(windowId:number)=>'assistant.dispatch.attempts.guided.'+windowId;
 
+const guidedEffects=['guided_scroll','guided_expand','guided_fill','guided_profile_fill','guided_open_link'] as const;
+export type GuidedEffect=typeof guidedEffects[number];
+/** Recover only the bounded, trusted-format metadata of an interrupted guided
+ * run. Never rehydrate a review, target, or executable action from storage. */
+export function interruptedGuidedAttempts(value:unknown,taskId:string){
+ if(!value||typeof value!=='object'||!('taskId' in value)||value.taskId!==taskId||
+    !('attempts' in value)||!Array.isArray(value.attempts)||value.attempts.length>MAX_ACTIONS)return;
+ const attempts:SessionAttempt[]=[];
+ let interrupted=false;
+ for(const row of value.attempts){
+  if(!row||row.taskId!==taskId||!Number.isInteger(row.actionId)||row.actionId<1||row.actionId>MAX_ACTIONS||
+     row.objectiveId!=='o'+row.actionId||row.objectiveRevision!==1||!guidedEffects.includes(row.operation)||
+     !['dispatching','verified','not_dispatched','uncertain'].includes(row.phase))return;
+  if(row.phase==='dispatching')interrupted=true;
+  attempts.push({taskId,actionId:row.actionId,objectiveId:row.objectiveId,objectiveRevision:1,
+   operation:row.operation,phase:row.phase==='dispatching'?'uncertain':row.phase});
+ }
+ if(interrupted)return {taskId,attempts};
+}
 /** Mandatory accounting for the unified tool loop, independent of history retention.
  * Does not authorize arguments by itself: the runtime and browser preflights still
  * check target, approval and capability. Only bounded execution metadata is saved. */
@@ -44,6 +66,12 @@ export class SessionAttempts {
    !canTransition(prior.phase,event.phase))throw new Error('The action outcome does not match this dispatch.');
   this.attempts.set(event.actionId,{taskId:event.taskId,actionId:event.actionId,operation:event.operation,
    objectiveId:event.objectiveId,objectiveRevision:revision,phase:event.phase,...(event.phase==='verified'&&event.objectiveVerified?{objectiveVerified:true as const}:{})});
+ }
+ /** Chrome may terminate a worker after it issued a browser call. */
+ interrupt(){
+  for(const [id,attempt] of this.attempts)if(attempt.phase==='dispatching')
+   this.attempts.set(id,{...attempt,phase:'uncertain'});
+  return this.snapshot();
  }
  snapshot(){
   return {taskId:this.scope.taskId,attempts:[...this.attempts.values()].map(attempt=>({...attempt}))};

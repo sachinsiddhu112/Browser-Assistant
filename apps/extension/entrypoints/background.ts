@@ -1,5 +1,6 @@
 import {sessionReadResumeKey} from '../core/context/session-read-resume';
-import {sessionAttemptsKey} from '../core/context/session-attempts';
+import {guidedSessionAttemptsKey,interruptedGuidedAttempts,SessionAttempts,sessionAttemptsKey,type GuidedEffect} from '../core/context/session-attempts';
+import type {JournalEvent} from '../core/context/contracts';
 import {privateMailbox} from '../core/private-mail';
 import {assertOriginAllowed,assertTabOriginAllowed,readBlockedOrigins,UNKNOWN_HISTORY,BLOCKED_ORIGINS_KEY} from '../core/blocked-origins';
 import {clearNavigationReference,explicitNextGoal,requestedTab} from '../core/navigation-intent';
@@ -40,9 +41,9 @@ export default defineBackground(()=>{
   const parsed=WorkingChat.safeParse((await browser.storage.session.get(key))[key]);
   return parsed.success?parsed.data:freshChat();
  }
- async function write(s:Session){
+ async function write(s:Session,structural:Record<string,unknown>={}){
   if(s.windowId===undefined)throw new Error('Task has no browser window');
-  const update:Record<string,unknown>={[taskKey(s.windowId)]:s};
+  const update:Record<string,unknown>={...structural,[taskKey(s.windowId)]:s};
   if(s.turnId&&terminal(s)&&s.phase!=='cancelled'){
    const before=await readChat(s.windowId);
    const after=addChatNote(before,s.turnId,{kind:s.phase==='needs-input'&&s.command==='Guided task'?'question':s.phase==='error'?'status':'result',result:s.message.slice(0,600),...(s.verified?.length?{verified:s.verified}:{}),...(s.followupPage?{page:s.followupPage}:{})});
@@ -337,6 +338,49 @@ export default defineBackground(()=>{
   capture.snapshot.links=capture.links.map(link=>link.label);
   return {...capture,documentId:r.documentId};
  }
+ // These legacy review lanes share the unified session ledger. Reserving
+ // and consuming the review are one storage write, before any browser call.
+ const guidedAttempts=new Map<number,{id:string;ledger:SessionAttempts}>();
+ const guidedEffectFailure='The action may have affected the page, but I couldn’t verify it. Nothing was replayed. Check the page before trying again.';
+ async function guidedAction(s:Session,operation:GuidedEffect,message:string,next:Partial<Session>={}){
+  const g=s.guided!,windowId=s.windowId!,actionId=g.steps+1;
+  let entry=guidedAttempts.get(windowId);
+  if(entry?.id!==s.id){
+   entry={id:s.id,ledger:new SessionAttempts({taskId:s.id,conversationId:s.id,turnId:s.turnId??s.id})};
+   guidedAttempts.set(windowId,entry);
+  }
+  const {ledger}=entry,objectiveId='o'+actionId;
+  const event={taskId:s.id,actionId,objectiveId,operation,objectives:[{id:objectiveId,requirement:operation,dependsOn:[]}]};
+  const record=async(value:Session,phase:JournalEvent['phase'])=>{
+   ledger.record({...event,phase});
+   return await write(value,{[guidedSessionAttemptsKey(windowId)]:ledger.snapshot()});
+  };
+  const active=await record({...s,...next,phase:'acting',message,review:undefined,draft:undefined},'dispatching');
+  let issued=false,recorded=false;
+  return {active,
+   issue(){issued=true},
+   async complete(value:Session){recorded=true;return await record(value,'verified')},
+   async fail(noEffect?:string){
+    const value={...active,phase:'error' as const,review:undefined,draft:undefined,guided:undefined,
+     message:noEffect??(issued?guidedEffectFailure:'The reviewed page changed. The action was not sent to Chrome.')};
+    if(recorded)return await write(value,{[guidedSessionAttemptsKey(windowId)]:ledger.snapshot()});
+    return await record(value,issued&&!noEffect?'uncertain':'not_dispatched');
+   },
+  };
+ }
+ async function boundGuidedSource(s:Session){
+  const g=s.guided!;
+  const check=async()=>{
+   const tab=await browser.tabs.get(s.tabId);
+   if(!tab.active||tab.windowId!==s.windowId||tab.url!==g.url||Date.now()>=g.expiresAt)
+    throw new Error('The reviewed page changed.');
+  };
+  await check();
+  const document=await pageTarget({tabId:s.tabId,documentIds:[g.documentId]});
+  await check();
+  if(document.documentIds[0]!==g.documentId)throw new Error('The reviewed document changed.');
+  return document;
+ }
  async function recheckLink(s:Session,item:NonNullable<Session['guided']>['links'][number],index?:number){
   const g=s.guided!;
   const page=await pageTarget({tabId:s.tabId,documentIds:[g.documentId]});
@@ -349,22 +393,32 @@ export default defineBackground(()=>{
   await assertSiteAccess(item.url);
   return links;
  }
- async function openBoundLink(s:Session,item:NonNullable<Session['guided']>['links'][number],continueAfter:boolean,tabMode:'current'|'new'){
+ async function openBoundLink(s:Session,item:NonNullable<Session['guided']>['links'][number],continueAfter:boolean,tabMode:'current'|'new',index?:number){
   const g=s.guided!;
-  const next=await write({...s,review:undefined,phase:'acting',message:'Opening the selected link',
+  const effect=await guidedAction(s,'guided_open_link','Opening the selected link',{
    guided:{...g,followed:continueAfter||g.followed,steps:g.steps+1,visited:[...(g.visited??[g.url]),item.url]}});
-  await assertSiteAccess(item.url);
-  let selected=next;
-  if(tabMode==='new'){
-   const source=await browser.tabs.get(s.tabId);
-   const opened=await browser.tabs.create({windowId:s.windowId,index:source.index+1,active:true,url:item.url});
-   if(opened.id===undefined||opened.windowId!==s.windowId)throw new Error('Could not verify the new tab.');
-   selected=await write({...next,tabId:opened.id});
-  }else await browser.tabs.update(s.tabId,{url:item.url});
-  setTimeout(()=>{void verifyReviewedLink(selected,item.url,item.label,continueAfter,tabMode).catch(console.error)},0);
+  let selected=effect.active;
+  try{
+   await boundGuidedSource(s);await recheckLink(s,item,index);
+   const origin=new URL(item.url).origin;
+   if((tabMode==='new'||origin!==new URL(g.url).origin)&&!await browser.permissions.contains({origins:[origin+'/*']}))
+    throw new Error('Chrome no longer grants access to the reviewed destination.');
+   await boundGuidedSource(s);
+   if(tabMode==='new'){
+    const source=await browser.tabs.get(s.tabId);
+    if(!source.active||source.url!==g.url||source.windowId!==s.windowId)throw Error('The reviewed page changed.');
+    effect.issue();
+    const opened=await browser.tabs.create({windowId:s.windowId,index:source.index+1,active:true,url:item.url});
+    if(opened.id===undefined||opened.windowId!==s.windowId)throw new Error('Could not verify the new tab.');
+    selected=await write({...selected,tabId:opened.id});
+   }else{
+    effect.issue();await browser.tabs.update(s.tabId,{url:item.url});
+   }
+  }catch{return await effect.fail()}
+  setTimeout(()=>{void verifyReviewedLink(selected,item.url,item.label,continueAfter,tabMode,effect).catch(console.error)},0);
   return selected;
  }
- async function verifyReviewedLink(s:Session,url:string,label:string,continueAfter:boolean,tabMode:'current'|'new'){
+ async function verifyReviewedLink(s:Session,url:string,label:string,continueAfter:boolean,tabMode:'current'|'new',effect:Awaited<ReturnType<typeof guidedAction>>){
   try{
    const g=s.guided;
    if(continueAfter&&privateMailbox(url))throw new Error('Inbox previews stay on this device.');
@@ -383,14 +437,19 @@ export default defineBackground(()=>{
     return fresh;
    });
    if(fresh===true){
-    await step(s,async()=>write({...s,phase:'success',message:'Opened '+label+(tabMode==='new'?' in a new tab':''),guided:undefined,
+    await step(s,async()=>effect.complete({...s,phase:'success',message:'Opened '+label+(tabMode==='new'?' in a new tab':''),guided:undefined,
      verified:[...(s.verified??[]),{action:'reviewed_link_opened' as const,label}].slice(-4),verifiedSteps:(s.verifiedSteps??0)+1}));
     return;
    }
-   await step(s,async()=>write({...s,phase:'thinking',message:'Link opened. Checking the next page.',verified:[...(s.verified??[]),{action:'reviewed_link_opened' as const,label}].slice(-4),verifiedSteps:(s.verifiedSteps??0)+1,
+   await step(s,async()=>effect.complete({...s,phase:'thinking',message:'Link opened. Checking the next page.',verified:[...(s.verified??[]),{action:'reviewed_link_opened' as const,label}].slice(-4),verifiedSteps:(s.verifiedSteps??0)+1,
     guided:{...g,documentId:fresh.documentId,url,fields:fresh.fields,links:fresh.links,disclosures:fresh.disclosures,
      canScrollUp:fresh.snapshot.canScrollUp,canScrollDown:fresh.snapshot.canScrollDown}}));
-  }catch(e){await finish(s,'error',e instanceof Error?e.message:'Could not verify and read the reviewed destination. Check the tab before continuing.')}
+  }catch{
+   await serial(async()=>{
+    const current=await read(s.windowId!);
+    if(current?.id===s.id&&!terminal(current))await effect.fail();
+   });
+  }
  }
  void serial(async()=>{
   const all=await browser.storage.session.get(null);
@@ -401,6 +460,12 @@ export default defineBackground(()=>{
     const s=parsed.data;
     // Review data can survive idle worker restarts; approval re-checks the live document and expiry.
     if(s.phase==='waiting-confirmation')continue;
+    const dispatchKey=s.windowId===undefined?undefined:guidedSessionAttemptsKey(s.windowId);
+    const interrupted=dispatchKey?interruptedGuidedAttempts(all[dispatchKey],s.id):undefined;
+    if(dispatchKey&&interrupted){
+     await write({...s,phase:'error',guided:undefined,draft:undefined,review:undefined,message:guidedEffectFailure},{[dispatchKey]:interrupted});
+     continue;
+    }
     await write({...s,phase:'error',playbackEffects:settlePlaybackEffects(s.playbackEffects),
      message:possiblePlaybackEffect(s.playbackEffects)?'The reviewed video action may have run before the browser worker restarted. Check YouTube; nothing was replayed.':
       'The browser worker restarted. Run the next step again.',videoApproval:undefined,guided:undefined,draft:undefined,review:undefined});
@@ -418,7 +483,7 @@ export default defineBackground(()=>{
   const blocked:unknown=changes[BLOCKED_ORIGINS_KEY]?.newValue;
   void resources.invalidate(p=>!Array.isArray(blocked)||blocked.includes(p.origin),'invalidated').catch(()=>{});
  });
- browser.windows.onRemoved.addListener(windowId=>{void serial(async()=>{await browser.storage.session.remove([taskKey(windowId),chatKey(windowId),sessionAttemptsKey(windowId),sessionRelationshipsKey(windowId),navigationProvenanceKey(windowId),sessionReadResumeKey(windowId)]);await resources.clear(windowId)}).catch(()=>{})});
+ browser.windows.onRemoved.addListener(windowId=>{guidedAttempts.delete(windowId);void serial(async()=>{await browser.storage.session.remove([taskKey(windowId),chatKey(windowId),sessionAttemptsKey(windowId),guidedSessionAttemptsKey(windowId),sessionRelationshipsKey(windowId),navigationProvenanceKey(windowId),sessionReadResumeKey(windowId)]);await resources.clear(windowId)}).catch(()=>{})});
  // Chrome's automatic side-panel toggle intentionally skips the activeTab grant.
  // Use the normal action click, then open the panel during that same gesture.
  const canOpenPanel=typeof browser.sidePanel.open==='function';
@@ -447,9 +512,10 @@ export default defineBackground(()=>{
      throw new Error('Temporary chat context is unavailable in incognito.');
     }
     if(req.type==='CHAT_RESET'){
+    guidedAttempts.delete(windowId);
      const before=await readChat(windowId);
      await new DraftContinuations(browser.storage.session).clear(windowId+':'+before.id);
-     await browser.storage.session.remove([chatKey(windowId),taskKey(windowId),reversibleKey(windowId),reversibleHistoryKey(windowId),sessionAttemptsKey(windowId),sessionRelationshipsKey(windowId),navigationProvenanceKey(windowId),sessionReadResumeKey(windowId)]);
+     await browser.storage.session.remove([chatKey(windowId),taskKey(windowId),reversibleKey(windowId),reversibleHistoryKey(windowId),sessionAttemptsKey(windowId),guidedSessionAttemptsKey(windowId),sessionRelationshipsKey(windowId),navigationProvenanceKey(windowId),sessionReadResumeKey(windowId)]);
      await resources.clear(windowId);
      return {chat:freshChat()};
     }
@@ -491,7 +557,13 @@ export default defineBackground(()=>{
      guided:{documentId:r.documentId,url:tab.url,expiresAt:Date.now()+90_000,steps:0,mode:'local',fields:[],links:[],canScrollDown:false,canScrollUp:false},
      draft:items.map(({label,value})=>({label,value})),review:{type:'profile',items}})};
    }
-   if(req.type==='STOP'){const s=await read(windowId);return s?write(cancel(s)):null}
+   if(req.type==='STOP'){
+    const s=await read(windowId);if(!s)return null;
+    const accounting=guidedAttempts.get(windowId);
+    if(!terminal(s)&&accounting?.id===s.id&&accounting.ledger.snapshot().attempts.some(row=>row.phase==='dispatching'))
+     return write({...cancel(s),message:'Stopped by user. '+guidedEffectFailure},{[guidedSessionAttemptsKey(windowId)]:accounting.ledger.interrupt()});
+    return write(cancel(s));
+   }
    if(req.type==='SHOW_OVERLAY'){const tab=await activeTab(windowId);await inject(tab);const s=await read(windowId);if(s?.tabId===tab)await browser.tabs.sendMessage(tab,{type:'STATE',phase:s.phase}).catch(()=>{});return s}
    if(req.type==='START'&&parseFormIntent(req.command)){
     const old=await read(windowId);
@@ -561,29 +633,42 @@ export default defineBackground(()=>{
      if(req.values&&review.type!=='fill'&&review.type!=='profile')return failure('This review cannot accept field values.');
      if(review.type==='expand'){
       if(g.mode!=='local')return failure('Only local mode can expand a disclosure');
-      const [r]=await browser.scripting.executeScript({target:await pageTarget(target),func:readGuidedViewport,args:[{type:'expand',...review.target}]});
-      if(r?.result?.kind!=='expanded'||!r.result.opened)return failure('The reviewed disclosure did not open.');
-      return write({...s,review:undefined,phase:'thinking',message:'Disclosure opened. Checking what changed.',verifiedSteps:(s.verifiedSteps??0)+1,guided:{...g,steps:g.steps+1}});
+      const effect=await guidedAction(s,'guided_expand','Expanding the reviewed disclosure');
+      try{
+       const document=await boundGuidedSource(s);
+       effect.issue();
+       const [r]=await browser.scripting.executeScript({target:document,func:readGuidedViewport,args:[{type:'expand',...review.target}]});
+       await boundGuidedSource(s);
+       if(r?.documentId!==g.documentId||r.result?.kind!=='expanded'||!r.result.opened)return await effect.fail();
+       return await effect.complete({...effect.active,phase:'thinking',message:'Disclosure opened. Checking what changed.',
+        verifiedSteps:(s.verifiedSteps??0)+1,guided:{...g,steps:g.steps+1}});
+      }catch{return await effect.fail()}
      }
      if(review.type==='fill'||review.type==='profile'){
       if(g.mode!=='local')return failure('Cloud mode cannot enter form data');
       if(req.values&&req.values.length!==review.items.length)return failure('The edited draft no longer matches the reviewed fields.');
       const values=req.values??review.items.map(item=>item.value);
-      const count=await (async()=>{
-       if(review.type==='profile'){
-        const items=review.items.flatMap((item,i)=>values[i]===null?[]:[{...item,value:values[i]!}]);
-        if(!items.length)throw new Error('No fields selected.');
-        const [r]=await browser.scripting.executeScript({target:await pageTarget(target),func:inspectProfileForm,args:[items]});
-        return r?.result?.kind==='profile-filled'?r.result.count:0;
-       }
-       const items=review.items.flatMap((item,i)=>values[i]===null?[]:[{...item,value:values[i]!}]);
-       if(!items.length)throw new Error('No fields selected.');
-       const [r]=await browser.scripting.executeScript({target:await pageTarget(target),func:readGuidedViewport,args:[{type:'fill',items}]});
-       return r?.result?.kind==='filled'?r.result.count:0;
-      })();
       const expected=values.filter(v=>v!==null).length;
-      if(count!==expected)return failure('Verified '+count+' of '+expected+' fields. Check the page before continuing; nothing was submitted by the extension.');
-      return write({...s,...clear,phase:'success',message:'Filled '+count+' reviewed fields. You control file uploads and submission on the website.'});
+      if(!expected)return failure('No fields selected. Nothing was entered.');
+      const effect=await guidedAction(s,review.type==='profile'?'guided_profile_fill':'guided_fill','Entering only the reviewed fields');
+      try{
+       const document=await boundGuidedSource(s);
+       effect.issue();
+       const count=await (async()=>{
+        if(review.type==='profile'){
+         const items=review.items.flatMap((item,i)=>values[i]===null?[]:[{...item,value:values[i]!}]);
+         const [r]=await browser.scripting.executeScript({target:document,func:inspectProfileForm,args:[items]});
+         return r?.documentId===g.documentId&&r.result?.kind==='profile-filled'?r.result.count:0;
+        }
+        const items=review.items.flatMap((item,i)=>values[i]===null?[]:[{...item,value:values[i]!}]);
+        const [r]=await browser.scripting.executeScript({target:document,func:readGuidedViewport,args:[{type:'fill',items}]});
+        return r?.documentId===g.documentId&&r.result?.kind==='filled'?r.result.count:0;
+       })();
+       await boundGuidedSource(s);
+       if(count!==expected)return await effect.fail();
+       return await effect.complete({...effect.active,...clear,phase:'success',
+        message:'Filled '+count+' reviewed fields. You control file uploads and submission on the website.'});
+      }catch{return await effect.fail()}
      }
      const destination=new URL(review.target.url);
      if((review.tab==='new'||destination.origin!==new URL(g.url).origin)&&!await browser.permissions.contains({origins:[destination.origin+'/*']}))
@@ -613,15 +698,20 @@ export default defineBackground(()=>{
     const decision=req.decision;
     if(decision.type==='scroll'){
      if(!(decision.direction==='down'?g.canScrollDown:g.canScrollUp))throw new Error('There is no more page in that direction');
-     await write({...s,phase:'acting',message:'Scrolling to check the next part of the page',guided:{...g,steps:g.steps+1}});
-     const [changed]=await browser.scripting.executeScript({target:await pageTarget(target),func:movePage,args:[decision.direction]});
-     if(changed?.result!=='moved')throw new Error('Unable to verify scrolling. The page may have changed or the scroll was interrupted.');
-     const current=await browser.tabs.get(s.tabId);
-     if(!current.active||current.url!==g.url)throw new Error('The page changed while scrolling');
-     const {snapshot,fields,links,disclosures}=await guidedCapture(target,g.url);
-     const {canScrollUp,canScrollDown}=snapshot;
-     const session=await write({...s,phase:'thinking',message:'Checking the latest view',verifiedSteps:(s.verifiedSteps??0)+1,guided:{...g,steps:g.steps+1,fields,links,disclosures,canScrollUp,canScrollDown}});
-     return {session,snapshot};
+     const effect=await guidedAction(s,'guided_scroll','Scrolling to check the next part of the page');
+     try{
+      const document=await boundGuidedSource(s);
+      effect.issue();
+      const [changed]=await browser.scripting.executeScript({target:document,func:movePage,args:[decision.direction]});
+      if(changed?.documentId===g.documentId&&changed.result==='edge')return await effect.fail('There is no more page in that direction. Nothing scrolled.');
+      if(changed?.documentId!==g.documentId||changed.result!=='moved')return await effect.fail();
+      await boundGuidedSource(s);
+      const {snapshot,fields,links,disclosures}=await guidedCapture(target,g.url);
+      const {canScrollUp,canScrollDown}=snapshot;
+      const session=await effect.complete({...effect.active,phase:'thinking',message:'Checking the latest view',
+       verifiedSteps:(s.verifiedSteps??0)+1,guided:{...g,steps:g.steps+1,fields,links,disclosures,canScrollUp,canScrollDown}});
+      return {session,snapshot};
+     }catch{return await effect.fail()}
     }
     // Verify the original document still exists before showing a model result.
     await browser.scripting.executeScript({target:await pageTarget(target),func:()=>true});
@@ -654,7 +744,7 @@ export default defineBackground(()=>{
       if((tabMode==='current'&&origin===new URL(g.url).origin)||await browser.permissions.contains({origins:[origin+'/*']})){
        const current=await recheckLink(s,link,decision.link);
        if(clearNavigationReference(g.goal??'',decision.reference,decision.link,current))
-        return await openBoundLink(s,link,false,tabMode);
+        return await openBoundLink(s,link,false,tabMode,decision.link);
       }
      }
      return write({...s,phase:'waiting-confirmation',message:'Review the destination before opening it.',

@@ -13,6 +13,7 @@ type WireObjective={id:string;capability:string;dependsOn:readonly string[];sour
 type SourceAuthority=
  | {kind:'navigate';destination:NonNullable<ReturnType<typeof groundedDestination>>}
  | {kind:'restore_search'}
+ | {kind:'activate_numbered_tab';index:number}
  | {kind:'search';query:string;placement:'new'|'current';engine:'google'|'youtube';section?:{producer:string;heading:string}}
  | {kind:'item';action:'open'|'play';position:number;placement:'new'|'current'}
  | {kind:'named_item';action:'open'|'play';title:string;match?:'description';placement:'new'|'current'}
@@ -36,7 +37,7 @@ export function resourceOutputKind(o:BoundObjective):BrowserResourceOutput['outp
  return a.kind==='tab'&&a.operation==='new'?'tab':
   (a.kind==='item'||a.kind==='named_item')&&a.action==='play'&&o.requirement==='play_media'?'playback_page':
   (a.kind==='summary'||a.kind==='page_discovery'||a.kind==='tab_headings')&&o.requirement==='summarize_page'?'read_page':
-  a.kind==='navigate'||a.kind==='restore_search'||a.kind==='search'||a.kind==='reviewed_search_item'||(a.kind==='item'||a.kind==='named_item')&&a.action==='open'?'page':undefined;
+  a.kind==='navigate'||a.kind==='restore_search'||a.kind==='activate_numbered_tab'||a.kind==='search'||a.kind==='reviewed_search_item'||(a.kind==='item'||a.kind==='named_item')&&a.action==='open'?'page':undefined;
 }
 export function acceptsResourceOutput(o:BoundObjective,key:BrowserResourceOutput['outputKey']){
  const a=o.authority;

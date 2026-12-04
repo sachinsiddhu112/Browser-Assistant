@@ -226,7 +226,8 @@ test('Run task can approve frozen receipt candidates across exact Gmail page rou
      const suffix=location.hash.split('/')[1],i=keys.indexOf(suffix);
      if(i>=0){
       main.innerHTML='<h2 class="hP">'+subjects[i]+'</h2><article data-message-id="fixture">'+date+
-       '<div class="a3s aiL"><p>Thank you for applying to '+['First Labs','Second Labs'][i]+' for the developer role.</p></div></article>';
+       '<div class="a3s aiL"><section><h3>Application details</h3><p>Employer: '+['First Labs','Second Labs'][i]+
+       '</p><p>Application status: Received</p></section></div></article>';
       return;
      }
      const second=suffix==='p2';

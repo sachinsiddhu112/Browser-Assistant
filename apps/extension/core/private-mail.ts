@@ -234,7 +234,7 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
  const excluded={declined:0,recruiting:0,other:0};
  let hash=2166136261;
  const fingerprint=(s:string)=>{for(const c of s)hash=Math.imul(hash^c.charCodeAt(0),16777619)};
- let bodySource:{row:Element;node:Element;subject:string;body:string;parts:string[]}|undefined;
+ let bodySource:{row:Element;node:Element;subject:string;body:string;parts:string[];structured:string[];structuredConflict:boolean}|undefined;
  if(openedMessage){
   const headings=[...main.querySelectorAll('h2.hP,.hP[role="heading"]')].filter(visible);
   const bodies=[...main.querySelectorAll('.a3s.aiL')].filter(node=>visible(node)&&!node.closest('blockquote,.gmail_quote,[data-private],[data-sensitive]'));
@@ -252,10 +252,10 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
    if(++visited>500||parts.length>=140||chars>=2400)return null;
    const parent=next.parentElement;
    if(!parent)continue;
-   const group=parent.closest('p,li,td,div,section,h1,h2,h3,h4')??parent;
+   const group=parent.closest('p,li,td,th,dt,dd,div,section,h1,h2,h3,h4,[role="heading"]')??parent;
    const hidden=parent.closest(exclusion);
    if(hidden||!visible(parent)){
-    if(hidden&&hidden!==group&&group.contains?.(hidden))omitted.add(group);
+    if((hidden&&hidden!==group&&group.contains?.(hidden))||!hidden&&!visible(parent))omitted.add(group);
     continue;
    }
    const text=(next.textContent??'').replace(/\s+/g,' ').trim();
@@ -266,7 +266,43 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
    }
   }
   if(!parts.length)return null;
-  bodySource={row,node,subject,body:parts.join(' '),parts:[...blocks].filter(([group])=>!omitted.has(group)).map(([,values])=>values.join(' '))};
+  // A structured receipt supplies an explicit employer *and* status from
+  // the same rendered details section. Join only visible text within that
+  // section and original field/row, never adjacent headings, footers or quotes.
+  const renderedBlocks=[...blocks].filter(([group])=>!omitted.has(group))
+   .map(([group,values])=>({group,text:values.join(' ')}));
+  const structured:string[]=[];
+  let structuredConflict=false;
+  const sections=new Map<Element,{headings:string[];fields:Map<Element,string[]>}>();
+  for(const {group,text} of renderedBlocks){
+   const section=group.closest('section,[role="region"]');
+   if(!section||section===node||!node.contains(section))continue;
+   const proof=sections.get(section)??{headings:[],fields:new Map<Element,string[]>()};
+   if(group.matches('h1,h2,h3,h4,[role="heading"]'))proof.headings.push(text);
+   else {
+    const field=group.closest('tr')??group;
+    if(section.contains(field)){
+     const fragments=proof.fields.get(field)??[];
+     fragments.push(text);proof.fields.set(field,fragments);
+    }
+   }
+   sections.set(section,proof);
+  }
+  for(const {headings,fields} of sections.values()){
+   if(headings.length!==1||!/^(?:job )?(?:application|submission) (?:confirmation|details|summary)$/i.test(headings[0]))continue;
+   const employers:string[]=[],statuses:string[]=[];
+   for(const [field,fragments] of fields){
+    const text=field.matches('tr')&&fragments.length===2?fragments[0]+': '+fragments[1]:fragments.join(' ');
+    const employer=/^(?:employer|company|hiring organi[sz]ation)\s*:\s*(.{2,80})$/iu.exec(text)?.[1];
+    const status=/^(?:application |submission )?status\s*:\s*(.{1,80})$/i.exec(text)?.[1];
+    if(employer)employers.push(employer);
+    if(status)statuses.push(status);
+   }
+   if(employers.length&&statuses.length&&(employers.length!==1||statuses.length!==1||
+      !/^(?:successfully )?(?:submitted|received)[.!]?$/i.test(statuses[0])))structuredConflict=true;
+   else if(employers.length===1&&statuses.length===1)structured.push(employers[0]);
+  }
+  bodySource={row,node,subject,body:parts.join(' '),parts:renderedBlocks.map(({text})=>text),structured,structuredConflict};
  }
  if(progressive&&[...main.querySelectorAll('.a3s.aiL')].some(visible))return null;
  const candidates:{node:HTMLAnchorElement;review:UnreadReview}[]=[];
@@ -324,7 +360,9 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
      /\b(?:schedule an interview|invite you to (?:an|a) (?:interview|assessment)|complete your application|your application is incomplete|are you interested in (?:this|a) (?:job|role|position))\b/i.test(snippet)){
    excluded.recruiting++;continue;
   }
-  if(/\bjobs? alert\b/i.test(subject)||!/\b(?:thanks? for applying|thank you for (?:applying|your (?:job )?application)|application (?:received|submitted|confirmation)|we (?:have )?(?:successfully )?received your (?:job )?application|your (?:job )?application (?:to|at|with) .{2,80}? (?:has been|was|is) (?:successfully )?(?:received|submitted))\b/i.test(bodySource?snippet:preview)){
+  const receiptEvidence=!!bodySource?.structured.length||/\b(?:thanks? for applying|thank you for (?:applying|your (?:job )?application)|application (?:received|submitted|confirmation)|we (?:have )?(?:successfully )?received your (?:job )?application|your (?:job )?application (?:to|at|with) .{2,80}? (?:has been|was|is) (?:successfully )?(?:received|submitted))\b/i.test(bodySource?snippet:preview)||
+   !!bodySource&&/\byour (?:job )?application (?:has been|was|is) (?:successfully )?(?:received by|submitted to)\b/i.test(snippet);
+  if(/\bjobs? alert\b/i.test(subject)||!receiptEvidence){
    excluded.other++;continue;
   }
   const considerReview=()=>{
@@ -345,6 +383,14 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
   if(!key){ambiguous++;missingDate++;considerReview();continue}
   if(key!==today){otherDateReceipts++;continue}
   const employers=new Map<string,string>();
+  const acceptEmployer=(name:string)=>{
+   const company=name.replace(/[!.]+$/,'').trim();
+   if(!company||!/^\p{L}[\p{L}\p{M}\p{N} &.'’()-]{1,79}$/u.test(company)||
+    /\b(?:role|position|job|team|application|interview|http|received|submitted)\b/i.test(company)||
+    /^(?:linkedin|indeed|workday|greenhouse|lever|naukri|ashby|smartrecruiters|the company|our company|us)$/i.test(company))return;
+   employers.set(company.normalize('NFKC').toLowerCase(),company);
+  };
+  for(const name of bodySource?.structured??[])acceptEmployer(name);
   // Allow several independently phrased, local receipt assertions. A conflict
   // or an ATS standing in for the employer leaves the row unverified.
   const surfaces=bodySource?bodySource.parts:[subject,snippet];
@@ -353,16 +399,11 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
     ...text.matchAll(/\b(?:thanks? for applying|thank you for (?:applying|your (?:job )?application)|we (?:have )?(?:successfully )?received your (?:job )?application) (?:to|at|with) (.{2,80}?)(?=[.!?](?:\s|$)|\s+for\s+(?:the|a|an)\b|$)/gi),
     ...text.matchAll(/^(?:(?:job )?application (?:received|submitted|confirmation))\s*[:|–-]\s*(.{2,80})$/gi),
     ...text.matchAll(/\byour (?:job )?application (?:to|at|with) (.{2,80}?) (?:has been|was|is) (?:successfully )?(?:received|submitted)\b/gi),
+    ...(bodySource?text.matchAll(/\byour (?:job )?application (?:has been|was|is) (?:successfully )?(?:received by|submitted to) (.{2,80}?)(?=[.!?](?:\s|$)|\s+for\s+(?:the|a|an)\b|$)/gi):[]),
    ];
-   for(const name of names){
-    const company=name[1].replace(/[!.]+$/,'').trim();
-    if(!company||!/^\p{L}[\p{L}\p{M}\p{N} &.'’()-]{1,79}$/u.test(company)||
-     /\b(?:role|position|job|team|application|interview|http|received|submitted)\b/i.test(company)||
-     /^(?:linkedin|indeed|workday|greenhouse|lever|naukri|ashby|smartrecruiters|the company|our company|us)$/i.test(company))continue;
-    employers.set(company.normalize('NFKC').toLowerCase(),company);
-   }
+   for(const name of names)acceptEmployer(name[1]);
   }
-  if(employers.size!==1){ambiguous++;missingEmployer++;considerReview();continue}
+  if(employers.size!==1||bodySource?.structuredConflict){ambiguous++;missingEmployer++;considerReview();continue}
   verifiedReceiptRows++;
   for(const [id,company] of employers)named.set(id,company);
  }

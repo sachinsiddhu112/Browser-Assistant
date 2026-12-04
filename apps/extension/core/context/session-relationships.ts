@@ -32,7 +32,7 @@ export async function rememberSessionRelationship(storage:Storage,windowId:numbe
  const all=rows(stored[key],scope.conversationId);
  const prior=all.find(r=>r.taskId===scope.taskId&&r.turnId===scope.turnId);
  const earlier=all.filter(r=>r.taskId===scope.taskId&&r.turnId!==scope.turnId);
- const origin=continuedFrom?earlier.find(r=>r.turnId===continuedFrom):undefined;
+ const origin=continuedFrom&&earlier.at(-1)?.turnId===continuedFrom?earlier.at(-1):undefined;
  if(earlier.length&&(!origin||prior&&prior.continuedFrom!==continuedFrom))return;
  if(continuedFrom&&!origin)return;
  if(origin&&JSON.stringify(origin.objectives.map(({id,requirement,dependsOn})=>({id,requirement,dependsOn})))!==JSON.stringify(event.objectives))throw Error('The continued objective graph changed.');
@@ -114,10 +114,11 @@ export async function sessionReadClaim(storage:Storage,windowId:number,scope:Tas
  const key=sessionRelationshipsKey(windowId),ck=chatKey(windowId),stored=await storage.get([key,ck]);
  if(!sameChat(stored[ck],scope.conversationId))return;
  const task=rows(stored[key],scope.conversationId).filter(r=>r.taskId===scope.taskId);
- const prior=task.find(r=>r.turnId===originalTurnId);
- if(!prior?.lastActionId||task.length!==1||prior.lastActionId>=48||prior.objectives.some(o=>o.status==='needs_review'))return;
- const verified=new Set(prior.objectives.filter(o=>o.status==='verified'&&prior.receipts.some(r=>
-  r.objectiveId===o.id&&r.revision===o.revision)).map(o=>o.id));
+ const prior=task.at(-1);
+ if(!prior?.lastActionId||prior.turnId!==originalTurnId||task.some(r=>r.turnId===scope.turnId)||
+    task.length>3||prior.lastActionId>=48||prior.objectives.some(o=>o.status==='needs_review'))return;
+ const verified=new Set(prior.objectives.filter(o=>o.status==='verified'&&task.some(turn=>turn.receipts.some(r=>
+  r.objectiveId===o.id&&r.revision===o.revision))).map(o=>o.id));
  const proven=(id:string,seen=new Set<string>()):boolean=>{
   const row=prior.objectives.find(o=>o.id===id);
   return !!row&&!seen.has(id)&&verified.has(id)&&row.dependsOn.every(p=>proven(p,new Set(seen).add(id)));

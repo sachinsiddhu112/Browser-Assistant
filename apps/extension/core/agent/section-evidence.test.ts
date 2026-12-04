@@ -5,8 +5,9 @@ const url='https://example.org/article';
 type Node={tagName:string;innerText:string;private?:boolean;interactive?:boolean;inside?:boolean;onscreen?:boolean;hidden?:boolean;level?:number;id?:string;region?:string;label?:string;labelledBy?:string};
 const heading=(innerText:string,more:Partial<Node>={}):Node=>({tagName:'H2',innerText,...more});
 const para=(innerText:string,more:Partial<Node>={}):Node=>({tagName:'P',innerText,...more});
-function mock(items:Node[],href=url){
- const root={querySelectorAll:()=>nodes};
+function mock(items:Node[],href=url,state?:{busy?:boolean;loading?:boolean;hasRoot?:boolean}){
+ const root={querySelectorAll:()=>nodes,closest:()=>null,matches:()=>!!state?.busy,querySelector:()=>null,
+  getBoundingClientRect:()=>({width:80,height:20})};
  const nested={};
  const nodes=items.map(item=>({
   ...item,closest:(selector:string):unknown=>selector==='main,article,[role="main"]'?(item.inside===false?nested:root)
@@ -22,7 +23,8 @@ function mock(items:Node[],href=url){
  }));
  vi.stubGlobal('location',{href});vi.stubGlobal('innerHeight',600);vi.stubGlobal('innerWidth',800);
  vi.stubGlobal('getComputedStyle',()=>({visibility:'visible',display:'block',opacity:'1'}));
- vi.stubGlobal('document',{querySelectorAll:(selector:string)=>selector.startsWith('section:is')?
+ vi.stubGlobal('document',{readyState:state?.loading?'loading':'complete',visibilityState:'visible',querySelector:()=>null,
+  querySelectorAll:(selector:string)=>selector==='main,article,[role="main"]'?(state?.hasRoot===false?[]:[root]):selector.startsWith('section:is')?
   nodes.filter(node=>node.label!==undefined||node.labelledBy!==undefined):
   nodes.filter(node=>/^H[1-6]$/.test(node.tagName)||node.level),getElementById:(id:string)=>nodes.find(node=>node.id===id)??null});
 }
@@ -152,5 +154,29 @@ describe('same-origin section link discovery',()=>{
   ]);
   expect(captureSectionLink(url,'useEffect')).toBeNull();
   expect(captureSectionLink(url+'/different','useEffect')).toBeNull();
+ });
+});
+
+
+describe('exact current-document predicate captures',()=>{
+ it('never substitutes a descriptive match, hidden heading, or named landmark for an exact rendered heading',()=>{
+  mock([heading('Installation guide'),para('never'),heading('Installation',{hidden:true}),
+   {tagName:'SECTION',innerText:'not a heading',id:'label',label:'Installation'},para('never',{region:'label'})]);
+  expect(captureSectionEvidence(url,'Installation',true,true,2)).toEqual({status:'missing'});
+ });
+ it('keeps ambiguity and incomplete rendered evidence distinct from a complete miss',()=>{
+  mock([heading('Install'),heading('Install')]);
+  expect(captureSectionEvidence(url,'Install',true,true,2)).toEqual({status:'ambiguous'});
+  for(const state of [{busy:true},{loading:true},{hasRoot:false}]){
+   mock([],url,state);
+   expect(captureSectionEvidence(url,'Install',true,true,2)).toEqual({status:'unavailable'});
+  }
+ });
+ it('can establish presence with insufficient or exact paragraphs but never silently cuts one short',()=>{
+  mock([heading('Install'),para('first'),heading('Peer'),para('other')]);
+  expect(captureSectionEvidence(url,'install',true,true,2)).toMatchObject({status:'verified',excerpts:['first']});
+  mock([heading('Install'),para('first'),para('a'.repeat(421))]);
+  expect(captureSectionEvidence(url,'Install',true,true,1)).toMatchObject({status:'verified',excerpts:['first']});
+  expect(captureSectionEvidence(url,'Install',true,true,2)).toEqual({status:'unavailable'});
  });
 });

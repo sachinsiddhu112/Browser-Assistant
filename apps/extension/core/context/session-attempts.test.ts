@@ -1,5 +1,5 @@
 import {expect,it} from 'vitest';
-import {SessionAttempts} from './session-attempts';
+import {interruptedGuidedAttempts,SessionAttempts} from './session-attempts';
 import type {JournalEvent} from './contracts';
 
 const scope={taskId:'fixture-task',conversationId:'fixture-chat',turnId:'fixture-turn'};
@@ -100,4 +100,24 @@ it.each(['tab','undo_tab'])('accepts separate explicit %s objectives without all
  expect(()=>ledger.record({...first,actionId:2,objectiveRevision:2})).toThrow(/already ran/);
  const second=attempt({operation,actionId:2,objectiveId:'o2',objectives:graph});
  expect(()=>ledger.record(second)).not.toThrow();
+});
+
+it('seals an interrupted browser dispatch and leaves verified receipts intact',()=>{
+ const ledger=new SessionAttempts(scope);
+ const first=attempt({operation:'guided_scroll'}),second=attempt({actionId:2,operation:'guided_open_link'});
+ ledger.record(first);
+ ledger.record({...first,phase:'verified'});
+ ledger.record(second);
+ expect(ledger.interrupt().attempts.map(row=>row.phase)).toEqual(['verified','uncertain']);
+ expect(()=>ledger.record({...second,phase:'not_dispatched'})).toThrow(/does not match/);
+ expect(()=>ledger.record({...second,actionId:3})).toThrow(/may already have run/);
+});
+
+it('seals a persisted guided reservation without restoring arguments or reviews',()=>{
+ const row={taskId:scope.taskId,actionId:1,objectiveId:'o1',objectiveRevision:1,operation:'guided_fill',phase:'dispatching',value:'private'};
+ expect(interruptedGuidedAttempts({taskId:scope.taskId,attempts:[row]},scope.taskId)).toEqual({
+  taskId:scope.taskId,attempts:[{taskId:scope.taskId,actionId:1,objectiveId:'o1',objectiveRevision:1,operation:'guided_fill',phase:'uncertain'}],
+ });
+ expect(interruptedGuidedAttempts({taskId:scope.taskId,attempts:[row]},'other')).toBeUndefined();
+ expect(interruptedGuidedAttempts({taskId:scope.taskId,attempts:[{...row,operation:'play_media'}]},scope.taskId)).toBeUndefined();
 });

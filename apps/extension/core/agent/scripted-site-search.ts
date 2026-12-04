@@ -20,7 +20,7 @@ export function scriptedSiteSearch(expectedUrl:string,query:string,nonce:string,
  if(rendered.length!==1)return 'unavailable';
  const input=rendered[0];
  const regionId=input.getAttribute('aria-controls')??'';
- if(!visible(input)||input.form||input.disabled||input.readOnly||input.matches(':disabled')||
+ if(!visible(input)||input.matches('[role="combobox"]')||input.form||input.disabled||input.readOnly||input.matches(':disabled')||
   !input.closest('search,[role="search"]')||!['q','query','search','keyword','term'].includes(input.name)||
   !/^[A-Za-z][\w-]{0,63}$/.test(regionId)||!input.id||
   !Array.from(input.attributes).every(({name})=>!name.startsWith('on'))||

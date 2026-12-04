@@ -5,12 +5,15 @@ import {type BoundObjective} from '../agent/objective-authority';
 
 export const sessionReadResumeKey=(windowId:number)=>'assistant.context.readResume.'+windowId;
 const lifetime=15*60*1000;
-const checkpointSchema=z.object({
- taskId:z.string().uuid(),conversationId:z.string().uuid(),turnId:z.string().uuid(),
+const readSchema=z.object({
  objectiveId:z.string().regex(/^o[1-9][0-9]?$/),requirement:z.enum(['summarize_page','list_items']),
  command:z.string().min(1).max(300),fingerprint:z.string().regex(/^[a-f0-9]{64}$/),
+}).strict();
+const checkpointSchema=readSchema.extend({
+ taskId:z.string().uuid(),conversationId:z.string().uuid(),turnId:z.string().uuid(),
  savedAt:z.number().int().nonnegative(),durable:z.boolean(),
  receiptTurnId:z.string().uuid().optional(),
+ next:readSchema.optional(),
 }).strict();
 export type SessionReadCheckpoint=z.infer<typeof checkpointSchema>;
 
@@ -25,6 +28,28 @@ export function readResumeCommand(goal:string){
 export function rearmEmptyRead(row:SessionReadCheckpoint,turnId:string,request:BoundObjective){
  if(row.receiptTurnId||request.authority.kind!=='page_discovery'||row.requirement!==request.requirement)return;
  return checkpointSchema.parse({...row,receiptTurnId:row.turnId,turnId});
+}
+
+/** One adjacent, uniquely dependent, effect-free read may be pinned in the
+ * same document before its predecessor succeeds. Never pre-bind a summary
+ * that could traverse a link, a list that could scroll, or an inferred target. */
+export function eligibleReadSuccessor(graph:readonly BoundObjective[],current:BoundObjective){
+ if(current.authority.kind!=='page_discovery')return;
+ const index=graph.findIndex(row=>row.id===current.id);
+ if(index<0)return;
+ const dependent=graph.filter(row=>row.dependsOn.includes(current.id));
+ const next=dependent.length===1&&graph[index+1]===dependent[0]?dependent[0]:undefined;
+ if(!next||next.dependsOn.length!==1||next.authority.kind!=='page_discovery'||next.input||next.additionalInputs?.length)return;
+ const isolated=eligibleReadClause(next);
+ return isolated?{objective:next,isolated}:undefined;
+}
+
+export function promoteReadSuccessor(row:SessionReadCheckpoint,turnId:string,verifiedObjectiveId:string,verifiedFingerprint:string){
+ const {next}=row;
+ if(!next||row.objectiveId!==verifiedObjectiveId||next.objectiveId===verifiedObjectiveId||
+    verifiedFingerprint!==next.fingerprint||readOnlyContinuationObjective(next.command,next.requirement)?.authority.kind!=='page_discovery')return;
+ return checkpointSchema.parse({...next,taskId:row.taskId,conversationId:row.conversationId,turnId,
+  savedAt:row.savedAt,durable:row.durable});
 }
 
 /** A short local copy of the exact already-authorized isolated read clause.
@@ -44,7 +69,9 @@ export function readResumeCheckpoint(raw:unknown,scope:{conversationId?:string;t
  const row=checked.data;
  if(scope.conversationId!==row.conversationId||scope.turnId!==row.turnId||scope.durable!==row.durable||
    row.savedAt>now||now-row.savedAt>lifetime||contextText(row.command)!==row.command||
-   !readOnlyContinuationObjective(row.command,row.requirement))return;
+   !readOnlyContinuationObjective(row.command,row.requirement)||
+   row.next&&(row.next.objectiveId===row.objectiveId||contextText(row.next.command)!==row.next.command||
+    readOnlyContinuationObjective(row.next.command,row.next.requirement)?.authority.kind!=='page_discovery'))return;
  const selection:ReadOnlySelection={taskId:row.taskId,requirement:row.requirement};
  return {row,selection};
 }

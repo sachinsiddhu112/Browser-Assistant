@@ -585,6 +585,7 @@ test('application finder follows a reviewed link and only fills approved saved d
   await draft.getByRole('textbox',{name:'Full name'}).fill('Casey A.');
   await form.bringToFront();
   await draft.getByRole('button',{name:'Fill these fields'}).evaluate((b:HTMLButtonElement)=>b.click());
+  await expect(panel.getByRole('status')).toContainText('Filled 2 reviewed fields.');
   await expect(form.getByLabel('Full name')).toHaveValue('Casey A.');
   await expect(form.getByLabel('Email address')).toHaveValue('casey@example.org');
   await expect(form.getByLabel('Phone number')).toHaveValue('');
@@ -593,6 +594,40 @@ test('application finder follows a reviewed link and only fills approved saved d
   expect(await panel.evaluate(()=>(globalThis as any).fixtureAccess)).toEqual([['https://example.com/*'],['https://example.org/*']]);
   await panel.getByRole('button',{name:'Saved details',exact:true}).click();
   await expect(settings.getByRole('textbox',{name:'Email address'})).toHaveValue('casey@example.org');
+
+  // A script may fill real fields and then lose its reply. Treat that as a
+  // possible effect, consume the review, and don't send a second fill.
+  await form.reload();
+  await form.bringToFront();
+  await expect(settings.getByRole('button',{name:'Fill from my profile'})).toBeEnabled();
+  await settings.getByRole('button',{name:'Fill from my profile'}).evaluate((b:HTMLButtonElement)=>b.click());
+  await expect(draft.getByRole('textbox',{name:'Full name'})).toHaveValue('Casey Applicant');
+  await worker.evaluate(()=>{
+   const execute=chrome.scripting.executeScript.bind(chrome.scripting);
+   (globalThis as any).fixtureDroppedFills=0;
+   chrome.scripting.executeScript=(async (request:any)=>{
+    const rows=await execute(request) as {result?:{kind?:string}}[];
+    if(rows.some(row=>row.result?.kind==='profile-filled')){
+     (globalThis as any).fixtureDroppedFills++;
+     return [];
+    }
+    return rows;
+   }) as typeof chrome.scripting.executeScript;
+  });
+  await draft.getByRole('button',{name:'Fill these fields'}).evaluate((b:HTMLButtonElement)=>b.click());
+  await expect(form.getByLabel('Full name')).toHaveValue('Casey Applicant');
+  await expect(panel.getByRole('status')).toContainText('Nothing was replayed');
+  await expect(draft).toHaveCount(0);
+  expect(await worker.evaluate(()=>(globalThis as any).fixtureDroppedFills)).toBe(1);
+  const accounting=await worker.evaluate(async()=>{
+   const all=await chrome.storage.session.get(null);
+   return Object.entries(all).filter(([key])=>key.startsWith('assistant.dispatch.attempts.guided.')).map(([,value])=>value);
+  });
+  expect(accounting).toContainEqual(expect.objectContaining({attempts:[
+   expect.objectContaining({operation:'guided_profile_fill',phase:'uncertain'}),
+  ]}));
+  expect(JSON.stringify(accounting)).not.toContain('casey@example.org');
+  expect(await form.locator('body').getAttribute('data-submitted')).toBeNull();
   await settings.getByRole('button',{name:'Delete saved details'}).click();
   await expect(settings).toContainText('Saved details deleted.');
   await expect(settings.getByRole('textbox',{name:'Email address'})).toHaveValue('');
