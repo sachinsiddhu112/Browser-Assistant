@@ -441,8 +441,12 @@ function bindObjectiveEntries(entries:readonly WireObjective[],goal:string,bindS
     return done({...base,requirement:capability,authority:named});
    }
    const ordinal=contextualOrdinal(clause),placement=requestedTab(clause,'current');
-   const lastShown=ordinal?.position==='last'&&ordinal.scope==='presented'&&
-    /\b(?:just )?shown(?:\s+in |$)/i.test(clause)&&last?.authority.kind==='list'&&dependsOn.includes(last.id)?last.authority.count:undefined;
+   const historical=ordinal?.scope==='user_presented'||ordinal?.scope==='presented'&&/\b(?:earlier|previous)\b/i.test(clause);
+   const freshList=ordinal?.scope==='presented'&&!historical&&last?.authority.kind==='list'&&dependsOn.includes(last.id);
+   // A displayed reference is not a generic ordinal. Only the explicit
+   // immediately preceding list can ground it in this compound graph.
+   if(historical||ordinal?.scope==='presented'&&!freshList)return done(fallback(clause,id,dependsOn));
+   const lastShown=ordinal?.position==='last'&&freshList&&last?.authority.kind==='list'?last.authority.count:undefined;
    const position=typeof ordinal?.position==='number'?ordinal.position:lastShown;
    if(ordinal&&position!==undefined&&typeof args.reference==='string'&&goalContains(rawClause,args.reference)&&
       args.placement===placement&&ordinal.action===(capability==='open_link'?'open':'play')&&
