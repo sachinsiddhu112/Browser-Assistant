@@ -108,6 +108,8 @@ export function validateObjectiveSpecs(objectives:readonly ObjectiveSpec[]){
  }
  return seen;
 }
+export const SECTION_LINK_OPERATION='section_link_open';
+export const MAX_SECTION_LINKS=2;
 export function validateJournalEvent(scope:TaskScope,event:JournalEvent){
  if(event.taskId!==scope.taskId||!Number.isInteger(event.actionId)||event.actionId<1||event.actionId>MAX_ACTIONS||
  !/^[a-z_]{2,35}$/.test(event.operation)||
@@ -117,6 +119,8 @@ export function validateJournalEvent(scope:TaskScope,event:JournalEvent){
  !['dispatching','not_dispatched','verified','uncertain'].includes(event.phase))throw new Error('Invalid action journal event.');
  const seen=validateObjectiveSpecs(event.objectives);
  if(event.objectiveId&&!seen.has(event.objectiveId))throw new Error('Invalid journal objective reference.');
+ if(event.operation===SECTION_LINK_OPERATION&&(!event.objectiveId||event.objectiveVerified||
+  event.objectives.find(o=>o.id===event.objectiveId)?.requirement!=='summarize_page'))throw new Error('Invalid section navigation journal scope.');
 }
 export function taskCanExpire(status:TaskStatus){
  return status==='completed'||status==='cancelled';

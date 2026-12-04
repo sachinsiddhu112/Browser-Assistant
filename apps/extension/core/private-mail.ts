@@ -124,6 +124,18 @@ export function sameApplicationMailbox(source:string,current:string){
  }catch{return false}
 }
 
+/** The usual Gmail page change retains its document. A full navigation is
+ * only eligible when its URL proves the exact next page in the same account. */
+export function applicationMailboxAdvance(source:string,current:string,page:number){
+ if(!privateMailbox(source)||!privateMailbox(current)||!Number.isInteger(page)||page<1||page>=8)return;
+ const from=new URL(source),to=new URL(current),base=/^(\/mail\/(?:u\/\d+\/)?)(?:page[1-9]\d*)?$/.exec(from.pathname)?.[1];
+ if(base&&from.origin===to.origin&&!from.search&&!to.search&&
+  ((!from.hash&&!to.hash&&to.pathname===base+'page'+(page+1))||
+   (to.pathname===base&&from.pathname===base&&/^#(?:inbox|all)(?:\/p[1-9]\d*)?$/.test(from.hash)&&
+    to.hash===from.hash.replace(/\/p[1-9]\d*$/,'')+'/p'+(page+1))))return 'exact_next_route' as const;
+ return sameApplicationMailbox(source,current)?'same_document' as const:undefined;
+}
+
 export type ApplicationEvidence={companies:string[];scanned:number;ambiguous:number;missingDate?:number;missingEmployer?:number;unreadable?:number;otherDateReceipts?:number;verifiedReceiptRows?:number;excluded?:{declined:number;recruiting:number;other:number};hasMore:boolean;fingerprint:string;advanced?:true};
 /** Read rendered Gmail rows or an explicitly requested already opened message. Match structured dates and conservative
  * receipt language; never guess from the sender when the employer is unclear. */

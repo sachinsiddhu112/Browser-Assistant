@@ -1,3 +1,4 @@
+import {SECTION_LINK_OPERATION} from '../context/contracts';
 import {BrowserResourceOutput,type AgentContext,type AgentDecision,type VerifiedObjectiveOutput} from '@browser-assistant/shared';
 import {ObjectiveOutputStore} from './objective-output-store';
 import {ExecutableToolRegistry,type ToolHandlers,type ToolOutcome as Outcome,type NavigationCorrection} from './tool-registry';
@@ -763,7 +764,8 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   input.progress('Working on step '+actions+': '+kind.replace('_',' '));
   await input.checkpoint({history,inFlight:true});
   const actionId=sequence,objectiveId=state.current?.id;
-  const journalScope=input.journal&&input.taskId?{taskId:input.taskId,actionId,operation:kind,objectiveId,objectives:
+  const operation=decision.kind==='navigate'&&deterministic&&decision.candidate===sectionCandidate?SECTION_LINK_OPERATION:kind;
+  const journalScope=input.journal&&input.taskId?{taskId:input.taskId,actionId,operation,objectiveId,objectives:
    state.objectives.map(({id,requirement,dependsOn})=>({id,requirement,dependsOn}))}:undefined;
   let dispatchStarted:number|undefined;
   const journalPhase=async(phase:JournalEvent['phase'],objectiveVerified?:true)=>{

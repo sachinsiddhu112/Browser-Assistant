@@ -1,4 +1,4 @@
-import {canTransition,validateJournalEvent,type JournalEvent,type TaskScope} from './contracts';
+import {MAX_SECTION_LINKS,SECTION_LINK_OPERATION,canTransition,validateJournalEvent,type JournalEvent,type TaskScope} from './contracts';
 
 type SessionAttempt=Pick<JournalEvent,'taskId'|'objectiveId'|'actionId'|'operation'|'phase'> & {
  objectiveRevision:number;objectiveVerified?:true;
@@ -22,6 +22,9 @@ export class SessionAttempts {
     throw Error('A required objective has not been verified. No action ran.');
    if(prior||[...this.attempts.values()].some(row=>row.phase==='dispatching'||row.phase==='uncertain'))
     throw new Error('An earlier action may already have run. No action was repeated.');
+   if(event.operation===SECTION_LINK_OPERATION&&[...this.attempts.values()].filter(row=>
+    row.operation===event.operation&&row.objectiveId===event.objectiveId&&row.objectiveRevision===revision).length>=MAX_SECTION_LINKS)
+    throw Error('The section navigation limit was reached. No page was opened.');
    if(singleDispatch.has(event.operation)&&[...this.attempts.values()].some(row=>
     row.phase==='verified'&&row.operation===event.operation&&row.objectiveId===event.objectiveId&&row.objectiveRevision===revision))
     throw new Error('That operation already ran for this objective. No action was repeated.');

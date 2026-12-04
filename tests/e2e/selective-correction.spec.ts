@@ -142,7 +142,8 @@ for(const discovery of [false,true])test('a corrected destination saves its veri
    await expect(panel.getByText('The page or read criteria do not match the saved objective.',{exact:false})).toBeVisible();
    await choose();await repeat('Find Documentation on this page');
    await expect(panel.locator('.result-message')).toContainText('Matching rendered content on the current page');
-   await expect(panel.locator('.task-outcome summary')).toContainText('completed (1/1 verified)');
+   await expect(panel.locator('.result-message')).toContainText('1 saved step is still unfinished.');
+   await expect(panel.locator('.task-outcome')).toHaveCount(0);
    await choose();await repeat('Find summarize on this page');
    await expect(panel.locator('.result-message')).toContainText('One to verify and summarize later.');
    await expect(panel.locator('.task-outcome summary')).toContainText('completed (1/1 verified)');

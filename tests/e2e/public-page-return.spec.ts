@@ -57,3 +57,43 @@ test('returns to the retained ordinary public source tab and selects the request
   expect(context.pages()).toHaveLength(openedCount);
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
+
+test('competing historical pages require an explicit selection before activation',async()=>{
+ const dir=await mkdtemp(resolve(tmpdir(),'assistant-ambiguous-page-return-'));
+ const extension=resolve('apps/extension/.output/chrome-mv3-test');
+ const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
+  args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ try{
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  await context.route('https://example.com/**',route=>route.fulfill({contentType:'text/html',body:'<main><h1>History fixture</h1></main>'}));
+  const alpha=await context.newPage(),beta=await context.newPage(),source=await context.newPage();
+  for(const page of [alpha,beta,source])await page.goto('https://example.com/start');
+  const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  await panel.evaluate(()=>{
+   Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{availability:async()=> 'unavailable'}});
+   globalThis.fetch=async()=>{throw Error('Historical page choice must stay local')};
+  });
+  const run=async(page:typeof source,goal:string)=>{
+   await panel.getByRole('textbox',{name:'Command'}).fill(goal);
+   await page.bringToFront();await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  };
+  for(const [page,path] of [[alpha,'alpha'],[beta,'beta']] as const){
+   await run(page,'Open https://example.com/'+path+' in this tab');
+   const site=panel.getByRole('region',{name:'Website access review'});
+   await expect(site).toContainText('https://example.com/'+path);
+   await site.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
+   await expect(page).toHaveURL('https://example.com/'+path);
+   await expect(panel.locator('.result-message')).toContainText('Opened the verified website');
+  }
+  const active=()=>worker.evaluate(async()=>(await chrome.tabs.query({active:true,currentWindow:true}))[0]?.url);
+  await run(source,'Return to a previous website');
+  const choices=panel.getByRole('region',{name:'Choose an earlier page'});
+  await expect(choices.getByRole('button',{name:/example\.com\/alpha/})).toBeEnabled();
+  await expect(choices.getByRole('button',{name:/example\.com\/beta/})).toBeEnabled();
+  await expect.poll(active).toBe('https://example.com/start');
+  await choices.getByRole('button',{name:/example\.com\/alpha/}).evaluate((button:HTMLButtonElement)=>button.click());
+  await expect.poll(active).toBe('https://example.com/alpha');
+  await expect(beta).toHaveURL('https://example.com/beta');
+  await expect(source).toHaveURL('https://example.com/start');
+ }finally{await context.close();await rm(dir,{recursive:true,force:true})}
+});

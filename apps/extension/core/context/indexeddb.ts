@@ -1,3 +1,4 @@
+import {MAX_SECTION_LINKS,SECTION_LINK_OPERATION} from './contracts';
 import {attemptIdentity,canTransition,DAY,JOURNAL_VERSION,MAX_ACTIONS,MAX_GRAPH_REVISIONS,MAX_INTERRUPTED_TASKS,MAX_TASKS,MAX_TASK_TURNS,RETENTION_DAYS,
  pendingAttempt,readOnlyContinuationOperations,taskCanExpire,validId,validObjectiveId,validReadFingerprint,validateReadIntentProof,matchesReadIntent,validateJournalEvent,validateObjectiveSpecs,
  type Attempt,type Conversation,type ContextJournal,type InterruptedTaskSummary,type Link,type Objective,
@@ -439,6 +440,9 @@ export function createIndexedJournal(factory:IDBFactory,name='browser-assistant-
      await db.add('objectiveRevisions',revisionSnapshot(current,task.revision,t));
     }
     if(current.status!=='pending'||current.revision!==(event.objectiveRevision??1))throw error();
+    if(event.operation===SECTION_LINK_OPERATION&&(await db.all('actionAttempts','taskId',scope.taskId)).filter(row=>
+     row.operation===event.operation&&row.objectiveId===objective&&(row.objectiveRevision??1)===current.revision).length>=MAX_SECTION_LINKS)
+     throw Error('The section navigation limit was reached. No page was opened.');
     for(const dependency of current.dependsOn)
      if((await db.get('objectives',dependency))?.status!=='verified')throw error();
     if(event.operation==='undo_tab'){

@@ -42,3 +42,17 @@ it('blocks dependent actions until objective-level evidence is verified',()=>{
  ledger.record(first);ledger.record({...first,phase:'verified',objectiveVerified:true});
  expect(()=>ledger.record(second)).not.toThrow();
 });
+
+it('permits only two verified section navigations without crediting the summary itself',()=>{
+ const scope={taskId:crypto.randomUUID(),turnId:crypto.randomUUID(),conversationId:crypto.randomUUID()};
+ const journal=new SessionAttempts(scope);
+ const event={taskId:scope.taskId,actionId:1,operation:'section_link_open',objectiveId:'o1',
+  objectives:[{id:'o1',requirement:'summarize_page',dependsOn:[]}],phase:'dispatching' as const};
+ journal.record(event);
+ expect(()=>journal.record({...event,phase:'verified',objectiveVerified:true})).toThrow(/scope/);
+ journal.record({...event,phase:'verified'});
+ journal.record({...event,actionId:2});
+ journal.record({...event,actionId:2,phase:'verified'});
+ expect(()=>journal.record({...event,actionId:3})).toThrow(/navigation limit/);
+ expect(journal.snapshot().attempts.every(row=>!row.objectiveVerified)).toBe(true);
+});

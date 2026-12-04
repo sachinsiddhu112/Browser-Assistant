@@ -676,7 +676,7 @@ describe('section navigation prerequisite',()=>{
   expect(navigate).toHaveBeenCalledOnce();
   expect(input.decide).not.toHaveBeenCalled();
   expect(result).not.toMatchObject({outcome:{status:'completed'}});
-  expect(journal.mock.calls.some(([e])=>e.operation==='navigate'&&e.phase==='verified'&&!e.objectiveVerified)).toBe(true);
+  expect(journal.mock.calls.some(([e])=>e.operation==='section_link_open'&&e.phase==='verified'&&!e.objectiveVerified)).toBe(true);
  });
  it('finishes only after the section read is verified',async()=>{
   const {input}=fixture([]);

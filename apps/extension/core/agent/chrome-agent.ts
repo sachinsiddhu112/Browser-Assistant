@@ -23,7 +23,7 @@ import {matchesPublicSearch,publicSearchAuthority,type PublicSearchAuthority} fr
 import {tabObjective} from './browser-objectives';
 import {nextZoom} from '../tab-operations';
 import {assertTabOriginAllowed,BLOCKED_ORIGINS_KEY} from '../blocked-origins';
-import {approvesNextMailPage,captureMailPreviews,captureApplicationEvidence,type ApplicationEvidence,gmailApplicationQuestion,sameApplicationMailbox,requestsTodayApplications,requestsOpenApplicationMessage,requestsUnreadApplicationReview,captureUnreadApplicationReview,mailboxPage,privateMailbox} from '../private-mail';
+import {approvesNextMailPage,captureMailPreviews,captureApplicationEvidence,type ApplicationEvidence,gmailApplicationQuestion,applicationMailboxAdvance,sameApplicationMailbox,requestsTodayApplications,requestsOpenApplicationMessage,requestsUnreadApplicationReview,captureUnreadApplicationReview,mailboxPage,privateMailbox} from '../private-mail';
 import {parseNamedSite,parseSiteIntent,type SiteIntent,type TabPlacement} from '../site-intent';
 import {captureResponseEvidence} from './response-evidence';
 import {semanticPage,verifyDraft,scrollObservedRankedList,scrollObservedDocument} from './semantic-page';
@@ -46,7 +46,7 @@ import {createIndexedJournal} from '../context/indexeddb';
 import {SessionAttempts,sessionAttemptsKey} from '../context/session-attempts';
 import {rememberSessionRelationship,sessionSubmissionClaim} from '../context/session-relationships';
 import {expectedAfter,readyChanges,requestsUndo,resolveUndo,reversibleHistoryKey,reversibleKey,sameValue,TabChange,ReversibleTurn} from '../context/reversible';
-import {HISTORY_KEY,readOnlyContinuationOperations,type JournalEvent,type TaskScope,type TaskStatus} from '../context/contracts';
+import {HISTORY_KEY,MAX_SECTION_LINKS,readOnlyContinuationOperations,type JournalEvent,type TaskScope,type TaskStatus} from '../context/contracts';
 import {checkedSite,groundedDestination,trustedDestination,rememberSite,SAVED_DESTINATIONS,verifiedNamedLanding,verifiedMailboxLanding,verifiedSiteRecords} from './site-resolver';
 import {correctedReadChain,proveReadIntent,readOnlyContinuationObjective,type ReadOnlySelection} from '../context/read-only-continuation';
 type NavigationOutcome={status:'verified'|'stale'|'uncertain'|'blocked';summary:string;question?:string;browserTabId?:number;
@@ -2119,7 +2119,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     prepareSectionNavigation:async(observation,checkSignal)=>{
      if(sectionJourney?.page&&!await bindLanding(sectionJourney.page.tabId,sectionJourney.page))
       throw new BrowserPreflightFailure('BROWSER_CONTEXT_CHANGED','The reviewed section document changed. No further page was opened.');
-     if(resumed||(sectionJourney?.hops??0)>=2||!sectionSearchRequested()||focus?.authority.kind!=='summary'||!bound||protectsInference||privateSurface()||observation.id!==observed.id)return;
+     if(resumed||(sectionJourney?.hops??0)>=MAX_SECTION_LINKS||!sectionSearchRequested()||focus?.authority.kind!=='summary'||!bound||protectsInference||privateSurface()||observation.id!==observed.id)return;
      const tab=await same(),doc=await adapter.bindDocument(bound),heading=focus.authority.heading!;
      if(!tab.url||publicResearchUrl(tab.url)!==tab.url)return;
      const [section]=await adapter.executeScript({target:doc,func:captureSectionEvidence,args:[tab.url,heading]});
@@ -2219,7 +2219,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       if(focus?.authority.kind==='summary'){
        const section=sectionNavigation;
        const journey=sectionJourney;
-       if(!journey||journey.objectiveId!==focus.id||journey.hops>=2||!section||journey.visited.has(section.url)||d.candidate!==section.candidate||!sectionSearchRequested()||!bound||protectsInference||privateSurface())return status('No verified section navigation is authorized.','blocked');
+       if(!journey||journey.objectiveId!==focus.id||journey.hops>=MAX_SECTION_LINKS||!section||journey.visited.has(section.url)||d.candidate!==section.candidate||!sectionSearchRequested()||!bound||protectsInference||privateSurface())return status('No verified section navigation is authorized.','blocked');
        const fresh=async()=>{
         const tab=await same();
         if(tab.id!==section.tabId||tab.url!==section.sourceUrl||bound?.documentIds[0]!==section.documentId)return false;
@@ -2543,18 +2543,19 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        for(let i=0;i<38;i++){
         signal.throwIfAborted();
         const activeTab=await active();
-        if(activeTab.id!==tab.id||!activeTab.url||!sameApplicationMailbox(tab.url,activeTab.url))break;
+        const lane=activeTab.url&&applicationMailboxAdvance(tab.url,activeTab.url,page);
+        if(activeTab.id!==tab.id||!activeTab.url||!lane)break;
         try{
-         const next=await adapter.bindDocument(target);
+         const next=await adapter.bindDocument(lane==='exact_next_route'?{tabId:tab.id}:target);
          const [capture]=await adapter.executeScript({target:next,func:mailboxPage,args:[activeTab.url,search]});
          const after=await active();
          if(after.id!==tab.id||after.url!==activeTab.url)continue;
-         if(capture?.documentId===pending.page.documentId&&capture.result&&capture.result.page!==fingerprint){
-          await adapter.bindDocument(target);
+         if(capture?.documentId===next.documentIds[0]&&capture.result&&capture.result.page!==fingerprint){
+          await adapter.bindDocument(next);
           const latest=await active();
           if(latest.id!==tab.id||latest.url!==after.url)return uncertain();
           expected=latest;
-          return mailOutcome(capture.result,search,page+1,{tabId:tab.id,url:activeTab.url,documentId:pending.page.documentId});
+          return mailOutcome(capture.result,search,page+1,{tabId:tab.id,url:activeTab.url,documentId:next.documentIds[0]});
          }
         }catch(error){
          signal.throwIfAborted();

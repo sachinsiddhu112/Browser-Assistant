@@ -1,3 +1,5 @@
+import {SessionResources} from '../../core/context/resource-registry';
+import {privateInferenceSurface} from '../../core/agent/data-policy';
 import {outcomeReport,type TaskOutcomeReport} from '../../core/agent/outcomes';
 import {diagnosticBuildReport} from '../../core/agent/diagnostic-build';
 import type {Diagnostic} from '../../core/agent/diagnostics';
@@ -173,7 +175,7 @@ function App(){
    itemGate.current=finish;setItemChoices(items);signal.addEventListener('abort',abort,{once:true});
   });
  }
- const [referenceChoices,setReferenceChoices]=useState<{id:string;label:string;current:boolean;available:boolean;token:string}[]|null>(null);
+ const [referenceChoices,setReferenceChoices]=useState<{id:string;label:string;current:boolean;available:boolean;token:string;kind?:'page'}[]|null>(null);
  const referenceGate=useRef<{token:string;finish:(id?:string)=>void}|null>(null);
  function pickReference(choices:NonNullable<typeof referenceChoices>,signal:AbortSignal){
   signal.throwIfAborted();
@@ -462,6 +464,48 @@ function App(){
      setIntentQuestion('That earlier list is no longer verified. No action ran.');return;
     }
    }
+   if(past&&scope?.resolved.status==='ambiguous'&&scope.resolved.intent==='reference_previous_page'){
+    const registry=await new SessionResources(browser.storage.session).open(window.id,past.id);
+    const token=crypto.randomUUID();
+    const unique=new Set<string>();
+    const choices=(await Promise.all(scope.resolved.candidates.map(async(candidate,index)=>{
+     const turn=past.turns.find(t=>t.id===candidate.reference),id=turn?.note?.resourceId;
+     const resource=id?registry.get(id):undefined;
+     if(!turn||!id||!resource||unique.has(id)||resource.windowId!==window.id||
+        resource.classification==='private'||resource.classification==='sensitive')return;
+     unique.add(id);
+     let available=false,current=false;
+     try{
+      const tab=await browser.tabs.get(resource.tabId);
+      if(tab.windowId!==window.id||!tab.url?.startsWith('https:')||tab.pendingUrl||tab.status==='loading'||
+       privateInferenceSurface(tab.url)||privateMailbox(tab.url))return;
+      await assertTabOriginAllowed(tab,true);await assertSiteAccess(tab.url);
+      const doc=await pageTarget({tabId:resource.tabId,documentIds:[resource.documentId]});
+      const after=await browser.tabs.get(resource.tabId);
+      if(after.url!==tab.url||after.windowId!==window.id||after.pendingUrl)return;
+      available=!!registry.selectForRestoration(id,{browserSessionId:registry.browserSessionId,windowId:window.id,
+       tabId:resource.tabId,documentId:doc.documentIds[0],origin:new URL(tab.url).origin,sourceKey:await referenceKey(tab.url),
+       observedAt:Date.now(),permission:true,blocked:false,active:after.active});
+      current=after.active;
+     }catch{/* A changed document cannot enter an eligible choice. */}
+     return {id:turn.id,label:'Page '+(index+1)+' · '+resource.origin+' — '+turn.input,kind:'page' as const,token,current,available};
+    }))).flatMap(choice=>choice?[choice]:[]);
+    signal.throwIfAborted();
+    if(!choices.some(choice=>choice.available)){
+     setIntentQuestion('Which earlier page do you mean? Name it or open its tab first. No tab was switched.');return;
+    }
+    const selection=await withApproval(()=>pickReference(choices,signal));
+    signal.throwIfAborted();
+    if(!selection){setIntentQuestion('No earlier page was chosen. No tab was switched.');return;}
+    const stored=WorkingChat.safeParse((await browser.storage.session.get(chatKey(window.id)))[chatKey(window.id)]);
+    if(!stored.success||stored.data.id!==past.id||stored.data.turns.at(-1)?.id!==chatTurn.current){
+     setIntentQuestion('The conversation changed while choosing a page. No tab was switched.');return;
+    }
+    scope=await resolveRunTaskContext(past,goal,{...liveReference,selectedByUser:selection},history);
+    if(scope.resolved.status!=='selected'||scope.resolved.turn.id!==selection||!scope.resolved.turn.note?.resourceId){
+     setIntentQuestion('That earlier page is no longer verified. No tab was switched.');return;
+    }
+   }
    const targetResource=scope?.resolved.status==='selected'&&scope.resolved.intent==='reference_previous_page'?
     scope.resolved.turn.note?.resourceId:undefined;
    const collections=ordinalScope==='current'||referenceIntent==='new_task'?[]:scope?.collections??[];
@@ -704,9 +748,9 @@ function App(){
    {reviewGate.current?.canDiscover&&<button className="secondary full" type="button" disabled={pending} onClick={()=>reviewGate.current?.resolve('search')}>Search for a different address</button>}
    <button className="quiet full" type="button" onClick={()=>reviewGate.current?.resolve(false)}>Cancel</button>
   </section>}
-  {referenceChoices&&<section className="card review" aria-label="Choose an earlier result list">
-   <h2>Which earlier result list do you mean?</h2>
-   <p>The selected list must still match its original open page.</p>
+  {referenceChoices&&<section className="card review" aria-label={referenceChoices[0]?.kind==='page'?'Choose an earlier page':'Choose an earlier result list'}>
+   <h2>{referenceChoices[0]?.kind==='page'?'Which earlier page do you mean?':'Which earlier result list do you mean?'}</h2>
+   <p>{referenceChoices[0]?.kind==='page'?'The selected tab must still show its original page.':'The selected list must still match its original open page.'}</p>
    <ul className="choice-list">{referenceChoices.map(choice=><li key={choice.id}>
     <button type="button" className="secondary full" disabled={!choice.available} onClick={()=>{if(referenceGate.current?.token===choice.token)referenceGate.current.finish(choice.id)}}>
      {choice.label}{choice.current?' (current tab)':choice.available?' (source open)':' (source unavailable)'}

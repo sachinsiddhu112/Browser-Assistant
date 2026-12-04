@@ -1,5 +1,5 @@
 import {describe,expect,it,vi} from 'vitest';
-import {captureApplicationEvidence,gmailApplicationQuestion,sameApplicationMailbox,mailboxPage,mailPreviewCount,privateMailbox,requestsTodayApplications,requestsOpenApplicationMessage,requestsUnreadApplicationReview} from './private-mail';
+import {captureApplicationEvidence,gmailApplicationQuestion,applicationMailboxAdvance,sameApplicationMailbox,mailboxPage,mailPreviewCount,privateMailbox,requestsTodayApplications,requestsOpenApplicationMessage,requestsUnreadApplicationReview} from './private-mail';
 describe('local inbox preview',()=>{
  it('recognizes common count and preview requests without interpreting mutations',()=>{
   expect(mailPreviewCount('read first five mails')).toBe(5);
@@ -174,4 +174,12 @@ it('permits only pagination in the same Gmail account and list view',()=>{
  for(const target of [source.replace('/0/','/1/'),source+'/a-thread-123',source.replace('#inbox','#all'),
   'https://mail.google.com.example/mail/u/0/#inbox'])
   expect(sameApplicationMailbox(source,target)).toBe(false);
+});
+
+it('binds a full mailbox navigation to the exact next page in the same account',()=>{
+ const root='https://mail.google.com/mail/u/0/';
+ expect(applicationMailboxAdvance(root,root+'page2',1)).toBe('exact_next_route');
+ expect(applicationMailboxAdvance(root+'#inbox',root+'#inbox/p2',1)).toBe('exact_next_route');
+ expect(applicationMailboxAdvance(root,root+'page3',1)).toBeUndefined();
+ expect(applicationMailboxAdvance(root,root.replace('/0/','/1/')+'page2',1)).toBeUndefined();
 });
