@@ -147,11 +147,14 @@ it('only accepts body evidence from one open message with an independent visible
 });
 
 it('binds review authority to one explicitly requested unread confirmation',()=>{
- expect(requestsUnreadApplicationReview('Review one unread Gmail application confirmation')).toBe(true);
- expect(requestsUnreadApplicationReview('Could you check an unread Gmail application receipt?')).toBe(true);
- expect(requestsUnreadApplicationReview('Review unread Gmail application confirmations')).toBe(false);
- expect(requestsUnreadApplicationReview('Check an unread Gmail application receipt and forward it')).toBe(false);
- expect(requestsUnreadApplicationReview('Do not review an unread Gmail application receipt')).toBe(false);
+ expect(requestsUnreadApplicationReview('Review one unread Gmail application confirmation')).toBe(1);
+ expect(requestsUnreadApplicationReview('Could you check an unread Gmail application receipt?')).toBe(1);
+ expect(requestsUnreadApplicationReview('Review unread Gmail application confirmations')).toBeUndefined();
+ expect(requestsUnreadApplicationReview('Check an unread Gmail application receipt and forward it')).toBeUndefined();
+ expect(requestsUnreadApplicationReview('Do not review an unread Gmail application receipt')).toBeUndefined();
+ expect(requestsUnreadApplicationReview('Review two unread Gmail application confirmations')).toBe(2);
+ expect(requestsUnreadApplicationReview('Review 3 unread Gmail application receipts')).toBe(3);
+ expect(requestsUnreadApplicationReview('Review four unread Gmail application receipts')).toBeUndefined();
 });
 
 

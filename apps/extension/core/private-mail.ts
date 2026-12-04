@@ -247,14 +247,17 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
 }
 
 export function requestsUnreadApplicationReview(raw:string){
- return /^(?:(?:please|could you|can you) )*(?:review|check) (?:one|an?) unread gmail application (?:receipt|confirmation)[.!?]*$/i.test(raw.trim());
+ const match=/^(?:(?:please|could you|can you) )*(?:review|check) (one|an?|two|three|[1-3]) unread gmail application (receipt|confirmation)(s?)[.!?]*$/i.exec(raw.trim());
+ if(!match)return;
+ const count=/^(?:two|2)$/i.test(match[1])?2:/^(?:three|3)$/i.test(match[1])?3:1;
+ return (count===1)===!match[3]?count:undefined;
 }
 
 export type UnreadReview={url:string;subject:string};
 /** Local inbox only. Approval rebinds the exact visible unread row before one
  * native click. No arbitrary selector or URL is supplied by inference. */
-export function captureUnreadApplicationReview(expectedUrl:string,approved?:UnreadReview|null):
- {kind:'candidate';review:UnreadReview}|{kind:'clicked'}|null{
+export function captureUnreadApplicationReview(expectedUrl:string,approved?:UnreadReview|null,limit=1,inspectOnly=false):
+ {kind:'candidate';review:UnreadReview}|{kind:'shortlist';reviews:UnreadReview[]}|{kind:'clicked'}|null{
  if(location.origin!=='https://mail.google.com'||location.href!==expectedUrl||
     !/^https:\/\/mail\.google\.com\/mail\/u\/\d+\/#inbox$/i.test(expectedUrl))return null;
  const main=document.querySelector('main,[role="main"]');
@@ -289,10 +292,18 @@ export function captureUnreadApplicationReview(expectedUrl:string,approved?:Unre
   }
   candidates.push({node:anchor,review:{url,subject}});
  }
- if(unsupportedReceipts||candidates.length!==1)return null;
- const {node,review}=candidates[0];
- if(!approved)return {kind:'candidate',review};
- if(approved.url!==review.url||approved.subject!==review.subject)return null;
+ if(!Number.isInteger(limit)||limit<1||limit>3||unsupportedReceipts||
+    new Set(candidates.map(x=>x.review.url)).size!==candidates.length)return null;
+ if(limit===1&&candidates.length!==1)return null;
+ if(!approved){
+  if(limit===1)return {kind:'candidate',review:candidates[0].review};
+  const reviews=candidates.slice(0,limit).map(x=>x.review);
+  return reviews.length&&new Set(reviews.map(x=>x.subject)).size===reviews.length?{kind:'shortlist',reviews}:null;
+ }
+ const picked=candidates.filter(x=>x.review.url===approved.url&&x.review.subject===approved.subject);
+ if(picked.length!==1||candidates.filter(x=>x.review.subject===approved.subject).length!==1)return null;
+ if(inspectOnly)return {kind:'candidate',review:picked[0].review};
+ const {node}=picked[0];
  const bounds=node.getBoundingClientRect();
  const hit=document.elementFromPoint(bounds.left+bounds.width/2,bounds.top+bounds.height/2);
  if(!hit||!node.contains(hit))return null;

@@ -106,3 +106,51 @@ test('reviewed unread Gmail flow cancels safely, rejects a changed row, and open
   expect(JSON.stringify(logged)).not.toMatch(/threadFixture01|Example Labs|Stale Corp|Application confirmation changed/);
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
+
+test('a bounded unread Gmail shortlist seeks separate approval and never opens a declined message',async()=>{
+ const dir=await mkdtemp(resolve(tmpdir(),'assistant-mail-shortlist-'));
+ const extension=resolve('apps/extension/.output/chrome-mv3-test');
+ const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
+  args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ try{
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  const inbox='https://mail.google.com/mail/u/0/#inbox';
+  const date=new Date(),today=[date.getFullYear(),String(date.getMonth()+1).padStart(2,'0'),String(date.getDate()).padStart(2,'0')].join('-');
+  await context.route('https://mail.google.com/**',r=>r.fulfill({contentType:'text/html',body:
+   '<!doctype html><main></main><script>'+
+   'const keys=["threadFixture01","threadFixture02","threadFixture03"], companies=["Example Labs","Sample Corp","Other Systems"];'+
+   'const label=n=>"Application confirmation "+(n+1),main=document.querySelector("main");'+
+   'function render(){const n=keys.indexOf(location.hash.split("/")[1]);'+
+   'if(n>=0){main.innerHTML=\'<h2 class="hP">\'+label(n)+\'</h2><article data-message-id="receipt"><time datetime="'+today+'">Today</time><div class="a3s aiL"><p>Thank you for applying to \'+companies[n]+\' for the developer role.</p></div></article>\';return}'+
+   'main.innerHTML="<table>"+keys.map((key,n)=>sessionStorage.getItem(key)?"":\'<tr class="zA zE"><td><a href="#inbox/\'+key+\'" data-key="\'+key+\'"><span class="bog">\'+label(n)+\'</span></a></td></tr>\').join("")+"</table>";'+
+   'for(const a of main.querySelectorAll("[data-key]"))a.addEventListener("click",()=>sessionStorage.setItem(a.dataset.key,"opened"));}'+
+   'addEventListener("hashchange",render);render();</script>'}));
+  const mail=await context.newPage();await mail.goto(inbox);
+  const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  await panel.evaluate(()=>{
+   Object.assign(globalThis,{batchModelCalls:0});
+   globalThis.fetch=async()=>{(globalThis as any).batchModelCalls++;throw Error('Gmail stays local')};
+  });
+  const review=panel.getByRole('region',{name:'Unread Gmail message review'}),result=panel.locator('.result-message');
+  const approvals=()=>mail.evaluate(()=>Object.keys(sessionStorage).filter(k=>k.startsWith('threadFixture')).sort());
+  await panel.getByRole('textbox',{name:'Command'}).fill('Review two unread Gmail application confirmations');
+  await mail.bringToFront();await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  await expect(review).toContainText('Application confirmation 1');
+  expect(await approvals()).toEqual([]);
+  await review.getByRole('button',{name:'Open this message'}).evaluate((el:HTMLButtonElement)=>el.click());
+  await expect(review).toContainText('Application confirmation 2');
+  await expect(mail).toHaveURL(inbox);
+  expect(await approvals()).toEqual(['threadFixture01']);
+  await review.getByRole('button',{name:'Cancel'}).evaluate((el:HTMLButtonElement)=>el.click());
+  await expect(result).toContainText('Opened 1 of 2');
+  await expect(result).toContainText('Confirmed receipt by Example Labs');
+  expect(await approvals()).toEqual(['threadFixture01']);
+  expect(await panel.evaluate(()=>(globalThis as any).batchModelCalls)).toBe(0);
+  const attempts=await panel.evaluate(async()=>{
+   const key='assistant.dispatch.attempts.'+(await chrome.windows.getCurrent()).id;
+   return (await chrome.storage.session.get(key))[key]?.attempts;
+  });
+  expect(attempts).toMatchObject([{operation:'mail_thread_open',phase:'verified'},{operation:'navigate',phase:'verified'}]);
+  expect(JSON.stringify(attempts)).not.toMatch(/threadFixture01|Example Labs|Application confirmation/);
+ }finally{await context.close();await rm(dir,{recursive:true,force:true})}
+});
