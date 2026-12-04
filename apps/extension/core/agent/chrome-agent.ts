@@ -2324,7 +2324,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    let discovery=new OrdinalDiscovery();
    let discoveryObjective:string|undefined;
    let pendingDiscovery:{scope:{tabId:number;documentId:string;url:string;position:number;kind:'video'|'search_result'|'content_link'};observationId:string}|undefined;
-   let namedScroll:{objectiveId:string;observationId:string;tabId:number;documentId:string;sourceUrl:string;destination:string;title:string;mode:'title'|'description';direction:'up'|'down';viewportKey:string}|undefined;
+   let namedScroll:{objectiveId:string;observationId:string;tabId:number;documentId:string;sourceUrl:string;destination:string;title:string;mode:'title'|'description';direction:'up'|'down';viewportKey:string;targetKey:string}|undefined;
+   const namedTargets=new Map<string,string>();
    const namedScrolled=new Set<string>();
    const loadMoreAttempts=new Set<string>();
    const pagedCatalogs=new Map<string,{tabId:number;documentId:string;url:string;evidence:CatalogPageEvidence}>();
@@ -2846,6 +2847,14 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
         contextFailure={message:'The item found by Load more changed. Nothing was opened.',code:'BROWSER_CONTEXT_CHANGED'};
         return {kind:'finish',status:'partial',message:contextFailure.message};
        }
+       if(row?.kind==='rendered'||row?.kind==='offscreen'){
+        const priorTarget=namedTargets.get(focus!.id);
+        if(priorTarget&&priorTarget!==row.targetKey){
+         contextFailure={message:'The matching link identity changed during discovery. Nothing was opened.',code:'BROWSER_CONTEXT_CHANGED'};
+         return {kind:'finish',status:'partial',message:contextFailure.message};
+        }
+        namedTargets.set(focus!.id,row.targetKey);
+       }
        const prefix=row&&'prefix' in row?row.prefix:undefined;
        if(expanded&&(tab.id!==expanded.tabId||tab.url!==expanded.url||doc.documentIds[0]!==expanded.documentId||
           !prefix||!preservesNamedPrefix(expanded.prefix,prefix)||!row||!('expansionViewport' in row)||row.expansionViewport!==expanded.viewportKey)){
@@ -2876,7 +2885,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        if(row?.kind==='offscreen'&&!namedScrolled.has(focus!.id)&&
          publicResearchUrl(row.url)===row.url){
         namedScroll={objectiveId:focus!.id,observationId:context.observation.id,tabId:tab.id,documentId:doc.documentIds[0],
-         sourceUrl:tab.url,destination:row.url,title:named.title,mode:named.match??'title',direction:row.direction,viewportKey:row.viewportKey};
+         sourceUrl:tab.url,destination:row.url,title:named.title,mode:named.match??'title',direction:row.direction,viewportKey:row.viewportKey,targetKey:row.targetKey};
         return {kind:'scroll',direction:row.direction};
        }
       }
@@ -3434,6 +3443,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        const [fresh]=await adapter.executeScript({target:bound,func:discoverRenderedExactLink,args:[tab.url,focus.authority.title,null,focus.authority.match??'title',!!expansion]});
        await same();signal.throwIfAborted();
        if(fresh?.documentId!==bound.documentIds[0]||fresh.result?.kind!=='rendered'||fresh.result.url!==item.url||
+          fresh.result.targetKey!==namedTargets.get(focus.id)||
           expansion&&(!fresh.result.prefix||!preservesNamedPrefix(expansion.prefix,fresh.result.prefix)||
            fresh.result.expansionViewport!==expansion.viewportKey))
         return status('The approved item match changed or became ambiguous. No link opened.','blocked');
@@ -3534,7 +3544,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        namedScrolled.add(named.objectiveId);
        try{
         const [move]=await adapter.executeScript({target:doc,func:discoverRenderedExactLink,
-         args:[named.sourceUrl,named.title,{url:named.destination,direction:named.direction,viewportKey:named.viewportKey},named.mode]});
+         args:[named.sourceUrl,named.title,{url:named.destination,direction:named.direction,viewportKey:named.viewportKey,targetKey:named.targetKey},named.mode]});
         if(move?.documentId===named.documentId&&move.result?.kind==='not_dispatched')
          return status('The exact link changed before discovery. Nothing was scrolled.','blocked');
         if(move?.documentId===named.documentId&&move.result?.kind==='verified'){
