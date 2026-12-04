@@ -271,3 +271,33 @@ test('local Gmail receipt evidence accepts exact native definition pairs without
  body=box('<dl>'+employer+status+'</dl>');stamp='8:35 AM';
  expect(await capture()).toMatchObject({companies:[],missingDate:1});
 });
+
+
+test('neutral application subjects are local review candidates, never verified receipts',async({page})=>{
+ const candidate=(id:string,subject:string,date:string,snippet:string)=>
+  '<tr class="zA zE"><td><a href="#inbox/'+id+'"><span class="bog">'+subject+
+  '</span></a><span class="y2">'+snippet+'</span><span class="xW"><time datetime="'+date+'">Date</time></span></td></tr>';
+ await page.route('https://mail.google.com/**',route=>route.fulfill({contentType:'text/html; charset=utf-8',body:
+  '<main><table>'+
+  candidate('neutral0001','Your job application',today,'Please see details below.')+
+  candidate('neutral0002','Application acknowledgement',today,'Details enclosed.')+
+  candidate('oldneutral01','Your application','2026-12-02','Details enclosed.')+
+  candidate('failed00001','Your application',today,'Your application has not been submitted.')+
+  candidate('unrelated01','Your subscription',today,'Details enclosed.')+
+  '</table></main><script>window.opened=[];document.querySelectorAll("a").forEach(a=>a.addEventListener("click",e=>{e.preventDefault();window.opened.push(a.hash)}))</script>'}));
+ await page.goto(url);await install(page);
+ const read=(progressive?:object)=>page.evaluate(({url,today,progressive})=>
+  (globalThis as any).verifyMail(url,today,null,false,null,progressive),{url,today,progressive});
+ expect(await read()).toMatchObject({companies:[],verifiedReceiptRows:0,ambiguous:2,missingReceipt:2,excluded:{recruiting:1,other:2}});
+ const result=await read({limit:3});
+ expect(result.review).toMatchObject({kind:'shortlist',reviews:[
+  {url:url+'/neutral0001'},{url:url+'/neutral0002'},
+ ]});
+ expect(await page.evaluate(()=>(globalThis as any).opened)).toEqual([]);
+ const approved=result.review.reviews[0];
+ await page.locator('tr').first().locator('.y2').evaluate(node=>node.textContent='Your application has not been submitted.');
+ expect(await read({limit:3,approved})).toBeNull();
+ expect(await page.evaluate(()=>(globalThis as any).opened)).toEqual([]);
+ expect((await read({limit:3,approved:result.review.reviews[1]}))?.review.kind).toBe('clicked');
+ expect(await page.evaluate(()=>(globalThis as any).opened)).toEqual(['#inbox/neutral0002']);
+});
