@@ -2,13 +2,13 @@
 // Runs locally over the same freshly verified evidence given to the model.
 const stop=new Set(('a an and are as at be been but by can does for from has have in into is it its may not of on or should so that the their then they this to was were when where which while will with your').split(' '));
 const segmenter=new Intl.Segmenter(undefined,{granularity:'word'});
-const numeric=/^\p{Nd}/u;
+const numeric=/^[+\-\u2212]?\p{Nd}/u;
 const fields=(text:string)=>{
  const normalized=text.normalize('NFKC').toLowerCase();
  const words=Array.from(segmenter.segment(normalized)).flatMap(({segment,isWordLike})=>
   isWordLike&&/^\p{L}[\p{L}\p{M}'’]*$/u.test(segment)&&!stop.has(segment)&&
    (segment.length>=3||/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(segment))?[segment]:[]);
- const numbers=Array.from(normalized.matchAll(/\p{Nd}+(?:[.,]\p{Nd}+)*/gu),m=>m[0]);
+ const numbers=Array.from(normalized.matchAll(/[+\-\u2212]?\p{Nd}+(?:[.,]\p{Nd}+)*/gu),m=>m[0].replace('\u2212','-').replace(/^\+/,''));
  return new Set([...words,...numbers]);
 };
 
