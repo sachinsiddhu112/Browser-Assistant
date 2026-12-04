@@ -15,7 +15,7 @@ import {inspectYouTubePlayer,readYouTubeChoices,sameYouTubeDestination} from '..
 import {inspectProfileForm,matchSavedDetails,Profile,ProfileTarget,ProfileValuesKey,emptyProfile} from '../core/profile';
 import {parseFormIntent} from '../core/form-intent';
 import {parseSiteIntent,siteLandingAllowed} from '../core/site-intent';
-import {Request,Session,VideoApproval,cancel,terminal} from '../core/session';
+import {Request,Session,VideoApproval,cancel,possiblePlaybackEffect,settlePlaybackEffects,terminal} from '../core/session';
 import {routeIntent,allowedNavigation,YOUTUBE_HOME} from '../core/intent';
 import {Action} from '@browser-assistant/shared';
 import {GUIDED_TIMEOUT_MS,splitCapture,MAX_GUIDED_STEPS,labelDraft} from '../core/guided-contract';
@@ -67,7 +67,7 @@ export default defineBackground(()=>{
   return browser.tabs.sendMessage(tabId,{...message,expectedOrigin:new URL(url).origin},{documentId});
  }
  async function step<T>(s:Session,fn:()=>Promise<T>):Promise<T>{return serial(async()=>{const c=await read(s.windowId!);if(c?.id!==s.id||terminal(c))throw new Error('Task stopped');const taskTab=await browser.tabs.get(c.tabId);await assertTabOriginAllowed(taskTab);if(taskTab.windowId!==s.windowId)throw new Error('The browser tab moved to another window. Start again.');return fn()})}
- async function finish(s:Session,phase:'success'|'error'|'needs-input',message:string,verified?:VerifiedOutcome[]){await serial(async()=>{const c=await read(s.windowId!);if(c?.id===s.id&&!terminal(c))await write({...c,phase,message,...(verified?{verified}:{}),videoApproval:undefined,guided:undefined,draft:undefined,review:undefined})})}
+ async function finish(s:Session,phase:'success'|'error'|'needs-input',message:string,verified?:VerifiedOutcome[]){await serial(async()=>{const c=await read(s.windowId!);if(c?.id===s.id&&!terminal(c))await write({...c,phase,message,playbackEffects:settlePlaybackEffects(c.playbackEffects),...(verified?{verified}:{}),videoApproval:undefined,guided:undefined,draft:undefined,review:undefined})})}
  async function waitFor<T>(s:Session,fn:()=>Promise<T|undefined>,polls=40):Promise<T>{for(let i=0;i<polls;i++){const r=await step(s,fn);if(r!==undefined)return r;await new Promise(r=>setTimeout(r,250))}throw new Error('Timed out verifying browser state')}
  async function navigate(s:Session,url:string,expectedSource?:string){
   if(!allowedNavigation(url))throw new Error('Navigation denied');
@@ -175,10 +175,12 @@ export default defineBackground(()=>{
       if(!t.active)throw new Error('The active tab changed. Switch back to YouTube and run the task again.');
       if(!sameYouTubeDestination(t.url,action.url))return;
       searchSeen=true;
-      const [r]=await browser.scripting.executeScript({target:await pageTarget({tabId:s.tabId}),func:readYouTubeChoices,args:[query]});
+      const bound=await pageTarget({tabId:s.tabId});
+      const [r]=await browser.scripting.executeScript({target:bound,func:readYouTubeChoices,args:[query]});
+      if(r?.documentId!==bound.documentIds[0])return;
       const after=await browser.tabs.get(s.tabId);
       if(!after.active||!sameYouTubeDestination(after.url,action.url))throw new Error('The search changed. Start a new task.');
-      return r?.result?.length&&after.url?{choices:r.result,sourceUrl:after.url}:undefined;
+      return r?.result?.length&&after.url?{choices:r.result,sourceUrl:after.url,documentId:bound.documentIds[0]}:undefined;
      },68);
      await step(s,async()=>write({...s,phase:'waiting-confirmation',message:'Choose a YouTube result to play.',videoApproval:VideoApproval.parse({...result,expiresAt:Date.now()+120_000})}));
     }catch(e){
@@ -243,31 +245,72 @@ export default defineBackground(()=>{
   throw new Error('Unsupported action');
  }catch(e){await finish(s,'error',e instanceof Error?e.message:'Task failed')}
  }
- async function playVideo(s:Session,url:string,sourceUrl:string,title?:string){
+ async function playVideo(s:Session,url:string,sourceUrl:string,sourceDocument:string,title?:string){
+  // The caller consumed approval. Sealing each slot in trusted session state
+  // before the Chrome API call prevents retries when the IPC result is lost.
+  async function account(operation:'navigate'|'play',phase:'dispatching'|'not_dispatched'|'verified'){
+   const current=await read(s.windowId!);
+   if(current?.id!==s.id||terminal(current)||
+      (phase==='dispatching'?!!current.playbackEffects?.[operation]:current.playbackEffects?.[operation]!=='dispatching'))
+    throw new Error('The reviewed playback action was already attempted or stopped.');
+   await write({...current,playbackEffects:{...current.playbackEffects,[operation]:phase}});
+  }
   try{
    if(!allowedNavigation(url))throw new Error('Navigation denied');
    const id=new URL(url).searchParams.get('v')!;
    await step(s,async()=>{
-    const tab=await browser.tabs.get(s.tabId);
-    if(!tab.active||!sameYouTubeDestination(tab.url,sourceUrl))throw new Error('Search tab changed before playback');
-    await assertOriginAllowed(url);
+    const assertSource=async()=>{
+     const tab=await browser.tabs.get(s.tabId);
+     if(!tab.active||tab.windowId!==s.windowId||
+       tab.url!==sourceUrl&&!sameYouTubeDestination(tab.url,sourceUrl))throw new Error('The source page changed before playback.');
+     await pageTarget({tabId:s.tabId,documentIds:[sourceDocument]});
+    };
+    await assertSource();await assertSiteAccess(url);
+    await account('navigate','dispatching');
+    try{await assertSource()}catch(error){await account('navigate','not_dispatched');throw error}
     await browser.tabs.update(s.tabId,{url});
    });
-   let opened=false,attempted=false,lastTime:number|undefined;
+   let documentId:string|undefined,lastTime:number|undefined,attempted=false;
    try{
     const result=await waitFor(s,async()=>{
      const tab=await browser.tabs.get(s.tabId);
      if(!tab.active)throw new Error('The active tab changed');
-     if(!sameYouTubeDestination(tab.url,url))return;
-     opened=true;
-     const [r]=await browser.scripting.executeScript({target:await pageTarget({tabId:s.tabId}),func:inspectYouTubePlayer,args:[id,!attempted]});
-     const v=r?.result;
-     if(v?.state==='blocked')return 'blocked';
-     if(v?.state==='attempted')attempted=true;
-     if(v?.state==='running'){
-      const advanced=lastTime!==undefined&&v.time>lastTime+0.05;
-      lastTime=v.time;
-      if(advanced)return v.muted||tab.mutedInfo?.muted?'muted':'playing';
+     if(!sameYouTubeDestination(tab.url,url)){
+      if(documentId)throw new Error('The video page changed during playback verification.');
+      return;
+     }
+     const bound=await pageTarget({tabId:s.tabId,...(documentId?{documentIds:[documentId]}:{})});
+     const [probe]=await browser.scripting.executeScript({target:bound,func:inspectYouTubePlayer,args:[id,false]});
+     if(probe?.documentId!==bound.documentIds[0]||!probe.result||probe.result.state==='changed')return;
+     const latest=await browser.tabs.get(s.tabId);
+     if(!latest.active||!sameYouTubeDestination(latest.url,url))throw new Error('The video page changed during playback verification.');
+     if(!documentId){
+      documentId=bound.documentIds[0];
+      await account('navigate','verified');
+     }
+     const state=probe.result;
+     if(state.state==='paused'&&!attempted){
+      await account('play','dispatching');
+      attempted=true;
+      try{await pageTarget(bound)}catch(error){await account('play','not_dispatched');throw error}
+      const fresh=await browser.tabs.get(s.tabId);
+      if(!fresh.active||!sameYouTubeDestination(fresh.url,url)){
+       await account('play','not_dispatched');
+       throw new Error('The video page changed before playback.');
+      }
+      const [effect]=await browser.scripting.executeScript({target:bound,func:inspectYouTubePlayer,args:[id,true]});
+      if(effect?.documentId===documentId&&effect.result?.state==='blocked')return 'blocked';
+      // Never retry after sending Chrome the media call, even if no result
+      // arrived. Subsequent probes are strictly read-only.
+      return;
+     }
+     if(state.state==='running'){
+      const advanced=lastTime!==undefined&&state.time>lastTime+0.05;
+      lastTime=state.time;
+      if(advanced){
+       if(attempted)await account('play','verified');
+       return state.muted||latest.mutedInfo?.muted?'muted':'playing';
+      }
      }else lastTime=undefined;
     });
     if(result==='playing')await finish(s,'success','Selected YouTube video is playing',title?[{action:'reviewed_video_playing',label:title}]:undefined);
@@ -275,10 +318,15 @@ export default defineBackground(()=>{
     else await finish(s,'needs-input','The video opened, but Chrome blocked autoplay. Press Play on YouTube.');
    }catch(e){
     if(!(e instanceof Error)||e.message!=='Timed out verifying browser state')throw e;
-    if(opened)await finish(s,'needs-input','Opened the selected video, but playback was not verified. Press Play on YouTube if needed.');
+    if(documentId)await finish(s,'needs-input','Opened the selected video, but playback was not verified. Press Play on YouTube if needed.');
     else await finish(s,'error','Could not verify that the selected video opened. Check the YouTube tab.');
    }
-  }catch(e){await finish(s,'error',e instanceof Error?e.message:'Could not open the selected video')}
+  }catch(e){
+   const current=await read(s.windowId!);
+   const possible=current?.id===s.id&&possiblePlaybackEffect(current.playbackEffects);
+   await finish(s,'error',possible?'The reviewed video action may have run, but could not be verified. Check YouTube; nothing was replayed.':
+    e instanceof Error?e.message:'Could not open the selected video');
+  }
  }
  async function guidedCapture(target:{tabId:number;documentIds?:string[]},url:string){
   const bound=await pageTarget(target);
@@ -353,7 +401,9 @@ export default defineBackground(()=>{
     const s=parsed.data;
     // Review data can survive idle worker restarts; approval re-checks the live document and expiry.
     if(s.phase==='waiting-confirmation')continue;
-    await write({...s,phase:'error',message:'The browser worker restarted. Run the next step again.',videoApproval:undefined,guided:undefined,draft:undefined,review:undefined});
+    await write({...s,phase:'error',playbackEffects:settlePlaybackEffects(s.playbackEffects),
+     message:possiblePlaybackEffect(s.playbackEffects)?'The reviewed video action may have run before the browser worker restarted. Check YouTube; nothing was replayed.':
+      'The browser worker restarted. Run the next step again.',videoApproval:undefined,guided:undefined,draft:undefined,review:undefined});
    }
   }
  }).catch(()=>{});
@@ -543,7 +593,7 @@ export default defineBackground(()=>{
      if(review.play){
       if(item.kind!=='youtube_video'||!allowedNavigation(item.url))return failure('Playback is not supported for this item.');
       const next=await write({...s,...clear,phase:'acting',message:'Opening the reviewed video'});
-      setTimeout(()=>{void playVideo(next,item.url,g.url,item.label).catch(console.error)},0);
+      setTimeout(()=>{void playVideo(next,item.url,g.url,g.documentId,item.label).catch(console.error)},0);
       return next;
      }
      return await openBoundLink(s,item,review.continueAfter===true,review.tab??'current');
@@ -620,10 +670,24 @@ export default defineBackground(()=>{
     if(approval.expiresAt<=Date.now()||tab.windowId!==s.windowId||!sameYouTubeDestination(tab.url,approval.sourceUrl)||!tab.active){
      return write({...s,videoApproval:undefined,phase:'error',message:'The search changed or the choice expired. Start a new task.'});
     }
-    if(!approval.choices.some(c=>c.id===req.videoId))throw new Error('That video was not offered for this task');
+    const choice=approval.choices.find(c=>c.id===req.videoId);
+    if(!choice)throw new Error('That video was not offered for this task');
+    try{
+     if(!approval.documentId)throw new Error('Missing search document');
+     const target=await pageTarget({tabId:s.tabId,documentIds:[approval.documentId]});
+     const query=new URL(approval.sourceUrl).searchParams.get('search_query');
+     if(!query)throw new Error('No approved search');
+     const [current]=await browser.scripting.executeScript({target,func:readYouTubeChoices,args:[query]});
+     const latest=await browser.tabs.get(s.tabId);
+     if(current?.documentId!==approval.documentId||!current.result?.some(row=>row.id===choice.id&&row.title===choice.title)||
+        latest.windowId!==s.windowId||!latest.active||!sameYouTubeDestination(latest.url,approval.sourceUrl))
+      throw new Error('Choice changed');
+    }catch{
+     return write({...s,videoApproval:undefined,phase:'error',message:'The reviewed video choice changed. No video was opened.'});
+    }
     const next=await write({...s,videoApproval:undefined,phase:'acting',message:'Opening the selected video'});
     const url='https://www.youtube.com/watch?v='+req.videoId;
-    setTimeout(()=>{void playVideo(next,url,approval.sourceUrl).catch(console.error)},0);
+    setTimeout(()=>{void playVideo(next,url,approval.sourceUrl,approval.documentId!,choice.title).catch(console.error)},0);
     return next;
    }
    const old=await read(windowId);if(old&&!terminal(old))throw new Error('Stop the current task first');

@@ -13,3 +13,12 @@ describe('mock lifecycle',()=>{
  });
  it('never emits a browser action',()=>expect(mockPlan('click').type).toBe('done'));
 });
+
+it('preserves verified navigation and seals in-flight playback on cancellation',()=>{
+ const s={id:'test',tabId:1,windowId:1,phase:'acting' as const,command:'Play fixture',message:'',
+  playbackEffects:{navigate:'verified' as const,play:'dispatching' as const}};
+ expect(cancel(s).playbackEffects).toEqual({navigate:'verified',play:'uncertain'});
+ expect(cancel(s).message).toContain('may have run');
+ expect(cancel({...s,playbackEffects:{navigate:'not_dispatched',play:'not_dispatched'}}).playbackEffects)
+  .toEqual({navigate:'not_dispatched',play:'not_dispatched'});
+});

@@ -1,3 +1,4 @@
+import {tabHeadingComparison} from '../../core/agent/tab-comparison';
 import {SessionResources} from '../../core/context/resource-registry';
 import {privateInferenceSurface} from '../../core/agent/data-policy';
 import {outcomeReport,type TaskOutcomeReport} from '../../core/agent/outcomes';
@@ -560,13 +561,14 @@ function App(){
    const pending=past?pendingQuestion(past):undefined;
    const mailQuestion=result.kind==='question'&&result.mail&&result.page?{mail:result.mail,page:result.page}:undefined;
    const privateResult=result.kind==='result'&&result.private;
+   const localComparison=privateResult&&!!tabHeadingComparison(goal);
    const linkedResult=scope?.resolved.status==='selected'&&result.kind==='result'&&
     result.continuedCollection&&scope.collections.some(list=>list.id===result.continuedCollection?.id)?scope.resolved.turn.id:undefined;
    const resumes=pending?.mail&&approvesNextMailPage(goal)&&(privateResult||mailQuestion)?pending.id:linkedResult;
    const presented=result.kind==='result'?result.collection:undefined;
    const collection=presented??result.continuedCollection;
    const rows=result.kind==='result'?result.outcome?.objectives:undefined;
-   const objectiveKinds=[...new Set(rows?.map(row=>row.requirement==='destination_matches'?'navigation' as const:
+   const objectiveKinds=[...new Set(rows?.map(row=>localComparison?'page_task' as const:row.requirement==='destination_matches'?'navigation' as const:
     row.requirement==='text_matches'?'draft' as const:['submission_confirmed','response_generation_completed','requested_criteria_satisfied'].includes(row.requirement)?'ai_prompt' as const:'page_task' as const))];
    const outcomeKinds=rows?.slice(-8).map(row=>({
     kind:row.requirement==='result_count_matches'?'count' as const:row.requirement==='response_generation_completed'?'response_generation' as const:
@@ -574,7 +576,7 @@ function App(){
     status:row.status==='verified'?'verified' as const:row.status==='uncertain'?'uncertain' as const:
      row.status==='pending'?'pending' as const:'partial' as const,
    }));
-   await noteChat({kind:result.kind,result:privateResult?'A private inbox result was shown locally.':
+   await noteChat({kind:result.kind,result:localComparison?'A local-only browser comparison was shown.':privateResult?'A private inbox result was shown locally.':
     presented?'A verified list of '+presented.items.length+' items was shown locally.':
     collection?'A reference to the earlier list was resolved locally.':result.message.slice(0,600),
     ...(result.resourceId?{resourceId:result.resourceId}:{}),...(collection?{collection}:{}),...(objectiveKinds.length?{objectiveKinds}:{}),...(outcomeKinds?.length?{outcomeKinds}:{}),...mailQuestion},resumes);

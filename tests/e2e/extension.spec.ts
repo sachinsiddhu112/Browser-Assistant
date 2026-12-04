@@ -636,6 +636,20 @@ test('YouTube uses verified results after a URL rewrite and attempts only select
   });
   const site=await context.newPage();await site.goto('https://www.youtube.com/');
   const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  // Chrome can run the instruction yet return no result to the caller.
+  // Simulate that lost reply while keeping the real fixture playback.
+  await worker.evaluate(()=>{
+   const execute=chrome.scripting.executeScript.bind(chrome.scripting);
+   (globalThis as any).fixturePlayDispatches=0;
+   chrome.scripting.executeScript=(async (request:any)=>{
+    if(request.args?.length===2&&request.args[0]==='abcdefghijk'&&request.args[1]===true){
+     (globalThis as any).fixturePlayDispatches++;
+     await execute(request);
+     return [];
+    }
+    return await execute(request);
+   }) as typeof chrome.scripting.executeScript;
+  });
   const input=panel.getByRole('textbox',{name:'Command'});
   await panel.evaluate(()=>{globalThis.fetch=async()=>{throw new Error('Explicit play command should not need a planner')}});
   await stubAgentPlan(panel,{['play '+song+' on youtbue,']:[{kind:'youtube_play',text:song}],'Play No fixture match on YouTube':[{kind:'youtube_play',text:'No fixture match'}]});
@@ -651,6 +665,23 @@ test('YouTube uses verified results after a URL rewrite and attempts only select
   await expect(panel.getByRole('status')).toContainText('Selected YouTube video is playing');
   await expect(site).toHaveURL('https://www.youtube.com/watch?v='+video);
   await expect(site.locator('body')).toHaveAttribute('data-plays','1');
+  expect(watchLoads).toBe(1);
+  expect(await worker.evaluate(()=>(globalThis as any).fixturePlayDispatches)).toBe(1);
+  await expect.poll(async()=>await worker.evaluate(async()=>{
+   const all=await chrome.storage.session.get(null);
+   return Object.entries(all).filter(([key])=>key.startsWith('assistant.session.'))
+    .map(([,session])=>session.playbackEffects).filter(Boolean);
+  })).toEqual([{navigate:'verified',play:'verified'}]);
+
+  // A new document at the same result URL cannot inherit the old approval.
+  await input.fill('play '+song+' on youtbue,');
+  await site.bringToFront();
+  await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  await expect(choices.getByRole('button')).toHaveCount(1);
+  await site.reload();
+  await expect(site).toHaveURL(target);
+  await choices.getByRole('button').first().evaluate((el:HTMLButtonElement)=>el.click(),undefined,{timeout:5000});
+  await expect(panel.getByRole('status')).toContainText('The reviewed video choice changed. No video was opened.');
   expect(watchLoads).toBe(1);
 
   await input.fill('Play No fixture match on YouTube');

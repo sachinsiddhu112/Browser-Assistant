@@ -1,3 +1,4 @@
+import {compareTabHeadings,tabHeadingComparison} from './tab-comparison';
 import {discoverRenderedExactLink} from './named-discovery';
 import {SubmittedTurnEvidence,type BrowserResourceOutput,type VerifiedObjectiveOutput} from '@browser-assistant/shared';
 import {awaitNativeSearchObservation,captureNativeSearchResult,captureNativeSearchRoute,hasNativeSearchScope,nativeSearchAuthority} from './native-search';
@@ -133,6 +134,23 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   const sessionResources=!options.incognito&&options.chatId?new SessionResources(browser.storage.session):undefined;
   const resources=sessionResources&&options.chatId?await sessionResources.open(windowId,options.chatId).catch(()=>new BrowserResourceRegistry(crypto.randomUUID())):new BrowserResourceRegistry(crypto.randomUUID());
   resourceRegistries.set(windowId,resources);
+  const headingComparison=tabHeadingComparison(goal);
+  if(headingComparison){
+   if(options.incognito||privateInferenceIntent(goal))return {kind:'result',private:true,message:'Cross-tab comparison is unavailable for protected tasks. No tab was read or switched.'};
+   const result=await compareTabHeadings({adapter,windowId,...headingComparison,signal,
+    allowed:async tab=>{
+     if(!tab.url)return false;
+     await assertTabOriginAllowed(tab,true);await assertSiteAccess(tab.url);
+     return await browser.permissions.contains({origins:[new URL(tab.url).origin+'/*']});
+    },
+    authorizePage:(page,url)=>{
+     const resource=resources.record({...page,browserSessionId:resources.browserSessionId,origin:new URL(url).origin,
+      permission:true,blocked:false,observedAt:Date.now(),active:undefined},crypto.randomUUID(),'public');
+     return !!resource&&resource.classification!=='private'&&resource.classification!=='sensitive';
+    },
+   });
+   return {kind:'result',private:true,...result};
+  }
   const ownedGuide=ownedGuideReference(goal);
   if(/^(?:please )?(?:open|visit|go to) (?:the link to )?(?:(?:my|the) )?payment settings[.!?]*$/i.test(goal.trim()))
    return {kind:'result',message:PAYMENT_BLOCKED};
