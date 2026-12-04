@@ -39,7 +39,7 @@ import {captureStableResponseMetrics,evaluateResponseCriteria,responseCriteria} 
 import {semanticPage,verifyDraft,scrollObservedRankedList,scrollObservedDocument} from './semantic-page';
 import {explicitDestinationSequence,TaskState} from './task-state';
 import {runBrowserAgent,type AgentRunResult,type DiscoveryScroll} from './runtime';
-import {explicitSequence} from './explicit-sequence';
+import {coversExplicitSequence,explicitSequence} from './explicit-sequence';
 import {conditionalReadIntent,confirmConditionalRead} from './conditional-read';
 import {bindExtractiveSummary,extractiveSummaryCandidates,extractiveSummaryFormat,extractiveSummaryPrompt} from './extractive-summary';
 import {bindObjectiveAuthority,exactExcerptFlowRequest,exactHeadingCompoundRequest,localObjectiveProposal,namedItemAuthority,possibleCompound,possibleModelObjectiveCompound,publicEffectReflowRequest,publicReflowCapabilities,compoundSearchObjectives,summaryAuthority,type BoundObjective} from './objective-authority';
@@ -2286,11 +2286,9 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        kinds!=='exact_heading:heading_paragraphs'&&kinds!=='exact_heading:heading_paragraphs:excerpt_summary')
      return {kind:'result',message:'I couldn’t verify the heading and paragraph instructions. No step ran.'};
    }
-   // Counted local zoom expands a single written step into separate
-   // verified objective nodes without adding an extra written clause.
-   const orderedSources=inferred?.filter((objective,index)=>index===0||objective.source!==inferred![index-1].source).map(objective=>objective.source);
-   if(orderedSequence&&(!inferred||inferred.some(objective=>objective.authority.kind==='unsupported')||
-    JSON.stringify(orderedSources)!==JSON.stringify(localCompound?.map(objective=>objective.source))))
+   // Independently verify the complete original sequence for both
+   // deterministic and provider-assisted interpretation.
+   if(orderedSequence&&!coversExplicitSequence(orderedSequence,inferred))
     return {kind:'result',message:'I couldn’t verify the full ordered request. No step ran.'};
    const plannedList=inferred?.find(o=>o.authority.kind==='list')?.authority;
    const listCount=plannedList?.kind==='list'?plannedList.count:requestedCount;

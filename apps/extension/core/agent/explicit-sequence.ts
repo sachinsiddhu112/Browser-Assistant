@@ -44,3 +44,31 @@ export function explicitSequence(goal:string):ExplicitSequence|undefined{
  }
  return {kind:isNumbered?'numbered':'spoken',sources};
 }
+
+
+/** Compare against the actual authored sequence, not the optional model-free
+ * proposal. Only locally synthesized counted settings share one source slot.
+ * Two separate reads with identical wording remain two authored instructions. */
+export function coversExplicitSequence(sequence:ExplicitSequence,graph:readonly {
+ id:string;source:string;authority:{kind:string};countedSetting?:{group:string;step:number}
+}[]|undefined){
+ if(sequence.kind==='invalid'||!graph?.length)return false;
+ const clean=(source:string)=>source.trim().replace(/[.!?]+$/,'').trim();
+ const authored=sequence.sources.map(clean),seen=new Set<string>(),groups=new Set<string>();
+ let index=0,previous:typeof graph[number]|undefined;
+ for(const objective of graph){
+  if(objective.authority.kind==='unsupported'||seen.has(objective.id))return false;
+  seen.add(objective.id);
+  const counted=objective.countedSetting;
+  if(counted&&counted.step>1){
+   if(objective.authority.kind!=='tab'||previous?.countedSetting?.group!==counted.group||
+      previous.countedSetting.step+1!==counted.step||clean(previous.source)!==clean(objective.source))return false;
+  }else{
+   if(counted&&(counted.step!==1||counted.group!==objective.id||groups.has(counted.group)||objective.authority.kind!=='tab'))return false;
+   if(counted)groups.add(counted.group);
+   if(authored[index++]!==clean(objective.source))return false;
+  }
+  previous=objective;
+ }
+ return index===authored.length;
+}

@@ -8,7 +8,7 @@ import type {ObjectiveSpec} from './capabilities';
 import {groundedDestination} from './site-resolver';
 import {contextualOrdinal,goalContains,presentedCount} from './item-catalog';
 import {semanticOrdinalAnchor} from './semantic-ordinal';
-import {tabObjective,type TabObjective} from './browser-objectives';
+import {authorizedTabPlan,tabObjective,type TabObjective} from './browser-objectives';
 import {requestedTab} from '../navigation-intent';
 
 type WireObjective={id:string;capability:string;dependsOn:readonly string[];source:string;args:object};
@@ -286,7 +286,7 @@ function listAuthority(source:string){
 function hasClosedOperand(source:string):boolean{
  const clause=stripPoliteness(trim(source));
  if(forbidden.test(clause)||sideEffects.test(clause))return false;
- if(tabObjective(clause)||reviewedResultClause.test(clause)||listAuthority(clause))return true;
+ if(objectiveTabAuthority(clause)||reviewedResultClause.test(clause)||listAuthority(clause))return true;
  const item=contextualOrdinal(clause);
  if(item&&typeof item.position==='number')return true;
  const summary=summaryAuthority(clause);
@@ -319,7 +319,7 @@ function structuralPublicClauses(goal:string):string[]|undefined{
  for(const source of clauses){
   const clause=stripPoliteness(source);
   if(forbidden.test(source)||sideEffects.test(source))return;
-  const tab=tabObjective(clause);
+  const tab=objectiveTabAuthority(clause);
   const search=catalogAuthority(clause);
   const ordinal=contextualOrdinal(clause)??semanticOrdinalAnchor(source);
   const destination=reviewedResultClause.test(clause)?undefined:groundedDestination(clause);
@@ -451,10 +451,10 @@ function bindObjectiveEntries(entries:readonly WireObjective[],goal:string,bindS
   // operand are copied from the user. Never reinterpret a joined effect.
   const discovery=capability==='summarize_page'?pageDiscoveryAuthority(clause):undefined;
   const singleLiteralRead=discovery&&source===rawClause&&args.instruction===entry.source&&/^[\p{L}\p{N}]+$/u.test(discovery.query);
-  if(!operations.test(clause)||!operations.test(source)||sideEffects.test(clause)&&capability!=='send_prompt'&&!singleLiteralRead)
+  const tab=capability==='tab'&&source===rawClause?objectiveTabAuthority(clause):undefined;
+  if(!tab&&(!operations.test(clause)||!operations.test(source))||sideEffects.test(clause)&&capability!=='send_prompt'&&!singleLiteralRead)
    return done(fallback(clause,id,dependsOn));
   if(capability==='tab'){
-   const tab=tabObjective(clause);
    if(tab&&tab.operation!=='back'&&compoundTabCount(tab)&&args.count===tab.count&&args.operation===tab.operation&&
     (tab.operation!=='new'||newTabs<3)){
     if(tab.operation==='new')newTabs++;
@@ -650,6 +650,16 @@ function bindObjectiveEntries(entries:readonly WireObjective[],goal:string,bindS
   {...step,dependsOn:step.dependsOn.map(dep=>terminal.get(dep)??dep)}));
 }
 
+// Reuse the existing browser-level language normalizer for one authored
+// capability clause. Do not import its multi-operation splitting into a
+// single objective or infer a new quantity, resource or placement.
+function objectiveTabAuthority(clause:string):TabObjective|undefined{
+ const direct=tabObjective(clause);
+ if(direct)return direct;
+ const plan=authorizedTabPlan(clause);
+ return plan.length===1?plan[0]:undefined;
+}
+
 function compoundTabCount(tab:TabObjective){
  return tab.count===1||(tab.count===2&&(tab.operation==='zoom_in'||tab.operation==='zoom_out'));
 }
@@ -666,7 +676,7 @@ export function localObjectiveProposal(goal:string):WireObjective[]|undefined{
   const id='o'+(index+1),dependsOn=index?['o'+index]:[];
   const base={id,dependsOn,source};
   const command=stripPoliteness(source);
-  const tab=tabObjective(command);
+  const tab=objectiveTabAuthority(command);
   const named=namedItemAuthority(command);
   const reviewed=reviewedResultClause.exec(command);
   const destination=reviewed?null:groundedDestination(command);

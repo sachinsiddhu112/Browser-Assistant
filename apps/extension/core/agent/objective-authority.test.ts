@@ -526,3 +526,19 @@ describe('source-complete semantic interpretation across explicit instruction st
   expect(bindObjectiveAuthority(forged,goal,()=>undefined,{allowPublicEffectReflow:true})).toMatchObject([{authority:{kind:'unsupported'}}]);
  });
 });
+
+
+it('reuses browser capability language normalization inside arbitrary ordered compounds',()=>{
+ const goal='Open https://example.com/guide in this tab; then quiet this tab; then make this page a little larger; then return the page to normal zoom';
+ const proposal=localObjectiveProposal(goal)!;
+ expect(proposal).toHaveLength(4);
+ expect(bindObjectiveAuthority(proposal,goal,()=> 'site-1').map(step=>step.authority.kind==='tab'?step.authority.operation:step.authority.kind))
+  .toEqual(['navigate','mute','zoom_in','zoom_reset']);
+ for(const changed of [
+  {...proposal[1],args:{operation:'unmute',count:1}},
+  {...proposal[2],args:{operation:'zoom_in',count:2}},
+ ])expect(bindObjectiveAuthority(proposal.map(step=>step.id===changed.id?changed:step),goal,()=> 'site-1')
+   .some(step=>step.authority.kind==='unsupported')).toBe(true);
+ expect(localObjectiveProposal(goal.replace('quiet this tab','quiet another tab'))).toBeUndefined();
+ expect(localObjectiveProposal(goal.replace('quiet this tab','do not quiet this tab'))).toBeUndefined();
+});

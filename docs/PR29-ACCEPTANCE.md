@@ -232,6 +232,12 @@ The additional changes need exact-head CI. No live provider or account acceptanc
 - Added disclosure-policy tests and a Chromium regression exercising cancellation, an invalid cloud proposal and a complete verified compound. Previous stabilization head 36a0415 passed typecheck, unit tests, fixture collector, staging contract smoke and build; Chromium was in progress when checked. Exact new head checks remain required.
 - This closes the missing unavailable-device approved fallback for the supported public compound lane. General semantic reference resolution and unsupported capability combinations remain separate open work; no real cloud provider or private mailbox was used in these fixtures.
 
+### Phase 1 — unified sequence acceptance and capability language normalization
+
+- Replaced the Run task numbered/spoken sequence gate's dependency on a deterministic proposal with independent comparison to the original authored sequence. Both local and provider-assisted graphs must cover every source in order. Repeated reads retain their own source slots; only locally synthesized counted settings collapse to one slot.
+- Compound compilation and authority binding now share the existing browser-level capability language normalizer for individually grounded tab settings. Equivalent authored phrases such as quieting the current tab, making the page a little larger, and restoring normal zoom compose with existing verified navigation. This does not introduce a second workflow or allow model-supplied quantities.
+- Unit regressions cover provider-assisted numbered plans, omitted/reordered sources, repeated reads, counted settings and alternative phrasing. The existing numbered model-assisted Chromium fixture exercises the final Run task path. Exact-head CI is still required.
+
 ## Historical implementation notes
 
 ## First implementation batch

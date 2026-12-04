@@ -1,5 +1,5 @@
 import {describe,expect,it} from 'vitest';
-import {explicitSequence} from './explicit-sequence';
+import {coversExplicitSequence,explicitSequence} from './explicit-sequence';
 import {bindObjectiveAuthority,localObjectiveProposal} from './objective-authority';
 
 describe('explicit objective sequences',()=>{
@@ -45,4 +45,37 @@ describe('explicit objective sequences',()=>{
   const injected=[...proposal!,{id:'o3',capability:'tab',source:'Mute this tab',dependsOn:['o1'],args:{operation:'mute',count:1}}];
   expect(bindObjectiveAuthority(injected,goal,()=>undefined)[2].authority.kind).toBe('unsupported');
  });
+});
+
+
+it('validates model-assisted numbered sequences against authored sources without requiring a deterministic proposal',()=>{
+ const a='Search Google for compiler design',b='Could you open the link listed at position two from this tab',d='Mute this tab';
+ const goal='1. '+a+'\n2. '+b+'\n3. '+d;
+ const sequence=explicitSequence(goal)!;
+ expect(localObjectiveProposal(goal)).toBeUndefined();
+ const entries=[
+  {id:'o1',capability:'catalog_search',source:a,dependsOn:[],args:{query:'compiler design',placement:'current'}},
+  {id:'o2',capability:'open_link',source:b,dependsOn:['o1'],args:{reference:b,placement:'current'}},
+  {id:'o3',capability:'tab',source:d,dependsOn:['o2'],args:{operation:'mute',count:1}},
+ ];
+ const graph=bindObjectiveAuthority(entries,goal,()=>undefined,{allowPublicEffectReflow:true});
+ expect(coversExplicitSequence(sequence,graph)).toBe(true);
+ expect(coversExplicitSequence(sequence,graph.slice(0,2))).toBe(false);
+ expect(coversExplicitSequence(sequence,[graph[0],graph[2],graph[1]])).toBe(false);
+ expect(coversExplicitSequence(sequence,[graph[0],{...graph[1],source:b+' in a new tab'},graph[2]])).toBe(false);
+});
+
+it('retains repeated authored reads and collapses only validated counted settings',()=>{
+ const goal='1. Find cache on this page; 2. Find cache on this page; 3. Mute this tab';
+ const sequence=explicitSequence(goal)!;
+ const graph=bindObjectiveAuthority(localObjectiveProposal(goal)!,goal,()=>undefined);
+ expect(coversExplicitSequence(sequence,graph)).toBe(true);
+ expect(coversExplicitSequence(sequence,[graph[0],graph[2]])).toBe(false);
+ const zoom='First, open https://example.com/guide in this tab; Next, zoom in twice; Finally, mute this tab';
+ const zoomSequence=explicitSequence(zoom)!;
+ const expanded=bindObjectiveAuthority(localObjectiveProposal(zoom)!,zoom,()=> 'site-1');
+ expect(expanded).toHaveLength(4);
+ expect(coversExplicitSequence(zoomSequence,expanded)).toBe(true);
+ expect(coversExplicitSequence(zoomSequence,[expanded[0],expanded[2],expanded[1],expanded[3]])).toBe(false);
+ expect(coversExplicitSequence({kind:'invalid'},expanded)).toBe(false);
 });
