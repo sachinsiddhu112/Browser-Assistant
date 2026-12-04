@@ -87,3 +87,16 @@ it('scopes stage timings, discovery costs and contradictory terminal states to m
   onDevicePlannerBodyBytes:{samples:1,total:60,max:60},
  });
 });
+
+
+it('does not count one action ID as two successes when its objective or revision changes',()=>{
+ const report=diagnosticBuildReport('1.0','a'.repeat(40),[
+  {...base,actionId:1,objectiveId:'o1',objectiveRevision:1,dispatchState:'dispatching'},
+  {...base,actionId:1,objectiveId:'o1',objectiveRevision:1,dispatchState:'verified'},
+  {...base,actionId:1,objectiveId:'o2',objectiveRevision:2,dispatchState:'verified'},
+  {...base,actionId:2,objectiveId:'o2',objectiveRevision:2,dispatchState:'verified'},
+  {...base,actionId:3,objectiveId:'o3',objectiveRevision:1,dispatchState:'dispatching'},
+ ]);
+ expect(report.metrics).toMatchObject({conflictingActionIdentities:1,conflictingDispatchAttempts:2,
+  terminalWithoutRetainedReservation:1,dispatchAttempts:{verified:1,uncertain:0,not_dispatched:0,dispatching:1}});
+});
