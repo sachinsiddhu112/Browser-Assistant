@@ -516,7 +516,9 @@ test('a corrected navigation can save a fresh downstream read proof without gran
   await journal.bindReadOnlyIntent(fixed,'o2','2'.repeat(64));
   await journal.finish(fixed,'partial');
   const oldDenied=await journal.beginReadOnlyContinuation(start.taskId,crypto.randomUUID(),'summarize_page','1'.repeat(64)).then(()=>false,()=>true);
-  const pin={objectiveId:'o2',objectiveRevision:2,conversationId:fixed.conversationId,activeTurnId:fixed.turnId};
+  const history=(await journal.recentInterrupted()).find(row=>row.taskId===start.taskId)!;
+  const {requirement,...selected}=history.readOnlyContinuation!;
+  const pin={...selected,conversationId:history.conversationId};
   const claimWith=(expect:typeof pin)=>journal.beginReadOnlyContinuation(start.taskId,crypto.randomUUID(),'summarize_page','2'.repeat(64),expect);
   const staleDenied=await Promise.all([
    {...pin,objectiveRevision:1},
@@ -532,9 +534,10 @@ test('a corrected navigation can save a fresh downstream read proof without gran
   await journal.record(claim.scope,{...read,phase:'verified',objectiveVerified:true});
   await journal.finish(claim.scope,'partial');
   return {oldDenied,staleDenied,draftDenied,rev:claim.objectiveRevision,prior:claim.verifiedObjectiveIds,
+   selected:{requirement,revision:pin.objectiveRevision,scopeMatches:pin.activeTurnId===fixed.turnId&&pin.conversationId===fixed.conversationId},
    receipts:(await journal.receipts(start.taskId)).map(({operation})=>operation)};
  },journalModule);
- expect(result).toEqual({oldDenied:true,staleDenied:[true,true,true,true],draftDenied:true,rev:2,prior:['o1'],receipts:['navigate','page_summary']});
+ expect(result).toEqual({oldDenied:true,staleDenied:[true,true,true,true],draftDenied:true,rev:2,prior:['o1'],selected:{requirement:'summarize_page',revision:2,scopeMatches:true},receipts:['navigate','page_summary']});
 });
 
 test('a protected three-read chain cannot skip, substitute, or replay a saved objective',async({page})=>{

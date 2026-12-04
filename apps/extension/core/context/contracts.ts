@@ -42,7 +42,7 @@ export type ReadOnlyContinuation=ReadOnlyContinuationCandidate&{
 };
 export type InterruptedTaskSummary={
  taskId:string;conversationId:string;updatedAt:number;status:Extract<TaskStatus,'running'|'uncertain'|'blocked'|'partial'|'awaiting_clarification'>;pendingCount:number;receiptCount:number;
- readOnlyContinuation?:ReadOnlyContinuationCandidate;
+ readOnlyContinuation?:(ReadOnlyContinuationCandidate&Pick<SavedReadPin,'activeTurnId'>);
  objectiveSummaries:Pick<Objective,'id'|'requirement'|'status'|'revision'>[];
  receiptSummaries:Pick<Receipt,'operation'|'objectiveId'|'objectiveRevision'|'createdAt'>[];
  pendingAttempts:Pick<PendingAttempt,'operation'|'objectiveId'|'objectiveRevision'|'status'|'createdAt'>[];

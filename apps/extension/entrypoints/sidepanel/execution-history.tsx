@@ -1,9 +1,9 @@
 import {useEffect,useState} from 'react';
 import {HISTORY_KEY,RETENTION_DAYS,type InterruptedTaskSummary} from '../../core/context/contracts';
 import {createIndexedJournal} from '../../core/context/indexeddb';
-import type {ReadOnlySelection} from '../../core/context/read-only-continuation';
+import type {ExplicitReadOnlySelection} from '../../core/context/read-only-continuation';
 
-export function ExecutionHistory({active,disabled,conversationId,onContinueReadOnly}:{active:boolean;disabled:boolean;conversationId?:string;onContinueReadOnly(selection:ReadOnlySelection):void}){
+export function ExecutionHistory({active,disabled,conversationId,onContinueReadOnly}:{active:boolean;disabled:boolean;conversationId?:string;onContinueReadOnly(selection:ExplicitReadOnlySelection):void}){
  const [enabled,setEnabled]=useState<boolean>(),[working,setWorking]=useState(false);
  const [available,setAvailable]=useState<boolean>();
  const [interrupted,setInterrupted]=useState<InterruptedTaskSummary[]>();
@@ -73,7 +73,12 @@ export function ExecutionHistory({active,disabled,conversationId,onContinueReadO
      <p>No unresolved operation is recorded. Open the relevant page and give a fresh command for the unfinished step.</p>}
     {row.pendingAttempts.length>0&&<ul>{row.pendingAttempts.map((attempt,index)=><li key={index}>{attempt.operation.replaceAll('_',' ')}: {attempt.status==='prepared'?'dispatch not recorded':'outcome unverified'}</li>)}</ul>}
     {row.readOnlyContinuation&&<button type="button" className="secondary" disabled={disabled||working}
-     onClick={()=>row.readOnlyContinuation&&onContinueReadOnly({taskId:row.taskId,requirement:row.readOnlyContinuation.requirement})}>
+     onClick={()=>{
+      const selected=row.readOnlyContinuation;
+      if(!selected)return;
+      const {requirement,...proofScope}=selected;
+      onContinueReadOnly({taskId:row.taskId,requirement,pin:{conversationId:row.conversationId,...proofScope}});
+     }}>
       Continue this read-only {row.readOnlyContinuation.requirement==='summarize_page'?'summary':'list'}
     </button>}
    </details>)}

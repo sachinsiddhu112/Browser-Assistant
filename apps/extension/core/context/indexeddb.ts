@@ -397,7 +397,8 @@ export function createIndexedJournal(factory:IDBFactory,name='browser-assistant-
     if(task.status!=='running'&&task.status!=='uncertain'&&!candidate)return;
     const summary=(row:Receipt|Attempt)=>({operation:metadata(row.operation,35),objectiveId:row.objectiveId,
      objectiveRevision:row.objectiveRevision,createdAt:row.createdAt});
-    return {taskId:task.id,conversationId:task.conversationId,updatedAt:task.updatedAt,status:task.status,readOnlyContinuation:candidate,
+    return {taskId:task.id,conversationId:task.conversationId,updatedAt:task.updatedAt,status:task.status,
+     readOnlyContinuation:candidate?{...candidate,activeTurnId:task.activeTurnId}:undefined,
      pendingCount:pending.length,receiptCount:receipts.length,
      objectiveSummaries:objectives.filter(o=>o.status!=='retired').slice(0,10)
       .map(o=>({id:o.id,requirement:metadata(o.requirement,48),status:o.status,revision:o.revision})),

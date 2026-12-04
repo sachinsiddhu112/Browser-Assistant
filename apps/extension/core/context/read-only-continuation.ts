@@ -1,9 +1,10 @@
 import {pageDiscoveryAuthority} from '../agent/page-discovery';
 import {presentedCount} from '../agent/item-catalog';
 import {objectiveInputs,summaryAuthority,type BoundObjective} from '../agent/objective-authority';
-import type {ReadIntentProof,ReadOnlyContinuationRequirement} from './contracts';
+import type {ReadIntentProof,ReadOnlyContinuationRequirement,SavedReadPin} from './contracts';
 
 export type ReadOnlySelection={taskId:string;requirement:ReadOnlyContinuationRequirement};
+export type ExplicitReadOnlySelection=ReadOnlySelection&{pin:SavedReadPin};
 
 /** Require a new standalone command. A historic record never supplies the
  * page address, list count, topic, excerpts or permission. */

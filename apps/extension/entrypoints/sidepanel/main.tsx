@@ -11,7 +11,7 @@ import {sessionRelationshipReader} from '../../core/context/session-relationship
 import {HISTORY_KEY} from '../../core/context/contracts';
 import {contextualOrdinal,referenceKey} from '../../core/agent/item-catalog';
 import {runChromeAgent} from '../../core/agent/chrome-agent';
-import {readOnlyContinuationObjective,type ReadOnlySelection} from '../../core/context/read-only-continuation';
+import {readOnlyContinuationObjective,type ExplicitReadOnlySelection} from '../../core/context/read-only-continuation';
 import {approvesNextMailPage,privateMailbox,type VisibleApplicationReview} from '../../core/private-mail';
 import {chatKey,chatSources,modelContext,pendingQuestion,taskKey,WorkingChat,type ChatNote} from '../../core/working-chat';
 import React,{useEffect,useRef,useState} from 'react';
@@ -233,7 +233,7 @@ function App(){
  const [mailAnswer,setMailAnswer]=useState<{id:string;text:string;visibleReview?:VisibleApplicationReview}|null>(null);
  const mailReviewGate=useRef<VisibleApplicationReview|undefined>(undefined);
  const [chat,setChat]=useState<WorkingChat|null>(null);
- const [continueReadOnly,setContinueReadOnly]=useState<ReadOnlySelection>();
+ const [continueReadOnly,setContinueReadOnly]=useState<ExplicitReadOnlySelection>();
  const [resetting,setResetting]=useState(false);
  const windowRef=useRef<number|undefined>(undefined),chatTurn=useRef<string|undefined>(undefined);
  const startingChat=useRef(false);

@@ -1000,3 +1000,40 @@ it.each(['verified','uncertain'] as const)('accounts for reviewed catalog expans
   expect(journal.mock.calls.some(([event])=>event.operation==='open_link')).toBe(false);
  }
 });
+
+it('allows separately requested reads on verified page evidence after a miss but never a later browser write',async()=>{
+ const {localObjectiveProposal,bindObjectiveAuthority}=await import('./objective-authority');
+ const {input}=fixture([]);
+ const goal='Open https://example.com/notes in this tab; then find teardown on this page; separately find cache rules on this page; separately find refresh on this page; then mute this tab';
+ const plan=bindObjectiveAuthority(localObjectiveProposal(goal)!,goal,()=> 'site-1');
+ expect(plan.map(o=>o.authority.kind)).toEqual(['navigate','page_discovery','page_discovery','page_discovery','tab']);
+ const taskId=crypto.randomUUID();
+ const journal=vi.fn(async(_event:JournalEvent)=>{});
+ const page={tabId:7,windowId:1,documentId:'same-document',sourceKey:'f'.repeat(64)};
+ let current='';
+ const prepareSectionNavigation=vi.fn(async()=>undefined);
+ const unexpectedMovement=vi.fn(async()=> 'verified' as const);
+ const outcome=await runBrowserAgent({...input,goal,taskId,modelObjectives:plan,journal,prepareSectionNavigation,
+  focus:async objective=>{current=objective?.id??''},
+  deterministicPlan:async()=>current==='o1'?{kind:'navigate',candidate:'site-1'}:undefined,
+  captureResourceOutput:async kind=>kind==='read_page'?{outputKey:'read_page',page,read:{kind:'page_match',count:1}}:{outputKey:'page',page},
+  validateResourceOutput:async()=>true,
+  summarizePage:async(_obs,_signal,scroll)=>{
+   if(current==='o2')return;
+   expect(await scroll(unexpectedMovement)).toBe('not_dispatched');
+   return current==='o3'?'Cache rules verified.':'Refresh verified.';
+  },
+ });
+ expect(input.tools.navigate).toHaveBeenCalledTimes(1);
+ expect(input.tools.tab).not.toHaveBeenCalled();
+ expect(input.decide).not.toHaveBeenCalled();
+ expect(prepareSectionNavigation).toHaveBeenCalledTimes(1);
+ expect(unexpectedMovement).not.toHaveBeenCalled();
+ expect(journal.mock.calls.filter(([event])=>event.phase==='verified').map(([event])=>[event.objectiveId,event.operation])).toEqual([
+  ['o1','navigate'],['o3','page_summary'],['o4','page_summary'],
+ ]);
+ expect(outcome).toMatchObject({message:expect.stringContaining('No later action was taken.'),
+  outcome:{status:'partially_completed',verified:3,required:5}});
+ expect(outcome.message).toContain('Cache rules verified.');
+ expect(outcome.message).toContain('Refresh verified.');
+});

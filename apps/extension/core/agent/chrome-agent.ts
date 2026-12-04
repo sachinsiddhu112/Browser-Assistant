@@ -58,14 +58,14 @@ import {expectedAfter,readyChanges,requestsUndo,resolveUndo,reversibleHistoryKey
 import {HISTORY_KEY,MAX_SECTION_LINKS,readOnlyContinuationOperations,type JournalEvent,type TaskScope,type TaskStatus} from '../context/contracts';
 import {checkedSite,groundedDestination,trustedDestination,rememberSite,SAVED_DESTINATIONS,verifiedNamedLanding,verifiedMailboxLanding,verifiedSiteRecords} from './site-resolver';
 import {eligibleReadClause,eligibleReadSuccessors,promoteReadSuccessor,rearmEmptyRead,readResumeCheckpoint,readResumeCommand,sessionReadResumeKey} from '../context/session-read-resume';
-import {correctedReadChain,proveReadIntent,readOnlyContinuationObjective,type ReadOnlySelection} from '../context/read-only-continuation';
+import {correctedReadChain,proveReadIntent,readOnlyContinuationObjective,type ExplicitReadOnlySelection} from '../context/read-only-continuation';
 type NavigationOutcome={status:'verified'|'stale'|'uncertain'|'blocked';summary:string;question?:string;browserTabId?:number;
  code?:'NAVIGATION_NOT_DISPATCHED';
  correctNavigation?:(signal:AbortSignal)=>Promise<{status:'verified'|'blocked'|'uncertain';message:string;observationId?:string}>};
 type Options={
  adapter?:BrowserAdapter;
  windowId:number;goal:string;signal:AbortSignal;previous?:string;incognito?:boolean;chatId?:string;turnId?:string;previousTurnId?:string;targetResource?:string;
- continueReadOnly?:ReadOnlySelection;
+ continueReadOnly?:ExplicitReadOnlySelection;
  visibleMailReview?:VisibleApplicationReview;
  selectSite(name:string,placement:TabPlacement,onLookupDispatched:()=>void):Promise<SiteIntent>;
  selectItem(items:{id:string;title:string;url:string;position:number;groupId:string}[]):Promise<string|undefined>;
@@ -1603,7 +1603,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    }
    const restart=options.continueReadOnly??savedRead?.selection;
    const restartObjective=restart?readOnlyContinuationObjective(goal,restart.requirement):undefined;
-   if(restart&&(!savedRead&&!journal||!options.turnId||!restartObjective||protectsInference||!expected.url?.startsWith('https:')||privateMailbox(expected.url)))
+   if(restart&&(!savedRead&&(!journal||!options.continueReadOnly?.pin)||!options.turnId||!restartObjective||protectsInference||!expected.url?.startsWith('https:')||privateMailbox(expected.url)))
     throw Error('Continue this task on a permitted HTTPS page with a fresh command for the selected read-only step.');
    if(!restart){
     if(unreadMailReview||ambiguousMailReview){
@@ -1879,7 +1879,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     await journal.beginReadOnlyContinuation(restart.taskId,options.turnId!,restart.requirement,restartProof,savedRead?{
      conversationId:savedRead.row.conversationId,activeTurnId:savedRead.row.turnId,
      objectiveId:savedRead.row.objectiveId,objectiveRevision:savedRead.row.objectiveRevision??1,
-    }:undefined):
+    }:options.continueReadOnly?.pin):
     savedRead&&await sessionReadClaim(browser.storage.session,windowId,
      {taskId:restart.taskId,conversationId:options.chatId!,turnId:options.turnId!},
      savedRead.row.receiptTurnId??savedRead.row.turnId,savedRead.row.objectiveId,restart.requirement,savedRead.row.objectiveRevision??1)):undefined;

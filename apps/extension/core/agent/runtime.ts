@@ -131,6 +131,16 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
  };
  const budget=new RecoveryBudget();
  let draftPending=false,sent=false,lastDraftStale=false,actions=0,sequence=input.initialSequence??0;
+ // A missed read can relax ordering only for explicitly separate reads
+ // on its already-verified page, never for an effect later in the plan.
+ let independentReadGate:{nextId?:string;pageProducer:string;pageRevision:number}|undefined;
+ const independentOnPage=(step:BoundObjective|undefined,producer:string,revision:number)=>{
+  if(!step||step.requirement!=='summarize_page'||
+     (step.authority.kind!=='page_discovery'&&step.authority.kind!=='summary'))return false;
+  const inputs=objectiveInputs(step);
+  return inputs.length===1&&inputs[0].outputKey==='page'&&inputs[0].objectiveId===producer&&inputs[0].revision===revision&&
+   step.dependsOn.length===1&&step.dependsOn[0]===producer;
+ };
  let displayList:{message:string;collection?:ChatNote['collection']}|undefined;
  const startedAt=performance.now();
  const elapsed=(since:number)=>Math.max(0,Math.round(performance.now()-since));
@@ -149,7 +159,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
  const scrollCounts=new Map<string,number>();
  let uncertainScroll:string|undefined;
  const discoveryScroll=(objectiveId:string,loadMore=false):DiscoveryScroll=>async dispatch=>{
-  if(!input.journal||!input.taskId||uncertainScroll||state.current?.id!==objectiveId||
+  if(!input.journal||!input.taskId||independentReadGate||uncertainScroll||state.current?.id!==objectiveId||
     (loadMore?state.active!=='open_link':state.active!=='list_items'&&state.active!=='summarize_page')||
     (scrollCounts.get(objectiveId)??0)>=(loadMore?1:2))
    return 'not_dispatched';
@@ -478,6 +488,8 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
  await input.stageObjectives?.(state.objectives.map(({id,requirement,dependsOn})=>({id,requirement,dependsOn})));
  for(let i=0;i<15&&actions<10;i++){
   input.signal.throwIfAborted();
+  if(independentReadGate&&state.current&&state.current.id!==independentReadGate.nextId)
+   return result('An earlier read is still unfinished. No later action was taken.','OUTCOME_UNVERIFIED');
   sequence++;correlationId=undefined;deterministic=state.active==='tab'&&approvedTabSteps.length>0;
   const observeStarted=performance.now();
   let observation:AgentContext['observation'];
@@ -535,7 +547,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    if(expansion==='not_dispatched')return result('Load more was not run. Nothing was opened.','INVALID_TARGET');
    if(expansion==='uncertain')return result('Load more may have run, but the result order could not be verified. It was not repeated and nothing was opened.','RECONCILIATION_REQUIRED');
   }
-  const sectionCandidate=state.active==='summarize_page'?await input.prepareSectionNavigation?.(observation,input.signal):undefined;
+  const sectionCandidate=state.active==='summarize_page'&&!independentReadGate?await input.prepareSectionNavigation?.(observation,input.signal):undefined;
   input.signal.throwIfAborted();
   const allCandidates=input.candidates(),candidates=state.candidatesFor(allCandidates);
   if(sectionCandidate&&!candidates.some(c=>c.id===sectionCandidate))return result('The section destination is no longer available.','INVALID_TARGET');
@@ -609,10 +621,11 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    if(!summary){
     const message=input.summaryFailureMessage?.()??'I couldn’t summarize the verified page with an available private model. No page text was sent to the cloud.';
     const independent=input.modelObjectives?.find(step=>step.independentReadAfter===objective.id);
-    if(independent&&activeBound&&references.length===1&&independent.input?.objectiveId===references[0].objectiveId&&
-       independent.input.outputKey==='page'&&references[0].outputKey==='page'&&sequence===readSequence&&
+    if(independent&&activeBound&&references.length===1&&references[0].outputKey==='page'&&
+       independentOnPage(independent,references[0].objectiveId,references[0].revision)&&sequence===readSequence&&
        !history.some(step=>step.kind==='navigate'&&step.status==='verified'&&state.receipts.some(r=>r.kind==='navigate'&&r.objectiveId===objective.id))&&
        state.deferReadForIndependentWork(objective.id,independent.id)){
+     independentReadGate={nextId:independent.id,pageProducer:references[0].objectiveId,pageRevision:references[0].revision};
      outcomeOverrides.set(objective.id,{status:'failed',code:'OUTCOME_UNVERIFIED'});
      displayList={message:displayList?displayList.message+'\n\n'+message:message,collection:displayList?.collection};
      continue;
@@ -634,6 +647,11 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    if(requiresTypedRead&&!typedRead)return result(summary+'\n\nThe read could not be bound to the same document. No later action ran.','BROWSER_CONTEXT_CHANGED');
    if(!state.current)return result(summary);
    if(state.current.id===objective.id)return result(summary,'OUTCOME_UNVERIFIED');
+   if(independentReadGate){
+    const next=input.modelObjectives?.find(step=>step.id===state.current?.id);
+    independentReadGate.nextId=next?.independentReadAfter===objective.id&&
+     independentOnPage(next,independentReadGate.pageProducer,independentReadGate.pageRevision)?next.id:undefined;
+   }
    // A summary is an observable output; do not lose it if more actions follow.
    displayList={message:displayList?displayList.message+'\n\n'+summary:summary,collection:displayList?.collection};
    continue;
