@@ -29,7 +29,7 @@ import {bindSemanticOrdinal,semanticOrdinalAnchor,semanticOrdinalFormat,semantic
 import {objectiveInferenceRoute,privateInferenceIntent,privateInferenceSurface,publicObjectiveDisclosure} from './data-policy';
 import {objectiveCloudContext} from './inference-context';
 import {matchesPublicSearch,publicSearchAuthority,type PublicSearchAuthority} from './search-authority';
-import {tabObjective} from './browser-objectives';
+import {authorizedTabPlan,tabObjective} from './browser-objectives';
 import {nextZoom} from '../tab-operations';
 import {assertTabOriginAllowed,BLOCKED_ORIGINS_KEY} from '../blocked-origins';
 import {approvesNextMailPage,applicationReviewLabel,captureMailPreviews,captureApplicationEvidence,type ApplicationEvidence,type UnreadReview,type VisibleApplicationReview,verifiedApplicationReviewTargets,applicationEvidenceCriteria,gmailApplicationQuestion,nextApplicationEvidencePage,reconcilesApplicationPage,applicationMailboxAdvance,sameApplicationMailbox,requestsOpenApplicationMessage,requestsVisibleApplicationThread,requestsUnreadApplicationReview,requestsAmbiguousApplicationReview,captureUnreadApplicationReview,mailboxPage,privateMailbox} from '../private-mail';
@@ -243,6 +243,10 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   // their unused proposal suppress the only eligible on-device planner.
   const orderedSequence=compoundIntent.sequence;
   const localCompound=!protectsInference&&compoundIntent.kind==='deterministic'?compoundIntent.proposal:undefined;
+  // The tab runtime already has whole-request authority for these sequences.
+  // Do not send them through objective inference just because the generic
+  // clause compiler did not produce a graph (e.g. one counted allocation).
+  const deterministicTabSequence=!effectReflow&&!localCompound&&authorizedTabPlan(goal).length>0;
   if(orderedSequence&&!localCompound&&!effectReflow)return {kind:'result',
    message:'I couldn’t verify the full ordered request. Number the steps in order and use explicit actions. No step ran.'};
   const standaloneSummary=effectReflow||semanticReadCompound||localCompound||headingCompound?undefined:summaryAuthority(goal);
@@ -256,7 +260,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   let retainedDraft:DraftRecord|undefined;
   const authoredDraft=literalComposerText(directDestination?.follow??goal);
   let local:Awaited<ReturnType<typeof createLocalTaskModel>>|undefined;
-  if(!effectReflow&&!conditional&&!numberedTabRead&&!retainedRead&&reference?.scope!=='current'&&!savedRead&&!options.continueReadOnly&&!localCompound&&!standaloneNamed&&!historicalNamed&&!datedMailScan&&!unreadMailReview&&!ambiguousMailReview&&!openedMailEvidence&&!nativeScope&&!pageDiscovery&&!undo&&!draftFollowup&&!restoreSelection&&!returnResource&&!tabCapability&&!closeTab&&!repositoryPair&&!standaloneSummary?.paragraphsOnly&&!ownedGuide&&!authoredDraft&&(!directDestination?.savedOnly||!!directDestination.follow)&&await checkGuidedModel()==='available'){
+  if(!effectReflow&&!deterministicTabSequence&&!conditional&&!numberedTabRead&&!retainedRead&&reference?.scope!=='current'&&!savedRead&&!options.continueReadOnly&&!localCompound&&!standaloneNamed&&!historicalNamed&&!datedMailScan&&!unreadMailReview&&!ambiguousMailReview&&!openedMailEvidence&&!nativeScope&&!pageDiscovery&&!undo&&!draftFollowup&&!restoreSelection&&!returnResource&&!tabCapability&&!closeTab&&!repositoryPair&&!standaloneSummary?.paragraphsOnly&&!ownedGuide&&!authoredDraft&&(!directDestination?.savedOnly||!!directDestination.follow)&&await checkGuidedModel()==='available'){
    try{local=await createLocalTaskModel(agentPrompt+' '+dynamicAgentTaskPrompt,signal)}catch{signal.throwIfAborted()}
   }
   let cloudCalls=0,cloudRecoveries=0;
@@ -2319,7 +2323,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    }
    else if(standaloneSummary&&!protectsInference&&!privateMailbox(expected.url??'')){
     inferred=[{id:'o1',requirement:'summarize_page',dependsOn:[],source:goal,authority:standaloneSummary}];
-   }else if(!tabCapability&&!requestedSource&&!mailToday&&!protectsInference&&!privateSurface()&&!reference&&!nameReference&&(!searchScope||orderedSequence||compoundSearchObjectives(goal))&&!navigationTargets.length&&
+   }else if(!deterministicTabSequence&&!tabCapability&&!requestedSource&&!mailToday&&!protectsInference&&!privateSurface()&&!reference&&!nameReference&&(!searchScope||orderedSequence||compoundSearchObjectives(goal))&&!navigationTargets.length&&
     (localCompound||compoundIntent.compound&&(!knownScope.required.length||knownScope.required.includes('unverified_follow_up'))||semanticReadCompound)){
     try{
      const localProposal=localCompound;

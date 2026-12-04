@@ -67,3 +67,10 @@ The blank-tab regression verifies two distinct allocations, the exact previous-t
 zero zoom dispatches and a truthful 3/4 partial outcome. Zoom on a verified HTTPS tab
 remains covered by the positive navigation-and-settings composition. This does not grant
 extension-wide tab URL access or try settings on an opaque or privileged origin.
+
+[The follow-up on `9eeeaa7941f9cf3ab420a7cb59d712d94e82fc3e`](https://github.com/sachinsiddhu112/Browser-Assistant/actions/runs/47399026489)
+passed 235/236, including the reviewed composer. The remaining fixture exposed a
+provider request before scheduling an already-grounded standalone tab sequence.
+Run task now checks whole-request tab authority before reaching the generic
+objective interpreter. The same regression still requires zero local and cloud
+requests, the exact allocated target and no dispatch of unsafe zoom.
