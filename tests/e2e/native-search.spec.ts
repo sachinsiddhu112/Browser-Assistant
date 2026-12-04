@@ -272,3 +272,61 @@ test('Run task displays explicit site suggestions without selecting, submitting 
   expect(visits).toEqual([url,url]);
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
+
+test('Run task verifies headingless site results only after the labeled result list changes',async()=>{
+ const dir=await mkdtemp(resolve(tmpdir(),'assistant-labeled-site-search-'));
+ const extension=resolve('apps/extension/.output/chrome-mv3-test');
+ const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
+  args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ try{
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  const url='https://example.org/labeled-search',visits:string[]=[];
+  await context.route(/^https:/,route=>{
+   if(route.request().isNavigationRequest())visits.push(route.request().url());
+   if(route.request().url()!==url)return route.abort();
+   return route.fulfill({contentType:'text/html',body:
+    '<main><search><label>Search docs <input id="query" type="search" name="q" aria-controls="results"></label></search>'+
+    '<div id="results" role="status" aria-label="Search results">'+
+    '<ul><li>Old results</li></ul></div></main>'+
+    '<script>window.effects=[];const box=document.getElementById("query"),results=document.getElementById("results");'+
+    'for(const kind of ["input","submit","keydown","click"]) document.addEventListener(kind,()=>{'+
+    'window.effects.push(kind);if(kind!=="input")return;const query=box.value;'+
+    'results.setAttribute("aria-label","Search results for "+query);'+
+    'if(query==="React")setTimeout(()=>results.querySelector("li").textContent="React cleanup guide",350);'+
+    'if(query==="Svelte")setTimeout(()=>results.innerHTML="<p>No results</p>",350);'+
+    '})</script>'});
+  });
+  const site=await context.newPage();await site.goto(url);
+  const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  await panel.evaluate(()=>{globalThis.fetch=async()=>{throw Error('Labeled site results may not use a planner')}});
+  const run=async(query:string)=>{
+   await panel.getByRole('textbox',{name:'Command'}).fill('Search this site for '+query);
+   await site.bringToFront();await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  };
+  const ledger=()=>panel.evaluate(async()=>{
+   const key='assistant.dispatch.attempts.'+(await chrome.windows.getCurrent()).id;
+   return (await chrome.storage.session.get(key))[key];
+  });
+  const expected='Verified the live search results on this website.';
+  await run('React');
+  await expect(site.getByText('React cleanup guide')).toBeVisible();
+  await expect.poll(async()=>(await ledger()).attempts).toMatchObject([{operation:'search',phase:'verified',objectiveVerified:true}]);
+  await expect(panel.locator('.result-message')).toContainText(expected);
+  expect(JSON.stringify(await ledger())).not.toContain('React');
+  expect(await site.evaluate(()=>(window as any).effects)).toEqual(['input']);
+  await site.reload();
+  await run('Svelte');
+  await expect(site.getByText('No results',{exact:true})).toBeVisible();
+  await expect.poll(async()=>(await ledger()).attempts).toMatchObject([{operation:'search',phase:'verified',objectiveVerified:true}]);
+  await expect(panel.locator('.result-message')).toContainText(expected);
+  expect(await site.evaluate(()=>(window as any).effects)).toEqual(['input']);
+  await site.reload();
+  await run('TypeScript');
+  await expect(site.locator('#results')).toHaveAttribute('aria-label','Search results for TypeScript');
+  await expect(panel.locator('.result-message')).toContainText('couldn’t verify its results. It was not repeated.');
+  await expect(site.getByText('Old results',{exact:true})).toBeVisible();
+  expect((await ledger()).attempts).toMatchObject([{operation:'search',phase:'uncertain'}]);
+  expect(await site.evaluate(()=>(window as any).effects)).toEqual(['input']);
+  expect(visits).toEqual([url,url,url]);
+ }finally{await context.close();await rm(dir,{recursive:true,force:true})}
+});

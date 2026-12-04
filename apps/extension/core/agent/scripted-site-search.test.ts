@@ -17,8 +17,8 @@ function fixtures(){
   dispatchEvent=dispatch;
  }
  const heading={...visible,innerText:'Search documentation',closest:()=>null,querySelector:()=>null};
- const region={...visible,closest:(selector:string)=>selector==='main,[role="main"]'?{}:null,
-  contains:()=>false,matches:()=>true,querySelectorAll:()=>[heading]};
+ const region={...visible,getAttribute:(_name:string)=>null as string|null,closest:(selector:string)=>selector==='main,[role="main"]'?{}:null,
+  contains:()=>false,matches:()=>true,querySelectorAll:(_selector:string)=>[heading]};
  const nodes={inputs:[new Input()],regions:[region]};
  vi.stubGlobal('location',new URL(url));
  vi.stubGlobal('HTMLInputElement',Input);
@@ -65,5 +65,70 @@ it('refuses a pre-existing exact result or a protected input',()=>{
  const original=nodes.inputs[0].closest;
  nodes.inputs[0].closest=(selector:string)=>selector.includes('[data-private]')?{}:original(selector);
  expect(probe('capture')).toBe('unavailable');
+ expect(dispatch).not.toHaveBeenCalled();
+});
+
+function labeledFixtures(){
+ const {dispatch,nodes,heading}=fixtures();
+ const attributes:Record<string,string>={'aria-label':'Search results'};
+ class Element{
+  constructor(public innerText:string,public children:Element[]=[]){}
+  matches=(selector:string)=>selector==='li,[role="listitem"]';
+  checkVisibility=()=>true;
+  getBoundingClientRect=()=>({width:80,height:20});
+  closest=()=>null;
+  querySelector=()=>null;
+ }
+ vi.stubGlobal('HTMLElement',Element);
+ const item=new Element('Old result');
+ const list=new Element('',[item]);
+ const region=nodes.regions[0];
+ region.getAttribute=(name:string)=>attributes[name]??null;
+ let visibleLists=[list],messages:typeof heading[]=[];
+ // The script runs in the isolated browser world; cast only this fake DOM API.
+ region.querySelectorAll=((selector:string)=>selector==='ul,ol,[role="list"]'?visibleLists:
+  selector==='p,[role="status"]'?messages:[]) as typeof region.querySelectorAll;
+ return {attributes,item,dispatch,setLists:(count:number)=>{visibleLists=count===1?[list]:count===0?[]:[list,list]},
+  showEmpty:()=>{visibleLists=[];messages=[{...heading,innerText:'No results'}]}};
+}
+it('requires a stable changed rendered list, not a fresh aria-label alone',()=>{
+ const {attributes,item,dispatch}=labeledFixtures();
+ expect(probe('capture')).toBe('ready');
+ expect(probe('dispatch')).toBe('dispatched');
+ attributes['aria-label']='Search results for '+query;
+ expect(probe('verify')).toBe('pending');
+ expect(probe('verify')).toBe('pending');
+ item.innerText='Fresh result';
+ attributes['aria-busy']='true';
+ expect(probe('verify')).toBe('pending');
+ attributes['aria-busy']='false';
+ expect(probe('verify')).toBe('pending');
+ item.innerText='Old result';
+ expect(probe('verify')).toBe('pending');
+ item.innerText='Fresh result';
+ expect(probe('verify')).toBe('pending');
+ expect(probe('verify')).toBe('verified');
+ expect(dispatch).toHaveBeenCalledOnce();
+});
+it('accepts a fresh explicit empty result but not an empty region',()=>{
+ const {attributes,setLists,showEmpty}=labeledFixtures();
+ expect(probe('capture')).toBe('ready');
+ expect(probe('dispatch')).toBe('dispatched');
+ attributes['aria-label']='No results for '+query;
+ setLists(0);
+ expect(probe('verify')).toBe('pending');
+ expect(probe('verify')).toBe('pending');
+ showEmpty();
+ expect(probe('verify')).toBe('pending');
+ expect(probe('verify')).toBe('verified');
+});
+it('refuses competing lists at capture and changed payload before dispatch',()=>{
+ const {setLists,item,dispatch}=labeledFixtures();
+ setLists(2);
+ expect(probe('capture')).toBe('unavailable');
+ setLists(1);
+ expect(probe('capture')).toBe('ready');
+ item.innerText='Changed before dispatch';
+ expect(probe('dispatch')).toBe('unavailable');
  expect(dispatch).not.toHaveBeenCalled();
 });
