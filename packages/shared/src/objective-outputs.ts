@@ -21,6 +21,23 @@ export const SubmittedTurnEvidence=z.object({
  turnKey:uuid,previousUserCount:z.number().int().nonnegative(),
 }).strict();
 export type SubmittedTurnEvidence=z.infer<typeof SubmittedTurnEvidence>;
+export const SubmissionReceipt=SubmittedTurnEvidence.extend({
+ actionId:z.number().int().positive(),
+ revision:z.number().int().positive(),
+}).strict();
+export type SubmissionReceipt=z.infer<typeof SubmissionReceipt>;
+
+const reversibleChange={actionId:z.number().int().min(1).max(48).optional(),tabId:z.number().int().nonnegative(),
+ documentId:z.string().min(1).max(100),url:z.string().max(1500).startsWith('https:')};
+export const ReversibleTabChange=z.discriminatedUnion('property',[
+ z.object({...reversibleChange,property:z.literal('muted'),before:z.boolean(),after:z.boolean()}).strict(),
+ z.object({...reversibleChange,property:z.literal('zoom'),before:z.number().min(.25).max(5),after:z.number().min(.25).max(5)}).strict(),
+]);
+export const ReversibleActionReceipt=z.object({
+ conversationId:uuid,taskId:uuid,turnId:uuid,index:z.number().int().min(0).max(7),change:ReversibleTabChange,
+}).strict();
+export type ReversibleActionReceipt=z.infer<typeof ReversibleActionReceipt>;
+
 export const ObjectiveOutputReference=z.object({type:z.literal('objective_output'),objectiveId,revision:z.number().int().positive(),outputKey:z.enum(['collection','tab','page','playback_page','read_page'])}).strict();
 export type ObjectiveOutputReference=z.infer<typeof ObjectiveOutputReference>;
 export const ObjectiveInput=z.discriminatedUnion('type',[

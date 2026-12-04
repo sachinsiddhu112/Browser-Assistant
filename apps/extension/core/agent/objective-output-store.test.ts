@@ -74,6 +74,7 @@ describe('multiple prerequisites and revision invalidation',()=>{
   store.publish(list,verified);
   expect(store.resolveInputs('o3',verified)).toEqual([list,page]);
   expect(store.resolve('o3',listRef,verified)).toEqual(list);
+  expect(store.scheduleInputs('o3',verified)).toEqual([{output:list,role:'active'},{output:page,role:'active'}]);
   expect(store.resolve('o3',listRef,new Set(['o2']))).toBeUndefined();
  });
  it('invalidates a producer and its transitive dependents, without touching independent objectives',()=>{
@@ -251,4 +252,30 @@ it('requires exact document identity through consecutive typed page discoveries'
  }
  store.publish(second,verified);
  expect(store.resolve('o3',nextRef,verified)).toEqual(second);
+});
+
+it('rebuilds all eligible inputs of a corrected read while retaining independent verified receipts',()=>{
+ const ref=(objectiveId:string)=>({type:'objective_output' as const,objectiveId,revision:1,outputKey:'read_page' as const});
+ const objectives:BoundObjective[]=[
+  {id:'o1',requirement:'summarize_page',dependsOn:[],source:'Read the first tab',authority:{kind:'tab_headings'}},
+  {id:'o2',requirement:'summarize_page',dependsOn:[],source:'Read the second tab',authority:{kind:'tab_headings'}},
+  {id:'o3',requirement:'summarize_page',dependsOn:['o1','o2'],source:'Compare headings',authority:{kind:'heading_comparison'},
+   input:ref('o1'),additionalInputs:[ref('o2')]},
+ ];
+ const store=new ObjectiveOutputStore(taskId,objectives);
+ const verified=new Set(['o1','o2']);
+ const page={tabId:2,windowId:1,documentId:'left',sourceKey:'a'.repeat(64)};
+ const left={taskId,objectiveId:'o1',revision:1,actionId:1,observationId:'first',outputKey:'read_page' as const,
+  page,read:{kind:'tab_headings' as const,count:2}};
+ const right={...left,objectiveId:'o2',actionId:2,page:{...page,tabId:3,documentId:'right'}};
+ store.publish(left,verified);store.publish(right,verified);
+ expect(store.scheduleInputs('o3',verified)?.map(row=>row.role)).toEqual(['independent_read','independent_read']);
+ expect(store.invalidate('o1',2)).toEqual(['o1','o3']);
+ expect(store.rebindReadInputs('o3',verified)).toBeUndefined();
+ const replacement={...left,revision:2,actionId:3,page:{...page,documentId:'new-left'}};
+ store.publish(replacement,verified);
+ expect(store.scheduleInputs('o3',verified)).toBeUndefined();
+ expect(store.rebindReadInputs('o3',verified)).toEqual([
+  {reference:{...ref('o1'),revision:2},receipt:replacement},{reference:ref('o2'),receipt:right},
+ ]);
 });

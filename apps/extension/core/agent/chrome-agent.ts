@@ -4,7 +4,7 @@ import {compareTabHeadings,tabHeadingComparison} from './tab-comparison';
 import {catalogLoadMore,type CatalogLoadMorePhase} from './catalog-load-more';
 import {inspectCatalogPage,nextCatalogPage,verifiesAdjacentCatalog,type CatalogPageEvidence} from './catalog-pagination';
 import {discoverRenderedExactLink} from './named-discovery';
-import {SubmittedTurnEvidence,type BrowserResourceOutput,type VerifiedObjectiveOutput} from '@browser-assistant/shared';
+import {SubmittedTurnEvidence,SubmissionReceipt,type BrowserResourceOutput,type VerifiedObjectiveOutput} from '@browser-assistant/shared';
 import {scriptedSiteSuggestions} from './scripted-site-suggestions';
 import {scriptedSiteSearch,type ScriptedSearchOperation} from './scripted-site-search';
 import {awaitNativeSearchObservation,captureNativeSearchResult,captureNativeSearchRoute,hasNativeSearchScope,isScriptedSearchRoute,nativeSearchAuthority} from './native-search';
@@ -61,7 +61,7 @@ import {rememberNavigation,resolveNavigationSource,matchesNavigationSourceScope,
 import {createIndexedJournal} from '../context/indexeddb';
 import {SessionAttempts,sessionAttemptsKey} from '../context/session-attempts';
 import {rememberSessionRelationship,sessionSubmissionClaim,sessionReadClaim} from '../context/session-relationships';
-import {expectedAfter,readyChanges,requestsUndo,resolveUndo,reversibleHistoryKey,reversibleKey,sameValue,TabChange,ReversibleTurn} from '../context/reversible';
+import {expectedAfter,readyChanges,reversibleReceipt,requestsUndo,resolveUndo,reversibleHistoryKey,reversibleKey,sameValue,TabChange,ReversibleTurn} from '../context/reversible';
 import {HISTORY_KEY,MAX_SECTION_LINKS,readOnlyContinuationOperations,type JournalEvent,type ReadOnlyContinuation,type TaskScope,type TaskStatus} from '../context/contracts';
 import {checkedSite,groundedDestination,trustedDestination,rememberSite,SAVED_DESTINATIONS,verifiedNamedLanding,verifiedMailboxLanding,verifiedSiteRecords} from './site-resolver';
 import {correctedResumeCommand,eligibleReadClause,eligibleReadSuccessors,nextReadSuccessor,originalReadObjective,promoteReadSuccessor,rearmEmptyRead,
@@ -499,10 +499,11 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     }
    }
    let restored=0,possible=false;
-   for(const [step,change] of reverseOrder.entries()){
-    if(signal.aborted||!await validate(change,change.after))break;
-    const index=currentRecord().changes.indexOf(change);
-    if(index<0)break;
+   for(const [step,selectedChange] of reverseOrder.entries()){
+    const receipt=reversibleReceipt(currentRecord(),selectedChange);
+    if(!receipt||receipt.taskId!==targetRecord||receipt.conversationId!==options.chatId||signal.aborted)break;
+    const {change,index}=receipt;
+    if(!await validate(change,change.after))break;
     const reverses=reverseScope?originalReceipts.get(change.actionId!):undefined;
     const log=async(phase:JournalEvent['phase'])=>{
      const event:JournalEvent={taskId,actionId:step+1,objectiveId:objectiveSpecs[step].id,objectives:objectiveSpecs,
@@ -583,10 +584,10 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    }catch{/* A verified send can still lack usable evidence for the later response read. */}
    return true;
   }
-  async function verifyAssociatedResponse(checkSignal:AbortSignal):Promise<import('./outcomes').PromptResponseCheck>{
+  async function verifyAssociatedResponse(checkSignal:AbortSignal,receipt?:SubmissionReceipt):Promise<import('./outcomes').PromptResponseCheck>{
      checkSignal.throwIfAborted();
      if(!responseBaseline||!responseBinding||!expected?.url)return {status:'uncertain',message:'This page does not expose response evidence I can verify. Check the AI tab.'};
-     const receipt=submittedTurn,baseline=responseBaseline,{documentId,prompt}=responseBinding,tab=await same();
+     const baseline=responseBaseline,{documentId,prompt}=responseBinding,tab=await same();
      if(!tab.url||!receipt||receipt.taskId!==taskId||receipt.page.windowId!==windowId||receipt.page.tabId!==tab.id||
         receipt.page.documentId!==documentId||receipt.page.sourceKey!==await referenceKey(tab.url)||receipt.previousUserCount!==baseline.users)
       return {status:'uncertain',message:'The submitted turn could not be pinned for response verification. Check the AI tab.'};
@@ -741,7 +742,10 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       verifiedPrompt=true;
       await recordDispatch('verified').catch(()=>{});
       // Verify generation independently; the existing graph may still contain other pending requirements.
-      const response=await verifyAssociatedResponse(signal).catch(()=>undefined);
+      const evidence=submittedTurn&&SubmissionReceipt.safeParse({
+       ...submittedTurn,actionId:dispatchEvent.actionId,revision:dispatchEvent.objectiveRevision??1,
+      });
+      const response=await verifyAssociatedResponse(signal,evidence?.success?evidence.data:undefined).catch(()=>undefined);
       if(journal&&claimed)await journal.finish(claimed.scope,response?.status==='verified'&&response.criteria?.status==='verified'?'completed':'partial').catch(()=>{});
       return {kind:'result',message:'The approved prompt submission was verified. '+(response?.message??'Check the AI tab for its response.')+(response?.criteria?.message?' '+response.criteria.message:'')};
      }
@@ -2473,15 +2477,21 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       return read?{outputKey:'read_page',page,read:read.read}:kind==='playback_page'?{outputKey:'playback_page',page}:{outputKey:'page',page};
      }catch{signal.throwIfAborted();return undefined}
     },
-    validateResourceOutput:async(output,consumerId)=>{
+    validateResourceOutput:async(output,consumerId,role)=>{
+     if(output.outputKey==='collection'){
+      const tab=await same(),evidence=output.collection;
+      if(role!=='active'||!tab.url||tab.id!==evidence.tabId||await referenceKey(tab.url)!==evidence.sourceKey)return false;
+      return !!await bindLanding(tab.id,{tabId:tab.id,url:tab.url,documentId:evidence.documentId});
+     }
      const operation=inferred?.find(o=>o.id===consumerId)?.authority;
      const separate=operation?.kind==='search'?operation.section:undefined;
-     if(separate?.targetTabProducer&&output.outputKey==='read_page'&&output.objectiveId===separate.producer){
+     if(role==='inactive_source'&&separate?.targetTabProducer&&output.outputKey==='read_page'&&output.objectiveId===separate.producer){
       const target=await same();
       // The second typed input is independently resolved as the actual
       // active destination tab before focus or dispatch can run.
       return validSearchSection(output,separate.heading??separate.position!,target.id);
      }
+     if(role!=='active')return false;
      if(await resourceOutputIsCurrent(output))return true;
      const journey=sectionJourney,original=journey?.dependency;
      if(!journey?.page||journey.objectiveId!==consumerId||!original||
@@ -3220,6 +3230,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      const summary=await summarizeObserved(fresh,checkSignal);
      return summary?{summary,observationId:fresh.id}:undefined;
     },
+    captureSubmissionEvidence:()=>submittedTurn,
     verifyPromptResponse:verifyAssociatedResponse,
     reconcileSubmission:async(checkSignal)=>{
      if(!submissionAttempt||submissionChecks>=3)return {status:'uncertain',message:'The original attempt cannot be checked again in this session.'};

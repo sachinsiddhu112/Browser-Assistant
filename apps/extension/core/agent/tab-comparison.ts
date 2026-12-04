@@ -138,10 +138,8 @@ export async function compareTabHeadings({adapter,windowId,leftIndex,otherIndex,
   // The graph carries structural proof only. Resolve both explicit inputs,
   // then recover payloads from this run's memory by verified observation ID.
   const bodies=new Map(initial.map(receipt=>[receipt.observationId,receipt]));
-  const resolved=refs.map(reference=>{
-   const output=outputs.resolve('o3',reference,verified);
-   return output?.outputKey==='read_page'&&output.read.kind==='tab_headings'?bodies.get(output.observationId):undefined;
-  });
+  const resolved=outputs.scheduleInputs('o3',verified)?.map(({output,role})=>
+   role==='independent_read'&&output.outputKey==='read_page'&&output.read.kind==='tab_headings'?bodies.get(output.observationId):undefined)??[];
   const [firstResult,secondResult]=resolved;
   if(!firstResult||!secondResult||firstResult.page.tabId===secondResult.page.tabId)
    return stopped('I couldn’t bind both verified pages to the comparison. No comparison was made.');

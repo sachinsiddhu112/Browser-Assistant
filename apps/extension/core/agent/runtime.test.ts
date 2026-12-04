@@ -896,7 +896,7 @@ it.each(['verified','replaced','uncertain'] as const)('binds the later read to %
  expect(play).toHaveBeenCalledTimes(1);
  if(mode!=='uncertain'){
   expect(capture).toHaveBeenCalledWith('playback_page',9);
-  expect(validate).toHaveBeenCalledWith(expect.objectContaining({outputKey:'playback_page',page:player,objectiveId:'o1',actionId:1,revision:1}),'o2');
+  expect(validate).toHaveBeenCalledWith(expect.objectContaining({outputKey:'playback_page',page:player,objectiveId:'o1',actionId:1,revision:1}),'o2','active');
  }else expect(capture).not.toHaveBeenCalled();
  if(mode==='verified'){
   expect(summarizePage).toHaveBeenCalledTimes(1);
@@ -922,7 +922,7 @@ it.each(['verified','replaced','unbound','not_found'] as const)('requires a veri
   ],captureResourceOutput:capture,validateResourceOutput:validate,summarizePage});
  if(mode==='not_found')expect(capture).not.toHaveBeenCalled();
  else expect(capture).toHaveBeenCalledWith('read_page',undefined,'o');
- if(mode==='verified'||mode==='replaced')expect(validate).toHaveBeenCalledWith(expect.objectContaining({page,read,objectiveId:'o1',observationId:'o'}),'o2');
+ if(mode==='verified'||mode==='replaced')expect(validate).toHaveBeenCalledWith(expect.objectContaining({page,read,objectiveId:'o1',observationId:'o'}),'o2','active');
  else expect(validate).not.toHaveBeenCalled();
  if(mode==='verified'){
   expect(input.tools.tab).toHaveBeenCalledOnce();
@@ -1178,4 +1178,21 @@ it.each([{tabId:2},{windowId:2},{documentId:'replacement'},{sourceKey:'d'.repeat
   listOutcome:{expectedCount:2,requiresSearch:false,verify:verifyList}});
  expect(verifyList).not.toHaveBeenCalled();
  expect(result).toMatchObject({outcome:{status:'partially_completed',verified:1,required:3}});
+});
+
+it.each(['verified','foreign-task','wrong-observation'] as const)('gates response reads on the %s submission receipt',async mode=>{
+ const {input}=fixture([{kind:'navigate',candidate:'site-1'},{kind:'draft',observation:'o',element:'e1',text:'Summarize this page.'},
+  {kind:'send_prompt',observation:'o',element:'e2'}]);
+ const taskId=crypto.randomUUID();
+ const verifyPromptResponse=vi.fn(async()=>({status:'verified' as const}));
+ await runBrowserAgent({...input,taskId,goal:'Open ChatGPT and ask for a summary',verifyPromptResponse,
+  observe:async()=>({...observation,elements:[{id:'e1',kind:'editable',purpose:'composer'},observation.elements[1]]}),
+  captureSubmissionEvidence:()=>({taskId:mode==='foreign-task'?crypto.randomUUID():taskId,
+   submitObservationId:mode==='wrong-observation'?'other':'o',turnKey:crypto.randomUUID(),previousUserCount:0,
+   page:{tabId:7,windowId:2,documentId:'pinned-document',sourceKey:'b'.repeat(64)}})});
+ expect(input.tools.send_prompt).toHaveBeenCalledTimes(1);
+ if(mode==='verified')expect(verifyPromptResponse).toHaveBeenCalledWith(input.signal,expect.objectContaining({
+  taskId,actionId:3,revision:1,submitObservationId:'o',
+ }));
+ else expect(verifyPromptResponse).not.toHaveBeenCalled();
 });

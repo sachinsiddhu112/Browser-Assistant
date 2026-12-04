@@ -4,6 +4,9 @@ import {resourceOutputKind,acceptsObjectiveOutput,objectiveInputs,relatedSection
 
 type Read = Extract<Output,{outputKey:'read_page'}>['read'];
 type Page = Extract<Output,{outputKey:'read_page'}>['page'];
+export type ObjectiveResourceRole='active'|'inactive_source'|'independent_read';
+export type ScheduledInput={output:Output;role:ObjectiveResourceRole};
+
 
 /** These reads are explicitly bound to the original document, unlike a
  * reviewed section lookup which may navigate to a verified internal link. */
@@ -147,19 +150,37 @@ export class ObjectiveOutputStore{
   }
   this.outputs.set(output.objectiveId,structuredClone(output));this.seenActions.add(output.actionId);
  }
- /** Issue a fresh local reference for a corrected page only to its
-  * original, direct read-only consumer. Normal v1 refs stay invalidated. */
+ revision(id:string){return this.revisions.get(id)}
+ /** Rebuild the complete input set for an explicitly resumed read. The
+  * original declaration still supplies the producer and receipt kind.
+  * A revised reference is local to the resumed read and is never accepted
+  * by ordinary graph resolution or by a browser effect. */
+ rebindReadInputs(consumerId:string,verified:ReadonlySet<string>){
+  const consumer=this.graph.find(step=>step.id===consumerId);
+  if(!consumer||(this.revision(consumerId)??1)<=1||
+     !(consumer.requirement==='list_items'&&consumer.authority.kind==='list'||
+       consumer.requirement==='summarize_page'&&['summary','page_discovery','heading_paragraphs','excerpt_summary','heading_comparison'].includes(consumer.authority.kind)))return;
+  if(!consumer.dependsOn.every(id=>this.dependenciesVerified(id,verified)))return;
+  const inputs: Array<{reference:Reference;receipt:Output}>=[];
+  let revised=false;
+  for(const declared of objectiveInputs(consumer)){
+   const current=this.revision(declared.objectiveId),receipt=this.outputs.get(declared.objectiveId);
+   const producer=this.graph.find(step=>step.id===declared.objectiveId);
+   if(!producer||!receipt||current===undefined||receipt.revision!==current||
+      receipt.outputKey!==declared.outputKey||!acceptsObjectiveOutput(producer,consumer,receipt.outputKey))return;
+   if(current!==declared.revision)revised=true;
+   inputs.push({reference:{...declared,revision:current},receipt:structuredClone(receipt)});
+  }
+  return revised?inputs:undefined;
+ }
  rebindCorrectedRead(consumerId:string,original:Reference,verified:ReadonlySet<string>){
-  const ref=ObjectiveOutputReference.parse(original),consumer=this.graph.find(row=>row.id===consumerId);
-  const receipt=this.outputs.get(ref.objectiveId);
-  if(ref.outputKey!=='page'||ref.revision!==1||!consumer||consumer.dependsOn.length!==1||
-   consumer.dependsOn[0]!==ref.objectiveId||objectiveInputs(consumer).length!==1||
-   !objectiveInputs(consumer).some(input=>input.outputKey==='page'&&input.objectiveId===ref.objectiveId&&input.revision===1)||
-   !(consumer.requirement==='list_items'&&consumer.authority.kind==='list'||consumer.requirement==='summarize_page'&&
-   (consumer.authority.kind==='summary'||consumer.authority.kind==='page_discovery'))||
-   receipt?.outputKey!=='page'||receipt.revision<=ref.revision||this.revisions.get(consumerId)!==receipt.revision||
-   this.revisions.get(ref.objectiveId)!==receipt.revision||!this.dependenciesVerified(ref.objectiveId,verified))return;
-  return {reference:{...ref,revision:receipt.revision},receipt:structuredClone(receipt)};
+  const ref=ObjectiveOutputReference.parse(original);
+  if(ref.outputKey!=='page'||ref.revision!==1)return;
+  const consumer=this.graph.find(step=>step.id===consumerId);
+  if(!consumer||objectiveInputs(consumer).length!==1||!objectiveInputs(consumer).some(input=>
+   input.objectiveId===ref.objectiveId&&input.revision===ref.revision&&input.outputKey===ref.outputKey))return;
+  const resolved=this.rebindReadInputs(consumerId,verified)?.[0];
+  if(resolved?.receipt.outputKey==='page')return {reference:resolved.reference,receipt:resolved.receipt};
  }
  resolveInputs(consumerId:string,verified:ReadonlySet<string>):Output[]|undefined{
   const consumer=this.graph.find(step=>step.id===consumerId);
@@ -171,6 +192,30 @@ export class ObjectiveOutputStore{
    resolved.push(output);
   }
   return resolved;
+ }
+ scheduleInputs(consumerId:string,verified:ReadonlySet<string>):ScheduledInput[]|undefined{
+  const consumer=this.graph.find(step=>step.id===consumerId);
+  const inputs=this.resolveInputs(consumerId,verified);
+  if(!consumer||!inputs)return;
+  const authority=consumer.authority;
+  if(authority.kind==='heading_comparison'){
+   const pages=inputs.flatMap(output=>output.outputKey==='read_page'?[output.page]:[]);
+   if(pages.length!==2||pages[0].windowId!==pages[1].windowId||pages[0].tabId===pages[1].tabId)return;
+   return inputs.map(output=>({output,role:'independent_read'}));
+  }
+  const section=authority.kind==='search'?authority.section:undefined;
+  const isolated=section?.targetTabProducer;
+  const source=isolated&&inputs.find(output=>output.objectiveId===section.producer);
+  const target=isolated&&inputs.find(output=>output.objectiveId===isolated);
+  if(isolated&&(!source||source.outputKey!=='read_page'||!target||target.outputKey!=='tab'||
+   source.page.windowId!==target.tab.windowId||source.page.tabId===target.tab.tabId))return;
+  const schedule:ScheduledInput[]=inputs.map(output=>({output,role:source===output?'inactive_source':'active'}));
+  const active=schedule.filter(row=>row.role==='active').map(({output})=>output.outputKey==='collection'?output.collection:
+   output.outputKey==='tab'?output.tab:output.page);
+  if(active.some(resource=>resource.tabId!==active[0].tabId))return;
+  const documents=active.filter(resource=>'documentId' in resource);
+  if(documents.some(resource=>resource.documentId!==documents[0].documentId||resource.sourceKey!==documents[0].sourceKey))return;
+  return schedule;
  }
  resolve(consumerId:string,reference:Reference,verified:ReadonlySet<string>){
   const ref=ObjectiveOutputReference.parse(reference);

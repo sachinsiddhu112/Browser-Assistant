@@ -13,7 +13,7 @@ Phase 1 now supports a bounded sequence of sound and zoom changes tied to one ve
 
 Phase 1 item interpretation now normalizes action, label or description, page or earlier-list scope, and tab placement independently. Historical title selection requires a fresh match in the verified earlier collection. Missing or conflicting item arguments prompt clarification. Heading conditions can precede or follow a supported tab setting.
 
-Phase 2 adds atomic producer-input resolution and exact named lookup inside a verified task list. A public search using an ordinal section heading requires explicit query review and checks that both the source evidence and destination remain current. The acceptance register tracks the remaining typed composition work.
+Phase 2 schedules typed inputs as active resources, inactive sources, or independent reads, and revalidates them before a browser effect. Undo and response observation use receipts tied to the original change or send. Corrected read inputs resolve against current producer revisions while retaining verified independent prerequisites. Section-derived public searches still require approval of the exact query.
 
 ## 0.11.0 — Adaptive ordered plans and local inbox lookup
 
