@@ -449,3 +449,17 @@ it('grounds an unfamiliar current-page ordinal in a model-segmented public compo
  ])expect(bind([entries[0],changed])).toMatchObject([{authority:{kind:'unsupported'}}]);
  expect(bind(entries,goal.replace('position four','position four or five'))).toMatchObject([{authority:{kind:'unsupported'}}]);
 });
+
+
+it('carries a verified read document into a list and its subsequent item selection',()=>{
+ const goal='Find Storage on this page; then list the first two links; then open the second link';
+ const proposal=localObjectiveProposal(goal);
+ expect(proposal).toBeDefined();
+ const bound=bindObjectiveAuthority(proposal!,goal,()=>undefined);
+ expect(bound).toMatchObject([
+  {authority:{kind:'page_discovery',query:'Storage'}},
+  {authority:{kind:'list',count:2},input:{objectiveId:'o1',outputKey:'read_page'}},
+  {authority:{kind:'item',position:2},input:{objectiveId:'o2',outputKey:'collection'},
+   additionalInputs:[{objectiveId:'o1',outputKey:'read_page'}]},
+ ]);
+});
