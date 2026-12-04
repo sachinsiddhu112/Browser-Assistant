@@ -14,7 +14,7 @@ export function scriptedSiteSearch(expectedUrl:string,query:string,nonce:string,
  if(document.querySelector('dialog[open],[aria-modal="true"]'))return 'unavailable';
  const visible=(element:HTMLElement)=>element.checkVisibility({checkOpacity:true,checkVisibilityCSS:true})&&
   !element.closest(privateOrInteractive)&&element.getBoundingClientRect().width>0&&element.getBoundingClientRect().height>0;
- const all=document.querySelectorAll<HTMLInputElement>('input[type="search"]');
+ const all=document.querySelectorAll<HTMLInputElement>('input[type="search"],input[type="text"][role="searchbox"],input:not([type])[role="searchbox"]');
  if(all.length>30)return 'unavailable';
  // Unrelated forms count as competing controls if visible, even though this
  // lane cannot operate them. Do not let their presence choose a different UI.
@@ -24,7 +24,9 @@ export function scriptedSiteSearch(expectedUrl:string,query:string,nonce:string,
  const input=rendered[0];
  const regionId=input.getAttribute('aria-controls')??'';
  const landmark=input.closest('search,[role="search"]');
- if(!visible(input)||input.matches('[role="combobox"]')||input.form||input.disabled||input.readOnly||input.matches(':disabled')||
+ if(!visible(input)||input.matches('[role="combobox"]')||input.hasAttribute('aria-autocomplete')||
+  !['search','text'].includes(input.type)||input.type==='text'&&input.getAttribute('role')!=='searchbox'||
+  input.form||input.disabled||input.readOnly||input.matches(':disabled')||
   !landmark||!['q','query','search','keyword','term'].includes(input.name)||
   !/^[A-Za-z][\w-]{0,63}$/.test(regionId)||!input.id||
   !Array.from(input.attributes).every(({name})=>!name.startsWith('on'))||
@@ -101,7 +103,8 @@ export function scriptedSiteSearch(expectedUrl:string,query:string,nonce:string,
  const headline=JSON.stringify(headings);
  // The isolated-world binding stores native object identity rather than
  // accepting a site-controlled ID as proof that another node is the same.
- type Proof={nonce:string;query:string;input:HTMLInputElement;region:HTMLElement;landmark:Element;button:HTMLButtonElement|null;enterHint:string|null;headline:string;label:string|null;
+ const controlKey=JSON.stringify([input.id,input.name,input.type,input.getAttribute('role'),regionId]);
+ type Proof={nonce:string;query:string;input:HTMLInputElement;region:HTMLElement;landmark:Element;button:HTMLButtonElement|null;enterHint:string|null;controlKey:string;headline:string;label:string|null;
   payload:string|null;lastCandidate:string|null;sent:boolean;resultRoute?:string;sourceUrl:string};
  const state=globalThis as typeof globalThis&{__browserAssistantScriptedSearch?:Proof};
  if(operation==='capture'){
@@ -114,12 +117,12 @@ export function scriptedSiteSearch(expectedUrl:string,query:string,nonce:string,
    source.searchParams.set(input.name,query);
    resultRoute=source.href;
   }
-  state.__browserAssistantScriptedSearch={nonce,query,input,region,landmark,button,enterHint,headline,label,payload,
+  state.__browserAssistantScriptedSearch={nonce,query,input,region,landmark,button,enterHint,controlKey,headline,label,payload,
    lastCandidate:null,sent:false,sourceUrl:expectedUrl,resultRoute};
   return button?'review_button':keyboard?'review_keyboard':'ready';
  }
  const proof=state.__browserAssistantScriptedSearch;
- if(!proof||proof.nonce!==nonce||proof.query!==query||proof.input!==input||proof.region!==region||proof.landmark!==landmark)return 'unavailable';
+ if(!proof||proof.nonce!==nonce||proof.query!==query||proof.input!==input||proof.region!==region||proof.landmark!==landmark||proof.controlKey!==controlKey)return 'unavailable';
  if(operation!=='verify'){
   const expected=button?'dispatch_approved_button':keyboard?'dispatch_approved_keyboard':'dispatch';
   if(operation!==expected||proof.button!==button||proof.enterHint!==enterHint||proof.sent||input.value!==''||
