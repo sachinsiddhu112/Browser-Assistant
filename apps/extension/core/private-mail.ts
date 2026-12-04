@@ -498,6 +498,12 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
      /\b(?:schedule an interview|invite you to (?:an|a) (?:interview|assessment)|complete your application|your application is incomplete|are you interested in (?:this|a) (?:job|role|position))\b/i.test(snippet)){
    excluded.recruiting++;continue;
   }
+  // A failure or an explicitly pending submission is not a confirmation,
+  // even if the subject has a receipt-shaped employer name. Do not let
+  // an older positive quotation or structured field override this evidence.
+  if(/\b(?:application (?:has not been|was not|is not|hasn't been|wasn't|isn't) (?:successfully )?(?:received|submitted)|(?:have not|haven't|did not|didn't) (?:yet )?received your (?:job )?application|(?:could not|couldn't|failed to) (?:receive|submit|process) (?:your |the )?(?:job )?application|application (?:could not be|couldn't be|failed to be) (?:received|submitted|processed)|application (?:is |was )?(?:pending submission|not yet submitted))\b/i.test(preview)){
+   excluded.recruiting++;continue;
+  }
   const receiptEvidence=!!bodySource?.structuredReceipt||/\b(?:thanks? for applying|thank you for (?:applying|your (?:job )?application)|application (?:received|submitted|confirmation)|we (?:have )?(?:successfully )?received your (?:job )?application|your (?:job )?application (?:to|at|with) .{2,80}? (?:has been|was|is) (?:successfully )?(?:received|submitted))\b/i.test(bodySource?snippet:preview)||
    !!bodySource&&/\byour (?:job )?application (?:has been|was|is) (?:successfully )?(?:received by|submitted to)\b/i.test(snippet);
   if(/\bjobs? alert\b/i.test(subject)||!receiptEvidence){
