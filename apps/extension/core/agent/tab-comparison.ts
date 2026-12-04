@@ -1,9 +1,10 @@
-import {PageEvidence} from '@browser-assistant/shared';
+import {PageEvidence,type ObjectiveOutputReference} from '@browser-assistant/shared';
 import type {z} from 'zod';
 import type {BrowserAdapter,BrowserTab} from './browser-adapter';
 import {replayableCatalogUrl} from '../context/navigation-provenance';
 import {referenceKey} from './item-catalog';
 import {outcomeReport,type ObjectiveOutcome,type TaskOutcomeReport} from './outcomes';
+import {ObjectiveOutputStore} from './objective-output-store';
 
 export function tabHeadingComparison(goal:string){
  const match=/^(?:please\s+)?compare (?:the )?(?:headings|topics) (?:on|of) (?:this|the current) page (?:with|to|against) (?:those (?:on|in) )?tab ([1-9]\d?)[.!?]?$/i.exec(goal.trim());
@@ -96,8 +97,29 @@ export async function compareTabHeadings({adapter,windowId,otherIndex,signal,all
     return stopped('An original tab document changed. No comparison was made.');
   }
   if(!await checkTabs())return stopped('A tab changed before comparison. No comparison was made.');
+  const ref=(objectiveId:string):ObjectiveOutputReference=>({type:'objective_output',objectiveId,revision:1,outputKey:'read_page'});
+  const initial=[first,second] as const,refs=initial.map(receipt=>ref(receipt.producer)),taskId=crypto.randomUUID();
+  const outputs=new ObjectiveOutputStore(taskId,[
+   {id:'o1',requirement:'summarize_page',dependsOn:[],source:'',authority:{kind:'tab_headings'}},
+   {id:'o2',requirement:'summarize_page',dependsOn:[],source:'',authority:{kind:'tab_headings'}},
+   {id:'o3',requirement:'summarize_page',dependsOn:['o1','o2'],source:'',authority:{kind:'heading_comparison'},input:refs[0],additionalInputs:[refs[1]]},
+  ]);
+  const verified=new Set(initial.map(row=>row.producer));
+  for(const [i,receipt] of initial.entries())outputs.publish({taskId,outputKey:'read_page',objectiveId:receipt.producer,
+   page:receipt.page,read:{kind:'tab_headings',count:receipt.headings.length},
+   actionId:i+1,revision:receipt.revision,observationId:receipt.observationId},verified);
+  // The graph carries structural proof only. Resolve both explicit inputs,
+  // then recover payloads from this run's memory by verified observation ID.
+  const bodies=new Map(initial.map(receipt=>[receipt.observationId,receipt]));
+  const resolved=refs.map(reference=>{
+   const output=outputs.resolve('o3',reference,verified);
+   return output?.outputKey==='read_page'&&output.read.kind==='tab_headings'?bodies.get(output.observationId):undefined;
+  });
+  const [left,right]=resolved;
+  if(!left||!right||left.page.tabId===right.page.tabId)
+   return stopped('I couldn’t bind both verified pages to the comparison. No comparison was made.');
   const key=(s:string)=>s.normalize('NFKC').toLowerCase();
-  const other=new Set(second.headings.map(key)),active=new Set(first.headings.map(key));
+  const other=new Set(right.headings.map(key)),active=new Set(left.headings.map(key));
   const line=(label:string,headings:string[])=>label+': '+(headings.length?headings.join(' · '):'None in the checked headings');
   for(const receipt of [first,second]){
    const row=outcomes.find(entry=>entry.id===receipt.producer)!;
@@ -105,9 +127,9 @@ export async function compareTabHeadings({adapter,windowId,otherIndex,signal,all
   }
   outcomes[2].status='verified';outcomes[2].checks=1;
   outcomes[2].evidence={kind:'read',revision:1,attempt:1,observationId:crypto.randomUUID()};
-  return {message:[line('Shared headings',first.headings.filter(text=>other.has(key(text)))),
-   line('Only on the current page',first.headings.filter(text=>!other.has(key(text)))),
-   line('Only in tab '+(otherIndex+1),second.headings.filter(text=>!active.has(key(text)))),
+  return {message:[line('Shared headings',left.headings.filter(text=>other.has(key(text)))),
+   line('Only on the current page',left.headings.filter(text=>!other.has(key(text)))),
+   line('Only in tab '+(otherIndex+1),right.headings.filter(text=>!active.has(key(text)))),
    'Compared up to eight rendered headings per page. No tab was switched.'].join('\n'),outcome:outcomeReport(outcomes)};
  }catch{
   signal.throwIfAborted();

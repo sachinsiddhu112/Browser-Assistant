@@ -5,13 +5,30 @@ import {resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
 const outcomes=['expected','unexpected','flaky','skipped'];
+const attachmentName='verified-browser-command-metrics-v1';
+const commandOutcomes=['completed','partial','blocked','uncertain'];
+const sampleFields=['taskResultMs','verifiedEffects','auxiliaryEffectCalls','effectCalls','wrongTargets','cloudCalls','onDeviceCalls','historicalClarifications'];
+
+function commandSample(run){
+ if(run?.status!=='passed'||!Array.isArray(run.attachments))return null;
+ const attachments=run.attachments.filter(a=>a?.name===attachmentName);
+ if(attachments.length!==1)return null;
+ const entry=attachments[0];
+ if(entry.contentType!=='application/json'||typeof entry.body!=='string'||entry.body.length>1024)return null;
+ try{
+  const parsed=JSON.parse(Buffer.from(entry.body,'base64').toString('utf8'));
+  if(!commandOutcomes.includes(parsed?.outcome)||
+    !sampleFields.every(key=>Number.isSafeInteger(parsed[key])&&parsed[key]>=0))return null;
+  return {outcome:parsed.outcome,...Object.fromEntries(sampleFields.map(key=>[key,parsed[key]]))};
+ }catch{return null}
+}
 const percentile=(ordered,fraction)=>ordered.length?ordered[Math.max(0,Math.ceil(fraction*ordered.length)-1)]:null;
 
 export function fixtureMetrics(report,commit){
  if(!/^[a-f0-9]{40}$/i.test(commit??'')||!Array.isArray(report?.suites))
   throw Error('Provide a Playwright JSON report and the exact 40-character tested commit.');
  const overall=Object.fromEntries(outcomes.map(status=>[status,0]));
- const cases=new Map(),durations=[];
+ const cases=new Map(),durations=[],measuredCommands=new Map();
  let unknown=0,attempts=0;
  function walk(suite){
   for(const spec of suite.specs??[]){
@@ -26,6 +43,12 @@ export function fixtureMetrics(report,commit){
     if(id){
      const row=cases.get(id)??{expected:0,unexpected:0,flaky:0,skipped:0,unknown:0,fixtureAttempts:0};
      row[status??'unknown']++;row.fixtureAttempts+=runs.length;cases.set(id,row);
+     for(const run of runs){
+      const sample=commandSample(run);
+      if(!sample)continue;
+      const samples=measuredCommands.get(id)??[];
+      samples.push(sample);measuredCommands.set(id,samples);
+     }
     }
    }
   }
@@ -38,6 +61,10 @@ export function fixtureMetrics(report,commit){
   fixtureVerdicts:{...overall,unknown},fixtureAttempts:attempts,
   fixtureAttemptDurationMs:{samples:durations.length,p50:percentile(durations,.5),p95:percentile(durations,.95)},
   taggedCases:Object.fromEntries([...cases].sort(([a],[b])=>a.localeCompare(b))),
+  measuredCommandSamples:{
+   scope:'explicitly_instrumented_passed_fixture_attempts_only',
+   taggedCases:Object.fromEntries([...measuredCommands].sort(([a],[b])=>a.localeCompare(b))),
+  },
   // Playwright pass/fail cannot establish the browser task outcome or its counters.
   taskOutcomes:null,wrongTargets:null,unauthorizedEffects:null,duplicateEffects:null,modelCalls:null,
   contextBytes:null,dispatchAttempts:null,selectiveRecoveries:null,

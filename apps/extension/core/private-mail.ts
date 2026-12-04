@@ -144,8 +144,37 @@ export function applicationMailboxAdvance(source:string,current:string,page:numb
 export type VisibleApplicationReview={
  windowId:number;tabId:number;documentId:string;url:string;date:string;fingerprint:string;
  limit:1|2|3;previewEmployers:readonly string[];
+ targets?:readonly {pageUrl:string;review:UnreadReview}[];
 };
 export type UnreadReview={url:string;subject:string;binding?:string};
+/** Only a uniquely observed, canonical route can be revisited. Some Gmail
+ * paginators merely swap the DOM while keeping the URL; earlier snapshots on
+ * that route must not become authority to revisit an inferred page. */
+export function verifiedApplicationReviewTargets(
+ pages:readonly {url:string;fingerprint:string;routeBound?:boolean;reviews:readonly UnreadReview[]}[],
+ current:{url:string;fingerprint:string},limit=3,
+){
+ const counts=new Map<string,number>(),threadCounts=new Map<string,number>();
+ for(const page of pages){
+  counts.set(page.url,(counts.get(page.url)??0)+1);
+  for(const review of page.reviews)threadCounts.set(review.url,(threadCounts.get(review.url)??0)+1);
+ }
+ const targets:{pageUrl:string;review:UnreadReview}[]=[];
+ for(const page of pages){
+  if(!/^https:\/\/mail\.google\.com\/mail\/u\/\d+\/#(?:inbox|all)(?:\/p[1-9]\d*)?$/i.test(page.url)||
+     !sameApplicationMailbox(current.url,page.url)||
+     (page.url===current.url?page.fingerprint!==current.fingerprint:
+       !page.routeBound||counts.get(page.url)!==1))continue;
+  for(const review of page.reviews){
+   const mailbox=page.url.replace(/\/p[1-9]\d*$/,'');
+   if(threadCounts.get(review.url)!==1||!review.binding||!review.url.startsWith(mailbox+'/')||
+      !/^[a-z0-9_-]{8,120}$/i.test(review.url.slice(mailbox.length+1)))continue;
+   targets.push({pageUrl:page.url,review});
+   if(targets.length===limit)return targets;
+  }
+ }
+ return targets;
+}
 type ReviewCapture={kind:'candidate';review:UnreadReview}|{kind:'shortlist';reviews:UnreadReview[]}|{kind:'clicked'};
 type ProgressiveApplicationReview={limit:number;approved?:UnreadReview|null;inspectOnly?:boolean};
 type ApplicationPageRange={first:number;last:number;total?:number};

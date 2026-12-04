@@ -804,7 +804,7 @@ function App(){
    </div>
    <div className="result-status" role="status"><span className="phase" data-phase={phase}>{phase}</span><p className="result-message" key={phase}>{result}</p></div>
    {mailAnswer?.visibleReview&&<button type="button" className="secondary full" disabled={busy}
-    onClick={()=>void run(mailAnswer.visibleReview)}>Review ambiguous confirmations on this Gmail page</button>}
+    onClick={()=>void run(mailAnswer.visibleReview)}>{mailAnswer.visibleReview.targets?.some(target=>target.pageUrl!==mailAnswer.visibleReview!.url)?'Review ambiguous confirmations from scanned Gmail pages':'Review ambiguous confirmations on this Gmail page'}</button>}
    {taskOutcome&&<details className="task-outcome" open={taskOutcome.status!=='completed'}>
     <summary>Outcome: {taskOutcome.status.replaceAll('_',' ')} ({taskOutcome.verified}/{taskOutcome.required} verified)</summary>
     <ol>{taskOutcome.objectives.map(row=><li key={row.id}>

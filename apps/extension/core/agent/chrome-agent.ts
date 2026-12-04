@@ -1,6 +1,7 @@
 import {compareTabHeadings,tabHeadingComparison} from './tab-comparison';
 import {discoverRenderedExactLink} from './named-discovery';
 import {SubmittedTurnEvidence,type BrowserResourceOutput,type VerifiedObjectiveOutput} from '@browser-assistant/shared';
+import {scriptedSiteSearch,type ScriptedSearchOperation} from './scripted-site-search';
 import {awaitNativeSearchObservation,captureNativeSearchResult,captureNativeSearchRoute,hasNativeSearchScope,nativeSearchAuthority} from './native-search';
 import {AgentDecisionError,agentDecisionSchema,agentPrompt,dynamicAgentDecisionSchema,dynamicAgentTaskPrompt,objectRecord,objectivePlanFormat,objectivePlanPrompt,parseObjectivePlanInput,parseObjectivePlanReply,projectPublicSearchCandidates,type ObjectivePlan,type AgentContext,type AgentContinuity,type AgentDecision} from '@browser-assistant/shared';
 import {createLocalTaskModel,checkGuidedModel} from '../guided-model';
@@ -24,7 +25,7 @@ import {matchesPublicSearch,publicSearchAuthority,type PublicSearchAuthority} fr
 import {tabObjective} from './browser-objectives';
 import {nextZoom} from '../tab-operations';
 import {assertTabOriginAllowed,BLOCKED_ORIGINS_KEY} from '../blocked-origins';
-import {approvesNextMailPage,captureMailPreviews,captureApplicationEvidence,type ApplicationEvidence,type VisibleApplicationReview,applicationEvidenceCriteria,gmailApplicationQuestion,nextApplicationEvidencePage,applicationMailboxAdvance,sameApplicationMailbox,requestsOpenApplicationMessage,requestsUnreadApplicationReview,requestsAmbiguousApplicationReview,captureUnreadApplicationReview,mailboxPage,privateMailbox} from '../private-mail';
+import {approvesNextMailPage,captureMailPreviews,captureApplicationEvidence,type ApplicationEvidence,type UnreadReview,type VisibleApplicationReview,verifiedApplicationReviewTargets,applicationEvidenceCriteria,gmailApplicationQuestion,nextApplicationEvidencePage,applicationMailboxAdvance,sameApplicationMailbox,requestsOpenApplicationMessage,requestsUnreadApplicationReview,requestsAmbiguousApplicationReview,captureUnreadApplicationReview,mailboxPage,privateMailbox} from '../private-mail';
 import {parseNamedSite,parseSiteIntent,type SiteIntent,type TabPlacement} from '../site-intent';
 import {captureResponseEvidence} from './response-evidence';
 import {semanticPage,verifyDraft,scrollObservedRankedList,scrollObservedDocument} from './semantic-page';
@@ -1379,39 +1380,70 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     const tab=await same();
     if(!tab.url?.startsWith('https:')||privateSurface()||start&&new URL(tab.url).origin!==start.origin)return await incomplete();
     const from=tab.url,doc=await adapter.bindDocument({tabId:tab.id});
+    let nativeUnavailable=false;
     const capture=async()=>{
      await same();
      const [observation]=await adapter.executeScript({target:doc,func:captureNativeSearchRoute,args:[from,authority.query]});
      await same();signal.throwIfAborted();
-     if(observation?.documentId!==doc.documentIds[0]||!observation.result||observation.result.status==='unavailable')return null;
+     if(observation?.documentId!==doc.documentIds[0]||!observation.result||observation.result.status==='unavailable'){
+      nativeUnavailable=true;return null;
+     }
      return observation.result.status==='ready'?observation.result.url:undefined;
     };
     const destination=await awaitNativeSearchObservation(capture,signal);
-    if(!destination)return await incomplete();
-    const target=new URL(destination),source=new URL(from);
-    if(target.origin!==source.origin||target.href===from||target.searchParams.size!==1)return await incomplete();
-    await assertSiteAccess(destination);
-    await stage();reserved=true;await record(searchId,'dispatching');
-    if(await capture()!==destination)throw Error('Search control changed');
-    if((await adapter.bindDocument({tabId:tab.id})).documentIds[0]!==doc.documentIds[0])throw Error('Search document changed');
-    await same();signal.throwIfAborted();
-    dispatched=true;
-    await adapter.navigateTab(tab.id,destination);
-    if(!await waitForTab(tab.id,raw=>raw===destination))throw Error('Search destination unverified');
-    const reached=await adapter.bindDocument({tabId:tab.id});
-    if(reached.documentIds[0]===doc.documentIds[0])throw Error('No new search document');
-    const verifiedEvidence=await awaitNativeSearchObservation(async()=>{
-     await same();
-     const [evidence]=await adapter.executeScript({target:reached,func:captureNativeSearchResult,args:[destination]});
-     await same();
-     return evidence?.documentId!==reached.documentIds[0]?null:evidence.result===true?true:undefined;
-    },signal);
-    if(!verifiedEvidence)throw Error('Search results unverified');
+    if(!destination){
+     // A declared GET route always takes precedence. Scripted UI gets no
+     // fallback after ambiguity, loss of source binding, or possible dispatch.
+     if(nativeUnavailable||await capture()!==undefined||publicResearchUrl(from)!==from)return await incomplete();
+     const nonce=crypto.randomUUID();
+     const liveSearch=async(operation:ScriptedSearchOperation)=>{
+      await same();signal.throwIfAborted();
+      const [observation]=await adapter.executeScript({target:doc,func:scriptedSiteSearch,args:[from,authority.query,nonce,operation]});
+      await same();signal.throwIfAborted();
+      return observation?.documentId===doc.documentIds[0]?observation.result:undefined;
+     };
+     if(await liveSearch('capture')!=='ready')return await incomplete();
+     await stage();reserved=true;await record(searchId,'dispatching');
+     if(await capture()!==undefined||(await adapter.bindDocument({tabId:tab.id})).documentIds[0]!==doc.documentIds[0])
+      throw Error('Scripted search control changed');
+     await same();signal.throwIfAborted();
+     dispatched=true;
+     const launched=await liveSearch('dispatch');
+     // Only an explicit same-document refusal proves the effect did not fire.
+     if(launched==='unavailable'){dispatched=false;throw Error('Scripted search preflight refused')}
+     if(launched!=='dispatched')throw Error('Scripted search outcome unknown');
+     const evidence=await awaitNativeSearchObservation(async()=>{
+      const found=await liveSearch('verify');
+      return found==='verified'?true:found==='pending'?undefined:null;
+     },signal);
+     if(!evidence)throw Error('Scripted search results unverified');
+    }else{
+     const target=new URL(destination),source=new URL(from);
+     if(target.origin!==source.origin||target.href===from||target.searchParams.size!==1)return await incomplete();
+     await assertSiteAccess(destination);
+     await stage();reserved=true;await record(searchId,'dispatching');
+     if(await capture()!==destination)throw Error('Search control changed');
+     if((await adapter.bindDocument({tabId:tab.id})).documentIds[0]!==doc.documentIds[0])throw Error('Search document changed');
+     await same();signal.throwIfAborted();
+     dispatched=true;
+     await adapter.navigateTab(tab.id,destination);
+     if(!await waitForTab(tab.id,raw=>raw===destination))throw Error('Search destination unverified');
+     const reached=await adapter.bindDocument({tabId:tab.id});
+     if(reached.documentIds[0]===doc.documentIds[0])throw Error('No new search document');
+     const verifiedEvidence=await awaitNativeSearchObservation(async()=>{
+      await same();
+      const [evidence]=await adapter.executeScript({target:reached,func:captureNativeSearchResult,args:[destination]});
+      await same();
+      return evidence?.documentId!==reached.documentIds[0]?null:evidence.result===true?true:undefined;
+     },signal);
+     if(!verifiedEvidence)throw Error('Search results unverified');
+    }
     await record(searchId,'verified');verified=true;
     await finish('completed');
     options.diagnostic?.({provider:'deterministic',action:'search',stage:'completion',verification:'verified',dispatchState:'verified',
      terminalReason:'verified',recovery:0,taskId,objectiveId:searchId});
-    return {kind:'result',message:'Verified the search results page on this website.',resourceId:await rememberReachedResource()};
+    return destination?{kind:'result',message:'Verified the search results page on this website.',resourceId:await rememberReachedResource()}:
+     {kind:'result',message:'Verified the live search results on this website.'};
    }catch{
     if(navReserved&&!navSettled)await record('o1',navDispatched?'uncertain':'not_dispatched').catch(()=>{});
     if(reserved&&!verified)await record(searchId,dispatched?'uncertain':'not_dispatched').catch(()=>{});
@@ -1449,57 +1481,85 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       await same();signal.throwIfAborted();
       if(current?.documentId!==offer.documentId||current.result?.fingerprint!==offer.fingerprint)return stale;
      }
-     const captureReview=async(document:typeof doc,approved?:import('../private-mail').UnreadReview,inspectOnly=false)=>{
+     const captureReview=async(document:typeof doc,approved?:UnreadReview,inspectOnly=false,pageUrl=inbox)=>{
       const [row]=ambiguousMailReview?
-       await adapter.executeScript({target:document,func:captureApplicationEvidence,args:[inbox,today,null,false,null,{limit,approved:approved??null,inspectOnly}]}):
-       await adapter.executeScript({target:document,func:captureUnreadApplicationReview,args:[inbox,approved??null,limit,inspectOnly]});
+       await adapter.executeScript({target:document,func:captureApplicationEvidence,args:[pageUrl,today,null,false,null,{limit,approved:approved??null,inspectOnly}]}):
+       await adapter.executeScript({target:document,func:captureUnreadApplicationReview,args:[pageUrl,approved??null,limit,inspectOnly]});
       if(row?.documentId!==document.documentIds[0])return undefined;
       const result=row.result;
       if(result===null)return null;
       return result&&('fingerprint' in result?result.review:result);
      };
-     const received=await captureReview(doc);await same();signal.throwIfAborted();
-     const reviews=received?.kind==='candidate'?[received.review]:received?.kind==='shortlist'?received.reviews:[];
+     const received=offer?.targets?undefined:await captureReview(doc);await same();signal.throwIfAborted();
+     const reviews=offer?.targets??(received?.kind==='candidate'?[received.review]:received?.kind==='shortlist'?received.reviews:[])
+      .map(review=>({review,pageUrl:inbox}));
      if(!reviews.length)return {...localOnly,message:ambiguousMailReview?
-      'No unique ambiguous confirmations with verifiable thread links were found on this visible Gmail page. No message was opened.':
+      'No unique ambiguous confirmations with verifiable thread links were found on the verified Gmail pages. No message was opened.':
       'I couldn’t verify '+(limit===1?'one unambiguous unread confirmation':'an unambiguous shortlist of unread confirmations')+' in this inbox. No message was opened.'};
-     const objectives=Array.from({length:reviews.length*2-1},(_,index)=>({
-      id:'o'+(index+1),requirement:index%2?'navigate' as const:'mail_thread_open' as const,dependsOn:index?['o'+index]:[],
+     if(reviews.length>limit||reviews.some(({pageUrl})=>!sameApplicationMailbox(inbox,pageUrl)))return {...localOnly,message:'The scanned inbox pages no longer match this Gmail account. No message was opened.'};
+     const firstRevisit=reviews[0].pageUrl!==inbox;
+     const objectives=Array.from({length:reviews.length*2-1+Number(firstRevisit)},(_,index)=>({
+      id:'o'+(index+1),requirement:(index+Number(firstRevisit))%2?'navigate' as const:'mail_thread_open' as const,dependsOn:index?['o'+index]:[],
      }));
      const record=async(actionId:number,phase:JournalEvent['phase'])=>{
-      const event:JournalEvent={taskId,actionId,objectiveId:'o'+actionId,operation:actionId%2?'mail_thread_open':'navigate',objectives,
+      const event:JournalEvent={taskId,actionId,objectiveId:'o'+actionId,operation:objectives[actionId-1].requirement,objectives,
        phase,...(phase==='verified'?{objectiveVerified:true as const}:{})};
       await recordSessionAttempt(event);
       if(journal&&journalScope)await journal.record(journalScope,event);
      };
      let inboxDoc=doc,opened=0,uncertain=false,journalStarted=false,unverified=0,completionNote='';
      const companies=new Map<string,string>();
-     for(const [index,review] of reviews.entries()){
-      const actionId=index*2+1;
+     const stage=async()=>{
+      if(journal&&journalScope&&!journalStarted){await journal.begin(journalScope);await journal.stageObjectives(journalScope,objectives);journalStarted=true}
+     };
+     const readyForReview=async(review:UnreadReview,pageUrl:string)=>{
+      for(let attempt=0;attempt<8;attempt++){
+       const current=await same();signal.throwIfAborted();
+       if(current.id!==tab.id||current.url!==pageUrl)return false;
+       const candidate=await captureReview(inboxDoc,review,true,pageUrl);
+       await same();signal.throwIfAborted();
+       if(candidate?.kind==='candidate')return true;
+       await new Promise(resolve=>setTimeout(resolve,150));
+      }
+      return false;
+     };
+     if(firstRevisit){
+      let reserved=false,possible=false;
+      try{
+       await stage();reserved=true;await record(1,'dispatching');
+       const source=await same();signal.throwIfAborted();
+       if(source.id!==tab.id||source.url!==inbox)throw Error('Inbox changed');
+       possible=true;
+       const moved=await adapter.navigateTab(tab.id,reviews[0].pageUrl);
+       if(moved?.id!==tab.id||!await waitForTab(tab.id,url=>url===reviews[0].pageUrl))throw Error('Earlier inbox page not verified');
+       inboxDoc=await adapter.bindDocument({tabId:tab.id});
+       if(!await readyForReview(reviews[0].review,reviews[0].pageUrl))throw Error('Earlier receipt not verified');
+       await record(1,'verified');
+      }catch{
+       if(reserved)await record(1,possible?'uncertain':'not_dispatched').catch(()=>{});
+       if(journal&&journalScope&&journalStarted)await journal.finish(journalScope,possible?'uncertain':'partial').catch(()=>{});
+       signal.throwIfAborted();
+       return {...localOnly,message:'The earlier scanned Gmail page could not be reverified. No message was opened and the navigation was not repeated.'};
+      }
+     }
+     for(const [index,{review,pageUrl}] of reviews.entries()){
+      const actionId=index*2+1+Number(firstRevisit);
       let reserved=false,possible=false,settled=false,returning=false;
       try{
-       if(index){
-        let ready=false;
-        for(let attempt=0;attempt<8&&!ready;attempt++){
-         await same();signal.throwIfAborted();
-         const candidate=await captureReview(inboxDoc,review,true);
-         await same();signal.throwIfAborted();
-         ready=candidate?.kind==='candidate';
-         if(!ready)await new Promise(resolve=>setTimeout(resolve,150));
-        }
-        if(!ready){completionNote='The next shortlisted message could not be reverified. No additional message was opened.';break}
+       if((index||offer)&&!await readyForReview(review,pageUrl)){
+        completionNote='The next shortlisted message could not be reverified. No additional message was opened.';break;
        }
        if(await options.reviewDraft({origin:'https://mail.google.com',label:review.subject,operation:ambiguousMailReview?'open_mail':'open_unread_mail',
         text:'Opening this message may mark it as read in Gmail. Its contents will be checked only on this device.'})!==true){
         completionNote=ambiguousMailReview?(opened?'The next message was not opened.':'The message was not opened.'):
          opened?'The next unread message was not opened.':'The unread message was not opened.';break;
        }
-       if(journal&&journalScope&&!journalStarted){await journal.begin(journalScope);await journal.stageObjectives(journalScope,objectives);journalStarted=true}
+       await stage();
        reserved=true;await record(actionId,'dispatching');
        await adapter.bindDocument(inboxDoc);const current=await same();signal.throwIfAborted();
-       if(current.id!==tab.id||current.url!==inbox)throw Error('Inbox changed');
+       if(current.id!==tab.id||current.url!==pageUrl)throw Error('Inbox changed');
        possible=true;
-       const clicked=await captureReview(inboxDoc,review);
+       const clicked=await captureReview(inboxDoc,review,false,pageUrl);
        if(clicked===null){possible=false;throw Error('Reviewed message changed')}
        if(clicked?.kind!=='clicked'||!await waitForTab(tab.id,url=>url===review.url))
         throw Error('Unread thread unverified');
@@ -1522,9 +1582,11 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        if(currentThread.id!==tab.id||currentThread.url!==review.url)throw Error('Thread changed');
        reserved=true;await record(actionId+1,'dispatching');
        signal.throwIfAborted();await same();possible=true;
-       const moved=await adapter.navigateTab(tab.id,inbox);
-       if(moved?.id!==tab.id||!await waitForTab(tab.id,url=>url===inbox))throw Error('Inbox return unverified');
-       inboxDoc=await adapter.bindDocument({tabId:tab.id});await same();await record(actionId+1,'verified');settled=true;
+       const next=reviews[index+1],moved=await adapter.navigateTab(tab.id,next.pageUrl);
+       if(moved?.id!==tab.id||!await waitForTab(tab.id,url=>url===next.pageUrl))throw Error('Inbox return unverified');
+       inboxDoc=await adapter.bindDocument({tabId:tab.id});await same();
+       if(offer&&!await readyForReview(next.review,next.pageUrl))throw Error('Next receipt is not verified');
+       await record(actionId+1,'verified');settled=true;
       }catch{
        if(reserved&&!settled)await record(actionId+(returning?1:0),possible?'uncertain':'not_dispatched').catch(()=>{});
        uncertain=possible&&!settled;
@@ -1543,7 +1605,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      if(offer){
       const combined=new Map(offer.previewEmployers.map(company=>[company.normalize('NFKC').toLowerCase(),company]));
       for(const [key,value] of companies)combined.set(key,value);
-      return {...localOnly,message:'Checked '+opened+' approved Gmail '+(opened===1?'message body':'message bodies')+' from the previously scanned page. '+
+      return {...localOnly,message:'Checked '+opened+' approved Gmail '+(opened===1?'message body':'message bodies')+' from the previously scanned '+(offer.targets?.some(target=>target.pageUrl!==inbox)?'pages. ':'page. ')+
        (combined.size?'Employers confirmed by the preview or body evidence: '+[...combined.values()].join(', ')+'. ':'No employer could be verified. ')+
        (unverified?unverified+' reviewed message(s) still lacked verified employer or date evidence. ':'')+
        (completionNote?completionNote+' ':'')+'Scope: receipts dated '+today+' (local time). This does not establish submission dates or complete mailbox coverage.'};
@@ -2019,6 +2081,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     mailApplications:mailToday?async(checkSignal,advance)=>{
      const date=new Date(),today=[date.getFullYear(),String(date.getMonth()+1).padStart(2,'0'),String(date.getDate()).padStart(2,'0')].join('-');
      const companies=new Map<string,string>(),visited=new Set<string>();
+     const reviewedPages:{url:string;fingerprint:string;routeBound?:boolean;reviews:readonly UnreadReview[]}[]=[];
+     let previousPageUrl:string|undefined;
      let pages=0,scanned=0,ambiguous=0,missingDate=0,missingEmployer=0,unreadable=0,uninspected=0,rendered=0,duplicates=0,earlier=0,confirmedRows=0,hasMore=false,earlierRowsUnchecked=false;
      const excluded={declined:0,recruiting:0,other:0};
      const report=(partial:boolean,visibleReview?:VisibleApplicationReview)=>{
@@ -2032,7 +2096,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        (unreadable?' '+unreadable+' rendered message '+(unreadable===1?'row had':'rows had')+' no readable subject and could not be checked.':'')+
        (uninspected>unreadable?' In total, '+uninspected+' rows could not be fully inspected or verified ('+rendered+
         ' rendered; '+duplicates+' duplicate or conflicting rows).':'')+
-        ' Message bodies were not inspected.'+(visibleReview?' You can review the ambiguous confirmations on the currently verified page. Each opening requires approval.':'')+
+        ' Message bodies were not inspected.'+(visibleReview?' You can review a shortlist of ambiguous confirmations from verified Gmail pages. Each opening requires approval.':'')+
        (earlierRowsUnchecked?' Earlier inbox rows were not inspected.':'')+
        (hasMore||partial?' More rows or pages may be available; they weren’t checked.':'');
       return {message:scope+found+remainder+' Email dates do not verify when you submitted an application. Applications without a receipt in these rows were not checked.',
@@ -2074,20 +2138,28 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        earlier+=currentPage.otherDateReceipts??0;confirmedRows+=currentPage.verifiedReceiptRows??0;
        for(const category of ['declined','recruiting','other'] as const)excluded[category]+=currentPage.excluded?.[category]??0;
        for(const company of currentPage.companies)companies.set(company.normalize('NFKC').toLowerCase(),company);
-       if((currentPage.coverage?.uninspected??currentPage.unreadable)||!hasMore||pages===3){
-        const source=await same(),url=source.url;
-        if(!url||!currentPage.ambiguous)return report(false);
-        const limit:1|2|3=currentPage.ambiguous>=3?3:currentPage.ambiguous===2?2:1;
-        const [probe]=await adapter.executeScript({target:doc,func:captureApplicationEvidence,args:[url,today,null,false,null,{limit}]});
+       const source=await same(),sourceUrl=source.url;
+       if(!sourceUrl||!privateMailbox(sourceUrl))return report(true);
+       let reviews:UnreadReview[]=[];
+       if(currentPage.ambiguous){
+        const [probe]=await adapter.executeScript({target:doc,func:captureApplicationEvidence,
+         args:[sourceUrl,today,null,false,null,{limit:3}]});
         await same();checkSignal.throwIfAborted();
-        const candidates=probe?.documentId===doc.documentIds[0]&&probe.result?.fingerprint===currentPage.fingerprint?probe.result.review:undefined;
-        const count=candidates?.kind==='candidate'?1:candidates?.kind==='shortlist'?candidates.reviews.length:0;
-        return report(false,count?{limit:count>=3?3:count===2?2:1,windowId,tabId:source.id,documentId:doc.documentIds[0],url,date:today,
-         fingerprint:currentPage.fingerprint,previewEmployers:[...companies.values()]}:undefined);
+        const candidate=probe?.documentId===doc.documentIds[0]&&probe.result?.fingerprint===currentPage.fingerprint?probe.result.review:undefined;
+        reviews=candidate?.kind==='shortlist'?candidate.reviews:candidate?.kind==='candidate'?[candidate.review]:[];
        }
-       const tab=await same(),verifiedDocument=await adapter.bindDocument(doc);
-       if(!tab.url||!privateMailbox(tab.url))return report(true);
-       const sourceUrl=tab.url;
+       const previousNumber=previousPageUrl?Number(/\/p([1-9]\d*)$/i.exec(previousPageUrl)?.[1]??1):0;
+       const routeBound=previousPageUrl?
+        !!currentPage.coverage?.range&&applicationMailboxAdvance(previousPageUrl,sourceUrl,previousNumber)==='exact_next_route':
+        (currentPage.coverage?.range?.first??1)===1||/\/p[1-9]\d*$/i.test(sourceUrl);
+       reviewedPages.push({url:sourceUrl,fingerprint:currentPage.fingerprint,routeBound,reviews});
+       if((currentPage.coverage?.uninspected??currentPage.unreadable)||!hasMore||pages===3){
+        const targets=verifiedApplicationReviewTargets(reviewedPages,{url:sourceUrl,fingerprint:currentPage.fingerprint});
+        const count=targets.length;
+        return report(false,count?{limit:count>=3?3:count===2?2:1,windowId,tabId:source.id,documentId:doc.documentIds[0],url:sourceUrl,date:today,
+         fingerprint:currentPage.fingerprint,previewEmployers:[...companies.values()],targets}:undefined);
+       }
+       const verifiedDocument=await adapter.bindDocument(doc);
        let next:ApplicationEvidence|undefined;
        const phase=await advance(async()=>{
         checkSignal.throwIfAborted();
@@ -2103,6 +2175,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
         return next?'verified':'uncertain';
        });
        if(phase!=='verified'||!next)return report(true);
+       previousPageUrl=sourceUrl;
        read=next;
       }
      }catch(error){checkSignal.throwIfAborted();if(!pages)throw error}

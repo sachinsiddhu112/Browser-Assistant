@@ -20,6 +20,8 @@ type SourceAuthority=
  | {kind:'repository_search';query:string}
  | {kind:'repository_compare'}
  | {kind:'repository_open'}
+ | {kind:'tab_headings'}
+ | {kind:'heading_comparison'}
  | {kind:'tab';operation:TabObjective['operation']}
  | {kind:'draft'}
  | {kind:'summary';count?:number;heading?:string;sectionPosition?:number;paragraphsOnly?:true}
@@ -33,12 +35,12 @@ export function resourceOutputKind(o:BoundObjective):BrowserResourceOutput['outp
  const a=o.authority;
  return a.kind==='tab'&&a.operation==='new'?'tab':
   (a.kind==='item'||a.kind==='named_item')&&a.action==='play'&&o.requirement==='play_media'?'playback_page':
-  (a.kind==='summary'||a.kind==='page_discovery')&&o.requirement==='summarize_page'?'read_page':
+  (a.kind==='summary'||a.kind==='page_discovery'||a.kind==='tab_headings')&&o.requirement==='summarize_page'?'read_page':
   a.kind==='navigate'||a.kind==='restore_search'||a.kind==='search'||a.kind==='reviewed_search_item'||(a.kind==='item'||a.kind==='named_item')&&a.action==='open'?'page':undefined;
 }
 export function acceptsResourceOutput(o:BoundObjective,key:BrowserResourceOutput['outputKey']){
  const a=o.authority;
- if(key==='read_page'&&a.kind!=='tab')return a.kind==='search'&&!!a.section;
+ if(key==='read_page'&&a.kind!=='tab')return a.kind==='heading_comparison'||a.kind==='search'&&!!a.section;
  if(key==='playback_page'&&a.kind!=='tab')return ['list','summary','page_discovery'].includes(a.kind);
  if(a.kind==='navigate')return key==='tab'&&a.destination.tab==='current';
  if(a.kind==='tab')return ['mute','unmute','zoom_in','zoom_out','zoom_reset','reset_zoom'].includes(a.operation);

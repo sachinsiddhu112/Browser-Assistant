@@ -273,3 +273,7 @@ The next PR #28 revision integrates relationship-scoped context, versioned objec
 
 ### PR #29: structured intent and verified composition
 See [the PR #29 acceptance register](PR29-ACCEPTANCE.md) for current implementation coverage, fixture regressions, and remaining verification. The draft is not deployed.
+
+### PR #29 follow-through
+
+The Run task path now includes explicit spoken/numbered sequencing, local typed two-tab heading comparison, bounded retry of an effect-free pinned read, nested lazy link discovery, an eligible scripted live-search lane, and approved Gmail evidence review across uniquely pinned scan pages. The legacy reviewed video workflow now pins and rechecks the selection and dispatches playback at most once. Five deterministic BA-1 tab fixtures now export measured effects and latency. See [the acceptance matrix](PR29-ACCEPTANCE.md#follow-through-changes-on-this-branch) for exact supported scope and [PR checks](https://github.com/sachinsiddhu112/Browser-Assistant/pull/29/checks) for the latest tested head. These are controlled cases; live acceptance remains unverified.

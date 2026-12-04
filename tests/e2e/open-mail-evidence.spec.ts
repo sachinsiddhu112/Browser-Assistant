@@ -206,3 +206,65 @@ test('ambiguous Gmail previews lead only to separately reviewed local body evide
   expect(JSON.stringify(state.session)).not.toMatch(/Example Labs|PRIVATE-|ambiguousThread01|A portal sent a receipt/);
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
+
+test('Run task can approve frozen receipt candidates across exact Gmail page routes',async()=>{
+ const dir=await mkdtemp(resolve(tmpdir(),'assistant-gmail-pages-'));
+ const extension=resolve('apps/extension/.output/chrome-mv3-test');
+ const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
+  args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ try{
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  const inbox='https://mail.google.com/mail/u/0/#inbox',page2=inbox+'/p2';
+  const date=new Date(),today=[date.getFullYear(),String(date.getMonth()+1).padStart(2,'0'),String(date.getDate()).padStart(2,'0')].join('-');
+  await context.route('https://mail.google.com/**',route=>route.fulfill({contentType:'text/html; charset=utf-8',body:`<!doctype html>
+   <main></main><script>
+    const main=document.querySelector('main'),keys=['threadPage001','threadPage002'],subjects=['First portal receipt','Second portal receipt'];
+    const date='<time datetime="${today}">Today</time>';
+    const receipt=(i)=>'<tr class="zA zE"><td><a class="receipt" href="#inbox/'+keys[i]+'"><span class="bog">'+subjects[i]+'</span></a>'+
+     '<span class="y2">We received your application. PRIVATE-PREVIEW</span>'+date+'</td></tr>';
+    function render(){
+     const suffix=location.hash.split('/')[1],i=keys.indexOf(suffix);
+     if(i>=0){
+      main.innerHTML='<h2 class="hP">'+subjects[i]+'</h2><article data-message-id="fixture">'+date+
+       '<div class="a3s aiL"><p>Thank you for applying to '+['First Labs','Second Labs'][i]+' for the developer role.</p></div></article>';
+      return;
+     }
+     const second=suffix==='p2';
+     main.innerHTML='<div class="Dj">'+(second?'3-3 of 3':'1-2 of 3')+'</div><table>'+receipt(second?1:0)+
+      (second?'':'<tr class="zA"><td><span class="bog">Application received: Preview Corp</span>'+date+'</td></tr>')+
+      '</table>'+(second?'':'<button id="older" aria-label="Older">Older</button>');
+     main.querySelector('#older')?.addEventListener('click',()=>{location.hash='#inbox/p2'});
+     main.querySelector('.receipt').addEventListener('click',()=>{sessionStorage.opened=(sessionStorage.opened??'')+(second?'2':'1')});
+    }
+    addEventListener('hashchange',render);render();
+   </script>`}));
+  const mail=await context.newPage();await mail.goto(inbox);
+  const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  await panel.evaluate(()=>{Object.assign(globalThis,{mailRequests:0});
+   globalThis.fetch=async()=>{(globalThis as any).mailRequests++;throw Error('Private evidence must stay local')};
+  });
+  const result=panel.locator('.result-message');
+  const opened=()=>mail.evaluate(()=>sessionStorage.opened??'');
+  await panel.getByRole('textbox',{name:'Command'}).fill("Check today's Gmail job application confirmations and tell me which companies I applied to");
+  await mail.bringToFront();await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  await expect(result).toContainText('2 pages');
+  await expect(mail).toHaveURL(page2);
+  expect(await opened()).toBe('');
+  await panel.getByRole('button',{name:'Review ambiguous confirmations from scanned Gmail pages'}).evaluate((el:HTMLButtonElement)=>el.click());
+  const review=panel.getByRole('region',{name:'Gmail confirmation review'});
+  await expect(review).toContainText('First portal receipt');
+  await expect(mail).toHaveURL(inbox);
+  expect(await opened()).toBe('');
+  await review.getByRole('button',{name:'Open this message'}).evaluate((el:HTMLButtonElement)=>el.click());
+  await expect(review).toContainText('Second portal receipt');
+  await expect(mail).toHaveURL(page2);
+  expect(await opened()).toBe('1');
+  await review.getByRole('button',{name:'Cancel'}).evaluate((el:HTMLButtonElement)=>el.click());
+  await expect(result).toContainText('Preview Corp, First Labs');
+  await expect(result).toContainText('The next message was not opened.');
+  expect(await opened()).toBe('1');
+  const privateState=await panel.evaluate(async()=>({requests:(globalThis as any).mailRequests,session:await chrome.storage.session.get(null)}));
+  expect(privateState.requests).toBe(0);
+  expect(JSON.stringify(privateState.session)).not.toMatch(/PRIVATE-PREVIEW|First Labs|Second Labs|threadPage001|First portal receipt/);
+ }finally{await context.close();await rm(dir,{recursive:true,force:true})}
+});

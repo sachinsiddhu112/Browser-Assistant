@@ -9,7 +9,7 @@ for(const [id,goal,expected,verified] of [
  ['BA-14','Unmute this tab.','Tab unmuted',1],
  ['BA-15','Zoom out twice.','Page zoom is 100%',2],
  ['BA-18','Go back to the previous page.','Use Chrome’s Back button.',0],
-] as const)test(id+': '+goal,async()=>{
+] as const)test(id+': '+goal,async({},testInfo)=>{
  const directory=await mkdtemp(resolve(tmpdir(),'assistant-tab-benchmark-'));
  const extension=resolve('apps/extension/.output/chrome-mv3-test');
  const context=await chromium.launchPersistentContext(directory,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
@@ -33,15 +33,49 @@ for(const [id,goal,expected,verified] of [
    await chrome.tabs.setZoom(sourceId,1.25);
    await chrome.tabs.update(sourceId,{muted:true});
   },{sourceId,nextId});
-  await panel.evaluate(()=>{
-   Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{availability:async()=> 'unavailable'}});
-   globalThis.fetch=async()=>{throw Error('These exact tab commands should not call the cloud planner')};
-  });
+  const windowId=await worker.evaluate(async tab=>(await chrome.tabs.get(tab)).windowId,sourceId);
+  await panel.evaluate(({sourceId,nextId,windowId})=>{
+   const metrics={cloud:0,onDevice:0,create:0,activate:0,mute:0,zoom:0,zoomSettings:0,otherEffects:0,wrongTargets:0,historicalClarification:false};
+   Object.assign(globalThis,{tabBenchmarkMetrics:metrics});
+   Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{availability:async()=> 'available',create:async()=>{
+    metrics.onDevice++;throw Error('A deterministic tab command should not create a model session');
+   }}});
+   globalThis.fetch=async()=>{metrics.cloud++;throw Error('These exact tab commands should not call the cloud planner')};
+   const create=chrome.tabs.create.bind(chrome.tabs),update=chrome.tabs.update.bind(chrome.tabs);
+   const zoom=chrome.tabs.setZoom.bind(chrome.tabs),settings=chrome.tabs.setZoomSettings.bind(chrome.tabs);
+   const remove=chrome.tabs.remove.bind(chrome.tabs),reload=chrome.tabs.reload.bind(chrome.tabs);
+   chrome.tabs.create=async options=>{
+    metrics.create++;
+    if(options.windowId!==windowId||options.active!==true||options.url&&options.url!=='about:blank')metrics.wrongTargets++;
+    return create(options);
+   };
+   chrome.tabs.update=async (tab,options)=>{
+    if(options.active){metrics.activate++;if(tab!==nextId)metrics.wrongTargets++}
+    if(typeof options.muted==='boolean'){metrics.mute++;if(tab!==sourceId)metrics.wrongTargets++}
+    if(options.url||!options.active&&typeof options.muted!=='boolean')metrics.otherEffects++;
+    return update(tab,options);
+   };
+   chrome.tabs.setZoom=async(tab,value)=>{metrics.zoom++;if(tab!==sourceId)metrics.wrongTargets++;return zoom(tab,value)};
+   chrome.tabs.setZoomSettings=async(tab,options)=>{
+    metrics.zoomSettings++;
+    if(tab!==sourceId||options.scope!=='per-tab'||options.mode!=='automatic')metrics.wrongTargets++;
+    return settings(tab,options);
+   };
+   chrome.tabs.remove=async tabs=>{metrics.otherEffects++;return remove(tabs)};
+   chrome.tabs.reload=async(tab,options)=>{metrics.otherEffects++;return reload(tab,options)};
+   new MutationObserver(()=>{
+    if(document.querySelector('[aria-label="Choose an earlier page"],[aria-label="Choose an earlier result list"]')||
+      /Which (?:earlier|previously visited) (?:page|result list)/i.test(document.querySelector('.result-message')?.textContent??''))
+     metrics.historicalClarification=true;
+   }).observe(document.body,{subtree:true,childList:true,characterData:true});
+  },{sourceId,nextId,windowId});
   const count=context.pages().length;
   await panel.getByRole('textbox',{name:'Command'}).fill(goal);
   await source.bringToFront();
+  const started=performance.now();
   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
   await expect(panel.locator('.result-message')).toContainText(expected);
+  const taskResultMs=Math.round(performance.now()-started);
   if(verified)await expect(panel.locator('.task-outcome summary')).toContainText('completed ('+verified+'/'+verified+' verified)');
   else{
    await expect(panel.locator('.task-outcome summary')).not.toContainText('completed (1/1 verified)');
@@ -56,6 +90,17 @@ for(const [id,goal,expected,verified] of [
   },sourceId);
   expect(state).toMatchObject({url:'https://example.com/current',muted:id!=='BA-14',zoom:id==='BA-15'?1:1.25});
   if(id==='BA-12')expect(state.active).toBe(nextId);
+  const measured=await panel.evaluate(()=>(globalThis as any).tabBenchmarkMetrics);
+  expect(measured).toEqual({
+   cloud:0,onDevice:0,create:id==='BA-11'?3:0,activate:id==='BA-12'?1:0,mute:id==='BA-14'?1:0,
+   zoom:id==='BA-15'?2:0,zoomSettings:id==='BA-15'?2:0,otherEffects:0,wrongTargets:0,historicalClarification:false,
+  });
+  await testInfo.attach('verified-browser-command-metrics-v1',{contentType:'application/json',body:JSON.stringify({
+   outcome:verified?'completed':'blocked',taskResultMs,
+   verifiedEffects:verified,auxiliaryEffectCalls:measured.zoomSettings,effectCalls:measured.create+measured.activate+measured.mute+measured.zoom+measured.otherEffects,
+   wrongTargets:measured.wrongTargets,cloudCalls:measured.cloud,onDeviceCalls:measured.onDevice,
+   historicalClarifications:Number(measured.historicalClarification),
+  })});
  }finally{await context.close();await rm(directory,{recursive:true,force:true})}
 });
 

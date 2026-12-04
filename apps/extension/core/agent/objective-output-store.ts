@@ -12,11 +12,15 @@ export class ObjectiveOutputStore{
   validateObjectiveSpecs(graph);
   for(const objective of graph){
    const declared=new Set<string>();
+   const headingComparison=objective.authority.kind==='heading_comparison';
+   if(headingComparison&&(objectiveInputs(objective).length!==2||objective.dependsOn.length!==2))
+    throw Error('A heading comparison requires two explicit read inputs');
    for(const input of objectiveInputs(objective)){
     const ref=ObjectiveOutputReference.parse(input),producer=graph.find(item=>item.id===ref.objectiveId);
     const allowed=ref.outputKey==='collection'?objective.authority.kind==='item'&&producer?.requirement==='list_items':
      !!producer&&resourceOutputKind(producer)===ref.outputKey&&acceptsResourceOutput(objective,ref.outputKey);
-    if(!allowed||!objective.dependsOn.includes(ref.objectiveId)||!this.revisions.has(ref.objectiveId)||ref.revision!==1||
+    if(!allowed||headingComparison!==(producer?.authority.kind==='tab_headings')||
+     !objective.dependsOn.includes(ref.objectiveId)||!this.revisions.has(ref.objectiveId)||ref.revision!==1||
      declared.has(ref.objectiveId+':'+ref.outputKey))throw Error('Invalid declared objective input');
     declared.add(ref.objectiveId+':'+ref.outputKey);
    }
@@ -47,6 +51,8 @@ export class ObjectiveOutputStore{
   const output=VerifiedObjectiveOutput.parse(value);
   const producer=this.graph.find(o=>o.id===output.objectiveId);
   if(output.taskId!==this.taskId||output.revision!==this.revisions.get(output.objectiveId)||(!producer||(output.outputKey==='collection'?producer.requirement!=='list_items':resourceOutputKind(producer)!==output.outputKey))||
+   output.outputKey==='read_page'&&((output.read.kind==='tab_headings')!==(producer.authority.kind==='tab_headings')||
+    output.read.kind==='tab_headings'&&(output.read.count>8||output.read.topicKey!==undefined))||
    !this.dependenciesVerified(output.objectiveId,verified)||this.outputs.has(output.objectiveId)||this.seenActions.has(output.actionId))throw Error('Invalid verified objective output');
   this.outputs.set(output.objectiveId,structuredClone(output));this.seenActions.add(output.actionId);
  }

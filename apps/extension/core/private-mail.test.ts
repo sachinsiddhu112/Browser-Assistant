@@ -1,5 +1,5 @@
 import {describe,expect,it,vi} from 'vitest';
-import {applicationEvidenceCriteria,captureApplicationEvidence,gmailApplicationQuestion,applicationMailboxAdvance,sameApplicationMailbox,mailboxPage,mailPreviewCount,nextApplicationEvidencePage,privateMailbox,requestsTodayApplications,requestsOpenApplicationMessage,requestsUnreadApplicationReview,requestsAmbiguousApplicationReview} from './private-mail';
+import {applicationEvidenceCriteria,captureApplicationEvidence,gmailApplicationQuestion,applicationMailboxAdvance,sameApplicationMailbox,mailboxPage,mailPreviewCount,nextApplicationEvidencePage,privateMailbox,requestsTodayApplications,requestsOpenApplicationMessage,requestsUnreadApplicationReview,requestsAmbiguousApplicationReview,verifiedApplicationReviewTargets} from './private-mail';
 describe('local inbox preview',()=>{
  it('recognizes common count and preview requests without interpreting mutations',()=>{
   expect(mailPreviewCount('read first five mails')).toBe(5);
@@ -215,4 +215,19 @@ it('requires an explicit bounded ambiguous Gmail review command',()=>{
   'Review one ambiguous Gmail application confirmation and reply',
   'Open an ambiguous Gmail application confirmation',
   'Review four ambiguous Gmail application confirmations'])expect(requestsAmbiguousApplicationReview(text)).toBeUndefined();
+});
+
+it('shortlists only exact independently revisit-able Gmail page and thread witnesses',()=>{
+ const inbox='https://mail.google.com/mail/u/0/#inbox',last=inbox+'/p2';
+ const candidate=(id:string)=>({url:inbox+'/'+id,subject:id,binding:'local witness'});
+ const first={url:inbox,fingerprint:'1',routeBound:true,reviews:[candidate('threadKey01')]};
+ const second={url:last,fingerprint:'2',routeBound:true,reviews:[candidate('threadKey02')]};
+ const current={url:last,fingerprint:'2'};
+ expect(verifiedApplicationReviewTargets([first,second],current)).toEqual([
+  {pageUrl:inbox,review:first.reviews[0]},{pageUrl:last,review:second.reviews[0]},
+ ]);
+ expect(verifiedApplicationReviewTargets([{...first,routeBound:false},second],current).map(t=>t.review)).toEqual(second.reviews);
+ expect(verifiedApplicationReviewTargets([first,{...second,url:inbox}],{url:inbox,fingerprint:'2'}).map(t=>t.review)).toEqual(second.reviews);
+ expect(verifiedApplicationReviewTargets([first,{...second,reviews:first.reviews}],current)).toEqual([]);
+ expect(verifiedApplicationReviewTargets([{...first,url:inbox.replace('/0/','/1/')},second],current).map(t=>t.review)).toEqual(second.reviews);
 });

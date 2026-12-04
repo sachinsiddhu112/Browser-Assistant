@@ -157,3 +157,52 @@ test('a separately requested same-document read can finish after an independent 
   expect(visits).toEqual(['https://example.com/start','https://example.com/notes']);
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
+
+test('Run task dispatches one eligible live site search and verifies only a fresh exact echo',async()=>{
+ const dir=await mkdtemp(resolve(tmpdir(),'assistant-live-site-search-'));
+ const extension=resolve('apps/extension/.output/chrome-mv3-test');
+ const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
+  args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ try{
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  const url='https://example.org/live-search',visits:string[]=[];
+  await context.route(/^https:/,route=>{
+   visits.push(route.request().url());
+   if(route.request().url()!==url)return route.abort();
+   return route.fulfill({contentType:'text/html',body:
+    '<main><search><label>Search docs <input id="query" type="search" name="q" aria-controls="results"></label></search>'+
+    '<section id="results" role="status"><h2>Search documentation</h2></section></main>'+
+    '<script>window.effects=[];const box=document.getElementById("query");'+
+    'for(const kind of ["input","submit","keydown","click"]) document.addEventListener(kind,event=>{'+
+    'window.effects.push(kind);if(kind==="input"){const query=box.value;setTimeout(()=>{'+
+    'document.querySelector("#results h2").textContent="Search results for "+(query==="TypeScript"?"stale topic":query);},250)}})</script>'});
+  });
+  const site=await context.newPage();await site.goto(url);
+  const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  await panel.evaluate(()=>{
+   (globalThis as any).livePlannerCalls=0;
+   globalThis.fetch=async()=>{(globalThis as any).livePlannerCalls++;throw Error('Unexpected provider call')};
+  });
+  const run=async(query:string)=>{
+   await panel.getByRole('textbox',{name:'Command'}).fill('Search this site for '+query);
+   await site.bringToFront();await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  };
+  const ledger=()=>panel.evaluate(async()=>{
+   const key='assistant.dispatch.attempts.'+(await chrome.windows.getCurrent()).id;
+   return (await chrome.storage.session.get(key))[key];
+  });
+  await run('C++ & React');
+  await expect(panel.locator('.result-message')).toContainText('Verified the live search results on this website.');
+  await expect(site).toHaveURL(url);
+  expect(await site.evaluate(()=>(window as any).effects)).toEqual(['input']);
+  expect((await ledger()).attempts).toMatchObject([{operation:'search',phase:'verified',objectiveVerified:true}]);
+  expect(JSON.stringify(await ledger())).not.toContain('C++');
+  await site.reload();
+  await run('TypeScript');
+  await expect(panel.locator('.result-message')).toContainText('couldn’t verify its results. It was not repeated.');
+  expect(await site.evaluate(()=>(window as any).effects)).toEqual(['input']);
+  expect((await ledger()).attempts).toMatchObject([{operation:'search',phase:'uncertain'}]);
+  expect(visits.filter(visit=>!visit.endsWith('/favicon.ico'))).toEqual([url,url]);
+  expect(await panel.evaluate(()=>(globalThis as any).livePlannerCalls)).toBe(0);
+ }finally{await context.close();await rm(dir,{recursive:true,force:true})}
+});
