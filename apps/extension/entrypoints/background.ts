@@ -1,6 +1,6 @@
 import {sessionReadResumeKey} from '../core/context/session-read-resume';
 import {readRouterReturn,routerReturnKey,routerReturnWitness} from '../core/context/router-return';
-import {guidedSessionAttemptsKey,interruptedGuidedAttempts,researchDispatchKey,routerSessionAttemptsKey,SessionAttempts,sessionAttemptsKey,type GuidedEffect,type RouterEffect} from '../core/context/session-attempts';
+import {applicationDispatchKey,guidedSessionAttemptsKey,interruptedGuidedAttempts,researchDispatchKey,routerSessionAttemptsKey,SessionAttempts,sessionAttemptsKey,type GuidedEffect,type RouterEffect} from '../core/context/session-attempts';
 import type {JournalEvent} from '../core/context/contracts';
 import {privateMailbox} from '../core/private-mail';
 import {assertOriginAllowed,assertTabOriginAllowed,readBlockedOrigins,UNKNOWN_HISTORY,BLOCKED_ORIGINS_KEY} from '../core/blocked-origins';
@@ -679,7 +679,7 @@ export default defineBackground(()=>{
   const blocked:unknown=changes[BLOCKED_ORIGINS_KEY]?.newValue;
   void resources.invalidate(p=>!Array.isArray(blocked)||blocked.includes(p.origin),'invalidated').catch(()=>{});
  });
- browser.windows.onRemoved.addListener(windowId=>{guidedAttempts.delete(windowId);routerAttempts.delete(windowId);void serial(async()=>{await browser.storage.session.remove([taskKey(windowId),chatKey(windowId),sessionAttemptsKey(windowId),guidedSessionAttemptsKey(windowId),routerSessionAttemptsKey(windowId),sessionRelationshipsKey(windowId),navigationProvenanceKey(windowId),sessionReadResumeKey(windowId),routerReturnKey(windowId),researchDispatchKey(windowId)]);await resources.clear(windowId)}).catch(()=>{})});
+ browser.windows.onRemoved.addListener(windowId=>{guidedAttempts.delete(windowId);routerAttempts.delete(windowId);void serial(async()=>{await browser.storage.session.remove([taskKey(windowId),chatKey(windowId),sessionAttemptsKey(windowId),guidedSessionAttemptsKey(windowId),routerSessionAttemptsKey(windowId),sessionRelationshipsKey(windowId),navigationProvenanceKey(windowId),sessionReadResumeKey(windowId),routerReturnKey(windowId),researchDispatchKey(windowId),applicationDispatchKey(windowId)]);await resources.clear(windowId)}).catch(()=>{})});
  // Chrome's automatic side-panel toggle intentionally skips the activeTab grant.
  // Use the normal action click, then open the panel during that same gesture.
  const canOpenPanel=typeof browser.sidePanel.open==='function';
@@ -711,7 +711,7 @@ export default defineBackground(()=>{
     guidedAttempts.delete(windowId);routerAttempts.delete(windowId);
      const before=await readChat(windowId);
      await new DraftContinuations(browser.storage.session).clear(windowId+':'+before.id);
-     await browser.storage.session.remove([chatKey(windowId),taskKey(windowId),reversibleKey(windowId),reversibleHistoryKey(windowId),sessionAttemptsKey(windowId),guidedSessionAttemptsKey(windowId),routerSessionAttemptsKey(windowId),sessionRelationshipsKey(windowId),navigationProvenanceKey(windowId),sessionReadResumeKey(windowId),routerReturnKey(windowId),researchDispatchKey(windowId)]);
+     await browser.storage.session.remove([chatKey(windowId),taskKey(windowId),reversibleKey(windowId),reversibleHistoryKey(windowId),sessionAttemptsKey(windowId),guidedSessionAttemptsKey(windowId),routerSessionAttemptsKey(windowId),sessionRelationshipsKey(windowId),navigationProvenanceKey(windowId),sessionReadResumeKey(windowId),routerReturnKey(windowId),researchDispatchKey(windowId),applicationDispatchKey(windowId)]);
      await resources.clear(windowId);
      return {chat:freshChat()};
     }
@@ -742,9 +742,22 @@ export default defineBackground(()=>{
     const old=await read(windowId);if(old&&!terminal(old))throw new Error('Stop the current task first.');
     if(!profile.success||!Object.values(profile.data).some(Boolean))throw new Error('Add your contact details under Saved details first.');
     if(!tab.url?.startsWith('https:')||(req.expectedTab&&(tabId!==req.expectedTab.id||tab.url!==req.expectedTab.url)))throw new Error('The approved page is not active.');
-    const [r]=await browser.scripting.executeScript({target:await pageTarget({tabId}),func:inspectProfileForm});
+    const expectedDocument=req.expectedTab?.documentId;
+    const formTarget=async()=>{
+     if(!expectedDocument)return pageTarget({tabId});
+     try{
+      const bound=await pageTarget({tabId,documentIds:[expectedDocument]});
+      if(bound.documentIds[0]===expectedDocument)return bound;
+     }catch{/* An unavailable old document cannot authorize reading another form. */}
+     throw Error('The approved form document changed. No draft was created.');
+    };
+    const target=await formTarget();
+    const [r]=await browser.scripting.executeScript({target,func:inspectProfileForm});
+    if(expectedDocument)await formTarget();
     const after=await browser.tabs.get(tabId);
-    if(!r?.documentId||!after.active||after.url!==tab.url||r.result?.kind!=='profile-fields')throw new Error('The page changed while reading the form.');
+    if(r?.documentId!==target.documentIds[0]||expectedDocument&&r.documentId!==expectedDocument||
+     after.windowId!==windowId||!after.active||after.pendingUrl||after.url!==tab.url||r.result?.kind!=='profile-fields')
+     throw new Error('The page changed while reading the form.');
     const fields=ProfileTarget.array().max(30).parse(r.result.fields);
     const items=matchSavedDetails(profile.data,fields);
     if(!items.length)throw new Error('No unambiguous empty contact fields were found in a supported form. The page is open for manual entry.');

@@ -1,6 +1,6 @@
 import {afterEach,expect,it,vi} from 'vitest';
 import {ResearchDispatch,ResearchEffectUncertain} from './research-dispatch';
-import {researchDispatchKey} from './context/session-attempts';
+import {applicationDispatchKey,researchDispatchKey} from './context/session-attempts';
 
 vi.mock('./page-access',()=>({
  assertSiteAccess:vi.fn(async()=>{}),paymentUrl:vi.fn(()=>false),
@@ -11,16 +11,16 @@ const signal=new AbortController().signal;
 const first='https://example.com/framework',second='https://example.org/framework';
 type Tab={id:number;windowId:number;active:boolean;url:string;pendingUrl?:string;status:string;incognito:boolean};
 type Receipt={operation:string;phase:string};
-function setup(){
+function setup(lane:'research'|'application'='research'){
  const tabs=new Map<number,Tab>();
  let next=1,stored:Record<string,unknown>={};
- const phases=()=>((stored[researchDispatchKey(4)] as {attempts:Receipt[]}|undefined)?.attempts??[]).map(({operation,phase})=>[operation,phase]);
+ const phases=()=>((stored[(lane==='application'?applicationDispatchKey:researchDispatchKey)(4)] as {attempts:Receipt[]}|undefined)?.attempts??[]).map(({operation,phase})=>[operation,phase]);
  const create=vi.fn(async(o:{windowId:number;active:boolean;url:string})=>{
-  expect(phases().at(-1)).toEqual(['research_tab_create','dispatching']);
+  expect(phases().at(-1)).toEqual([lane+'_tab_create','dispatching']);
   const row={...o,id:next++,status:'complete',incognito:false};tabs.set(row.id,row);return row;
  });
  const update=vi.fn(async(id:number,{url}:{url:string})=>{
-  expect(phases().at(-1)).toEqual(['research_navigate','dispatching']);
+  expect(phases().at(-1)).toEqual([lane+'_navigate','dispatching']);
   const row={...tabs.get(id)!,url};tabs.set(id,row);return row;
  });
  const get=vi.fn(async(id:number)=>{
@@ -34,7 +34,7 @@ function setup(){
  const storage={set:vi.fn(async (x:Record<string,unknown>)=>{stored={...stored,...x}}),get:vi.fn(async()=>stored)};
  vi.stubGlobal('browser',{tabs:{create,update,get},permissions:{contains:async()=>true},windows:{get:async()=>({type:'normal'})},
   runtime:{getURL:(path:string)=>'chrome-extension://fixture'+path,sendMessage},storage:{session:storage}});
- const task=new ResearchDispatch(4,'query not persisted');
+ const task=new ResearchDispatch(4,'query not persisted',undefined,lane);
  return {task,tabs,create,update,get,sendMessage,phases,storage,read:()=>stored};
 }
 
@@ -93,4 +93,17 @@ it('does not navigate a tab if the staging witness identifies a different tab',a
  await expect(task.openSource(0,signal,async()=>{})).rejects.toThrow(/navigation was not sent/);
  expect(update).not.toHaveBeenCalled();
  expect(phases()).toEqual([['research_tab_create','verified'],['research_navigate','not_dispatched']]);
+});
+
+it('keeps application receipts separately scoped and consumes one selected address after a lost allocation',async()=>{
+ const {task,create,update,phases,read}=setup('application');
+ await task.openSearch(signal,async()=>{});
+ create.mockRejectedValueOnce(Error('Chrome did not confirm the selected posting allocation'));
+ await expect(task.openApprovedApplication(first,signal,async()=>{})).rejects.toBeInstanceOf(ResearchEffectUncertain);
+ expect(()=>task.openApprovedApplication(first,signal,async()=>{})).toThrow(/already attempted/);
+ await expect(task.openApprovedApplication(second,signal,async()=>{})).rejects.toThrow(/may already have run/);
+ expect(create).toHaveBeenCalledTimes(2);expect(update).toHaveBeenCalledOnce();
+ expect(read()).not.toHaveProperty(researchDispatchKey(4));
+ expect(phases()).toEqual([['application_tab_create','verified'],['application_navigate','verified'],['application_tab_create','uncertain']]);
+ expect(JSON.stringify(read())).not.toMatch(/query|example\.|witness/);
 });

@@ -317,3 +317,55 @@ test('Run task verifies only expanded Gmail thread evidence without unfolding or
   expect(JSON.stringify(state.session)).not.toMatch(/Amber Labs|Quiet Works|visibleThread999|PRIVATE-THREAD-TEXT/);
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
+
+test('daily Gmail summary reviews same-subject ATS candidates without trusting a stale matching subject',async()=>{
+ const dir=await mkdtemp(resolve(tmpdir(),'assistant-duplicate-receipt-'));
+ const extension=resolve('apps/extension/.output/chrome-mv3-test');
+ const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
+  args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ try{
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  const mail=await context.newPage(),panel=await context.newPage();
+  await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  const today=await panel.evaluate(()=>{
+   Object.assign(globalThis,{mailRequests:0});
+   globalThis.fetch=async()=>{(globalThis as any).mailRequests++;throw Error('Mailbox evidence cannot be sent to a provider')};
+   const date=new Date();
+   return [date.getFullYear(),String(date.getMonth()+1).padStart(2,'0'),String(date.getDate()).padStart(2,'0')].join('-');
+  });
+  const url='https://mail.google.com/mail/u/0/#inbox';
+  await context.route('https://mail.google.com/**',r=>r.fulfill({contentType:'text/html',body:
+   '<main></main><script>'+
+   'const today='+JSON.stringify(today)+',keys=["atsReceipt101","atsReceipt102"],senders=["Acme Hiring","Rival Hiring"],main=document.querySelector("main");'+
+   'const stamp=\'<time datetime="\'+today+\'">Today</time>\';'+
+   'function list(){main.innerHTML=\'<table>\'+keys.map((k,i)=>\'<tr class="zA zE"><td><span class="zF">\'+senders[i]+\'</span>\'+ '+
+   '\'<a href="#inbox/\'+k+\'"><span class="bog">We received your application</span></a><span class="y2">Thank you for your application.</span>\'+stamp+\'</td></tr>\').join("")+\'</table>\';'+
+   'main.querySelectorAll("a").forEach(a=>a.onclick=event=>{event.preventDefault();const i=keys.indexOf(a.hash.split("/").at(-1));'+
+   'localStorage.setItem("opens",JSON.stringify([...JSON.parse(localStorage.getItem("opens")||"[]"),i]));location.hash=a.hash;'+
+   'body(1,"Wrong Stale Company");setTimeout(()=>{if(location.hash===a.hash)body(i,i===0?"Example Labs":"Rival Corp")},420);});}'+
+   'function body(i,employer){main.innerHTML=\'<h2 class="hP">We received your application</h2><article data-message-id="actual-\'+i+\'">\'+stamp+'+
+   '\'<span class="gD">\'+senders[i]+\'</span><div class="a3s aiL"><p>Thank you for applying to \'+employer+\'.</p></div></article>\';}'+
+   'list();window.addEventListener("hashchange",()=>{if(location.hash==="#inbox")list()});</script>'}));
+  await mail.goto(url);
+  await panel.getByRole('textbox',{name:'Command'}).fill("Check today's Gmail job application confirmations and tell me which companies I applied to");
+  await mail.bringToFront();await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  const result=panel.locator('.result-message');
+  await expect(result).toContainText('2 possible confirmations lacked verified evidence');
+  await panel.getByRole('button',{name:'Review ambiguous confirmations on this Gmail page'}).evaluate((el:HTMLButtonElement)=>el.click());
+  const review=panel.getByRole('region',{name:'Gmail confirmation review'});
+  await expect(review).toContainText('From Acme Hiring');
+  expect(await mail.evaluate(()=>localStorage.getItem('opens'))).toBeNull();
+  await review.getByRole('button',{name:'Open this message'}).evaluate((el:HTMLButtonElement)=>el.click());
+  await expect(review).toContainText('From Rival Hiring');
+  expect(await mail.evaluate(()=>localStorage.getItem('opens'))).toBe('[0]');
+  await review.getByRole('button',{name:'Cancel'}).evaluate((el:HTMLButtonElement)=>el.click());
+  await expect(result).toContainText('Example Labs');
+  await expect(result).not.toContainText(/Wrong Stale Company|Rival Corp/);
+  await expect(result).toContainText('1 possible confirmation body was not opened');
+  await expect(mail).toHaveURL(url);
+  expect(await mail.evaluate(()=>localStorage.getItem('opens'))).toBe('[0]');
+  const state=await panel.evaluate(async()=>({calls:(globalThis as any).mailRequests,session:await chrome.storage.session.get(null)}));
+  expect(state.calls).toBe(0);
+  expect(JSON.stringify(state.session)).not.toMatch(/Example Labs|atsReceipt10|Rival Hiring|Wrong Stale Company/);
+ }finally{await context.close();await rm(dir,{recursive:true,force:true})}
+});

@@ -9,7 +9,9 @@ type Read = Extract<Output,{outputKey:'read_page'}>['read'];
 export function matchesReadOutputCriteria(producer:BoundObjective,read:Read):boolean{
  const authority=producer.authority;
  if(authority.kind==='exact_heading')return read.kind==='exact_heading'&&read.count===1&&!!read.topicKey;
- if(authority.kind==='heading_paragraphs')return read.kind==='paragraphs'&&read.count===authority.count&&!read.topicKey;
+ if(authority.kind==='heading_paragraphs'||authority.kind==='quoted_section')
+  return read.kind==='bound_paragraphs'&&read.count===authority.count&&!!read.topicKey;
+ if(authority.kind==='excerpt_summary')return read.kind==='extractive_summary'&&read.count===authority.count&&!read.topicKey;
  if(authority.kind==='page_discovery')return read.kind==='page_match'&&!read.topicKey;
  if(authority.kind==='tab_headings')return read.kind==='tab_headings'&&read.count<=8&&!read.topicKey;
  if(authority.kind!=='summary'||authority.count!==undefined&&read.count!==authority.count)return false;
@@ -34,8 +36,9 @@ export class ObjectiveOutputStore{
    const declared=new Set<string>();
    const headingComparison=objective.authority.kind==='heading_comparison';
    const paragraphs=objective.authority.kind==='heading_paragraphs'?objective.authority:undefined;
-   if(paragraphs&&(objectiveInputs(objective).length!==1||objective.dependsOn.length!==1))
-    throw Error('A paragraph read requires one heading receipt');
+   const extraction=objective.authority.kind==='excerpt_summary'?objective.authority:undefined;
+   if((paragraphs||extraction)&&(objectiveInputs(objective).length!==1||objective.dependsOn.length!==1))
+    throw Error('A dependent read requires one exact source receipt');
    if(headingComparison&&(objectiveInputs(objective).length!==2||objective.dependsOn.length!==2))
     throw Error('A heading comparison requires two explicit read inputs');
    for(const input of objectiveInputs(objective)){
@@ -47,7 +50,10 @@ export class ObjectiveOutputStore{
      producer?.authority.kind==='summary'&&!producer.authority.paragraphsOnly&&producer.authority.heading===section.heading;
     const matchesHeading=!paragraphs||ref.outputKey==='read_page'&&paragraphs.producer===ref.objectiveId&&
      producer?.authority.kind==='exact_heading'&&producer.authority.heading===paragraphs.heading;
-    if(!allowed||!matchesSectionSource||!matchesHeading||headingComparison!==(producer?.authority.kind==='tab_headings')||
+    const matchesExcerpt=!extraction||ref.outputKey==='read_page'&&extraction.producer===ref.objectiveId&&
+     (producer?.authority.kind==='quoted_section'||producer?.authority.kind==='heading_paragraphs')&&
+     producer.authority.heading===extraction.heading&&producer.authority.count===extraction.paragraphCount;
+    if(!allowed||!matchesSectionSource||!matchesHeading||!matchesExcerpt||headingComparison!==(producer?.authority.kind==='tab_headings')||
      !objective.dependsOn.includes(ref.objectiveId)||!this.revisions.has(ref.objectiveId)||ref.revision!==1||
      declared.has(ref.objectiveId+':'+ref.outputKey))throw Error('Invalid declared objective input');
     declared.add(ref.objectiveId+':'+ref.outputKey);

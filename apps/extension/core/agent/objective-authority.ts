@@ -29,6 +29,8 @@ type SourceAuthority=
  | {kind:'page_discovery';query:string}
  | {kind:'exact_heading';heading:string}
  | {kind:'heading_paragraphs';heading:string;producer:string;count:number}
+ | {kind:'quoted_section';heading:string;count:number}
+ | {kind:'excerpt_summary';heading:string;producer:string;paragraphCount:number;count:number}
  | {kind:'list';count:number}
  | {kind:'send'}
  | {kind:'unsupported'};
@@ -38,12 +40,12 @@ export function resourceOutputKind(o:BoundObjective):BrowserResourceOutput['outp
  const a=o.authority;
  return a.kind==='tab'&&a.operation==='new'?'tab':
   (a.kind==='item'||a.kind==='named_item')&&a.action==='play'&&o.requirement==='play_media'?'playback_page':
-  (a.kind==='summary'||a.kind==='page_discovery'||a.kind==='tab_headings'||a.kind==='exact_heading'||a.kind==='heading_paragraphs')&&o.requirement==='summarize_page'?'read_page':
+  (a.kind==='summary'||a.kind==='page_discovery'||a.kind==='tab_headings'||a.kind==='exact_heading'||a.kind==='heading_paragraphs'||a.kind==='quoted_section'||a.kind==='excerpt_summary')&&o.requirement==='summarize_page'?'read_page':
   a.kind==='navigate'||a.kind==='restore_search'||a.kind==='activate_numbered_tab'||a.kind==='search'||a.kind==='reviewed_search_item'||(a.kind==='item'||a.kind==='named_item')&&a.action==='open'?'page':undefined;
 }
 export function acceptsResourceOutput(o:BoundObjective,key:BrowserResourceOutput['outputKey']){
  const a=o.authority;
- if(key==='read_page'&&a.kind!=='tab')return a.kind==='heading_comparison'||a.kind==='heading_paragraphs'||a.kind==='search'&&!!a.section;
+ if(key==='read_page'&&a.kind!=='tab')return a.kind==='heading_comparison'||a.kind==='heading_paragraphs'||a.kind==='excerpt_summary'||a.kind==='search'&&!!a.section;
  if(key==='playback_page'&&a.kind!=='tab')return ['list','summary','page_discovery'].includes(a.kind);
  if(a.kind==='navigate')return key==='tab'&&a.destination.tab==='current';
  if(a.kind==='tab')return ['mute','unmute','zoom_in','zoom_out','zoom_reset','reset_zoom'].includes(a.operation);
@@ -174,6 +176,26 @@ export function exactHeadingCompoundRequest(goal:string){
  const source=clauseMask(goal);
  return !!source&&/^(?:find|locate) (?:the )?(?:exact )?heading (?:titled|called) /i.test(stripPoliteness(source.trim()))&&
   /\b(?:quote|show)\b.{0,100}\bthat heading\b/i.test(source);
+}
+
+function namedQuoteAuthority(source:string):Extract<SourceAuthority,{kind:'quoted_section'}>|undefined{
+ const match=/^(?:find|locate) (?:the )?(["“])([^"“”]{1,88})(["”]) heading,? and (?:show(?: me)?|quote) the next (one|two|three|four|[1-4]) paragraphs?$/i.exec(source);
+ if(!match||objectiveQuoteEnds[match[1]]!==match[3])return;
+ const heading=match[2].trim();
+ if(!heading||/[<>@\u0000-\u001f\u007f]/u.test(heading)||forbidden.test(heading)||/https?:|(?:^|\s)(?:my|our)\s/i.test(heading))return;
+ const count=['one','two','three','four'].indexOf(match[4].toLowerCase())+1||Number(match[4]);
+ return {kind:'quoted_section',heading,count};
+}
+
+function excerptSummaryCount(source:string){
+ const match=/^summari[sz]e (?:those|the quoted) paragraphs in (one|two|three|four|[1-4]) (?:bullet )?points?$/i.exec(source);
+ return match?['one','two','three','four'].indexOf(match[1].toLowerCase())+1||Number(match[1]):undefined;
+}
+
+export function exactExcerptFlowRequest(goal:string){
+ const source=clauseMask(goal);
+ return !!source&&/^(?:find|locate) (?:the )?\u0000+ heading,? and (?:show(?: me)?|quote) the next /i.test(stripPoliteness(source.trim()))&&
+  /\bsummari[sz]e (?:those|the quoted) paragraphs\b/i.test(source);
 }
 
 function catalogQuery(clause:string){
@@ -377,11 +399,20 @@ function bindObjectiveEntries(entries:readonly WireObjective[],goal:string,bindS
     !entries.slice(0,entries.indexOf(entry)).some(v=>v.capability==='list_items'))
    return done({...base,requirement:'list_items',authority:{kind:'list',count:args.count}});
   if(capability==='summarize_page'&&typeof args.instruction==='string'&&goalContains(rawClause,args.instruction)){
-   const headingFlow=exactHeadingCompoundRequest(goal);
+   const headingFlow=exactHeadingCompoundRequest(goal),quotedFlow=exactExcerptFlowRequest(goal);
+   const quote=quotedFlow?namedQuoteAuthority(clause):undefined;
+   const extractCount=headingFlow||quotedFlow?excerptSummaryCount(clause):undefined;
    const exact=headingFlow?exactHeadingAuthority(clause):undefined,number=headingFlow?boundParagraphCount(clause):undefined;
-   if(exact||number){
+   if(exact||number||quote||extractCount){
     if(args.instruction!==entry.source||source!==rawClause)return done(fallback(clause,id,dependsOn));
-    if(exact)return done({...base,requirement:'summarize_page',authority:exact});
+    if(exact||quote)return done({...base,requirement:'summarize_page',authority:(exact??quote)!});
+    if(extractCount){
+     if(!last||dependsOn.length!==1||dependsOn[0]!==last.id||
+        last.authority.kind!=='quoted_section'&&last.authority.kind!=='heading_paragraphs')return done(fallback(clause,id,dependsOn));
+     return done({...base,requirement:'summarize_page',authority:{kind:'excerpt_summary',heading:last.authority.heading,
+      producer:last.id,paragraphCount:last.authority.count,count:extractCount},
+      input:{type:'objective_output',objectiveId:last.id,revision:1,outputKey:'read_page'}});
+    }
     if(last?.authority.kind!=='exact_heading'||dependsOn.length!==1||dependsOn[0]!==last.id)return done(fallback(clause,id,dependsOn));
     return done({...base,requirement:'summarize_page',authority:{kind:'heading_paragraphs',heading:last.authority.heading,producer:last.id,count:number!},
      input:{type:'objective_output',objectiveId:last.id,revision:1,outputKey:'read_page'}});
@@ -506,7 +537,9 @@ export function localObjectiveProposal(goal:string):WireObjective[]|undefined{
   const summary=summaryAuthority(source);
   const discovery=pageDiscoveryAuthority(command);
   const search=catalogAuthority(command);
-  if(exactHeadingCompoundRequest(goal)&&(exactHeadingAuthority(command)||boundParagraphCount(command))||discovery)entries.push({...base,capability:'summarize_page',args:{instruction:source}});
+  const headingFlow=exactHeadingCompoundRequest(goal),quoteFlow=exactExcerptFlowRequest(goal);
+  if(headingFlow&&(exactHeadingAuthority(command)||boundParagraphCount(command))||quoteFlow&&namedQuoteAuthority(command)||
+     (headingFlow||quoteFlow)&&excerptSummaryCount(command)||discovery)entries.push({...base,capability:'summarize_page',args:{instruction:source}});
   else if(search)entries.push({...base,capability:'catalog_search',args:{query:search.query,placement:search.placement}});
   else if(tab&&compoundTabCount(tab)&&tab.operation!=='back')entries.push({...base,capability:'tab',args:{operation:tab.operation,count:tab.count}});
   else if(reviewed)entries.push({...base,capability:'open_link',args:{reference:reviewed[1],selector:null,placement:requestedTab(source,'current')}});

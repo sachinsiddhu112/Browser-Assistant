@@ -22,16 +22,19 @@ export const routerSessionAttemptsKey=(windowId:number)=>'assistant.dispatch.att
 export const routerEffects=['router_tab_new','router_mute','router_zoom_settings','router_zoom','router_navigate','router_history','router_switch','router_type','router_scroll'] as const;
 export type RouterEffect=typeof routerEffects[number];
 export const researchDispatchKey=(windowId:number)=>'assistant.dispatch.attempts.research.'+windowId;
+export const applicationDispatchKey=(windowId:number)=>'assistant.dispatch.attempts.application.'+windowId;
 const researchEffects=['research_tab_create','research_navigate'] as const;
+const applicationEffects=['application_tab_create','application_navigate'] as const;
+export type ApplicationEffect=typeof applicationEffects[number];
 export type ResearchEffect=typeof researchEffects[number];
 const guidedEffects=['guided_scroll','guided_expand','guided_fill','guided_profile_fill','guided_open_link'] as const;
 export type GuidedEffect=typeof guidedEffects[number];
 /** Recover only the bounded, trusted-format metadata of an interrupted guided
  * run. Never rehydrate a review, target, or executable action from storage. */
-export function interruptedGuidedAttempts(value:unknown,taskId:string,lane:'guided'|'router'|'research'='guided'){
+export function interruptedGuidedAttempts(value:unknown,taskId:string,lane:'guided'|'router'|'research'|'application'='guided'){
  if(!value||typeof value!=='object'||!('taskId' in value)||value.taskId!==taskId||
     !('attempts' in value)||!Array.isArray(value.attempts)||value.attempts.length>MAX_ACTIONS)return;
- const effects:readonly string[]=lane==='guided'?guidedEffects:lane==='research'?researchEffects:routerEffects;
+ const effects:readonly string[]=lane==='guided'?guidedEffects:lane==='research'?researchEffects:lane==='application'?applicationEffects:routerEffects;
  const attempts:SessionAttempt[]=[];
  let interrupted=false;
  for(const row of value.attempts){

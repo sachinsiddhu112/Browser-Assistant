@@ -155,7 +155,14 @@ export type VisibleApplicationReview={
  previewCoverage?:{scanned:number;pages:number;ambiguous:number;uninspected:number;moreOrEarlier:boolean};
  targets?:readonly {pageUrl:string;review:UnreadReview}[];
 };
-export type UnreadReview={url:string;subject:string;binding?:string};
+export type UnreadReview={url:string;subject:string;binding?:string;previewContext?:{sender:string;row:number};bindBodySender?:true};
+/** Local approval text. A visible sender distinguishes candidates; it is not employer evidence. */
+export function applicationReviewLabel(review:UnreadReview,pageUrl:string){
+ const detail=review.previewContext;
+ if(!detail)return review.subject;
+ const page=/\/p([1-9]\d*)$/i.exec(pageUrl)?.[1]??'1';
+ return review.subject+' · From '+detail.sender+' · Row '+detail.row+' on Gmail page '+page;
+}
 /** Only a uniquely observed, canonical route can be revisited. Some Gmail
  * paginators merely swap the DOM while keeping the URL; earlier snapshots on
  * that route must not become authority to revisit an inferred page. */
@@ -207,10 +214,11 @@ export function reconcilesApplicationPage(previous:ApplicationEvidence,current:A
 }
 /** Read rendered Gmail rows or an explicitly requested already opened message. Match structured dates and conservative
  * receipt language; never guess from the sender when the employer is unclear. */
-export function captureApplicationEvidence(expectedUrl:string,today:string,advanceFrom?:string|null,openedMessage:boolean|'visible-thread'=false,reviewedSubject?:string|null,progressive?:ProgressiveApplicationReview):ApplicationEvidence|null{
+export function captureApplicationEvidence(expectedUrl:string,today:string,advanceFrom?:string|null,openedMessage:boolean|'visible-thread'=false,reviewedSubject?:string|null,progressive?:ProgressiveApplicationReview|null,reviewedSender?:string|null):ApplicationEvidence|null{
  if(location.origin!=='https://mail.google.com'||location.href!==expectedUrl||!/^\d{4}-\d{2}-\d{2}$/.test(today))return null;
  const visibleThread=openedMessage==='visible-thread';
  if(reviewedSubject!=null&&(openedMessage!==true||!reviewedSubject||reviewedSubject.length>160))return null;
+ if(reviewedSender!=null&&(openedMessage!==true||!reviewedSubject||!reviewedSender||reviewedSender.length>80))return null;
  if(openedMessage&&(advanceFrom!=null||!/^https:\/\/mail\.google\.com\/mail\/u\/\d+\/#(?:inbox|all)\/[a-z0-9_-]{8,120}$/i.test(expectedUrl)))return null;
  if(progressive&&(openedMessage||advanceFrom!=null||!Number.isInteger(progressive.limit)||progressive.limit<1||progressive.limit>3||
     !/^https:\/\/mail\.google\.com\/mail\/u\/\d+\/#(?:inbox|all)(?:\/p[1-9]\d*)?$/i.test(expectedUrl)))return null;
@@ -286,6 +294,13 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
   }
   for(const {node,row} of messages.slice(0,3)){
    if(!row)return null;
+   if(reviewedSender!=null){
+    // An SPA can change the thread route before rendering the new message.
+    // Same-subject stale content is not proof of the distinct approved sender.
+    const senders=[...row.querySelectorAll('.gD,[data-message-sender]')].filter(el=>!node.contains(el)&&visible(el));
+    const sender=senders.length===1?(senders[0].textContent??'').normalize('NFKC').replace(/\s+/g,' ').trim():null;
+    if(sender!==reviewedSender)return null;
+   }
    // Read only the already expanded message. Exclude quoted history, hidden
    // sections, links, attachments and interactive controls before looking for evidence.
    const exclusion='blockquote,.gmail_quote,.gmail_signature,[hidden],[aria-hidden="true"],[data-private],[data-sensitive],a[href],form,input,textarea,script,style,iframe';
@@ -352,7 +367,7 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
  if(progressive&&[...main.querySelectorAll('.a3s.aiL')].some(visible))return null;
  const candidates:{node:HTMLAnchorElement;review:UnreadReview}[]=[];
  const rowUrls=new Map<string,number>();
- const rows:{row:Element;subject:string;snippet:string;threadId:string}[]=[];
+ const rows:{row:Element;subject:string;snippet:string;threadId:string;sender?:string;position:number}[]=[];
  const rowCounts=new Map<string,number>();
  for(const row of openedMessage?bodySources.keys():main.querySelectorAll('tr.zA,[role="row"]')){
   if(!visible(row))continue;
@@ -377,13 +392,22 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
   const threadId=thread?.getAttribute?.('data-legacy-thread-id')?.slice(0,100)||
    row.getAttribute?.('data-legacy-thread-id')?.slice(0,100)||row.getAttribute?.('data-thread-id')?.slice(0,100)||'';
   if(threadId)rowCounts.set(threadId,(rowCounts.get(threadId)??0)+1);
-  rows.push({row,subject,snippet,threadId});
+  const senders=new Map<string,string>();
+  if(!openedMessage)for(const node of Array.from(row.querySelectorAll('.yP,.zF,[data-thread-sender]')).slice(0,6)){
+   if(typeof node.getBoundingClientRect!=='function'||!visible(node))continue;
+   const value=(node.textContent??'').normalize('NFKC').replace(/\s+/g,' ').trim();
+   // Plain rendered display name only; never expose a sender address or read it as an employer.
+   if(/^\p{L}[\p{L}\p{M}\p{N} &.'’(),_-]{0,79}$/u.test(value))
+    senders.set(value.toLowerCase(),value);
+  }
+  const sender=senders.size===1?[...senders.values()][0]:undefined;
+  rows.push({row,subject,snippet,threadId,sender,position:rendered});
  }
- for(const {row,subject,snippet,threadId} of rows){
+ for(const {row,subject,snippet,threadId,sender,position} of rows){
   const bodySource=bodySources.get(row);
   // Stale or duplicate DOM copies can disagree. Neither copy may establish
   // employer evidence, and no stable thread ID leaves this isolated capture.
-  fingerprint(threadId+'\u001f'+subject+'\u001f'+snippet+'\u001e');
+  fingerprint(threadId+'\u001f'+subject+'\u001f'+snippet+'\u001f'+(sender??'')+'\u001e');
   rowKeys.push(JSON.stringify([threadId,subject]));
   if(!subject){unreadable++;uninspected++;continue}
   if(threadId&&(rowCounts.get(threadId)??0)>1){duplicate++;uninspected++;continue}
@@ -430,10 +454,11 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
    const url=anchor.href;
    const mailbox=expectedUrl.replace(/\/p[1-9]\d*$/,'');
    if(!url.startsWith(mailbox+'/')||!/^[a-z0-9_-]{8,120}$/i.test(url.slice(mailbox.length+1)))return;
-   // Ephemeral exact preview snapshot including status and visible date
-   // metadata. It stays only within the local approval and isolated script.
-   const binding=JSON.stringify([threadId,snippet,dateProof,row.matches('.zE,[data-unread="true"]')]);
-   candidates.push({node:anchor,review:{url,subject,binding}});
+   // Ephemeral exact preview snapshot, including the location and display
+   // name shown for disambiguation. A changed sender or position voids consent.
+   const binding=JSON.stringify([threadId,snippet,dateProof,row.matches('.zE,[data-unread="true"]'),sender??null,position]);
+   const previewContext=sender?{sender,row:position}:undefined;
+   candidates.push({node:anchor,review:{url,subject,binding,...previewContext?{previewContext}:{}}});
   };
   // A bare clock time or conflicting dates cannot verify the requested day.
   const key=keys.size===1&&!tooManyDateNodes?[...keys][0]:undefined;
@@ -487,15 +512,32 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
  const result={companies:[...named.values()].slice(0,30),scanned,ambiguous,missingDate,missingEmployer,conflictingDates,conflictingEmployers,unreadable,otherDateReceipts,verifiedReceiptRows,excluded,hasMore:hasMore||named.size>30||visibleBodies!==undefined&&visibleBodies>scanned,...visibleBodies===undefined?{}:{visibleBodies},fingerprint:page,rowFingerprint:String(rowHash>>>0),coverage:{rendered,uninspected,duplicate,...range?{range,expected}:{}}};
  if(progressive){
   if(rendered>150)return null;
-  const unique=candidates.filter(({review})=>rowUrls.get(review.url)===1&&
-   candidates.filter(candidate=>candidate.review.subject===review.subject).length===1);
+  const bySubject=new Map<string,typeof candidates>();
+  const subjectKey=(value:string)=>value.normalize('NFKC').toLowerCase();
+  for(const candidate of candidates){
+   const key=subjectKey(candidate.review.subject),group=bySubject.get(key)??[];
+   group.push(candidate);bySubject.set(key,group);
+  }
+  const unique=candidates.filter(({review})=>{
+   if(rowUrls.get(review.url)!==1)return false;
+   const group=bySubject.get(subjectKey(review.subject))??[];
+   if(group.length===1)return true;
+   // Same-subject ATS receipts are reviewable only when every competing row
+   // exposes a distinct, human-readable sender. The exact link/row is still
+   // the sole execution authority, never the sender text.
+   const labels=group.map(candidate=>candidate.review.previewContext?.sender.toLowerCase());
+   return labels.every(Boolean)&&new Set(labels).size===group.length;
+  }).map(candidate=>{
+   if((bySubject.get(subjectKey(candidate.review.subject))?.length??0)<2)return candidate;
+   return {...candidate,review:{...candidate.review,bindBodySender:true as const}};
+  });
   const approved=progressive.approved;
   if(!approved){
    const selected=unique.slice(0,progressive.limit).map(candidate=>candidate.review);
    if(!selected.length)return result;
    return {...result,review:{kind:'shortlist',reviews:selected}};
   }
-  const picked=unique.find(({review})=>review.url===approved.url&&review.subject===approved.subject&&review.binding===approved.binding);
+  const picked=unique.find(({review})=>review.url===approved.url&&review.subject===approved.subject&&review.binding===approved.binding&&review.bindBodySender===approved.bindBodySender);
   if(!picked)return null;
   if(progressive.inspectOnly)return {...result,review:{kind:'candidate',review:picked.review}};
   const {node}=picked,bounds=node.getBoundingClientRect();

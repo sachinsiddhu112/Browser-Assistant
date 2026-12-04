@@ -8,6 +8,14 @@ import {ObjectiveOutputStore} from './objective-output-store';
 
 export function tabHeadingComparison(goal:string){
  const command=goal.trim();
+ // Exact, quoted Chrome titles are an explicit local resource reference,
+ // not a search. Ambiguity is checked against the live window below.
+ const named=/^(?:please\s+)?compare (?:the )?(?:headings|topics) (?:in|on|of) (?:the )?tabs (?:"([^"\r\n]{1,120})"|“([^”\r\n]{1,120})”) (?:and|with|against) (?:"([^"\r\n]{1,120})"|“([^”\r\n]{1,120})”)[.!?]?$/i.exec(command);
+ if(named){
+  const leftTitle=(named[1]??named[2]).trim(),otherTitle=(named[3]??named[4]).trim();
+  if(leftTitle&&otherTitle&&!/[\x00-\x1f\x7f]/.test(leftTitle+otherTitle))return {leftTitle,otherTitle};
+  return;
+ }
  const two=/^(?:please\s+)?compare (?:the )?(?:headings|topics) (?:in|on|of) tabs? ([1-9]\d?) (?:and|with|against) (?:tab )?([1-9]\d?)[.!?]?$/i.exec(command);
  if(two)return {leftIndex:Number(two[1])-1,otherIndex:Number(two[2])-1};
  const match=/^(?:please\s+)?compare (?:the )?(?:headings|topics) (?:on|of) (?:this|the current) page (?:with|to|against) (?:those (?:on|in) )?tab ([1-9]\d?)[.!?]?$/i.exec(command);
@@ -36,15 +44,18 @@ export function captureTabHeadings(url:string){
 type HeadingReceipt={producer:'o1'|'o2';revision:1;page:z.infer<typeof PageEvidence>;observationId:string;headings:string[]};
 type ReadResult={message:string;outcome:TaskOutcomeReport};
 type Input={
- adapter:BrowserAdapter;windowId:number;leftIndex?:number;otherIndex:number;signal:AbortSignal;
+ adapter:BrowserAdapter;windowId:number;signal:AbortSignal;
  allowed(tab:BrowserTab):Promise<boolean>;
  authorizePage(page:z.infer<typeof PageEvidence>,url:string):boolean;
-};
-export async function compareTabHeadings({adapter,windowId,leftIndex,otherIndex,signal,allowed,authorizePage}:Input):Promise<ReadResult>{
- const leftLabel=leftIndex===undefined?'on the current page':'in tab '+(leftIndex+1);
+}&({leftIndex?:number;otherIndex:number;leftTitle?:never;otherTitle?:never}|
+ {leftTitle:string;otherTitle:string;leftIndex?:never;otherIndex?:never});
+export async function compareTabHeadings({adapter,windowId,leftIndex,otherIndex,leftTitle,otherTitle,signal,allowed,authorizePage}:Input):Promise<ReadResult>{
+ const named=leftTitle!==undefined&&otherTitle!==undefined;
+ const leftLabel=named?'in the first named tab':leftIndex===undefined?'on the current page':'in tab '+(leftIndex+1);
+ const rightLabel=named?'in the second named tab':'in tab '+(otherIndex!+1);
  const outcomes:ObjectiveOutcome[]=[
   {id:'o1',label:'Read headings '+leftLabel,requirement:'observed_page_summarized',dependsOn:[],mandatory:true,status:'pending',revision:1,checks:0},
-  {id:'o2',label:'Read headings in tab '+(otherIndex+1),requirement:'observed_page_summarized',dependsOn:[],mandatory:true,status:'pending',revision:1,checks:0},
+  {id:'o2',label:'Read headings '+rightLabel,requirement:'observed_page_summarized',dependsOn:[],mandatory:true,status:'pending',revision:1,checks:0},
   {id:'o3',label:'Compare both verified heading sets',requirement:'requested_criteria_satisfied',dependsOn:['o1','o2'],mandatory:true,status:'pending',revision:1,checks:0},
  ];
  const stopped=(message:string):ReadResult=>{
@@ -56,18 +67,28 @@ export async function compareTabHeadings({adapter,windowId,leftIndex,otherIndex,
  try{
   signal.throwIfAborted();
   const tabs=await adapter.listTabs({windowId});
-  const leftTabs=tabs.filter(tab=>leftIndex===undefined?tab.active:tab.index===leftIndex);
-  const rightTabs=tabs.filter(tab=>tab.index===otherIndex);
+  const hasTitle=(tab:BrowserTab,title:string|undefined)=>!!title&&tab.title?.trim()===title;
+  const left=(tab:BrowserTab)=>named?hasTitle(tab,leftTitle):leftIndex===undefined?tab.active:tab.index===leftIndex;
+  const right=(tab:BrowserTab)=>named?hasTitle(tab,otherTitle):tab.index===otherIndex;
+  const leftTabs=tabs.filter(left);
+  const rightTabs=tabs.filter(right);
   if(leftTabs.length!==1||rightTabs.length!==1||leftTabs[0].id===rightTabs[0].id)
-   return stopped('Choose two different tabs in this Chrome window. No tab was read or switched.');
+   return stopped(named?'The two exact titles must each match one different tab in this Chrome window. Use tab numbers if titles are missing or repeated. No tab was read or switched.':
+    'Choose two different tabs in this Chrome window. No tab was read or switched.');
   const pairs:[BrowserTab,BrowserTab]=[leftTabs[0],rightTabs[0]];
   if(pairs.some(tab=>!safe(tab))||!await allowed(pairs[0])||!await allowed(pairs[1]))
    return stopped('Both tabs must be eligible public HTTPS pages with website access already granted. No tab was read or switched.');
   const checkTabs=async()=>{
    signal.throwIfAborted();
-   for(const old of pairs){
+   if(named){
+    const live=await adapter.listTabs({windowId});
+    const sources=[live.filter(left),live.filter(right)];
+    if(sources.some((set,i)=>set.length!==1||set[0].id!==pairs[i].id))return false;
+   }
+   for(const [i,old] of pairs.entries()){
     const tab=await adapter.getTab(old.id!);
-    if(!safe(tab)||tab.url!==old.url||tab.active!==old.active||tab.index!==old.index||!await allowed(tab))return false;
+    if(!safe(tab)||tab.url!==old.url||tab.active!==old.active||tab.index!==old.index||
+       named&&!(i===0?left(tab):right(tab))||!await allowed(tab))return false;
    }
    return true;
   };
@@ -121,11 +142,11 @@ export async function compareTabHeadings({adapter,windowId,leftIndex,otherIndex,
    const output=outputs.resolve('o3',reference,verified);
    return output?.outputKey==='read_page'&&output.read.kind==='tab_headings'?bodies.get(output.observationId):undefined;
   });
-  const [left,right]=resolved;
-  if(!left||!right||left.page.tabId===right.page.tabId)
+  const [firstResult,secondResult]=resolved;
+  if(!firstResult||!secondResult||firstResult.page.tabId===secondResult.page.tabId)
    return stopped('I couldn’t bind both verified pages to the comparison. No comparison was made.');
   const key=(s:string)=>s.normalize('NFKC').toLowerCase();
-  const other=new Set(right.headings.map(key)),active=new Set(left.headings.map(key));
+  const other=new Set(secondResult.headings.map(key)),active=new Set(firstResult.headings.map(key));
   const line=(label:string,headings:string[])=>label+': '+(headings.length?headings.join(' · '):'None in the checked headings');
   for(const receipt of [first,second]){
    const row=outcomes.find(entry=>entry.id===receipt.producer)!;
@@ -133,9 +154,9 @@ export async function compareTabHeadings({adapter,windowId,leftIndex,otherIndex,
   }
   outcomes[2].status='verified';outcomes[2].checks=1;
   outcomes[2].evidence={kind:'read',revision:1,attempt:1,observationId:crypto.randomUUID()};
-  return {message:[line('Shared headings',left.headings.filter(text=>other.has(key(text)))),
-   line('Only '+leftLabel,left.headings.filter(text=>!other.has(key(text)))),
-   line('Only in tab '+(otherIndex+1),right.headings.filter(text=>!active.has(key(text)))),
+  return {message:[line('Shared headings',firstResult.headings.filter(text=>other.has(key(text)))),
+   line('Only '+leftLabel,firstResult.headings.filter(text=>!other.has(key(text)))),
+   line('Only '+rightLabel,secondResult.headings.filter(text=>!active.has(key(text)))),
    'Compared up to eight rendered headings per page. No tab was switched.'].join('\n'),outcome:outcomeReport(outcomes)};
  }catch{
   signal.throwIfAborted();

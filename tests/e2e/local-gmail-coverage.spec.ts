@@ -194,3 +194,41 @@ test('already visible Gmail thread bodies bind distinct identities and their own
  await page.locator('[data-message-id="receipt-four"]').evaluate(el=>el.setAttribute('data-message-id','receipt-one'));
  expect(await capture('visible-thread')).toBeNull();
 });
+
+test('duplicate-title receipt candidates must have unique visible senders and revalidate the exact local approval',async({page})=>{
+ const a='duplicatedSubject001',b='duplicatedSubject002',thread=url+'/'+a;
+ const message=(id:string,sender:string)=>'<tr class="zA zE"><td><span class="zF">'+sender+'</span>'+
+  '<a href="#inbox/'+id+'"><span class="bog">We received your application</span></a>'+
+  '<span class="y2">Thank you for your application.</span><span class="xW"><time datetime="'+today+'">Date</time></span></td></tr>';
+ await page.route('https://mail.google.com/**',route=>route.fulfill({contentType:'text/html; charset=utf-8',body:
+  '<main><table>'+message(a,'Acme Hiring')+message(b,'Rival Hiring')+'</table></main>'+
+  '<script>window.opened=[];document.querySelectorAll("a").forEach(a=>a.addEventListener("click",event=>{event.preventDefault();window.opened.push(a.hash)}))</script>'}));
+ await page.goto(url);await install(page);
+ const capture=(approved:object|null=null,inspectOnly=false)=>page.evaluate(({url,today,approved,inspectOnly})=>
+  (globalThis as any).verifyMail(url,today,null,false,null,{limit:3,approved,inspectOnly}),{url,today,approved,inspectOnly});
+ const result=await capture();
+ expect(result.review.reviews).toMatchObject([
+  {url:thread,subject:'We received your application',previewContext:{sender:'Acme Hiring',row:1},bindBodySender:true},
+  {url:url+'/'+b,subject:'We received your application',previewContext:{sender:'Rival Hiring',row:2},bindBodySender:true}
+ ]);
+ expect(result.companies).toEqual([]);
+ const aReview=result.review.reviews[0];
+ expect((await capture(aReview,true))?.review.kind).toBe('candidate');
+ await page.locator('tbody').evaluate(el=>{if(el.firstChild)el.append(el.firstChild)});
+ expect(await capture(aReview)).toBeNull();
+ await page.locator('tr').last().locator('.zF').evaluate(el=>{el.textContent='Rival Hiring'});
+ expect((await capture())?.review).toBeUndefined();
+ expect(await page.evaluate(()=>(globalThis as any).opened)).toEqual([]);
+ await page.evaluate(({thread,today})=>{
+  location.hash=new URL(thread).hash;
+  document.querySelector('main')!.innerHTML='<h2 class="hP">We received your application</h2>'+
+   '<article data-message-id="body"><span class="gD">Rival Hiring</span><time datetime="'+today+'">Date</time>'+
+   '<div class="a3s aiL"><p>Thank you for applying to Wrong Company.</p></div></article>';
+ },{thread,today});
+ const read=(sender:string)=>page.evaluate(({thread,today,sender})=>
+  (globalThis as any).verifyMail(thread,today,null,true,'We received your application',null,sender),{thread,today,sender});
+ expect(await read('Acme Hiring')).toBeNull();
+ await page.locator('.gD').evaluate(el=>{el.textContent='Acme Hiring'});
+ await page.locator('.a3s p').evaluate(el=>{el.textContent='Thank you for applying to Real Company.'});
+ expect(await read('Acme Hiring')).toMatchObject({companies:['Real Company']});
+});

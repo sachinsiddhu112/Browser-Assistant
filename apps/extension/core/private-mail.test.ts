@@ -1,5 +1,5 @@
 import {describe,expect,it,vi} from 'vitest';
-import {applicationEvidenceCriteria,captureApplicationEvidence,gmailApplicationQuestion,applicationMailboxAdvance,sameApplicationMailbox,mailboxPage,mailPreviewCount,nextApplicationEvidencePage,reconcilesApplicationPage,privateMailbox,requestsTodayApplications,requestsOpenApplicationMessage,requestsVisibleApplicationThread,requestsUnreadApplicationReview,requestsAmbiguousApplicationReview,verifiedApplicationReviewTargets} from './private-mail';
+import {applicationEvidenceCriteria,applicationReviewLabel,captureApplicationEvidence,gmailApplicationQuestion,applicationMailboxAdvance,sameApplicationMailbox,mailboxPage,mailPreviewCount,nextApplicationEvidencePage,reconcilesApplicationPage,privateMailbox,requestsTodayApplications,requestsOpenApplicationMessage,requestsVisibleApplicationThread,requestsUnreadApplicationReview,requestsAmbiguousApplicationReview,verifiedApplicationReviewTargets} from './private-mail';
 describe('local inbox preview',()=>{
  it('recognizes common count and preview requests without interpreting mutations',()=>{
   expect(mailPreviewCount('read first five mails')).toBe(5);
@@ -98,6 +98,14 @@ it('separates rejections and recruiter follow-ups from receipts, and detects cha
   expect(captureApplicationEvidence(url,day,second.fingerprint)).toMatchObject({advanced:true});
   expect(click).toHaveBeenCalledExactlyOnceWith();
  }finally{vi.unstubAllGlobals()}
+});
+
+it('labels a local approval using the sender and observed position without exposing the thread route',()=>{
+ const url='https://mail.google.com/mail/u/0/#inbox/privateReceiptId';
+ const candidate={url,subject:'We received your application',previewContext:{sender:'Example Hiring',row:4}};
+ expect(applicationReviewLabel(candidate,'https://mail.google.com/mail/u/0/#inbox/p2'))
+  .toBe('We received your application · From Example Hiring · Row 4 on Gmail page 2');
+ expect(applicationReviewLabel({url,subject:candidate.subject},'https://mail.google.com/mail/u/0/#inbox')).toBe(candidate.subject);
 });
 
 it('requires an explicit open Gmail confirmation request without unrelated effects',()=>{

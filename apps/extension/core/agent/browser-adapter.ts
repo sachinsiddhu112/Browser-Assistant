@@ -1,7 +1,7 @@
 import {pageTarget} from '../page-access';
 
 /** Trusted local transport. Tool handlers retain authorization and verification. */
-export type BrowserTab={id?:number;windowId?:number;index:number;active:boolean;url?:string;pendingUrl?:string;status?:string;mutedInfo?:{muted:boolean}};
+export type BrowserTab={id?:number;windowId?:number;index:number;active:boolean;url?:string;title?:string;pendingUrl?:string;status?:string;mutedInfo?:{muted:boolean}};
 export type BoundDocument={tabId:number;documentIds:string[]};
 export interface BrowserAdapter {
  listTabs(query:{windowId?:number;active?:boolean}):Promise<BrowserTab[]>;

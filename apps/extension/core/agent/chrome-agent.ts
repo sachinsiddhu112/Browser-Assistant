@@ -29,7 +29,7 @@ import {matchesPublicSearch,publicSearchAuthority,type PublicSearchAuthority} fr
 import {tabObjective} from './browser-objectives';
 import {nextZoom} from '../tab-operations';
 import {assertTabOriginAllowed,BLOCKED_ORIGINS_KEY} from '../blocked-origins';
-import {approvesNextMailPage,captureMailPreviews,captureApplicationEvidence,type ApplicationEvidence,type UnreadReview,type VisibleApplicationReview,verifiedApplicationReviewTargets,applicationEvidenceCriteria,gmailApplicationQuestion,nextApplicationEvidencePage,reconcilesApplicationPage,applicationMailboxAdvance,sameApplicationMailbox,requestsOpenApplicationMessage,requestsVisibleApplicationThread,requestsUnreadApplicationReview,requestsAmbiguousApplicationReview,captureUnreadApplicationReview,mailboxPage,privateMailbox} from '../private-mail';
+import {approvesNextMailPage,applicationReviewLabel,captureMailPreviews,captureApplicationEvidence,type ApplicationEvidence,type UnreadReview,type VisibleApplicationReview,verifiedApplicationReviewTargets,applicationEvidenceCriteria,gmailApplicationQuestion,nextApplicationEvidencePage,reconcilesApplicationPage,applicationMailboxAdvance,sameApplicationMailbox,requestsOpenApplicationMessage,requestsVisibleApplicationThread,requestsUnreadApplicationReview,requestsAmbiguousApplicationReview,captureUnreadApplicationReview,mailboxPage,privateMailbox} from '../private-mail';
 import {parseNamedSite,parseSiteIntent,type SiteIntent,type TabPlacement} from '../site-intent';
 import {captureResponseEvidence} from './response-evidence';
 import {captureStableResponseMetrics,evaluateResponseCriteria,responseCriteria} from './response-criteria';
@@ -38,7 +38,8 @@ import {explicitDestinationSequence,TaskState} from './task-state';
 import {runBrowserAgent,type AgentRunResult,type DiscoveryScroll} from './runtime';
 import {explicitSequence} from './explicit-sequence';
 import {conditionalReadIntent,confirmConditionalRead} from './conditional-read';
-import {bindObjectiveAuthority,exactHeadingCompoundRequest,localObjectiveProposal,namedItemAuthority,possibleCompound,possibleModelObjectiveCompound,compoundSearchObjectives,summaryAuthority,type BoundObjective} from './objective-authority';
+import {bindExtractiveSummary,extractiveSummaryCandidates,extractiveSummaryFormat,extractiveSummaryPrompt} from './extractive-summary';
+import {bindObjectiveAuthority,exactExcerptFlowRequest,exactHeadingCompoundRequest,localObjectiveProposal,namedItemAuthority,possibleCompound,possibleModelObjectiveCompound,compoundSearchObjectives,summaryAuthority,type BoundObjective} from './objective-authority';
 import {captureSectionEvidence,captureSectionLink} from './section-evidence';
 import {prepareCloudSummary,summarizeApprovedCloud} from './cloud-summary';
 import {repositoryComparisonScope} from './repository-intent';
@@ -197,7 +198,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   const directDestination=nameReference||ownedGuide||reference||standaloneNamed?null:groundedDestination(goal);
   const repositoryScope=repositoryComparisonScope(goal);
   const repositoryPair=/^(?:please )?which of these two (?:observed )?repositories has more stars[.!?]*$/i.test(goal.trim());
-  const headingCompound=exactHeadingCompoundRequest(goal);
+  const quoteCompound=exactExcerptFlowRequest(goal);
+  const headingCompound=exactHeadingCompoundRequest(goal)||quoteCompound;
   const pageDiscovery=headingCompound?undefined:pageDiscoveryAuthority(goal);
   const nativeScope=!headingCompound&&hasNativeSearchScope(goal)&&!pageDiscovery;
   const namedGmailScan=gmailApplicationQuestion(goal);
@@ -1202,32 +1204,61 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       lastRead={observationId:observation.id,proof,read:evidence};
       return message;
      };
-     const heading=focus?.authority.kind==='exact_heading'||focus?.authority.kind==='heading_paragraphs'?focus.authority:undefined;
+     const heading=focus?.authority.kind==='exact_heading'||focus?.authority.kind==='heading_paragraphs'||
+      focus?.authority.kind==='quoted_section'||focus?.authority.kind==='excerpt_summary'?focus.authority:undefined;
      if(heading){
       cloudSummaryNotice=heading.kind==='exact_heading'?'I couldn’t verify one exact rendered heading on this page. No paragraphs were quoted.':
+       heading.kind==='excerpt_summary'?'I couldn’t verify the requested extractive summary from the same paragraphs. Nothing was sent to the cloud.':
        'I couldn’t verify the requested paragraphs under the same heading. No page text was sent to a provider.';
       if(!bound||protectsInference||privateSurface()||!headingPlanPage)return;
       const tab=await same(),url=tab.url;
       if(!url||!await bindLanding(tab.id,headingPlanPage))return;
       const doc=await adapter.bindDocument(bound);
       if(doc.documentIds[0]!==headingPlanPage.documentId)return;
-      const count=heading.kind==='heading_paragraphs'?heading.count:0;
+      const count=heading.kind==='exact_heading'?0:heading.kind==='excerpt_summary'?heading.paragraphCount:heading.count;
       const capture=async()=>{
        const [entry]=await adapter.executeScript({target:doc,func:captureSectionEvidence,args:[url,heading.heading,true,true,count,true]});
        await same();checkSignal.throwIfAborted();
-       if(entry?.documentId===doc.documentIds[0]&&entry.result?.status==='verified'&&entry.result.headingWitness)return entry.result;
+       if(entry?.documentId===doc.documentIds[0]&&entry.result?.status==='verified'&&entry.result.headingWitness&&entry.result.excerpts.length===count)return entry.result;
       };
       const first=await capture(),second=await capture();
       if(!first||!second||first.headingWitness!==second.headingWitness||first.heading!==second.heading||
-         JSON.stringify(first.excerpts)!==JSON.stringify(second.excerpts)||second.excerpts.length!==count)return;
+         JSON.stringify(first.excerpts)!==JSON.stringify(second.excerpts))return;
       const topicKey=await referenceKey('exact heading:'+second.headingWitness+':'+second.heading);
       if(heading.kind==='exact_heading')
        return read('Found the exact rendered heading “'+second.heading+'” on this page.',tab.id,url,doc,{kind:'exact_heading',count:1,topicKey});
       const input=headingReadResource;
-      if(input?.outputKey!=='read_page'||input.objectiveId!==heading.producer||input.read.kind!=='exact_heading'||
-         input.read.topicKey!==topicKey||input.page.tabId!==tab.id||input.page.documentId!==doc.documentIds[0]||
-         input.page.sourceKey!==await referenceKey(url))return;
-      return read('Visible paragraphs under “'+second.heading+'”:\n\n'+second.excerpts.join('\n\n'),tab.id,url,doc,{kind:'paragraphs',count});
+      const paragraphKey=await referenceKey(JSON.stringify(['bound paragraphs',topicKey,second.excerpts]));
+      if(heading.kind!=='quoted_section'&&(input?.outputKey!=='read_page'||input.objectiveId!==heading.producer||
+         input.page.tabId!==tab.id||input.page.documentId!==doc.documentIds[0]||input.page.sourceKey!==await referenceKey(url)))return;
+      if(heading.kind==='heading_paragraphs'&&(input?.read.kind!=='exact_heading'||input.read.topicKey!==topicKey))return;
+      if(heading.kind==='excerpt_summary'){
+       if(input?.read.kind!=='bound_paragraphs'||input.read.count!==count||input.read.topicKey!==paragraphKey)return;
+       const candidates=extractiveSummaryCandidates(second.excerpts);
+       if(candidates.length<heading.count)return;
+       let points:readonly string[]|undefined=candidates.length===heading.count?candidates:undefined;
+       if(!points){
+        const check=AbortSignal.any([checkSignal,AbortSignal.timeout(8_000)]);
+        let selector:Awaited<ReturnType<typeof createLocalTaskModel>>|undefined;
+        try{
+         selector=await createLocalTaskModel(extractiveSummaryPrompt,check);
+         const payload=JSON.stringify({mode:'extractive_summary',count:heading.count,sentences:candidates});
+         options.diagnostic?.({provider:'on-device',action:'summarize_page',stage:'execution',verification:'not_attempted',
+          taskId,objectiveId:focus?.id,recovery:0,processorRequest:'on_device_summary',contextBytes:new TextEncoder().encode(payload).byteLength});
+         const raw=await selector.prompt(payload,{signal:check,responseConstraint:extractiveSummaryFormat(heading.count,candidates.length)});
+         check.throwIfAborted();
+         points=bindExtractiveSummary(raw,candidates,heading.count);
+        }catch{checkSignal.throwIfAborted()}finally{selector?.destroy()}
+       }
+       if(!points||!await bindLanding(tab.id,headingPlanPage))return;
+       const fresh=await capture();
+       if(!fresh||fresh.headingWitness!==second.headingWitness||fresh.heading!==second.heading||
+          JSON.stringify(fresh.excerpts)!==JSON.stringify(second.excerpts))return;
+       return read('Extractive summary (sentences quoted from the verified paragraphs):\n\n'+points.map(p=>'- '+p).join('\n'),
+        tab.id,url,doc,{kind:'extractive_summary',count:heading.count});
+      }
+      return read('Visible paragraphs under “'+second.heading+'”:\n\n'+second.excerpts.join('\n\n'),tab.id,url,doc,
+       {kind:'bound_paragraphs',count,topicKey:paragraphKey});
      }
      if(focus?.authority.kind==='page_discovery'){
       cloudSummaryNotice='I couldn’t verify matching content in the current document. No web search was sent.';
@@ -1689,7 +1720,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        if((index||offer)&&!await readyForReview(review,pageUrl)){
         completionNote='The next shortlisted message could not be reverified. No additional message was opened.';break;
        }
-       if(await options.reviewDraft({origin:'https://mail.google.com',label:review.subject,operation:ambiguousMailReview?'open_mail':'open_unread_mail',
+       if(await options.reviewDraft({origin:'https://mail.google.com',label:applicationReviewLabel(review,pageUrl),operation:ambiguousMailReview?'open_mail':'open_unread_mail',
         text:'Opening this message may mark it as read in Gmail. Its contents will be checked only on this device.'})!==true){
         completionNote=ambiguousMailReview?(opened?'The next message was not opened.':'The message was not opened.'):
          opened?'The next unread message was not opened.':'The unread message was not opened.';break;
@@ -1708,7 +1739,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        let data:ApplicationEvidence|null|undefined;
        for(let attempt=0;attempt<7&&!data;attempt++){
         await same();signal.throwIfAborted();
-        const [capture]=await adapter.executeScript({target:thread,func:captureApplicationEvidence,args:[review.url,today,null,true,review.subject]});
+        const [capture]=await adapter.executeScript({target:thread,func:captureApplicationEvidence,args:[review.url,today,null,true,review.subject,null,review.bindBodySender?review.previewContext?.sender??null:null]});
         await same();signal.throwIfAborted();
         if(capture?.documentId===thread.documentIds[0])data=capture.result;
         if(!data)await new Promise(resolve=>setTimeout(resolve,150));
@@ -2026,7 +2057,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        try{
         const check=AbortSignal.any([signal,AbortSignal.timeout(8_000)]);
         session=await createLocalTaskModel(objectivePlanPrompt+(headingCompound?
-         ' For an exact heading followed by a request concerning that heading, propose two ordered summarize_page reads; depend on the heading objective and copy each complete instruction verbatim.':''),
+         ' For exact heading, quote, and excerpt-summary requests, use ordered summarize_page objectives. Copy each complete instruction verbatim; each deictic read depends on the immediately preceding read. Keep a combined exact heading-and-quote request in one objective.':''),
          check);
         const payload=JSON.stringify(input);
         notePlannerRequest('on_device_objectives',new TextEncoder().encode(payload).byteLength);
@@ -2050,9 +2081,12 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      if(searchScope&&inferred.every(objective=>objective.authority.kind!=='unsupported'))searchScope=undefined;
     }catch{signal.throwIfAborted();inferred=undefined}
    }
-   if(headingCompound&&(!inferred||inferred.length!==2||inferred[0].authority.kind!=='exact_heading'||
-      inferred[1].authority.kind!=='heading_paragraphs'))
-    return {kind:'result',message:'I couldn’t verify the heading and paragraph instructions. No step ran.'};
+   if(headingCompound){
+    const kinds=inferred?.map(o=>o.authority.kind).join(':');
+    if(quoteCompound?kinds!=='quoted_section:excerpt_summary':
+       kinds!=='exact_heading:heading_paragraphs'&&kinds!=='exact_heading:heading_paragraphs:excerpt_summary')
+     return {kind:'result',message:'I couldn’t verify the heading and paragraph instructions. No step ran.'};
+   }
    // Counted local zoom expands a single written step into separate
    // verified objective nodes without adding an extra written clause.
    const orderedSources=inferred?.filter((objective,index)=>index===0||objective.source!==inferred![index-1].source).map(objective=>objective.source);
@@ -2183,7 +2217,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     focus:async(o,activeObjective,dependencyOutput,dependencyOutputs)=>{
      if(discoveryObjective!==activeObjective?.id){discovery=new OrdinalDiscovery();discoveryObjective=activeObjective?.id;pendingDiscovery=undefined;}
      focus=o;
-     headingReadResource=o?.authority.kind==='heading_paragraphs'&&dependencyOutput?.outputKey==='read_page'?dependencyOutput:undefined;
+     headingReadResource=(o?.authority.kind==='heading_paragraphs'||o?.authority.kind==='excerpt_summary')&&dependencyOutput?.outputKey==='read_page'?dependencyOutput:undefined;
      verifiedSearchSection=o?.authority.kind==='search'&&o.authority.section?
       dependencyOutputs?.find((row):row is Extract<VerifiedObjectiveOutput,{outputKey:'read_page'}>=>row.outputKey==='read_page'):undefined;
      if(sectionJourney&&sectionJourney.objectiveId!==o?.id){sectionJourney=undefined;sectionNavigation=undefined}
