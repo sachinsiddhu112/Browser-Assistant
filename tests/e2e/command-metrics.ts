@@ -2,7 +2,7 @@ import type {TestInfo} from '@playwright/test';
 
 type Counts=Partial<Record<'verifiedObjectives'|'tabsCreated'|'navigationsObserved'|'playbacksVerified'|
  'submissionsObserved'|'responsesVerified'|'cloudRequests'|'onDeviceRequests'|'readRows'|'readPages'|'resultItems'|'summaryPoints'|
- 'muteChangesVerified'|'zoomChangesVerified',number>>;
+ 'muteChangesVerified'|'zoomChangesVerified'|'responseLengthChecksVerified',number>>;
 type Outcome='completed'|'partial'|'blocked'|'uncertain';
 
 /** Only attach already asserted measurements. Do not include the command,

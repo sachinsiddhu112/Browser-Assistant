@@ -12,7 +12,7 @@ const commandOutcomes=['completed','partial','blocked','uncertain'];
 const sampleFields=['taskResultMs','verifiedEffects','auxiliaryEffectCalls','effectCalls','wrongTargets','cloudCalls','onDeviceCalls','historicalClarifications'];
 const scopedCounts=['verifiedObjectives','tabsCreated','navigationsObserved','playbacksVerified',
  'submissionsObserved','responsesVerified','cloudRequests','onDeviceRequests','readRows','readPages','resultItems','summaryPoints',
- 'muteChangesVerified','zoomChangesVerified'];
+ 'muteChangesVerified','zoomChangesVerified','responseLengthChecksVerified'];
 const validCount=value=>Number.isSafeInteger(value)&&value>=0;
 const originalIds=Array.from({length:10},(_,i)=>'BA-'+String(i+1).padStart(2,'0'));
 
@@ -91,12 +91,14 @@ function novelSamples(run){
 function originalBenchmark(measuredCommands){
  const missing=[],ambiguous=[],latencies=[];
  const outcomes=Object.fromEntries(commandOutcomes.map(outcome=>[outcome,0]));
+ const coverage=new Map(scopedCounts.map(field=>[field,{measuredCases:0,total:0}]));
  const cases=Object.fromEntries(originalIds.map(id=>{
   const primaries=(measuredCommands.get(id)??[]).filter(sample=>sample.variant==='primary');
   if(!primaries.length)missing.push(id);
   if(primaries.length>1)ambiguous.push(id);
   if(primaries.length!==1)return [id,null];
   const {outcome,taskResultMs}=primaries[0];
+  for(const [field,value] of coverage)if(validCount(primaries[0][field])){value.measuredCases++;value.total+=primaries[0][field]}
   outcomes[outcome]++;
   latencies.push(taskResultMs);
   return [id,{outcome,taskResultMs}];
@@ -107,6 +109,7 @@ function originalBenchmark(measuredCommands){
   complete,expectedCases:originalIds.length,measuredCases:latencies.length,missing,ambiguous,cases,outcomes,
   fullyVerifiedRate:complete?outcomes.completed/originalIds.length:null,
   partialRate:complete?outcomes.partial/originalIds.length:null,
+  instrumentedCounts:Object.fromEntries([...coverage].map(([field,value])=>[field,{measuredCases:value.measuredCases,total:value.measuredCases?value.total:null}])),
   taskLatencyMs:{samples:latencies.length,p50:percentile(latencies,.5),p95:percentile(latencies,.95)}};
 }
 

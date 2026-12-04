@@ -49,7 +49,7 @@ test('accepts separately asserted command samples within one successful fixture 
  });
  const report={suites:[{specs:[{title:'combined browser workflow',tests:[{status:'expected',results:[{status:'passed',attachments:[
   attachment('BA-06',{tabsCreated:1,cloudRequests:0,privateBody:'DO-NOT-EXPORT'}),
-  attachment('BA-07',{responsesVerified:1}),
+  attachment('BA-07',{responsesVerified:1,responseLengthChecksVerified:1}),
   attachment('BA-02',{tabsCreated:1}),attachment('BA-02',{tabsCreated:2}),
   attachment('BA-08',{tabsCreated:-1}),attachment('not-ba'),
  ]}]}]}]}]};
@@ -59,6 +59,7 @@ test('accepts separately asserted command samples within one successful fixture 
  assert.equal(samples['BA-06'][0].cloudRequests,0);
  assert.equal(samples['BA-06'][0].responsesVerified,null);
  assert.equal(samples['BA-07'][0].responsesVerified,1);
+ assert.equal(samples['BA-07'][0].responseLengthChecksVerified,1);
  assert.equal(samples['BA-07'][0].submissionsObserved,null);
  assert.doesNotMatch(JSON.stringify(samples),/DO-NOT-EXPORT/);
 });
@@ -82,14 +83,15 @@ test('reports measured fault injection separately from primary BA outcomes',()=>
 });
 
 test('scores exactly ten explicit primary cases without promoting successful variants or uncertain outcomes',()=>{
- const attach=(id,outcome,variant='primary')=>({
+ const attach=(id,outcome,variant='primary',counts={})=>({
   name:'verified-browser-command-metrics-v2',contentType:'application/json',
-  body:Buffer.from(JSON.stringify({id,outcome,variant,taskResultMs:40})).toString('base64'),
+  body:Buffer.from(JSON.stringify({id,outcome,variant,taskResultMs:40,...counts})).toString('base64'),
  });
  const ids=Array.from({length:10},(_,i)=>'BA-'+String(i+1).padStart(2,'0'));
  const row=(...attachments)=>({title:'browser task',tests:[{status:'expected',results:[{status:'passed',attachments}]}]});
- const cases=ids.map(id=>row(attach(id,id==='BA-06'?'uncertain':id==='BA-07'?'partial':'completed')));
- cases.push(row(attach('BA-06','completed','delayed_gmail_pagination')));
+ const cases=ids.map(id=>row(attach(id,id==='BA-06'?'uncertain':id==='BA-07'?'partial':'completed','primary',
+  id==='BA-07'?{responseLengthChecksVerified:1}:id==='BA-01'?{cloudRequests:0}:{})));
+ cases.push(row(attach('BA-06','completed','delayed_gmail_pagination',{readPages:2})));
  cases.push(row(attach('BA-07','completed','not_a_valid_variant')));
  const report={suites:[{specs:cases}]};
  const exact=fixtureMetrics(report,'e'.repeat(40));
@@ -98,6 +100,9 @@ test('scores exactly ten explicit primary cases without promoting successful var
  assert.equal(exact.originalBenchmark.fullyVerifiedRate,.8);
  assert.equal(exact.originalBenchmark.partialRate,.1);
  assert.equal(exact.originalBenchmark.complete,true);
+ assert.deepEqual(exact.originalBenchmark.instrumentedCounts.responseLengthChecksVerified,{measuredCases:1,total:1});
+ assert.deepEqual(exact.originalBenchmark.instrumentedCounts.cloudRequests,{measuredCases:1,total:0});
+ assert.deepEqual(exact.originalBenchmark.instrumentedCounts.readPages,{measuredCases:0,total:null});
  assert.equal(exact.measuredCommandSamples.taggedCases['BA-06'].length,2);
  assert.equal(exact.taskOutcomes,null);
 

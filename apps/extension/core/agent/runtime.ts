@@ -168,19 +168,23 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   const event={taskId:input.taskId,actionId:++sequence,objectiveId,operation:loadMore?'expand' as const:'discovery_scroll' as const,
    objectives:state.objectives.map(({id,requirement,dependsOn})=>({id,requirement,dependsOn}))};
   await input.journal({...event,phase:'dispatching'});
-  emit({action:loadMore?'expand':'scroll',stage:'execution',dispatchState:'dispatching',verification:'not_attempted'},'deterministic');
+  const discoveryKind=loadMore?'load_more':'scroll';
+  emit({action:loadMore?'expand':'scroll',stage:'execution',dispatchState:'dispatching',verification:'not_attempted',discoveryKind},'deterministic');
   let phase:AuxiliaryDispatch='not_dispatched';
+  let invocationStarted:number|undefined,invocationMs:number|undefined;
   try{
    await input.checkpoint({history,inFlight:true});
    input.signal.throwIfAborted();
    phase='uncertain';
-   phase=await dispatch();
+   invocationStarted=performance.now();
+   try{phase=await dispatch()}finally{invocationMs=elapsed(invocationStarted)}
   }finally{
    if(phase==='uncertain')uncertainScroll=objectiveId;
    try{await input.journal({...event,phase})}
    catch(error){if(phase!=='not_dispatched')uncertainScroll=objectiveId;throw error}
    await input.checkpoint({history,inFlight:phase==='uncertain'});
-   emit({action:loadMore?'expand':'scroll',stage:'execution',dispatchState:phase,sideEffect:phase==='verified'?'confirmed':phase==='uncertain'?'possible':'none',
+   emit({action:loadMore?'expand':'scroll',stage:'execution',dispatchState:phase,discoveryKind,
+    ...(invocationMs===undefined?{}:{durationMs:invocationMs}),sideEffect:phase==='verified'?'confirmed':phase==='uncertain'?'possible':'none',
     verification:phase==='verified'?'verified':phase==='uncertain'?'uncertain':'stopped'},'deterministic');
   }
   return phase;

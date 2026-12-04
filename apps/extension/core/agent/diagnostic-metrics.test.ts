@@ -63,3 +63,27 @@ it('attributes public summarization only to its own provider and request type wi
  expect(report.metrics.publicPlannerBodyBytes).toEqual({samples:1,total:43,max:43});
  expect(JSON.stringify(report)).not.toMatch(/NEVER-EXPORT-APPROVED-EXCERPTS|wireBody/);
 });
+
+it('scopes stage timings, discovery costs and contradictory terminal states to measured events',()=>{
+ const report=diagnosticBuildReport('1.0','a'.repeat(40),[
+  {...base,stage:'observation',action:'observe',durationMs:2},
+  {...base,stage:'planning',action:'plan',durationMs:4},
+  {...base,stage:'planning',provider:'on-device',action:'plan',plannerRequest:'on_device_objectives',contextBytes:60},
+  {...base,action:'scroll',actionId:2,discoveryKind:'scroll',dispatchState:'dispatching'},
+  {...base,action:'scroll',actionId:2,discoveryKind:'scroll',dispatchState:'verified',durationMs:10},
+  {...base,action:'scroll',actionId:2,discoveryKind:'scroll',dispatchState:'verified',durationMs:10},
+  {...base,action:'expand',actionId:3,discoveryKind:'load_more',dispatchState:'uncertain',durationMs:20},
+  {...base,action:'expand',actionId:4,discoveryKind:'load_more',dispatchState:'not_dispatched'},
+  {...base,action:'scroll',actionId:5,dispatchState:'verified',durationMs:100},
+  {...base,action:'scroll',actionId:5,dispatchState:'uncertain',durationMs:101},
+  {...base,stage:'authorization',verification:'stopped'},
+ ]);
+ expect(report.metrics).toMatchObject({
+  conflictingDispatchAttempts:1,retainedAuthorizationStops:1,retainedVerificationStops:0,
+  dispatchAttempts:{verified:1,uncertain:1,not_dispatched:1,dispatching:0},
+  timingMs:{observation:{samples:1,p50:2},deterministicPlanning:{samples:1,p50:4},
+   onDevicePlanning:{samples:0,p50:null},invocation:{samples:2,p50:10,p95:20}},
+  discovery:{scroll:{attempts:1,verified:1},loadMore:{attempts:2,uncertain:1,notDispatched:1}},
+  onDevicePlannerBodyBytes:{samples:1,total:60,max:60},
+ });
+});

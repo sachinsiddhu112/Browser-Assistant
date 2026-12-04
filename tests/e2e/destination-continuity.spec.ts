@@ -315,7 +315,7 @@ test(constraint==='weighted_over_limit'?'BA-07: X-weighted CJK crosses the limit
     await expect(outcome.getByText('Verify that a new response finished')).toBeVisible();
     await expect(outcome.getByText('Check the response against your request')).toBeVisible();
     if(!followup&&constraint==='normal')await sample(testInfo,'BA-07','partial',{verifiedObjectives:4,
-     submissionsObserved:Number(await destination.locator('body').getAttribute('data-sends')),responsesVerified:1});
+     submissionsObserved:Number(await destination.locator('body').getAttribute('data-sends')),responsesVerified:1,responseLengthChecksVerified:1});
     await panel.evaluate(()=>{
      Object.defineProperty(navigator.clipboard,'writeText',{configurable:true,value:async(value:string)=>{
       Object.assign(window,{copiedDiagnosticReport:value});

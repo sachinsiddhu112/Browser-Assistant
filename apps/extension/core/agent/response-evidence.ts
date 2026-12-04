@@ -46,7 +46,8 @@ export function captureResponseEvidence(expectedUrl:string,expectedPrompt:string
     // than guessing their transformed length from DOM text.
     else if(criteria.counting==='x_weighted'){
      const nfc=value.normalize('NFC');
-     if(/^[\p{L}\p{M}\p{Nd} .,!?;:'’“”–—-]+$/u.test(nfc)&&
+     if(/^[\p{L}\p{Mn}\p{Mc}\p{Nd} .,!?;:'’“”–—-]+$/u.test(nfc)&&
+       !/\p{Default_Ignorable_Code_Point}/u.test(nfc)&&
        !/[.](?![ .!?;:'’“”]|$)|[.:][ .]*[.:]|:(?![ ]|$)/u.test(nfc)){
       let weight=0;
       for(const ch of nfc){

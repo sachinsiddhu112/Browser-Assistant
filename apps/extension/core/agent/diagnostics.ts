@@ -32,6 +32,7 @@ export type Diagnostic={
  referenceScope?:'none'|'current_page'|'historical_collection'|'previous_resource'|'task_output'|'user_presented'|'unresolved';
  requestedPosition?:number;
  observedItemCount?:number;
+ discoveryKind?:'scroll'|'load_more';
  taskRelationship?:TurnIntentKind;
  plannerRequest?:'cloud_step'|'cloud_objectives'|'on_device_step'|'on_device_objectives';
  processorRequest?:'cloud_summary'|'on_device_summary';

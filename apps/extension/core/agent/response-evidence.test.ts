@@ -66,7 +66,7 @@ it('exports only stable private-safe metrics on the terminal assistant turn afte
   expect(captureResponseEvidence(url,'exact approved prompt',weighted)?.metrics).toBeUndefined();
   response.innerText='早安, cafe\u0301!';
   expect(captureResponseEvidence(url,'exact approved prompt',weighted)?.metrics).toEqual({xWeightedLength:11});
-  for(const value of ['https://example.com','x.中国','127.0.0.1','Good morning 🚀','a\u200db','Good morning\nEverywhere']){
+  for(const value of ['https://example.com','x.中国','127.0.0.1','Good morning 🚀','1\uFE0F\u20E3','a\u200db','Good morning\nEverywhere']){
    response.innerText=value;
    expect(captureResponseEvidence(url,'exact approved prompt',weighted)?.metrics).toBeUndefined();
   }
