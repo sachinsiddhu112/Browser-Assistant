@@ -39,10 +39,10 @@ import {captureStableResponseMetrics,evaluateResponseCriteria,responseCriteria} 
 import {semanticPage,verifyDraft,scrollObservedRankedList,scrollObservedDocument} from './semantic-page';
 import {explicitDestinationSequence,TaskState} from './task-state';
 import {runBrowserAgent,type AgentRunResult,type DiscoveryScroll} from './runtime';
-import {coversExplicitSequence,explicitSequence} from './explicit-sequence';
+import {coversExplicitSequence} from './explicit-sequence';
 import {conditionalReadIntent,confirmConditionalRead} from './conditional-read';
 import {bindExtractiveSummary,extractiveSummaryCandidates,extractiveSummaryFormat,extractiveSummaryPrompt} from './extractive-summary';
-import {bindObjectiveAuthority,exactExcerptFlowRequest,exactHeadingCompoundRequest,localObjectiveProposal,namedItemAuthority,possibleCompound,possibleModelObjectiveCompound,publicEffectReflowRequest,publicReflowCapabilities,compoundSearchObjectives,summaryAuthority,type BoundObjective} from './objective-authority';
+import {bindObjectiveAuthority,exactExcerptFlowRequest,exactHeadingCompoundRequest,namedItemIntent,compoundObjectiveIntent,publicReflowCapabilities,compoundSearchObjectives,summaryAuthority,type BoundObjective} from './objective-authority';
 import {captureSectionEvidence,captureSectionLink} from './section-evidence';
 import {sectionContentKey,verifyInactiveSection} from './section-source-proof';
 import {prepareCloudSummary,summarizeApprovedCloud} from './cloud-summary';
@@ -129,10 +129,12 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    return {kind:'question',message:'I can’t verify a resumable read from the previous task. Ask for the specific read on the intended page. Nothing was repeated.'};
   if(savedRead)goal=savedRead.row.command;
   const retainedRead=retainedSourceReadIntent(goal);
-  const reflowCandidate=!retainedRead&&!savedRead&&!options.continueReadOnly&&!privateInferenceIntent(goal,options.incognito)&&publicEffectReflowRequest(goal);
-  const alreadyCompiled=reflowCandidate?localObjectiveProposal(goal):undefined;
-  const effectReflow=reflowCandidate&&!alreadyCompiled;
+  const privateIntent=privateInferenceIntent(goal,options.incognito);
+  const compoundIntent=compoundObjectiveIntent(goal,!retainedRead&&!savedRead&&!options.continueReadOnly&&!privateIntent);
+  const effectReflow=compoundIntent.kind==='public_effects';
   const conditional=conditionalReadIntent(goal);
+  const namedIntent=namedItemIntent(goal);
+  if(namedIntent?.kind==='clarify')return {kind:'question',message:namedIntent.message};
   if(conditional?.kind==='clarify')return {kind:'question',message:conditional.message};
   if(conditional?.kind==='unsupported')return {kind:'result',private:true,
    message:'For a condition about an exact rendered heading on the current page, I can quote its next one to four paragraphs, or change the sound or zoom on this tab. No action ran.'};
@@ -207,15 +209,17 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   const restoreSelection=returnAndSelect(goal);
   const tabCapability=effectReflow?undefined:tabObjective(goal);
   const freshSearchTask=isSelfContainedSearchTask(goal);
-  const standaloneNamed=namedItemAuthority(goal);
-  const nameReference=freshSearchTask||semanticOrdinal||retainedRead||standaloneNamed?undefined:contextualItemPhrase(goal);
+  const standaloneNamed=namedIntent?.kind==='bound'&&namedIntent.scope==='current_page'?namedIntent.authority:undefined;
+  const historicalNamed=namedIntent?.kind==='bound'&&namedIntent.scope==='historical_collection'?namedIntent.authority:undefined;
+  const nameReference=freshSearchTask||semanticOrdinal||retainedRead||standaloneNamed?undefined:
+   historicalNamed?{action:historicalNamed.action,phrase:historicalNamed.title}:contextualItemPhrase(goal);
   const reference=freshSearchTask||restoreSelection||retainedRead||standaloneNamed?undefined:deterministicOrdinal??semanticOrdinal;
   const directDestination=effectReflow||retainedRead||nameReference||ownedGuide||reference||standaloneNamed?null:groundedDestination(goal);
   const repositoryScope=repositoryComparisonScope(goal);
   const repositoryPair=/^(?:please )?which of these two (?:observed )?repositories has more stars[.!?]*$/i.test(goal.trim());
   const quoteCompound=exactExcerptFlowRequest(goal);
   const headingCompound=exactHeadingCompoundRequest(goal)||quoteCompound;
-  const semanticReadCompound=!privateInferenceIntent(goal,options.incognito)&&possibleModelObjectiveCompound(goal);
+  const semanticReadCompound=!privateIntent&&compoundIntent.kind==='reads';
   const pageDiscovery=headingCompound||effectReflow||semanticReadCompound||retainedRead?undefined:pageDiscoveryAuthority(goal);
   const nativeScope=!effectReflow&&!headingCompound&&!retainedRead&&hasNativeSearchScope(goal)&&!pageDiscovery;
   const namedGmailScan=gmailApplicationQuestion(goal);
@@ -232,8 +236,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   const protectsInference=protectiveIntent!==undefined;
   // Generic compound objectives never run for protected intent. Do not let
   // their unused proposal suppress the only eligible on-device planner.
-  const orderedSequence=explicitSequence(goal);
-  const localCompound=!protectsInference&&possibleCompound(goal)?alreadyCompiled??localObjectiveProposal(goal):undefined;
+  const orderedSequence=compoundIntent.sequence;
+  const localCompound=!protectsInference&&compoundIntent.kind==='deterministic'?compoundIntent.proposal:undefined;
   if(orderedSequence&&!localCompound&&!effectReflow)return {kind:'result',
    message:'I couldn’t verify the full ordered request. Number the steps in order and use explicit actions. No step ran.'};
   const standaloneSummary=effectReflow||semanticReadCompound||localCompound||headingCompound?undefined:summaryAuthority(goal);
@@ -246,7 +250,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   const draftStore=draftScope?new DraftContinuations(browser.storage.session):undefined;
   let retainedDraft:DraftRecord|undefined;
   let local:Awaited<ReturnType<typeof createLocalTaskModel>>|undefined;
-  if(!effectReflow&&!conditional&&!numberedTabRead&&!retainedRead&&reference?.scope!=='current'&&!savedRead&&!options.continueReadOnly&&!localCompound&&!standaloneNamed&&!datedMailScan&&!unreadMailReview&&!ambiguousMailReview&&!openedMailEvidence&&!nativeScope&&!pageDiscovery&&!undo&&!draftFollowup&&!restoreSelection&&!returnResource&&!tabCapability&&!closeTab&&!repositoryPair&&!standaloneSummary?.paragraphsOnly&&!ownedGuide&&(!directDestination?.savedOnly||!!directDestination.follow)&&await checkGuidedModel()==='available'){
+  if(!effectReflow&&!conditional&&!numberedTabRead&&!retainedRead&&reference?.scope!=='current'&&!savedRead&&!options.continueReadOnly&&!localCompound&&!standaloneNamed&&!historicalNamed&&!datedMailScan&&!unreadMailReview&&!ambiguousMailReview&&!openedMailEvidence&&!nativeScope&&!pageDiscovery&&!undo&&!draftFollowup&&!restoreSelection&&!returnResource&&!tabCapability&&!closeTab&&!repositoryPair&&!standaloneSummary?.paragraphsOnly&&!ownedGuide&&(!directDestination?.savedOnly||!!directDestination.follow)&&await checkGuidedModel()==='available'){
    try{local=await createLocalTaskModel(agentPrompt+' '+dynamicAgentTaskPrompt,signal)}catch{signal.throwIfAborted()}
   }
   let cloudCalls=0,cloudRecoveries=0;
@@ -264,7 +268,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   let contextFailure:{message:string;code:'INVALID_TARGET'|'BROWSER_CONTEXT_CHANGED'}|undefined;
   const requestedCount=presentedCount(goal);
   const collectionChoices=effectReflow||options.incognito||freshSearchTask||restoreSelection||retainedRead||semanticOrdinal?[]:options.presented??[];
-  const actionChoices=collectionChoices.filter(c=>(reference??nameReference)?.action==='play'?c.kind==='video_results':
+  const actionChoices=collectionChoices.filter(c=>(reference??nameReference)?.action==='play'?c.kind==='video_results':historicalNamed?c.kind!=='video_results':
    /\b(?:result|search)\b/i.test(goal)?c.kind==='search_results':/\blink\b/i.test(goal)?c.kind==='visible_items':true);
   const saved=actionChoices.length===1?actionChoices[0]:undefined;
   const liveOrdinal=reference&&typeof reference.position==='number'&&
@@ -2263,9 +2267,9 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    else if(standaloneSummary&&!protectsInference&&!privateMailbox(expected.url??'')){
     inferred=[{id:'o1',requirement:'summarize_page',dependsOn:[],source:goal,authority:standaloneSummary}];
    }else if(!tabCapability&&!requestedSource&&!mailToday&&!protectsInference&&!privateSurface()&&!reference&&!nameReference&&(!searchScope||orderedSequence||compoundSearchObjectives(goal))&&!navigationTargets.length&&
-    (localCompound||possibleCompound(goal)&&(!knownScope.required.length||knownScope.required.includes('unverified_follow_up'))||semanticReadCompound)){
+    (localCompound||compoundIntent.compound&&(!knownScope.required.length||knownScope.required.includes('unverified_follow_up'))||semanticReadCompound)){
     try{
-     const localProposal=localCompound??localObjectiveProposal(goal);
+     const localProposal=localCompound;
      let proposal:ObjectivePlan|undefined;
      if(!localProposal){
       const input=parseObjectivePlanInput({mode:'objectives',version:1,goal:maskCloudText(goal),
@@ -3060,6 +3064,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       }
      }
      if(nameReference||reference&&collectionChoices.length){
+      if(nameReference&&(protectsInference||privateSurface(context.observation)))
+       return {kind:'ask',message:'The earlier list cannot be verified on this page. Return to the original results.'};
       if(nameReference&&!collectionChoices.length)return {kind:'ask',message:'I don’t have a verified earlier list for that title. Return to the results or list them again.'};
       if(!saved)return {kind:'ask',message:'Which earlier list do you mean? Try “Open first search result”, “Open first link”, or “Play first video”.'};
       const fail=(message:string):AgentDecision=>{
@@ -3071,7 +3077,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       const fresh=items.filter(i=>context.observation.elements.some(e=>e.id===i.id));
       const scope={tabId:tab.id,url:tab.url,documentId:bound.documentIds[0]};
       const matched=reference?await reconcilePresented(saved,reference.position,scope,fresh):
-       await reconcilePresentedPhrase(saved,nameReference!.phrase,scope,fresh);
+       await reconcilePresentedPhrase(saved,nameReference!.phrase,scope,fresh,historicalNamed?(historicalNamed.match??'title'):undefined);
       if('error' in matched&&matched.error==='REFERENCE_AMBIGUOUS')
        return {kind:'ask',message:'More than one item in the earlier list matches that phrase. Give a unique title or position.'};
       const action=(reference??nameReference)!.action;
@@ -3083,7 +3089,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        return fail('The item does not support that operation. Nothing was opened or played.');
       if(selected?.id===item.id&&!selectionInvalid)return action==='play'?
        {kind:'play_media',observation:context.observation.id,element:item.id}:
-       {kind:'open_link',observation:context.observation.id,element:item.id,placement:requestedTab(goal,'current')};
+       {kind:'open_link',observation:context.observation.id,element:item.id,placement:historicalNamed?.placement??requestedTab(goal,'current')};
       contextualItem=item.id;
       return {kind:'resolve_item',observation:context.observation.id,referenceType:'position',value:String(item.position),group:item.groupId};
      }
@@ -3452,7 +3458,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        return status('The link was not resolved and bound to this request. Nothing was opened.','blocked');
       if(!await recheckItem(item,tab,d.observation))return status('The visible items changed. Re-run the request.','blocked');
       const place=(focus?.authority.kind==='item'||focus?.authority.kind==='named_item')&&contextualItem===item.id?focus.authority.placement:
-       searchScope?.result?.action==='open'&&contextualItem===item.id?searchScope.result.placement:requestedTab(goal,d.placement);
+       searchScope?.result?.action==='open'&&contextualItem===item.id?searchScope.result.placement:
+       historicalNamed&&contextualItem===item.id?historicalNamed.placement:requestedTab(goal,d.placement);
       const site=parseSiteIntent('Open '+item.url+' in '+(place==='current'?'the same':'a new')+' tab');
       if(!site||publicResearchUrl(item.url)!==item.url)return status('The link is not a supported public destination.','blocked');
       await assertSiteAccess(site.url);

@@ -147,7 +147,7 @@ export function compoundSearchObjectives(goal:string){
 
 const trim=(t:string)=>t.trim().replace(/[.!?]+$/,'').trim();
 const normalize=(t:string)=>t.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
-const operations=/\b(?:look(?:ing)? up|give me|give|tell|describe|what does|locate|navigate|visit|view|open|search|find|list|play|watch|draft|write|type|fill|enter|send|submit|prompt|ask|scroll|summarize|compare|show|quote|read|summarizing|mute|unmute|zoom|reset|switch|create)\b/i;
+const operations=/\b(?:look(?:ing)? up|give me|give|tell|describe|what does|locate|navigate|visit|view|open|go to|search|find|list|play|watch|draft|write|type|fill|enter|send|submit|prompt|ask|scroll|summarize|compare|show|quote|read|summarizing|mute|unmute|zoom|reset|switch|create)\b/i;
 const leadingOperation=/^(?:open|visit|view|search|look(?:ing)? up|find|locate|list|show|describe|summari[sz]e|summarizing|give|play|watch|draft|mute|unmute|zoom|reset|switch)\b/i;
 const sideEffects=/\b(?:click|send|delete|purchase|submit|pay|change|upload|download|sign in|log in|archive|unsubscribe)\b/i;
 // These phrases select an observed search result, never a website name.
@@ -155,22 +155,63 @@ const reviewedResultClause=/^(?:please\s+)?(?:open|visit|go to)\s+((?:the\s+)?(?
 const reviewedResultReference=/^(?:the\s+)?(?:official (?:website|site|documentation)|(?:most )?relevant (?:result|link))$/i;
 const independentMarker=/^separately(?:,\s*|\s+)/i;
 const stripPoliteness=(source:string)=>source.replace(independentMarker,'').replace(/^(?:(?:please|could you|can you|would you mind|would you|I'd like you to|I would like you to)\s+)+/i,'').replace(/\s+please$/i,'').trim();
-export function namedItemAuthority(source:string):Extract<SourceAuthority,{kind:'named_item'}>|undefined{
- const phrase=stripPoliteness(trim(source)).replace(/^(?:on|within) (?:this|the current) (?:page|document),\s*/i,'');
+const namedItemAction=/^(open|view|go to|play|watch|start playing) (?:the )?/i;
+const namedItemNoun=/^(link|item|result|article|video|clip)\b/i;
+const namedItemMatch=/^(titled|named|called|with the title|about|described as|whose title contains)\b/i;
+const namedItemPlacement=/\s+(?:in|on) ((?:a |the )?(?:new|another|separate|same|current|this|existing) tab)\s*$/i;
+const namedItemScope=/\s+(?:on|from|within) (?:this|the current) (?:page|document)$/i;
+
+type NamedItemIntent=
+ | {kind:'bound';scope:'current_page'|'historical_collection';authority:Extract<SourceAuthority,{kind:'named_item'}>}
+ | {kind:'clarify';message:string};
+
+/** Parse capability, reference and placement separately so quoted labels are
+ * opaque and alternate phrasing cannot add authority to another clause. */
+export function namedItemIntent(source:string):NamedItemIntent|undefined{
+ const authored=stripPoliteness(trim(source));
+ const currentPrefix=/^(?:on|from|within) (?:this|the current) (?:page|document),\s*/i;
+ const phrase=authored.replace(currentPrefix,'');
+ const actionMatch=namedItemAction.exec(phrase);
  const masked=clauseMask(phrase);
- if(masked===undefined||forbidden.test(masked))return;
- const row=/^(open|view|play|watch) (?:the )?(link|item|result|article|video) (titled|named|called|with the title|about|described as|whose title contains) (.+?)(?: on (?:this|the current) page)?(?: in ((?:a |the )?(?:new|another|separate|same|current|this) tab))?$/i.exec(phrase);
- if(!row)return;
- const action=/^(?:play|watch)$/i.test(row[1])?'play':'open';
- if((action==='play')!==/^video$/i.test(row[2]))return;
- const match=/^(?:about|described as|whose title contains)$/i.test(row[3])?'description':undefined;
- const operand=row[4].trim();
+ if(!actionMatch||masked===undefined||forbidden.test(masked))return;
+ const action=/^(?:play|watch|start playing)$/i.test(actionMatch[1])?'play':'open';
+ let target=phrase.slice(actionMatch[0].length),maskedTarget=masked.slice(actionMatch[0].length);
+ const placementMatch=namedItemPlacement.exec(maskedTarget);
+ const placement=requestedTab(placementMatch?.[1]??'','current');
+ if(placementMatch){
+  target=target.slice(0,placementMatch.index);
+  maskedTarget=maskedTarget.slice(0,placementMatch.index);
+ }
+ const historical=/\s+from (?:the|that|my) (?:earlier|previous|last) (?:list|results)\s*$/i.exec(maskedTarget);
+ const scope=namedItemScope.exec(maskedTarget);
+ if(historical&&(currentPrefix.test(authored)||namedItemScope.test(maskedTarget.slice(0,historical.index))))
+  return {kind:'clarify',message:'Do you mean an item on this page or one from the earlier list?'};
+ if(historical||scope)target=target.slice(0,(historical??scope)!.index);
+ const nounFirst=namedItemNoun.exec(target),nounLast=/\s+(link|item|result|article|video|clip)$/i.exec(target);
+ const noun=nounFirst?.[1]??nounLast?.[1];
+ if(!noun||(action==='play')!==/^(?:video|clip)$/i.test(noun))return;
+ const reference=nounFirst?target.slice(nounFirst[0].length).trimStart():target.slice(0,nounLast!.index).trim();
+ const marker=nounFirst?namedItemMatch.exec(reference):null;
+ const match=marker&&/^(?:about|described as|whose title contains)$/i.test(marker[1])?'description':undefined;
+ const operand=(marker?reference.slice(marker[0].length):reference).trim();
  const maskedOperand=clauseMask(operand);
- if(maskedOperand===undefined||/\b(?:current|this|same|existing|new|another|separate) tab\b/i.test(maskedOperand))return;
- const title=operand.replace(/^["“']|["”']$/g,'').trim();
- const placement=requestedTab(row[5]??'','current');
- if(!title||match&&title.length<3||title.length>100||/[@<>;\r\n]|https?:|\b(?:then|and\s+(?:open|click|submit|play|send|search|type))\b/i.test(title)||action==='play'&&placement!=='current')return;
- return {kind:'named_item',action,title,placement,...(match?{match}:{})};
+ if(maskedOperand===undefined)return;
+ const endQuote=objectiveQuoteEnds[operand[0]];
+ const quoted=operand.length>2&&!!endQuote&&operand.endsWith(endQuote)&&
+  !operand.slice(1,-1).includes(endQuote)&&/^\u0000+$/.test(maskedOperand);
+ if((!marker||endQuote)&&!quoted||/[;\r\n]|\b(?:then|otherwise|unless|and\s+(?:open|click|submit|play|send|search|type))\b/i.test(maskedOperand))return;
+ if(!operand)return {kind:'clarify',message:'What is the title or description of the item you want?'};
+ if(/\b(?:current|this|same|existing|new|another|separate) tab\b/i.test(maskedOperand))
+  return {kind:'clarify',message:'Should I use this tab or a new tab? Put any tab wording that is part of the item title in quotes.'};
+ if(action==='play'&&placement!=='current')return {kind:'clarify',message:'Should I play the video on this page, or open its link in a new tab?'};
+ const title=quoted?operand.slice(1,-1).trim():operand;
+ if(!title||match&&title.length<3||title.length>100||/[@<>;\r\n]|https?:|\b(?:then|and\s+(?:open|click|submit|play|send|search|type))\b/i.test(title))return;
+ return {kind:'bound',scope:historical?'historical_collection':'current_page',authority:{kind:'named_item',action,title,placement,...(match?{match}:{})}};
+}
+
+export function namedItemAuthority(source:string):Extract<SourceAuthority,{kind:'named_item'}>|undefined{
+ const intent=namedItemIntent(source);
+ return intent?.kind==='bound'&&intent.scope==='current_page'?intent.authority:undefined;
 }
 
 export function summaryAuthority(clause:string):Extract<SourceAuthority,{kind:'summary'}>|undefined{
@@ -340,10 +381,12 @@ function structuralPublicClauses(goal:string):string[]|undefined{
  * around public effects. Source-complete coverage and the normal authority
  * binder are still mandatory. This is not a grant to infer new effects. */
 export function publicEffectReflowRequest(goal:string){
+ return !localObjectiveProposal(goal)&&eligiblePublicEffectReflow(goal);
+}
+function eligiblePublicEffectReflow(goal:string){
  const masked=clauseMask(goal);
  if(!masked||forbidden.test(goal)||sideEffects.test(goal)||
     /\b(?:if|otherwise|or|unless|whenever|repeat|until)\b/i.test(masked))return false;
- if(localObjectiveProposal(goal))return false;
  return !!structuralPublicClauses(goal)||connector.test(masked)&&
   /\b(?:navigate|open|visit|view|search|look up|play|watch|mute|unmute|zoom)\b/i.test(masked)&&
   Array.from(masked.matchAll(reflowAction)).length>=2;
@@ -353,6 +396,16 @@ export function possibleModelObjectiveCompound(goal:string){
  const masked=clauseMask(goal);
  return !!masked&&connector.test(masked)&&!forbidden.test(goal)&&!sideEffects.test(goal)&&
   Array.from(masked.matchAll(/\b(?:describe|summari[sz]e|find|locate|list|show|quote|overview|summary|what does)\b/gi)).length>=2;
+}
+
+export function compoundObjectiveIntent(goal:string,allowEffectReflow:boolean){
+ const proposal=localObjectiveProposal(goal);
+ const sequence=explicitSequence(goal);
+ const compound=!!proposal||possibleCompound(goal);
+ if(proposal)return {kind:'deterministic' as const,proposal,sequence,compound};
+ if(allowEffectReflow&&eligiblePublicEffectReflow(goal))return {kind:'public_effects' as const,sequence,compound};
+ if(possibleModelObjectiveCompound(goal))return {kind:'reads' as const,sequence,compound};
+ return {kind:'unresolved' as const,sequence,compound};
 }
 
 function modelObjectiveClauses(entries:readonly WireObjective[],goal:string,effects:boolean):string[]|undefined{

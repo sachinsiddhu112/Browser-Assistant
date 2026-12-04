@@ -28,6 +28,15 @@ describe('bounded structured conditional read',()=>{
   expect(conditionalReadIntent('If this page has a rendered heading titled “Install, version 2”, '+operation+' this tab.')).toEqual(
    {kind:'conditional_setting',predicate,consequent:{kind:'tab_settings',operations:[operation]}});
  });
+ it.each([
+  'Mute this tab only if the heading “Install” is visible on this page.',
+  'If the heading “Install” is visible on this page then quiet this tab.',
+  'If the heading “Install” is rendered on the current page, then mute this tab.',
+ ])('normalizes condition and consequent independently: %s',goal=>{
+  expect(conditionalReadIntent(goal)).toMatchObject({kind:'conditional_setting',
+   predicate:{heading:'Install'},consequent:{operations:['mute']},
+  });
+ });
  it('uses the ordinary settings normalizer without inventing another effect',()=>{
   expect(conditionalReadIntent('If this page has a rendered heading titled “Install”, make this page a little larger and quiet this tab.')).toMatchObject({
    kind:'conditional_setting',consequent:{kind:'tab_settings',operations:['zoom_in','mute']},

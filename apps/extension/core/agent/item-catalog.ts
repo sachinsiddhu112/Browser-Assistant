@@ -205,14 +205,13 @@ export function contextualItemPhrase(goal:string){
 }
 
 export async function reconcilePresentedPhrase(collection:PresentedCollection,phrase:string,
- source:{tabId:number;url:string;documentId:string},fresh:readonly BoundItem[]){
+ source:{tabId:number;url:string;documentId:string},fresh:readonly BoundItem[],match:'title'|'description'='description'){
  if(Date.now()-collection.createdAt>15*60_000||collection.tabId!==source.tabId||collection.documentId!==source.documentId||
     collection.sourceKey!==await referenceKey(source.url))return {error:'REFERENCE_CONTEXT_UNAVAILABLE'} as const;
  const saved=new Set(collection.items.map(item=>item.identity));
  const identities=await Promise.all(fresh.map(itemIdentity));
  const eligible=fresh.filter((_,index)=>saved.has(identities[index]));
- const exact=eligible.filter(item=>norm(item.title)===phrase);
- const matches=exact.length?exact:eligible.filter(item=>(' '+norm(item.title)+' ').includes(' '+phrase+' '));
+ const matches=resolveItem(eligible,match,phrase);
  if(matches.length!==1)return {error:matches.length?'REFERENCE_AMBIGUOUS':'REFERENCE_TARGET_CHANGED'} as const;
  return {item:matches[0]};
 }

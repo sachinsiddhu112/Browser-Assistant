@@ -1,5 +1,5 @@
 import {semanticOrdinalAnchor} from '../agent/semantic-ordinal';
-import {localObjectiveProposal,namedItemAuthority} from '../agent/objective-authority';
+import {localObjectiveProposal,namedItemIntent} from '../agent/objective-authority';
 import {objectiveClauseMask,StructuredTurnIntent,type TurnIntentKind} from '@browser-assistant/shared';
 import {chatSources,cloudConversation,modelContext,pendingQuestion,type PresentedCollection,type WorkingChat} from '../working-chat';
 import {contextualOrdinal,contextualItemPhrase,ownedGuideReference} from '../agent/item-catalog';
@@ -52,7 +52,9 @@ function selfContainedPresentation(input:string){
 }
 
 export function classifyWorkingTurn(chat:WorkingChat,input:string):TurnIntent{
- if(namedItemAuthority(input))return 'new_task';
+ const named=namedItemIntent(input);
+ if(named?.kind==='bound')return named.scope==='current_page'?'new_task':'reference_previous_item';
+ if(named?.kind==='clarify')return 'new_task';
  if(readResumeCommand(input))return 'continue_task';
  if(/\b(?:undo|revert|reverse)\b/i.test(input))return 'undo_action';
  if(/\b(?:open (?:a|two|three|[0-9]+) new tabs?|search (?:google|youtube) for)\b/i.test(input)&&!previous.test(input))return 'new_task';
@@ -75,8 +77,9 @@ export function classifyWorkingTurn(chat:WorkingChat,input:string):TurnIntent{
 export function resolveStructuredTurnIntent(chat:WorkingChat,input:string):StructuredTurnIntent{
  const relationship=classifyWorkingTurn(chat,input);
  const ordinal=contextualOrdinal(input);
- const scope=relationship==='new_task'?(isSelfContainedSearchTask(input)||selfContainedPresentation(input)?'task_output':
-  ordinal?.scope==='current'||semanticOrdinalAnchor(input)||namedItemAuthority(input)||currentPage.test(input)?'current_page':'none'):
+ const named=namedItemIntent(input);
+ const scope=named?.kind==='bound'?named.scope:relationship==='new_task'?(isSelfContainedSearchTask(input)||selfContainedPresentation(input)?'task_output':
+  ordinal?.scope==='current'||semanticOrdinalAnchor(input)||currentPage.test(input)?'current_page':'none'):
   relationship==='continue_task'&&readResumeCommand(input)?'current_page':
   relationship==='reference_previous_page'?'previous_resource':
   relationship==='reference_previous_item'?(ordinal?.scope==='user_presented'?'user_presented':
@@ -106,14 +109,16 @@ function relatedTurns(chat:WorkingChat,selected:WorkingTurn){
 }
 
 export function resolveWorkingContext(chat:WorkingChat,input:string,options:WorkingContextOptions={}):WorkingContextResolution{
- const {relationship:intent}=resolveStructuredTurnIntent(chat,input);
+ const {relationship:intent,reference:structuredReference}=resolveStructuredTurnIntent(chat,input);
  const retained=retainedSourceReadIntent(input);
  // Exact saved-read continuation uses a signed Run task checkpoint, not unrelated history.
  if(readResumeCommand(input)||returnAndSelect(input)||retained?.kind==='provenance')return {status:'none',intent,candidates:[]};
  if(intent==='new_task'||intent==='undo_action')return {status:'none',intent,candidates:[]};
  const reference=retained?.kind==='historical'?retained.target:input;
  const query=terms(reference).filter(term=>retained?.kind!=='historical'||!['page','tab','site','website','original'].includes(term));
- const current=currentPage.test(reference),historic=previous.test(reference);
+ const named=namedItemIntent(input);
+ const current=named?.kind==='bound'?structuredReference.scope==='current_page':currentPage.test(reference);
+ const historic=structuredReference.scope==='historical_collection'||previous.test(reference);
  const question=pendingQuestion(chat);
  const latest=chat.turns.at(-1);
  const eligible=chat.turns.flatMap((turn)=>{

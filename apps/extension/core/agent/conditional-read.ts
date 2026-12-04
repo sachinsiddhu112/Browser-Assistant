@@ -19,6 +19,7 @@ const isConditionalTabOperation=(operation:TabObjective['operation']):operation 
 type ConditionalIntent=ConditionalRead|ConditionalSetting|{kind:'unsupported'}|{kind:'clarify';message:string};
 const introductory=/^(?:if|unless|provided that|in case|depending on|only if)\b/i;
 const additional=/^when\b[^,]+,\s*(?:then\s+)?(?:open|click|send|read|show|quote|summari[sz]e|list|mute|unmute)\b|\bonly if\b|(?:;|,\s*then)\s*(?:if|unless|provided that)\b/i;
+const trailingCondition=/\s+(?:only )?(?:if|unless|provided that)\b/i;
 const amount='(one|two|three|four|[1-4])';
 const leadingAction=new RegExp('^(?:show|quote) (?:me )?the next '+amount+' paragraphs?$', 'i');
 const invertedAction=new RegExp('^(?:show|quote) (?:me )?the next '+amount+' paragraphs? under (?:the )?heading (.+?) only if that heading is (?:visible|rendered) on (?:this|the current) page$', 'i');
@@ -38,20 +39,24 @@ function literalHeading(raw:string){
 export function conditionalReadIntent(goal:string):ConditionalIntent|undefined{
  const command=goal.trim().replace(/^please\s+/i,'').replace(/[.!?]+$/,'').trim();
  const masked=objectiveClauseMask(command);
- if(!introductory.test(command)&&!additional.test(masked??command))return;
+ const trailing=trailingCondition.exec(masked??command);
+ const settingFirst=trailing&&authorizedTabPlan(command.slice(0,trailing.index)).length>0;
+ if(!introductory.test(command)&&!additional.test(masked??command)&&!settingFirst)return;
  if(masked===undefined)return {kind:'unsupported'};
  let heading:string|undefined,value:string|undefined,settings:ConditionalTabOperation[]=[];
  const inverted=invertedAction.exec(command);
  if(inverted){heading=literalHeading(inverted[2]);value=inverted[1]}
  else{
   // The predicate delimiter must be outside the user's literal heading.
-  const delimiter=masked.indexOf(',');
-  const follow=delimiter>=0?command.slice(delimiter+1).trim():'';
+  const delimiter=/,\s*(?:then\b\s*)?|\s+then\s+/i.exec(masked);
+  const follow=settingFirst?command.slice(0,trailing.index).trim():
+   delimiter?command.slice(delimiter.index+delimiter[0].length).trim():'';
   const action=leadingAction.exec(follow);
   const plan=authorizedTabPlan(follow);
   const operations=plan.flatMap(({operation,count})=>isConditionalTabOperation(operation)&&count===1?[operation]:[]);
   const settingPlan=operations.length>0&&operations.length===plan.length;
-  const condition=delimiter>=0?command.slice(0,delimiter).trim():'';
+  const condition=settingFirst?command.slice(trailing.index).trim().replace(/^only\s+/i,''):
+   delimiter?command.slice(0,delimiter.index).trim():'';
   const first=/^if (?:the )?heading\s+(.+?)\s+is (?:visible|rendered) on (?:this|the current) page$/i.exec(condition);
   const second=/^if (?:this|the current) page has (?:a|the) (?:visible|rendered) heading (?:called|titled|named)\s+(.+)$/i.exec(condition);
   if((action||settingPlan)&&(first||second)){

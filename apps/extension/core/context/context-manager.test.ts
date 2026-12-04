@@ -197,6 +197,13 @@ it('keeps authored current-document references out of historical resolution',()=
  });
 });
 
+it('routes explicitly named references to the earlier list even when title words look like tab instructions',()=>{
+ const earlier=collection(3,'old-doc');
+ const chat=append(freshChat(),'Show documentation results',{kind:'result',result:'Results listed',collection:earlier});
+ const command='Open the link titled “Current tab settings” from the earlier list';
+ expect(resolveStructuredTurnIntent(chat,command)).toMatchObject({relationship:'reference_previous_item',reference:{scope:'historical_collection'}});
+ expect(scopedWorkingContext(chat,command,{now}).collections).toEqual([earlier]);
+});
 it('treats a list produced and consumed in the same command as fresh even with old lists',()=>{
  const first=append(freshChat(),'Show TypeScript results',{kind:'result',result:'Results listed',collection:collection(3,'doc-a')});
  const chat=append(first,'Show React results',{kind:'result',result:'Results listed',collection:collection(4,'doc-b')});

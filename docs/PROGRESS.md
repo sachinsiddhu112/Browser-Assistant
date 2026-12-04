@@ -11,6 +11,8 @@ The Phase 0 [baseline record](PR29-ACCEPTANCE.md#phase-0--baseline-stabilization
 
 Phase 1 now supports a bounded sequence of sound and zoom changes tied to one verified public heading. The [acceptance register](PR29-ACCEPTANCE.md#phase-1--conditional-settings-and-literal-item-references) records the covered cases and remaining semantic scope.
 
+Phase 1 item interpretation now normalizes action, label or description, page or earlier-list scope, and tab placement independently. Historical title selection requires a fresh match in the verified earlier collection. Missing or conflicting item arguments prompt clarification. Heading conditions can precede or follow a supported tab setting.
+
 ## 0.11.0 — Adaptive ordered plans and local inbox lookup
 
 Initial planning receives a coarse browser-view type. Verified steps run without further model calls. The executor requests a bounded replacement plan on classified deviations (invalid plan, external tab change, or an unexpected destination), reporting completed and remaining action identifiers without URLs, text or private page contents. It does not automatically retry opaque browser failures. Literal typed/search values and verified target/permission checks are retained; descriptive page operations can be rephrased within the original goal.

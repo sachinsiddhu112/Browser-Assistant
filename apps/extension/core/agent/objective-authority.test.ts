@@ -1,5 +1,5 @@
 import {describe,expect,it} from 'vitest';
-import {bindObjectiveAuthority,localObjectiveProposal,namedItemAuthority,possibleCompound,publicEffectReflowRequest,summaryAuthority} from './objective-authority';
+import {bindObjectiveAuthority,localObjectiveProposal,namedItemAuthority,namedItemIntent,possibleCompound,publicEffectReflowRequest,summaryAuthority} from './objective-authority';
 
 const goal='Open GitHub in this tab; then search Google for JavaScript';
 const nav={id:'o1',capability:'navigate',dependsOn:[],source:'Open GitHub in this tab',args:{destination:'GitHub',placement:'current'}};
@@ -254,6 +254,26 @@ it('binds placement from the instruction outside the item title',()=>{
  });
 });
 
+it.each([
+ 'Open the link titled “Package setup” on this page',
+ 'On this page, go to the “Package setup” link',
+ 'View the article “Package setup” from this page',
+])('normalizes independently ordered action, scope and title slots: %s',goal=>{
+ expect(namedItemAuthority(goal)).toEqual({kind:'named_item',action:'open',title:'Package setup',placement:'current'});
+});
+
+it('asks for unresolved item arguments without interpreting additional clauses as title text',()=>{
+ expect(namedItemIntent('Open the link titled')).toMatchObject({kind:'clarify',message:expect.stringContaining('title')});
+ expect(namedItemIntent('Start playing the “Setup walkthrough” clip in a new tab')).toMatchObject({kind:'clarify',message:expect.stringContaining('new tab')});
+ expect(namedItemIntent('Open the link titled Docs in a new tab; then mute this tab')).toBeUndefined();
+ expect(namedItemIntent('Open the link titled “Docs”“Other”')).toBeUndefined();
+ expect(namedItemIntent('Open the “Package setup” link from the earlier results in a new tab')).toMatchObject({
+  kind:'bound',scope:'historical_collection',authority:{title:'Package setup',placement:'new'},
+ });
+ expect(namedItemIntent('On this page, open the “Package setup” link from the earlier results')).toMatchObject({
+  kind:'clarify',message:expect.stringContaining('earlier list'),
+ });
+});
 it('binds an explicit description without inventing a target',()=>{
  expect(namedItemAuthority('Open the article about server rendering on this page')).toEqual({kind:'named_item',title:'server rendering',action:'open',placement:'current',match:'description'});
 });
