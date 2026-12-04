@@ -1,6 +1,6 @@
 /** Read-only census and one separately journaled reveal of an exact, rendered
  * link. This never clicks, fetches or grants permission to open the link. */
-type ApprovedDiscovery={url:string;direction:'up'|'down';viewportKey:string}|{viewportKey:string;prefix:readonly string[];completePrefix?:true};
+type ApprovedDiscovery={url:string;direction:'up'|'down';viewportKey:string;targetKey:string}|{viewportKey:string;prefix:readonly string[];completePrefix?:true};
 export async function discoverRenderedExactLink(expectedUrl:string,title:string,approved?:ApprovedDiscovery|null,mode:'title'|'description'='title',inventory=false){
  if(location.href!==expectedUrl||location.protocol!=='https:'||document.visibilityState!=='visible'||
     document.querySelector('dialog[open],[aria-modal="true"]'))return {kind:'not_dispatched'} as const;
@@ -108,7 +108,10 @@ export async function discoverRenderedExactLink(expectedUrl:string,title:string,
    scroller.scrollTop>before+1?'verified':'uncertain'} as const;
  }
  if(matches.length!==1)return {kind:approved?'not_dispatched':matches.length?'ambiguous':'missing',prefix,canExpand,expansionViewport,completePrefix} as const;
- const {link}=matches[0];
+ const {link,label,description:matchedDescription}=matches[0];
+ // A replacement anchor with the same URL and title is not the previously
+ // observed target. This proof remains local to the active task/document.
+ const targetKey=JSON.stringify([key(link),label,matchedDescription?key(matchedDescription.node):null,matchedDescription?.text??null]);
  let url:URL;
  try{url=new URL(link.href)}catch{return {kind:approved?'not_dispatched':'unavailable'} as const}
  if(url.protocol!=='https:'||url.username||url.password||url.search||url.hash||url.port)return {kind:approved?'not_dispatched':'unavailable'} as const;
@@ -147,9 +150,9 @@ export async function discoverRenderedExactLink(expectedUrl:string,title:string,
  };
  const viewport=view(link);
  if(!viewport)return {kind:approved?'not_dispatched':'unavailable'} as const;
- if(!approved)return viewport.visible?{kind:'rendered',url:url.href,prefix,canExpand,expansionViewport} as const:
-  {kind:'offscreen',url:url.href,direction:viewport.direction,viewportKey:viewport.viewportKey,prefix,canExpand,expansionViewport} as const;
- if(viewport.visible||url.href!==approved.url||viewport.direction!==approved.direction||viewport.viewportKey!==approved.viewportKey||
+ if(!approved)return viewport.visible?{kind:'rendered',url:url.href,targetKey,prefix,canExpand,expansionViewport} as const:
+  {kind:'offscreen',url:url.href,targetKey,direction:viewport.direction,viewportKey:viewport.viewportKey,prefix,canExpand,expansionViewport} as const;
+ if(viewport.visible||targetKey!==approved.targetKey||url.href!==approved.url||viewport.direction!==approved.direction||viewport.viewportKey!==approved.viewportKey||
     !viewport.scroller||!Number.isFinite(viewport.delta)||Math.abs(viewport.delta)<1)return {kind:'not_dispatched'} as const;
  const before=viewport.scroller.scrollTop;
  viewport.scroller.scrollBy({top:viewport.delta,behavior:'instant'});
