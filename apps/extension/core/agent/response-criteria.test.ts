@@ -17,11 +17,12 @@ describe('independent approved response constraints',()=>{
  it('checks same strictness and bound in both inputs without claiming semantic quality',()=>{
   const goal='Write a morning post for X under 280 characters';
   const criterion=responseCriteria(goal,goal);
-  expect(criterion).toEqual({kind:'length',exclusive:true,limit:280});
-  expect(evaluateResponseCriteria(criterion,{asciiLength:279})).toMatchObject({status:'review',message:expect.stringContaining('verified the length limit')});
-  expect(evaluateResponseCriteria(criterion,{asciiLength:280}).status).toBe('failed');
-  expect(evaluateResponseCriteria(criterion,{asciiLength:0}).status).toBe('review');
+  expect(criterion).toEqual({kind:'length',exclusive:true,limit:280,counting:'x_weighted'});
+  expect(evaluateResponseCriteria(criterion,{xWeightedLength:279})).toMatchObject({status:'review',message:expect.stringContaining('verified the length limit')});
+  expect(evaluateResponseCriteria(criterion,{xWeightedLength:280}).status).toBe('failed');
+  expect(evaluateResponseCriteria(criterion,{xWeightedLength:0}).status).toBe('review');
   expect(evaluateResponseCriteria(criterion,undefined).status).toBe('review');
+  expect(evaluateResponseCriteria(criterion,{asciiLength:279})).toMatchObject({status:'review',message:expect.stringContaining('couldn’t reliably verify')});
   expect(responseCriteria('Write a headline under 280 characters and a body.', 'Write a headline under 280 characters and a body.')).toBeUndefined();
   expect(responseCriteria('Open ChatGPT in a new tab, type a prompt asking it to write a morning post for X under 280 characters, submit it, and verify that a response is generated.',goal))
    .toEqual(criterion);

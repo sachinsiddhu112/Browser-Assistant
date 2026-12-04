@@ -40,6 +40,22 @@ export function captureResponseEvidence(expectedUrl:string,expectedPrompt:string
    const value=target.innerText;
    if(value&&value.length<=20_000){
     if(criteria.kind==='literal')metrics={literalMatches:value===criteria.expected};
+    // Chrome serializes this observer as an isolated script, so the bounded
+    // counting rules must stay self-contained. X's public twitter-text v3
+    // weights apply after NFC. Reject URLs/emoji/complex formatting rather
+    // than guessing their transformed length from DOM text.
+    else if(criteria.counting==='x_weighted'){
+     const nfc=value.normalize('NFC');
+     if(/^[\p{L}\p{M}\p{Nd} .,!?;:'’“”–—-]+$/u.test(nfc)&&
+       !/[.](?![ .!?;:'’“”]|$)|[.:][ .]*[.:]|:(?![ ]|$)/u.test(nfc)){
+      let weight=0;
+      for(const ch of nfc){
+       const code=ch.codePointAt(0)!;
+       weight+=code<=4351||code>=8192&&code<=8205||code>=8208&&code<=8223||code>=8242&&code<=8247?1:2;
+      }
+      metrics={xWeightedLength:weight};
+     }
+    }
     // ASCII plain text is unambiguous across common character counts.
     // Domains/URLs, non-ASCII, and unrecognized layout need manual review.
     else if(/^[\x20-\x7e]+$/.test(value)&&!/[a-z0-9-]+\.[a-z]{2,}|\bhttps?:|\bwww\./i.test(value))

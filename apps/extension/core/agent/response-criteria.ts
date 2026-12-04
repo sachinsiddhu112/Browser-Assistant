@@ -1,8 +1,8 @@
 import {objectiveClauseMask,objectiveQuoteEnds} from '@browser-assistant/shared';
 import type {OutcomeCheck} from './outcomes';
 
-export type ResponseCriteria={kind:'literal';expected:string}|{kind:'length';limit:number;exclusive:boolean};
-export type ResponseMetrics={literalMatches?:boolean;asciiLength?:number};
+export type ResponseCriteria={kind:'literal';expected:string}|{kind:'length';limit:number;exclusive:boolean;counting?:'x_weighted'};
+export type ResponseMetrics={literalMatches?:boolean;asciiLength?:number;xWeightedLength?:number};
 
 function literal(raw:string){
  const end=objectiveQuoteEnds[raw[0]];
@@ -30,19 +30,24 @@ export function responseCriteria(goal:string,approvedPrompt:string):ResponseCrit
  const a=goalLiteral.exec(goal.trim()),b=promptLiteral.exec(approvedPrompt.trim());
  if(a&&b){const expected=literal(a[1]);if(expected&&expected===literal(b[1]))return {kind:'literal',expected}}
  const first=wholeLengthInstruction(goalPrompt.exec(goal.trim())?.[1]??goal),second=wholeLengthInstruction(approvedPrompt);
- if(first&&second&&first.text===second.text)return {kind:'length',limit:first.limit,exclusive:first.exclusive};
+ if(first&&second&&first.text===second.text)return {kind:'length',limit:first.limit,exclusive:first.exclusive,
+  ...(/\bpost for (?:x|twitter) (?:under|fewer|less|at most|no more|up to)\b/.test(first.text)?{counting:'x_weighted' as const}:{})};
 }
 
 export function evaluateResponseCriteria(criteria:ResponseCriteria|undefined,metrics:ResponseMetrics|undefined):OutcomeCheck{
  if(criteria?.kind==='literal'&&typeof metrics?.literalMatches==='boolean')return metrics.literalMatches?
   {status:'verified',message:'The new response exactly matches the requested text.'}:
   {status:'failed',message:'The new response did not exactly match the requested text. Nothing was sent again.'};
- if(criteria?.kind==='length'&&Number.isSafeInteger(metrics?.asciiLength)&&metrics!.asciiLength!>0){
-  const actual=metrics!.asciiLength!;
-  const limit=(criteria.exclusive?'fewer than ':'at most ')+criteria.limit+' characters';
-  if(actual>criteria.limit||criteria.exclusive&&actual===criteria.limit)return {status:'failed',
-   message:'I counted '+actual+' plain-text ASCII characters. The request required '+limit+'. Nothing was sent again.'};
-  return {status:'review',message:'I counted '+actual+' plain-text ASCII characters in the response and verified the length limit ('+limit+'). Review the wording and any remaining requirements in the destination tab.'};
+ if(criteria?.kind==='length'){
+  const weighted=criteria.counting==='x_weighted';
+  const actual=weighted?metrics?.xWeightedLength:metrics?.asciiLength;
+  if(typeof actual==='number'&&Number.isSafeInteger(actual)&&actual>0){
+   const unit=weighted?'X-weighted':'plain-text ASCII';
+   const limit=(criteria.exclusive?'fewer than ':'at most ')+criteria.limit+' characters';
+   if(actual>criteria.limit||criteria.exclusive&&actual===criteria.limit)return {status:'failed',
+    message:'I counted '+actual+' '+unit+' characters. The request required '+limit+'. Nothing was sent again.'};
+   return {status:'review',message:'I counted '+actual+' '+unit+' characters in the response and verified the length limit ('+limit+'). Review the wording and any remaining requirements in the destination tab.'};
+  }
  }
  return {status:'review',message:criteria?
   'I couldn’t reliably verify the requested response constraint. Review the response in the destination tab.':

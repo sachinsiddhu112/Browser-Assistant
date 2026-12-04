@@ -61,5 +61,14 @@ it('exports only stable private-safe metrics on the terminal assistant turn afte
   for(const value of ['https://example.com', 'example.com', 'An emoji 🎉', 'First line\nSecond line']){
    response.innerText=value;expect(read()?.metrics).toBeUndefined();
   }
+  const weighted={...criteria,counting:'x_weighted' as const};
+  response.innerText='早安，世界';
+  expect(captureResponseEvidence(url,'exact approved prompt',weighted)?.metrics).toBeUndefined();
+  response.innerText='早安, cafe\u0301!';
+  expect(captureResponseEvidence(url,'exact approved prompt',weighted)?.metrics).toEqual({xWeightedLength:11});
+  for(const value of ['https://example.com','x.中国','127.0.0.1','Good morning 🚀','a\u200db','Good morning\nEverywhere']){
+   response.innerText=value;
+   expect(captureResponseEvidence(url,'exact approved prompt',weighted)?.metrics).toBeUndefined();
+  }
  }finally{vi.unstubAllGlobals()}
 });

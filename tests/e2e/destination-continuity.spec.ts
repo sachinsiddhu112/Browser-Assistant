@@ -12,6 +12,7 @@ for(const variant of [
  {provider:'local',terminal:'late-submission',benchmark:false,followup:'reconcile'},
  {provider:'local',terminal:'complete',benchmark:true,followup:null,constraint:'over_limit'},
  {provider:'local',terminal:'complete',benchmark:true,followup:null,constraint:'non_ascii'},
+ {provider:'local',terminal:'complete',benchmark:true,followup:null,constraint:'weighted_over_limit'},
  ...(['complete','interrupted','cancelled','error','unverifiable','late-submission'] as const)
   .map(terminal=>({provider:'local',terminal,benchmark:false,followup:null})),
 ] as const){
@@ -19,7 +20,7 @@ const {provider,terminal,benchmark,followup}=variant;
 const constraint='constraint' in variant?variant.constraint:'normal';
 const streaming=terminal!=='no-response';
 const lateSubmission=terminal==='late-submission';
-test(constraint==='over_limit'?'BA-07: a finished source-bound overlong response fails the limit without resending':
+test(constraint==='weighted_over_limit'?'BA-07: X-weighted CJK crosses the limit without resending':constraint==='over_limit'?'BA-07: a finished source-bound overlong response fails the limit without resending':
  constraint==='non_ascii'?'BA-07: a finished unsupported character count stays under user review':
  followup==='send'?'BA-32: resumes and approves a verified draft once':
  followup==='drift'?'BA-33: a changed draft is not sent or overwritten':
@@ -29,7 +30,7 @@ test(constraint==='over_limit'?'BA-07: a finished source-bound overlong response
   'Open ChatGPT in new tab and ask for writing a morning post for X';
  const prompt=benchmark?'Write a morning post for X under 280 characters.':'Write a short morning greeting post for X.';
  const pageOnly='fixture page headline must not appear in execution diagnostics';
- const responseOnly=constraint==='over_limit'?'x'.repeat(280):constraint==='non_ascii'?'Good morning, builders! 🚀':benchmark?'Good morning, builders! What will you ship today?':'fixture response must not appear in execution diagnostics';
+ const responseOnly=constraint==='weighted_over_limit'?'朝'.repeat(140):constraint==='over_limit'?'x'.repeat(280):constraint==='non_ascii'?'Good morning, builders! 🚀':benchmark?'Good morning, builders! What will you ship today?':'fixture response must not appear in execution diagnostics';
  const dir=await mkdtemp(resolve(tmpdir(),'assistant-destination-'));
  const extension=resolve('apps/extension/.output/chrome-mv3-test');
  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
@@ -297,8 +298,9 @@ test(constraint==='over_limit'?'BA-07: a finished source-bound overlong response
   }
   const outcome=panel.locator('.task-outcome');
   if(terminal==='complete'||lateSubmission){
-   await expect(outcome).toContainText(constraint==='over_limit'?'partially completed (4/5 verified)':'awaiting user review (4/5 verified)',{timeout:15000});
-   if(constraint==='over_limit')await expect(panel.locator('.result-message')).toContainText('280 plain-text ASCII characters. The request required fewer than 280 characters.');
+   const overLimit=constraint==='over_limit'||constraint==='weighted_over_limit';
+   await expect(outcome).toContainText(overLimit?'partially completed (4/5 verified)':'awaiting user review (4/5 verified)',{timeout:15000});
+   if(overLimit)await expect(panel.locator('.result-message')).toContainText('280 X-weighted characters. The request required fewer than 280 characters.');
    if(constraint==='non_ascii')await expect(panel.locator('.result-message')).toContainText('couldn’t reliably verify the requested response constraint');
    await expect(panel.locator('.result-message')).toContainText('A new response finished');
    if(lateSubmission)await expect(panel.getByRole('button',{name:'Check submission',exact:true})).toHaveCount(0);
@@ -308,7 +310,7 @@ test(constraint==='over_limit'?'BA-07: a finished source-bound overlong response
     await expect(fresh).toHaveAttribute('data-message-status','complete');
     if(constraint==='normal'){
      expect((await fresh.innerText()).length).toBeLessThan(280);
-     await expect(panel.locator('.result-message')).toContainText('plain-text ASCII characters in the response and verified the length limit');
+     await expect(panel.locator('.result-message')).toContainText('X-weighted characters in the response and verified the length limit');
     }
     await expect(outcome.getByText('Verify that a new response finished')).toBeVisible();
     await expect(outcome.getByText('Check the response against your request')).toBeVisible();
