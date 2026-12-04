@@ -85,7 +85,7 @@ export default defineBackground(()=>{
    await browser.storage.session.set({[routerSessionAttemptsKey(windowId)]:ledger.snapshot()});
   };
   return {
-   async issue(kind:RouterEffect,before:()=>Promise<void>){
+   async issue(kind:RouterEffect,before:()=>Promise<void>,finalCheck?:()=>Promise<void>){
     if(operation)throw new Error('This browser operation was already attempted.');
     operation=kind;
     routerAttempts.set(windowId,{id:s.id,ledger});
@@ -93,6 +93,7 @@ export default defineBackground(()=>{
     await scope('dispatching');
     await before();
     await exactRouterSource(s,source);
+    if(finalCheck)await finalCheck();
     issued=true;
    },
    async settle(verified:boolean,noEffect=false){
@@ -321,13 +322,45 @@ export default defineBackground(()=>{
    await done('success','Returned to the previously verified page');return;
   }
   if(action.type==='switch_tab'){
-   await step(s,async()=>{const current=await browser.tabs.get(s.tabId);if(!current.active)throw new Error('The source tab changed.');const tabs=(await browser.tabs.query({windowId:current.windowId})).sort((a,b)=>a.index-b.index);const i=tabs.findIndex(t=>t.id===s.tabId);if(i<0||tabs.length<2)throw new Error('No other tab');const target=tabs[(i+(action.direction==='next'?1:tabs.length-1))%tabs.length];if(target.id===undefined)throw new Error('Tab unavailable');await assertTabOriginAllowed(target,true);const targetId=target.id;
+   await step(s,async()=>{
+    const source=await browser.tabs.get(s.tabId);
+    const needsDocument=(url?:string)=>/^https?:/.test(url??'');
+    await exactRouterSource(s,source,needsDocument(source.url));
+    const relativeTarget=async()=>{
+     const tabs=(await browser.tabs.query({windowId:source.windowId})).sort((a,b)=>a.index-b.index);
+     const index=tabs.findIndex(tab=>tab.id===s.tabId);
+     if(index<0||tabs.length<2)throw new Error('No other tab');
+     return tabs[(index+(action.direction==='next'?1:tabs.length-1))%tabs.length];
+    };
+    const target=await relativeTarget(),targetId=target.id;
+    if(targetId===undefined||!target.url)throw new Error('The target tab address could not be verified.');
+    let targetDocument:string|undefined;
+    const verifyTarget=async(active:boolean)=>{
+     const read=async()=>{
+      const live=await browser.tabs.get(targetId);
+      if(live.windowId!==source.windowId||live.url!==target.url||live.pendingUrl||live.active!==active)
+       throw new Error('The target tab changed.');
+      await assertTabOriginAllowed(live,true);
+     };
+     await read();
+     if(needsDocument(target.url)){
+      const doc=await pageTarget({tabId:targetId,...(targetDocument?{documentIds:[targetDocument]}:{})});
+      if(targetDocument&&doc.documentIds[0]!==targetDocument)throw new Error('The target document changed.');
+      targetDocument=doc.documentIds[0];
+      await read();
+     }
+    };
+    // Bind the originally selected target, then revalidate both the relative
+    // placement and the document after writing the durable dispatch marker.
+    await verifyTarget(false);
     await account.issue('router_switch',async()=>{
-     const live=await browser.tabs.get(targetId);await assertTabOriginAllowed(live,true);
-     if(live.windowId!==current.windowId||live.url!==target.url)throw new Error('The target tab changed.');
-     await exactRouterSource(s,current);
-    });
-    const updated=await browser.tabs.update(targetId,{active:true});if(!updated?.active)throw new Error('Tab switch not verified');await write({...s,tabId:target.id,phase:'acting',message:'Verified the tab switch'})});
+     await exactRouterSource(s,source,needsDocument(source.url));
+     if((await relativeTarget()).id!==targetId)throw new Error('The neighboring tab changed.');
+    },()=>verifyTarget(false));
+    try{await browser.tabs.update(targetId,{active:true})}catch{/* Lost acknowledgments may only be reconciled by observing the bound target. */}
+    await verifyTarget(true);
+    await write({...s,tabId:targetId,phase:'acting',message:'Verified the tab switch'});
+   });
    await done('success','Switched tab');return;
   }
   if(action.type==='type'){
