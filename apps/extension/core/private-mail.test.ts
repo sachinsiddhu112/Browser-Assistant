@@ -261,3 +261,22 @@ it('cannot reconcile a possible Older click from toolbar metadata without differ
  expect(reconcilesApplicationPage(source,{...source,rowFingerprint:'rows-2'})).toBe(false);
  expect(reconcilesApplicationPage(evidence,{...adjacent,rowFingerprint:'rows-2'})).toBe(false);
 });
+
+
+it('does not credit a dated receipt-shaped subject when the preview contradicts successful submission',()=>{
+ const url='https://mail.google.com/mail/u/0/#inbox',day='2026-12-03';
+ const el=(textContent='')=>({textContent,getBoundingClientRect:()=>({width:80,height:20}),closest:()=>null});
+ const rows=[
+  ['Application received: Confirmed Labs','Thank you for applying to Confirmed Labs.'],
+  ['Application received: Pending Labs','Your application has not been submitted.'],
+  ['Application received: Failed Labs','We could not receive your application.'],
+  ['Application received: Missing Labs',"We haven't received your application."],
+ ].map(([subject,snippet])=>({...el(),querySelector:(q:string)=>el(q.startsWith('.bog')?subject:q==='.y2'?snippet:''),
+  querySelectorAll:()=>[{getAttribute:(attr:string)=>attr==='datetime'?day:null}]}));
+ const main={closest:()=>null,querySelectorAll:(q:string)=>q.startsWith('tr.')?rows:[]};
+ vi.stubGlobal('location',{origin:'https://mail.google.com',href:url});
+ vi.stubGlobal('document',{querySelector:(q:string)=>q.startsWith('main')?main:null,querySelectorAll:()=>[]});
+ vi.stubGlobal('getComputedStyle',()=>({visibility:'visible'}));
+ try{expect(captureApplicationEvidence(url,day)).toMatchObject({companies:['Confirmed Labs'],verifiedReceiptRows:1,excluded:{recruiting:3}})}
+ finally{vi.unstubAllGlobals()}
+});
