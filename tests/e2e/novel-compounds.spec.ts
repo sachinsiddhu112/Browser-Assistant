@@ -443,7 +443,7 @@ test('approved unavailable-device cloud intent uses the same source-complete loc
  }
 });
 
-test('Run task switches to the previously allocated blank tab and zooms only the verified target',async({browserFixture:f})=>{
+test('Run task switches to the exact previously allocated blank tab and blocks ineligible zoom',async({browserFixture:f})=>{
  await f.panel.evaluate(()=>{
   const c=chrome.tabs.create.bind(chrome.tabs),z=chrome.tabs.setZoom.bind(chrome.tabs);
   const state={created:[] as number[],zoom:[] as {id:number;zoom:number}[]};
@@ -457,13 +457,15 @@ test('Run task switches to the previously allocated blank tab and zooms only the
  });
  const before=f.context.pages().length;
  await f.run('Open two new tabs, switch to the previous tab, and zoom in once.');
- await f.verified(4);
+ await f.partial(3,4);
+ await expect(f.panel.locator('.result-message')).toContainText('Select a regular HTTPS page before zooming.');
+ expect(await f.panel.evaluate(()=>(globalThis as any).novelFixture.cloud)).toBe(0);
  expect(await f.panel.evaluate(()=>(globalThis as any).novelFixture.localAttempts)).toBe(0);
  const state=await f.panel.evaluate(()=>(globalThis as any).phase3TabFixture as {created:number[];zoom:{id:number;zoom:number}[]});
  expect(state.created).toHaveLength(2);
  expect(new Set(state.created).size).toBe(2);
- expect(state.zoom).toEqual([{id:state.created[0],zoom:1.1}]);
- expect(await tabState(f.worker,state.created[0])).toEqual({muted:false,zoom:1.1});
+ expect(state.zoom).toEqual([]);
+ expect(await tabState(f.worker,state.created[0])).toEqual({muted:false,zoom:1});
  expect(await tabState(f.worker,state.created[1])).toEqual({muted:false,zoom:1});
  expect(await f.worker.evaluate(async()=>(await chrome.tabs.query({active:true,currentWindow:true}))[0].id)).toBe(state.created[0]);
  expect(f.context.pages()).toHaveLength(before+2);

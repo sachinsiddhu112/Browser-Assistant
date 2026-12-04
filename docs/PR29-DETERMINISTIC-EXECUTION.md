@@ -31,7 +31,7 @@ no new ledger or browser API is exposed to a model.
 |---|---|---|---|---|
 | `resolve`, `resolve_site` | Grounded named destination; unique saved or known binding | Ambiguous/unfamiliar site may need semantic destination resolution; unsafe or unbound address stops | Destination resolver and access review; exact eligible candidate, never raw provider URL authority | named navigation, dynamic agent |
 | `navigate` | Declared local candidate, allowed placement and optional verified TabRef | No provider call after candidate binding; rule-bound section discovery may need observation | Registry and BrowserAdapter; check permission and independently verify destination and exact landing document | novel compounds, retained source, section summary |
-| `tab` | Source-authorized operation and exact count; verified tab or page when graph declares it | Browser Back remains blocked if the destination cannot be preflighted. An allocated blank tab can zoom only after an explicitly verified switch back to it. | BrowserAdapter allocation, activation and settings; pin neighbor, actual tab, zoom/mute and receipt; no replay on uncertain acknowledgment | ordered plan, tab benchmark, novel compounds |
+| `tab` | Source-authorized operation and exact count; verified tab or page when graph declares it | Browser Back remains blocked if the destination cannot be preflighted. A verified switch to an allocated blank tab does not authorize zoom: the page still needs an eligible, observable HTTPS URL. No additional tab or navigation is invented. | BrowserAdapter allocation, activation and settings; pin neighbor, actual tab, zoom/mute and receipt; no replay on uncertain acknowledgment | ordered plan, tab benchmark, novel compounds |
 | Close, targeted undo | Explicit supported close or journaled exact reversible settings | No arbitrary document close or fabricated undo history | Existing close approval and reversible handlers; document, settings and outcome rechecked | context journal, router and reversible fixtures |
 | `search`, `youtube_search` | Grounded engine, query, addressed tab and placement; typed source and exact disclosure review for eligible derived text | No reconstruction after authority; private content is not a public query | Registered public search handlers; verify landing and query; typed producer for list/item consumers | new tab search, search followup, section summary, novel compounds |
 | Website-native search | Exact authorized literal query, pinned public website and eligible unique control | Unsupported or ambiguous controls stop, never fallback to public search | Existing dedicated native/scripted search adapters; review where applicable, one reservation, stable results associated with query | native search, scripted native search |
@@ -57,3 +57,13 @@ The Phase 2 baseline `10dfa317e8f87d37d6425906906d046f8f5d9728` passed [233 Chro
 Use the PR check's exact build identity and CI artifacts; a passing prior run
 does not certify a later commit. Real-site and real-provider tests require a
 commit-matched isolated environment with explicit access.
+
+[The initial Phase 3 run on `4c994b026f95097d2a2807a70eb3039e3866eb7e`](https://github.com/sachinsiddhu112/Browser-Assistant/actions/runs/47395529652)
+passed 234/236 Chromium fixtures. Its traces showed that the literal composer test had no
+eligible shared composer container and that Chrome did not expose an eligible web-page URL
+for the allocated blank tab. The corrected composer fixture uses one exact form and
+requires separate approvals, one verified submission and an associated completed response.
+The blank-tab regression verifies two distinct allocations, the exact previous-tab switch,
+zero zoom dispatches and a truthful 3/4 partial outcome. Zoom on a verified HTTPS tab
+remains covered by the positive navigation-and-settings composition. This does not grant
+extension-wide tab URL access or try settings on an opaque or privileged origin.

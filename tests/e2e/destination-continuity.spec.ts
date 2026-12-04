@@ -389,7 +389,7 @@ test('an exact authored prompt is drafted and submitted once with independent re
   const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
   const page=await context.newPage();
   await context.route('https://chatgpt.com/**',r=>r.fulfill({contentType:'text/html',body:`<main>
-   <section role="log" id="transcript"></section><textarea aria-label="Message"></textarea><button type="button" disabled>Send message</button>
+   <section role="log" id="transcript"></section><form aria-label="Composer"><textarea aria-label="Message"></textarea><button type="button" disabled>Send message</button></form>
    <script>
    const box=document.querySelector('textarea'),send=document.querySelector('button');
    box.addEventListener('input',()=>{send.disabled=!box.value;document.body.dataset.writes=String(1+Number(document.body.dataset.writes??0))});
@@ -420,11 +420,14 @@ test('an exact authored prompt is drafted and submitted once with independent re
   await approval.getByRole('button',{name:'Enter draft'}).evaluate((button:HTMLButtonElement)=>button.click());
   await expect(page.getByRole('textbox',{name:'Message'})).toHaveValue(exact);
   await expect(page.locator('body')).not.toHaveAttribute('data-sends');
+  await expect(approval.getByRole('heading')).toHaveText('Send this prompt to the AI site?');
+  await expect(approval).toContainText(exact);
+  await expect(page.locator('body')).not.toHaveAttribute('data-sends');
   await approval.getByRole('button',{name:'Send prompt'}).evaluate((button:HTMLButtonElement)=>button.click());
   await expect(page.locator('[data-message-id="exact"]')).toHaveText(exact);
   await expect(page.locator('body')).toHaveAttribute('data-writes','1');
   await expect(page.locator('body')).toHaveAttribute('data-sends','1');
-  await expect(panel.locator('.result-message')).toContainText(/submission was verified/i);
+  await expect(panel.locator('.result-message')).toContainText(/prompt submission verified\. a new response finished/i);
   expect(await panel.evaluate(()=>(globalThis as any).deterministicComposerCalls)).toEqual({local:0,cloud:0});
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });

@@ -342,8 +342,6 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   if(semanticOrdinalBytes)notePlannerRequest('on_device_objectives',semanticOrdinalBytes,'semantic_reference_resolution');
   let resourceId:string|undefined;
   const changes:TabChange[]=[];
-  const allocatedBlankTabs=new Set<number>();
-  const reselectedBlankTabs=new Set<number>();
   let untrackedChange=false;
   let reversibleCreatedAt:number|undefined;
   let journalScope:TaskScope|undefined=!options.incognito&&options.chatId&&options.turnId&&
@@ -3846,7 +3844,6 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
           const reached=await adapter.getTab(actual.id);
           if(reached.windowId!==windowId||reached.id!==actual.id||reached.pendingUrl&&reached.pendingUrl!=='about:blank'||
              actual.url&&actual.url!=='about:blank')return uncertain();
-          if(actual.url==='about:blank')allocatedBlankTabs.add(actual.id);
           expected=actual;
           return {...status('Opened a blank new tab'),browserTabId:actual.id};
          }
@@ -3872,7 +3869,6 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
         try{await adapter.activateTab(nextId)}catch{signal.throwIfAborted()}
         const actual=await active();
         if(actual.id!==nextId||actual.url!==next.url||!pin(await adapter.getTab(nextId)))return uncertain();
-        if(actual.url==='about:blank'&&allocatedBlankTabs.has(nextId))reselectedBlankTabs.add(nextId);
         expected=actual;
         return {...status(d.operation==='next'?'Switched to the next tab':'Switched to the previous tab'),browserTabId:nextId};
        }else if(d.operation==='back'){
@@ -3889,10 +3885,9 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
         await captureChange(binding&&afterBinding?.documentId===binding.documentId&&typeof before==='boolean'?{...binding,property:'muted',before,after:muted}:null).catch(()=>{});
         return status(muted?'Tab muted':'Tab unmuted');
        }else{
-        // Zoom is a tab setting, not a grant of page access. A blank tab is
-        // eligible only if this run created it and explicitly reselected it.
-        const ownedBlank=tab.url==='about:blank'&&reselectedBlankTabs.has(tab.id);
-        if(!ownedBlank&&!tab.url?.startsWith('https:'))return status('Select a regular HTTPS page before zooming.','blocked');
+        // Allocation and activation prove tab identity, not page eligibility.
+        // Do not treat a redacted or privileged blank URL as a zoomable site.
+        if(!tab.url?.startsWith('https:'))return status('Select a regular HTTPS page before zooming.','blocked');
         const binding=await reversibleDocument(tab);
         const old=await adapter.getZoom(tab.id),zoom=nextZoom(old,d.operation==='zoom_reset'?'reset':d.operation==='zoom_in'?'in':'out');
         const counted=focus?.countedSetting;
@@ -3902,7 +3897,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
           return status('Zoom changed after the previous verified step. No further zoom change was made.','blocked');
          if(Math.abs(zoom-old)<.005)return status('This tab reached the zoom limit. No further zoom change was made.','blocked');
         }
-        if(!await valid()||ownedBlank&&(await adapter.getTab(tab.id)).pendingUrl)return changed();
+        if(!await valid()||(await adapter.getTab(tab.id)).pendingUrl)return changed();
         if(!await conditionalMatch())return status('The conditional heading changed. No tab setting was attempted.','blocked');
         signal.throwIfAborted();
         dispatched=true;await adapter.enablePerTabZoom(tab.id);
