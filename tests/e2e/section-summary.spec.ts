@@ -388,6 +388,7 @@ test('a verified public section feeds only the user-supplied topic to YouTube',a
   await panel.getByRole('textbox',{name:'Command'}).fill('Summarize the section about useEffect in two points; then search YouTube for tutorials about that section in this tab');
   await site.bringToFront();
   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  await expect(panel.locator('.result-message')).toContainText('YouTube search results opened.');
   await expect(site).toHaveURL('https://www.youtube.com/results?search_query=useEffect%20tutorials');
   await expect(panel.locator('.task-outcome summary')).toContainText('completed (2/2 verified)');
   expect(queries).toEqual(['useEffect tutorials']);

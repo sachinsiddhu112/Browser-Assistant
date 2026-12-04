@@ -1,3 +1,4 @@
+import {localObjectiveProposal} from '../agent/objective-authority';
 import {StructuredTurnIntent,type TurnIntentKind} from '@browser-assistant/shared';
 import {chatSources,cloudConversation,modelContext,pendingQuestion,type PresentedCollection,type WorkingChat} from '../working-chat';
 import {contextualOrdinal,contextualItemPhrase,ownedGuideReference} from '../agent/item-catalog';
@@ -36,12 +37,21 @@ export function isSelfContainedSearchTask(input:string){
  return !!publicSearchAuthority(input,undefined,true);
 }
 
+/** An explicit list and a consumer of the items just shown create references
+ * in this turn, even when the working chat still contains older collections. */
+function selfContainedPresentation(input:string){
+ if(previous.test(input)||!(/\b(?:list|show)\b/i.test(input)&&/\b(?:just )?shown\b/i.test(input)))return false;
+ const plan=localObjectiveProposal(input);
+ return !!plan?.some((step,i)=>step.capability==='list_items'&&
+  (plan[i+1]?.capability==='open_link'||plan[i+1]?.capability==='play_media'));
+}
+
 export function classifyWorkingTurn(chat:WorkingChat,input:string):TurnIntent{
  if(/\b(?:undo|revert|reverse)\b/i.test(input))return 'undo_action';
  if(/\b(?:open (?:a|two|three|[0-9]+) new tabs?|search (?:google|youtube) for)\b/i.test(input)&&!previous.test(input))return 'new_task';
  // A fresh, explicitly grounded search creates its own collection. An ordinal
  // in a later clause cannot make that new collection a historical reference.
- if(isSelfContainedSearchTask(input))return 'new_task';
+ if(isSelfContainedSearchTask(input)||selfContainedPresentation(input))return 'new_task';
  if(returnAndSelect(input))return 'reference_previous_page';
  if(ownedGuideReference(input))return 'reference_previous_page';
  if(contextualOrdinal(input)||contextualItemPhrase(input)||itemSelection.test(input)&&itemReference.test(input)||/\b(?:the|that) (?:result|link|video) you (?:showed|found|listed)\b/i.test(input))return 'reference_previous_item';
@@ -58,7 +68,7 @@ export function classifyWorkingTurn(chat:WorkingChat,input:string):TurnIntent{
 export function resolveStructuredTurnIntent(chat:WorkingChat,input:string):StructuredTurnIntent{
  const relationship=classifyWorkingTurn(chat,input);
  const ordinal=contextualOrdinal(input);
- const scope=relationship==='new_task'?(isSelfContainedSearchTask(input)?'task_output':currentPage.test(input)?'current_page':'none'):
+ const scope=relationship==='new_task'?(isSelfContainedSearchTask(input)||selfContainedPresentation(input)?'task_output':currentPage.test(input)?'current_page':'none'):
   relationship==='reference_previous_page'?'previous_resource':
   relationship==='reference_previous_item'?(ordinal?.scope==='user_presented'?'user_presented':
    ordinal?.scope==='current'||currentPage.test(input)?'current_page':

@@ -1,6 +1,10 @@
 /** Explicit current-document discovery never grants web search or navigation. */
 export function pageDiscoveryAuthority(goal:string){
  const clean=goal.trim().replace(/[.!?]+$/,'');
+ // With an explicitly named search engine, a trailing current-tab phrase
+ // allocates the results tab; it does not authorize a read of this document.
+ if(/^(?:please\s+)?(?:search|find|look(?:ing)? up)\s+(?:google|youtube|you tube)\s+for\b/i.test(clean)&&
+  /\s+(?:on|in)\s+(?:the\s+)?(?:current|this)\s+tab$/i.test(clean))return;
  if(/\b(?:not|never|unless|except|send|submit|delete|download|upload|password|otp|secret|api key)\b/i.test(clean))return;
  const prefix=/^(?:please\s+)?(?:on|in|within) (?:the )?(?:current|this) (?:page|tab|document)[, ]+(?:search(?: for)?|find|locate|look for)\s+(.+)$/i.exec(clean);
  const suffix=/^(?:please\s+)?(?:search(?: for)?|find|locate|look for)\s+(.+?)\s+(?:on|in|within) (?:the )?(?:current|this) (?:page|tab|document)$/i.exec(clean);

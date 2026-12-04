@@ -153,7 +153,14 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   const openedMailEvidence=requestsOpenApplicationMessage(goal);
   const ambiguousMailReview=options.visibleMailReview?.limit??requestsAmbiguousApplicationReview(goal);
   const unreadMailReview=requestsUnreadApplicationReview(goal);
-  const localCompound=possibleCompound(goal)?localObjectiveProposal(goal):undefined;
+  const resumeMail=approvesNextMailPage(goal);
+  // These restrictions apply to inference/discovery data, not to the browser
+  // capability. A direct public destination or tab operation needs no model.
+  const protectiveIntent=privateInferenceIntent(goal,options.incognito,datedMailScan||resumeMail&&!!options.pendingMail?.mail);
+  const protectsInference=protectiveIntent!==undefined;
+  // Generic compound objectives never run for protected intent. Do not let
+  // their unused proposal suppress the only eligible on-device planner.
+  const localCompound=!protectsInference&&possibleCompound(goal)?localObjectiveProposal(goal):undefined;
   const standaloneSummary=localCompound?undefined:summaryAuthority(goal);
   const undo=requestsUndo(goal),draftFollowup=classifyDraftFollowup(goal);
   // An exact browser Back command is not a request to switch to a saved resource.
@@ -193,11 +200,6 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   // Other sites can receive reviewed drafts, but submission remains manual.
   const aiOrigins=new Set(['https://chatgpt.com','https://claude.ai','https://gemini.google.com']);
   const allowPromptSend=()=>!sentPrompt&&!protectsInference&&!!draft&&aiOrigins.has(new URL(draft.url).origin);
-  const resumeMail=approvesNextMailPage(goal);
-  // These restrictions apply to inference/discovery data, not to the browser
-  // capability. A direct public destination or tab operation needs no model.
-  const protectiveIntent=privateInferenceIntent(goal,options.incognito,datedMailScan||resumeMail&&!!options.pendingMail?.mail);
-  const protectsInference=protectiveIntent!==undefined;
   const privateSurface=(observation?:AgentContext['observation'])=>observation?.mailbox===true||
    !!expected?.url&&(privateMailbox(expected.url)||privateInferenceSurface(expected.url));
   const notePlannerResponse=(metadata:PlannerResponseMetadata)=>options.diagnostic?.({
@@ -1817,6 +1819,33 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    let verifiedPlaybackPage:{tabId:number;url:string;documentId:string}|undefined;
    type VerifiedResource=Exclude<VerifiedObjectiveOutput,{outputKey:'collection'}>;
    let tabDependency:VerifiedResource|undefined;
+   // Validated current and collection-bound items stay on the trusted lane.
+   // There is no provider substitution when the witnessed target drifts.
+   async function boundItemDecision(context:AgentContext):Promise<AgentDecision|undefined>{
+     const itemFocus=focus?.authority.kind==='item'?focus.authority:undefined;
+     const resultScope=itemFocus??searchScope?.result;
+     if(resultScope&&(itemFocus||scopedSearchTab)){
+      if(!expected||!bound||!itemFocus&&(expected.id!==scopedSearchTab?.id||expected.url!==scopedSearchTab?.url))
+       return {kind:'finish',status:'partial',message:'The verified search results are no longer active.'};
+      if(restoredCatalog&&!await restoredRankMatches(resultScope.position,expected,context.observation.id)){
+       const message='The original item order could not be verified after returning. No item was opened.';
+       contextFailure={message,code:'INVALID_TARGET'};
+       return {kind:'finish',status:'partial',message};
+      }
+      const eligible=items.filter(i=>(resultScope.action==='play'?i.kind==='video':itemFocus?i.kind!=='video'&&i.collection==='content':i.kind==='search_result')&&i.position===resultScope.position&&
+       context.observation.elements.some(e=>e.id===i.id));
+      const related=itemFocus&&dependencyCollection&&expected.url?
+       await reconcilePresented(dependencyCollection,resultScope.position,{tabId:expected.id,url:expected.url,documentId:bound.documentIds[0]},items):undefined;
+      const item=related?('item' in related?related.item:undefined):focus?.input?.outputKey==='collection'?undefined:eligible.length===1?eligible[0]:undefined;
+      if(!item)return {kind:'wait'};
+      if(selected?.id===item.id&&!selectionInvalid)return resultScope.action==='play'?
+       {kind:'play_media',observation:context.observation.id,element:item.id}:
+       {kind:'open_link',observation:context.observation.id,element:item.id,placement:resultScope.placement};
+      if(!context.taskState?.availableActions.includes('resolve_item'))return {kind:'wait'};
+      contextualItem=item.id;
+      return {kind:'resolve_item',observation:context.observation.id,referenceType:'position',value:String(item.position),group:item.groupId};
+     }
+   }
    const result=await runBrowserAgent({
     signal,goal,taskId,navigationTargets,tabObjective:tabCapability,modelObjectives:inferred,initialSequence:resumed?.previousActionId,
     captureResourceOutput:async(kind,browserTabId,readObservationId)=>{
@@ -2114,6 +2143,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        return {kind:'finish',status:'partial',message};
       }
      }
+     const itemDecision=await boundItemDecision(context);
+     if(itemDecision)return itemDecision;
      if(focus?.authority.kind==='repository_search')return {kind:'search',text:focus.authority.query,placement:'current'};
      if(focus?.authority.kind==='repository_open')
       return context.observation.elements.some(element=>element.id==='e80')?{kind:'open_link',observation:context.observation.id,element:'e80',placement:'current'}:
@@ -2172,29 +2203,6 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      },
     }:undefined,
     decide:async(context,planningSignal)=>{
-     const itemFocus=focus?.authority.kind==='item'?focus.authority:undefined;
-     const resultScope=itemFocus??searchScope?.result;
-     if(resultScope&&(itemFocus||scopedSearchTab)){
-      if(!expected||!bound||!itemFocus&&(expected.id!==scopedSearchTab?.id||expected.url!==scopedSearchTab?.url))
-       return {kind:'finish',status:'partial',message:'The verified search results are no longer active.'};
-      if(restoredCatalog&&!await restoredRankMatches(resultScope.position,expected,context.observation.id)){
-       const message='The original item order could not be verified after returning. No item was opened.';
-       contextFailure={message,code:'INVALID_TARGET'};
-       return {kind:'finish',status:'partial',message};
-      }
-      const eligible=items.filter(i=>(resultScope.action==='play'?i.kind==='video':itemFocus?i.kind!=='video'&&i.collection==='content':i.kind==='search_result')&&i.position===resultScope.position&&
-       context.observation.elements.some(e=>e.id===i.id));
-      const related=itemFocus&&dependencyCollection&&expected.url?
-       await reconcilePresented(dependencyCollection,resultScope.position,{tabId:expected.id,url:expected.url,documentId:bound.documentIds[0]},items):undefined;
-      const item=related?('item' in related?related.item:undefined):focus?.input?.outputKey==='collection'?undefined:eligible.length===1?eligible[0]:undefined;
-      if(!item)return {kind:'wait'};
-      if(selected?.id===item.id&&!selectionInvalid)return resultScope.action==='play'?
-       {kind:'play_media',observation:context.observation.id,element:item.id}:
-       {kind:'open_link',observation:context.observation.id,element:item.id,placement:resultScope.placement};
-      if(!context.taskState?.availableActions.includes('resolve_item'))return {kind:'wait'};
-      contextualItem=item.id;
-      return {kind:'resolve_item',observation:context.observation.id,referenceType:'position',value:String(item.position),group:item.groupId};
-     }
 
      if(ownedGuide){
       const tab=await same();

@@ -332,3 +332,39 @@ test('exact-title discovery reveals a rendered offscreen link and refuses offscr
   expect(navigations).toEqual(['/target','/target']);
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
+
+test('the last video shown is selected from the verified four-item output, not the full catalog',async()=>{
+ const dir=await mkdtemp(resolve(tmpdir(),'assistant-last-video-shown-'));
+ const extension=resolve('apps/extension/.output/chrome-mv3-test');
+ const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
+  args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ try{
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  const visits:string[]=[];
+  await context.route('https://www.youtube.com/**',r=>{
+   const url=new URL(r.request().url());
+   if(url.pathname==='/fixture.webm')return r.fulfill({contentType:'video/webm',body:Buffer.from(TEST_VIDEO,'base64')});
+   if(url.pathname==='/watch'){
+    visits.push(url.searchParams.get('v')??'');
+    return r.fulfill({contentType:'text/html',body:'<main><div id="movie_player"><video autoplay muted playsinline src="/fixture.webm"></video></div></main>'});
+   }
+   return r.fulfill({contentType:'text/html',body:'<main>'+[1,2,3,4,5].map(n=>
+    '<ytd-video-renderer style="display:block"><a id="video-title" href="/watch?v='+String(n).repeat(11)+'">Demo video '+n+'</a></ytd-video-renderer>').join('')+'</main>'});
+  });
+  const site=await context.newPage();await site.goto('https://www.youtube.com/results?search_query=fixture');
+  const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  await panel.evaluate(()=>{
+   Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{availability:async()=> 'unavailable'}});
+   globalThis.fetch=async()=>{throw Error('This verified local composition needs no planner')};
+  });
+  await panel.getByRole('textbox',{name:'Command'}).fill('Show the first four videos and play the last one shown');
+  await site.bringToFront();await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  const review=panel.getByRole('region',{name:'Media review'});
+  await expect(review).toContainText('Demo video 4');
+  expect(visits).toEqual([]);
+  await review.getByRole('button',{name:'Play this video'}).evaluate((button:HTMLButtonElement)=>button.click());
+  await expect(site).toHaveURL('https://www.youtube.com/watch?v=44444444444');
+  await expect(panel.locator('.task-outcome summary')).toContainText('completed (2/2 verified)',{timeout:12000});
+  expect(visits).toEqual(['44444444444']);
+ }finally{await context.close();await rm(dir,{recursive:true,force:true})}
+});

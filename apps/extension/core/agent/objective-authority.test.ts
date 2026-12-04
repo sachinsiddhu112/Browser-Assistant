@@ -355,13 +355,25 @@ describe('model-assisted read-only source reflow',()=>{
  });
 });
 
-it('grounds a related YouTube search in the explicit public section operand, never a model query',()=>{
- const request='Summarize the section about useEffect in two points; then search YouTube for tutorials about that section in a new tab';
+it.each([['a new tab','new'],['this tab','current']])('grounds a related YouTube search in %s in the explicit public section operand, never a model query',(destination,placement)=>{
+ const request='Summarize the section about useEffect in two points; then search YouTube for tutorials about that section in '+destination;
  const entries=localObjectiveProposal(request)!;
  expect(entries).toHaveLength(2);
  const bound=bindObjectiveAuthority(entries,request,()=>undefined);
- expect(bound[1]).toMatchObject({authority:{kind:'search',engine:'youtube',query:'useEffect tutorials',placement:'new',section:{producer:'o1',heading:'useEffect'}},
+ expect(bound[1]).toMatchObject({authority:{kind:'search',engine:'youtube',query:'useEffect tutorials',placement,section:{producer:'o1',heading:'useEffect'}},
   input:{type:'objective_output',objectiveId:'o1',revision:1,outputKey:'read_page'}});
- expect(bindObjectiveAuthority([entries[0],{...entries[1],args:{query:'send the document text',placement:'new'}}],request,()=>undefined)[1].authority.kind).toBe('unsupported');
+ expect(bindObjectiveAuthority([entries[0],{...entries[1],args:{query:'send the document text',placement}}],request,()=>undefined)[1].authority.kind).toBe('unsupported');
  expect(localObjectiveProposal(request.replace('the section about useEffect','this page'))).toBeUndefined();
+});
+
+it('binds the last shown item to the immediately preceding verified list, not live or older results',()=>{
+ const goal='Show the first four videos and play the last one shown';
+ const entries=localObjectiveProposal(goal)!;
+ expect(entries).toHaveLength(2);
+ expect(bindObjectiveAuthority(entries,goal,()=>undefined)).toMatchObject([
+  {authority:{kind:'list',count:4}},
+  {authority:{kind:'item',action:'play',position:4},input:{objectiveId:'o1',outputKey:'collection'}},
+ ]);
+ expect(localObjectiveProposal('Show the first four videos and play the last video from the earlier list')).toBeUndefined();
+ expect(bindObjectiveAuthority([{...entries[1],dependsOn:[]}],entries[1].source,()=>undefined)[0].requirement).toBe('unverified_follow_up');
 });

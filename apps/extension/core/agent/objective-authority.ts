@@ -324,11 +324,14 @@ function bindObjectiveEntries(entries:readonly WireObjective[],goal:string,bindS
     return done({...base,requirement:capability,authority:named});
    }
    const ordinal=contextualOrdinal(clause),placement=requestedTab(clause,'current');
-   if(ordinal&&typeof ordinal.position==='number'&&typeof args.reference==='string'&&goalContains(rawClause,args.reference)&&
+   const lastShown=ordinal?.position==='last'&&ordinal.scope==='presented'&&
+    /\b(?:just )?shown(?:\s+in |$)/i.test(clause)&&last?.authority.kind==='list'&&dependsOn.includes(last.id)?last.authority.count:undefined;
+   const position=typeof ordinal?.position==='number'?ordinal.position:lastShown;
+   if(ordinal&&position!==undefined&&typeof args.reference==='string'&&goalContains(rawClause,args.reference)&&
       args.placement===placement&&ordinal.action===(capability==='open_link'?'open':'play')&&
       (placement==='current'||capability==='open_link'&&newTabs<3)){
     if(placement==='new')newTabs++;
-    return done({...base,requirement:capability,authority:{kind:'item',...ordinal,position:ordinal.position,placement}});
+    return done({...base,requirement:capability,authority:{kind:'item',...ordinal,position,placement}});
    }
    const search=last?.authority;
    if(capability==='open_link'&&search?.kind==='search'&&search.engine==='google'&&last&&dependsOn.includes(last.id)&&
@@ -440,7 +443,7 @@ export function localObjectiveProposal(goal:string):WireObjective[]|undefined{
   else if(reviewed)entries.push({...base,capability:'open_link',args:{reference:reviewed[1],selector:null,placement:requestedTab(source,'current')}});
   else if(named)entries.push({...base,capability:named.action==='play'?'play_media':'open_link',args:{reference:named.title,placement:named.placement}});
   else if(destination&&!destination.follow)entries.push({...base,capability:'navigate',args:{destination:destination.reference,placement:destination.tab}});
-  else if(ordinal&&typeof ordinal.position==='number')entries.push({...base,capability:ordinal.action==='play'?'play_media':'open_link',args:{reference:source,placement:requestedTab(source,'current')}});
+  else if(ordinal&&(typeof ordinal.position==='number'||ordinal.position==='last'&&ordinal.scope==='presented'))entries.push({...base,capability:ordinal.action==='play'?'play_media':'open_link',args:{reference:source,placement:requestedTab(source,'current')}});
   else if(count)entries.push({...base,capability:'list_items',args:{count}});
   else if(summary)entries.push({...base,capability:'summarize_page',args:{instruction:source}});
   else return;

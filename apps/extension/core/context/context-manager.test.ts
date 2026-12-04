@@ -182,3 +182,11 @@ it('distinguishes fresh task outputs, current pages and earlier collections',()=
  expect(resolveStructuredTurnIntent(chat,'Open first item from current page')).toMatchObject({relationship:'reference_previous_item',reference:{scope:'current_page'}});
  expect(resolveStructuredTurnIntent(chat,'Open the second result you showed earlier')).toMatchObject({relationship:'reference_previous_item',reference:{scope:'historical_collection'}});
 });
+
+it('treats a list produced and consumed in the same command as fresh even with old lists',()=>{
+ const first=append(freshChat(),'Show TypeScript results',{kind:'result',result:'Results listed',collection:collection(3,'doc-a')});
+ const chat=append(first,'Show React results',{kind:'result',result:'Results listed',collection:collection(4,'doc-b')});
+ const command='Show the first four videos and play the last one shown';
+ expect(resolveStructuredTurnIntent(chat,command)).toMatchObject({relationship:'new_task',reference:{scope:'task_output'}});
+ expect(scopedWorkingContext(chat,command,{now}).collections).toEqual([]);
+});
