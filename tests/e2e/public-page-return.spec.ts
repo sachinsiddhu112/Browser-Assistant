@@ -65,7 +65,11 @@ test('competing historical pages require an explicit selection before activation
   args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
  try{
   const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
-  await context.route('https://example.com/**',route=>route.fulfill({contentType:'text/html',body:'<main><h1>History fixture</h1></main>'}));
+  await context.route('https://example.com/**',route=>{
+   const path=new URL(route.request().url()).pathname;
+   const title=path==='/alpha'?'Alpha reference':path==='/beta'?'Beta reference':'History fixture';
+   return route.fulfill({contentType:'text/html',body:'<title>'+title+'</title><main><h1>'+title+'</h1></main>'});
+  });
   const alpha=await context.newPage(),beta=await context.newPage(),source=await context.newPage();
   for(const page of [alpha,beta,source])await page.goto('https://example.com/start');
   const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
@@ -88,10 +92,10 @@ test('competing historical pages require an explicit selection before activation
   const active=()=>worker.evaluate(async()=>(await chrome.tabs.query({active:true,currentWindow:true}))[0]?.url);
   await run(source,'Return to a previous website');
   const choices=panel.getByRole('region',{name:'Choose an earlier page'});
-  await expect(choices.getByRole('button',{name:/example\.com\/alpha/})).toBeEnabled();
-  await expect(choices.getByRole('button',{name:/example\.com\/beta/})).toBeEnabled();
+  await expect(choices.getByRole('button',{name:/Alpha reference/})).toBeEnabled();
+  await expect(choices.getByRole('button',{name:/Beta reference/})).toBeEnabled();
   await expect.poll(active).toBe('https://example.com/start');
-  await choices.getByRole('button',{name:/example\.com\/alpha/}).evaluate((button:HTMLButtonElement)=>button.click());
+  await choices.getByRole('button',{name:/Alpha reference/}).evaluate((button:HTMLButtonElement)=>button.click());
   await expect.poll(active).toBe('https://example.com/alpha');
   await expect(beta).toHaveURL('https://example.com/beta');
   await expect(source).toHaveURL('https://example.com/start');

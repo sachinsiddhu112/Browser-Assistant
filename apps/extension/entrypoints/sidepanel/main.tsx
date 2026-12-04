@@ -474,7 +474,7 @@ function App(){
      if(!turn||!id||!resource||unique.has(id)||resource.windowId!==window.id||
         resource.classification==='private'||resource.classification==='sensitive')return;
      unique.add(id);
-     let available=false,current=false;
+     let available=false,current=false,title='';
      try{
       const tab=await browser.tabs.get(resource.tabId);
       if(tab.windowId!==window.id||!tab.url?.startsWith('https:')||tab.pendingUrl||tab.status==='loading'||
@@ -487,8 +487,9 @@ function App(){
        tabId:resource.tabId,documentId:doc.documentIds[0],origin:new URL(tab.url).origin,sourceKey:await referenceKey(tab.url),
        observedAt:Date.now(),permission:true,blocked:false,active:after.active});
       current=after.active;
+      if(available)title=(after.title??'').replace(/[\u0000-\u001f\u007f]/g,' ').trim().slice(0,95);
      }catch{/* A changed document cannot enter an eligible choice. */}
-     return {id:turn.id,label:'Page '+(index+1)+' · '+resource.origin+' — '+turn.input,kind:'page' as const,token,current,available};
+     return {id:turn.id,label:'Page '+(index+1)+' · '+(title?title+' · ':'')+resource.origin+' · Tab '+resource.tabId,kind:'page' as const,token,current,available};
     }))).flatMap(choice=>choice?[choice]:[]);
     signal.throwIfAborted();
     if(!choices.some(choice=>choice.available)){
