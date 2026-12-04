@@ -1,3 +1,4 @@
+import {pageDiscoveryAuthority} from '../agent/page-discovery';
 import {presentedCount} from '../agent/item-catalog';
 import {objectiveInputs,summaryAuthority,type BoundObjective} from '../agent/objective-authority';
 import type {ReadIntentProof,ReadOnlyContinuationRequirement} from './contracts';
@@ -9,7 +10,8 @@ export type ReadOnlySelection={taskId:string;requirement:ReadOnlyContinuationReq
 export function readOnlyContinuationObjective(goal:string,requirement:ReadOnlyContinuationRequirement):BoundObjective|undefined{
  const base={id:'o1',source:goal,dependsOn:[]};
  if(requirement==='summarize_page'){
-  const authority=summaryAuthority(goal);
+  const discovery=pageDiscoveryAuthority(goal);
+  const authority=discovery?{kind:'page_discovery' as const,query:discovery.query}:summaryAuthority(goal);
   return authority?{...base,requirement,authority}:undefined;
  }
  if(requirement!=='list_items')return;
@@ -29,7 +31,7 @@ export function correctedReadChild(graph:readonly BoundObjective[],producer:stri
   const inputs=objectiveInputs(objective);
   return inputs.length===1&&inputs[0].objectiveId===producer&&inputs[0].outputKey==='page'&&
    (objective.requirement==='list_items'&&objective.authority.kind==='list'||
-    objective.requirement==='summarize_page'&&objective.authority.kind==='summary');
+    objective.requirement==='summarize_page'&&['summary','page_discovery'].includes(objective.authority.kind));
  });
  return candidates.length===1?candidates[0]:undefined;
 }
@@ -65,7 +67,9 @@ export async function fingerprintRead(key:string,taskId:string,objective:BoundOb
   : a.kind==='summary'&&objective.requirement==='summarize_page'
   ? [a.paragraphsOnly?'paragraphs':'summary',a.count??null,a.sectionPosition??null,
      a.heading?.normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase()??null]
-  : undefined;
+  : a.kind==='page_discovery'&&objective.requirement==='summarize_page'
+   ? ['current_document_find',a.query.normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase()]
+   : undefined;
  if(!criteria)return;
  return signRead(key,[resourceOnly?'resource-v1':1,taskId,objective.requirement,criteria,
   ...(resourceOnly?[]:[target.windowId,target.tabId,target.documentId]),target.url]);

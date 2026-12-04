@@ -74,7 +74,7 @@ test('BA-41: retrying one approved destination does not replay an independent ve
  }finally{await context.close();await rm(path,{recursive:true,force:true})}
 });
 
-test('a corrected destination makes its matching read available in local history without restarting the task',async()=>{
+for(const discovery of [false,true])test('a corrected destination saves its verified '+(discovery?'document find':'summary')+' without restarting the task',async()=>{
  const dir=await mkdtemp(resolve(tmpdir(),'assistant-correction-read-'));
  const extension=resolve('apps/extension/.output/chrome-mv3-test');
  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
@@ -101,7 +101,7 @@ test('a corrected destination makes its matching read available in local history
    Object.defineProperty(g,'LanguageModel',{configurable:true,value:{availability:async()=> 'unavailable'}});
    globalThis.fetch=async()=>{throw Error('Unexpected planner call')};
   });
-  await panel.getByRole('textbox',{name:'Command'}).fill('Open https://example.com/notes in this tab and then summarize this page in three points');
+  await panel.getByRole('textbox',{name:'Command'}).fill('Open https://example.com/notes in this tab and then '+(discovery?'find Documentation on this page':'summarize this page in three points'));
   await site.bringToFront();
   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
   await panel.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>{
@@ -126,6 +126,24 @@ test('a corrected destination makes its matching read available in local history
      operations:receipts.map(row=>row.operation)};
    }finally{db.close()}
   })).toEqual({steps:[['navigate',2,'verified',false],['summarize_page',2,'pending',true]],operations:['navigate']});
+  if(discovery){
+   const choose=async()=>{
+    await panel.getByRole('button',{name:'More tools'}).click();
+    await panel.getByRole('button',{name:'Review unfinished tasks'}).click();
+    const history=panel.getByRole('region',{name:'Unfinished execution history'});
+    await history.locator('details').filter({has:panel.getByRole('button',{name:'Continue this read-only summary',includeHidden:true})}).locator('summary').click();
+    await panel.getByRole('button',{name:'Continue this read-only summary'}).click();
+   };
+   const repeat=async(query:string)=>{
+    await panel.getByRole('textbox',{name:'Command'}).fill(query);
+    await site.bringToFront();await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+   };
+   await choose();await repeat('Find a different topic on this page');
+   await expect(panel.getByText('The page or read criteria do not match the saved objective.',{exact:false})).toBeVisible();
+   await choose();await repeat('Find Documentation on this page');
+   await expect(panel.locator('.result-message')).toContainText('Matching rendered content on the current page');
+   await expect(panel.locator('.task-outcome summary')).toContainText('completed (1/1 verified)');
+  }
   expect(visits).toEqual(['/start','/notes']);
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });

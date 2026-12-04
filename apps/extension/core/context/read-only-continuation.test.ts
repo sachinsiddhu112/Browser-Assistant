@@ -54,3 +54,16 @@ it('prepares only one explicitly bound read downstream of a navigation correctio
  expect(correctedReadChild([nav,summary,{...summary,id:'o3'}],'o1')).toBeUndefined();
  expect(correctedReadChild([nav,summary],'o2')).toBeUndefined();
 });
+
+
+it('rebinds current-document discovery to its exact criteria and not to web search or a different topic',async()=>{
+ const read=objective('Find cache rules on this page','summarize_page')!;
+ expect(read).toMatchObject({authority:{kind:'page_discovery',query:'cache rules'}});
+ expect(objective('Search the web for cache rules','summarize_page')).toBeUndefined();
+ const target={windowId:1,tabId:2,documentId:'doc',url:'https://example.org/notes'};
+ const sign=(command:string)=>fingerprintRead('a'.repeat(64),'task',objective(command,'summarize_page')!,target);
+ expect(await sign('Find cache rules on this page')).toMatch(/^[a-f0-9]{64}$/);
+ expect(await sign('Find cache rules on this page')).toBe(await sign('Search for Cache rules within this document'));
+ expect(await sign('Find cache rules on this page')).not.toBe(await sign('Find history on this page'));
+ expect(await sign('Find cache rules on this page')).not.toBe(await sign('Summarize this page'));
+});
