@@ -169,7 +169,7 @@ Explicit “open this permitted website, then search this site” requests now k
 
 | Plan | Integrated and under test | Still open |
 | --- | --- | --- |
-| A. Semantic intent | Scoped structured turns, conversational wrappers, exact title and description authority, local compound compilation, validated provider proposals and ordinal repair | Open-ended natural-language compositions outside supported authority contracts |
+| A. Semantic intent | Scoped structured turns, conversational wrappers, exact title and description authority, quote-aware shared source boundaries, literal search operands, guarded local compound compilation, validated provider proposals and ordinal repair | Open-ended natural-language compositions outside supported authority contracts |
 | B. Typed composition | Exact tab, page, playback, document-read and collection bindings; typed submitted-turn proof; revision invalidation and explicit revised-page rebinding; same-page independent reads | Rebinding and scheduling across arbitrary browser effects |
 | C. Continuation | Explicit pending read/draft continuation and up to three pinned reads after a verified navigation correction | Safe continuation across other kinds of revised effects |
 | D. Item discovery | Bounded ranked discovery, title and description matching, one offscreen reveal or bounded lazy append after rechecking prefix identities, and overlap proof for supported recycled lists | Unknown recycled lists without stable identities |
@@ -224,7 +224,7 @@ These entries point to relevant checked-in tests, not live website acceptance. A
 | 17 | GitHub repository comparison | Chromium: `repository-benchmark.spec.ts` |
 | 18 | Correct short list and reference a newly verified item | Chromium targeted retry and subsequent reference paths in `search-followup.spec.ts` |
 | 19 | Invalidate upstream receipt and reject stale downstream | `objective-output-store.test.ts` plus Chromium journal transaction in `context-journal-migration.spec.ts`; no generic corrected consumer rebind |
-| 20 | Cancel after dispatch and preserve uncertainty | Exact runtime unit regression; Chromium restart/no-replay analog in `interrupted-history.spec.ts` |
+| 20 | Cancel after dispatch and preserve uncertainty | Exact runtime and Chromium regression in `cancel-after-dispatch.spec.ts`; restart/no-replay also covered in `interrupted-history.spec.ts` |
 
 Ten additional compound requests in `objective-authority.test.ts` exercise exact typed producer and consumer bindings, order and source spans. They are contract tests, not ten browser executions. The four-step search/play/read/zoom path in `visible-items.spec.ts` exercises a composed chain in Chromium.
 
@@ -284,4 +284,4 @@ Historical page choices use the verified live browser tab title and tab number. 
 - Local Gmail evidence counts uninspected and conflicting rows, binds typed application criteria, and validates adjacent Gmail ranges where present. Each unread body still requires separate approval. The legacy flow does not accept another account or an arbitrary new page as the next page.
 - Same-tab public catalog return requires an exact previously observed safe source, live destination proof, explicit site review and a fresh match for the observed ordinal prefix. It does not execute Chrome Back or replay private, ambiguous or unbound URLs.
 - Session accounting independently caps nested effects and blocks duplicate writes across revisions. Exported diagnostics validate a structural allowlist; transcript text and arbitrary tool payloads are excluded.
-- Exact Chromium workflows include a verified third-result return and a drifting counterpart, named lazy discovery with a stable/replaced anchor, and the ten novel compound fixture cases.
+- Exact Chromium workflows include a verified third-result return and a drifting counterpart, named lazy discovery with a stable/replaced anchor, the ten novel compound fixture cases, and stopping a real synthetic navigation after dispatch while retaining an uncertain durable attempt.
