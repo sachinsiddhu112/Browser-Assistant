@@ -150,6 +150,11 @@ The additional changes need exact-head CI. No live provider or account acceptanc
 - **Gmail (6):** Neutral application-specific subjects without sufficient receipt evidence can enter the existing bounded, local, individually approved body-review shortlist. They never count as successful submissions or named employers. Known older messages and explicit failures remain excluded, and changed previews invalidate approval. Missing receipt-status evidence is reported separately from missing date and employer evidence. Chromium regression added. On-device semantic body interpretation and comprehensive progressive coverage remain partial.
 - All changes preserve the current privacy and approval boundaries. Exact-head CI and actual live-provider testing are separate requirements.
 
+### Typed read-to-list and item composition
+
+- **Objective composition (2), catalog discovery (4), resource graph (7):** A verified read-page receipt can now bind a later list or item operation to its source document. A subsequent list-to-item chain retains both the collection and read-page receipt. The output store and runtime reject substituted document, tab and source identities; page-discovery receipts also must agree with their own declared page prerequisites. The authority, output-store and runtime regressions cover the new chain, incorrect provenance and transitive invalidation. This is a document-bound extension, not arbitrary cross-resource inference or replay.
+- **Verification:** The continuation/native-search/dispatch batch at `e8fc458f1e3424a954b03e93ee8fefffa409aadc` passed [CI run 47342598472](https://github.com/sachinsiddhu112/Browser-Assistant/actions/runs/47342598472). The new batch requires separate exact-head checks. General effect continuation and live acceptance remain outstanding.
+
 ## Historical implementation notes
 
 ## First implementation batch
