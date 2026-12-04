@@ -14,6 +14,13 @@ export const CollectionEvidence=z.object({
   (index===0||i.position>(items[index-1].position??Infinity)))),{message:'Collection positions must be stable and unique'});
 export const TabEvidence=z.object({tabId:z.number().int().nonnegative(),windowId:z.number().int().nonnegative()}).strict();
 export const PageEvidence=TabEvidence.extend({documentId:z.string().min(1).max(100),sourceKey:hash}).strict();
+/** A local receipt for one observed submitted turn. Unlike a browser output,
+ * it cannot grant an action; it can only gate read-only response verification. */
+export const SubmittedTurnEvidence=z.object({
+ taskId:uuid,page:PageEvidence,submitObservationId:z.string().min(1).max(200),
+ turnKey:uuid,previousUserCount:z.number().int().nonnegative(),
+}).strict();
+export type SubmittedTurnEvidence=z.infer<typeof SubmittedTurnEvidence>;
 export const ObjectiveOutputReference=z.object({type:z.literal('objective_output'),objectiveId,revision:z.number().int().positive(),outputKey:z.enum(['collection','tab','page','playback_page','read_page'])}).strict();
 export type ObjectiveOutputReference=z.infer<typeof ObjectiveOutputReference>;
 const PageReadEvidence=z.object({kind:z.enum(['page_match','paragraphs','section_summary','page_summary']),count:z.number().int().min(1).max(16)}).strict();

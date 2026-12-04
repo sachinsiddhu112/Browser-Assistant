@@ -264,3 +264,5 @@ Section discovery may now follow up to two individually reviewed, uniquely groun
 Exact-title link discovery now handles an already-rendered item outside the viewport. A bounded local census rejects duplicate titles across the rendered page. It may reveal one exact link with one journaled scroll, then reobserve and recheck the title, URL and document before opening. It does not guess through unrendered virtualized titles.
 
 The remaining legacy explicit Gmail “next page” lane now preserves uncertainty when Chrome loses the click result, verifies the same account/list/document before accepting the page, and does not retry a possible click. The GitHub repository-search adapter similarly pins its result document at landing and retains uncertainty after a browser call.
+
+A verified submission now yields a local typed receipt for the exact rendered user turn, bound to the task, observation, tab, route and document. The response check will not adopt a replacement node with identical prompt text. A send can still be verified independently when a site's response renderer does not provide that structure. The receipt grants no new effect and contains no raw transcript.

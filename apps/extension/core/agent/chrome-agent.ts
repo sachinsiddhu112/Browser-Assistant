@@ -1,5 +1,5 @@
 import {discoverRenderedExactLink} from './named-discovery';
-import type {BrowserResourceOutput,VerifiedObjectiveOutput} from '@browser-assistant/shared';
+import {SubmittedTurnEvidence,type BrowserResourceOutput,type VerifiedObjectiveOutput} from '@browser-assistant/shared';
 import {captureNativeSearchResult,captureNativeSearchRoute,hasNativeSearchScope,nativeSearchAuthority} from './native-search';
 import {AgentDecisionError,agentDecisionSchema,agentPrompt,dynamicAgentDecisionSchema,dynamicAgentTaskPrompt,objectRecord,objectivePlanFormat,objectivePlanPrompt,parseObjectivePlanInput,parseObjectivePlanReply,projectPublicSearchCandidates,type ObjectivePlan,type AgentContext,type AgentContinuity,type AgentDecision} from '@browser-assistant/shared';
 import {createLocalTaskModel,checkGuidedModel} from '../guided-model';
@@ -162,6 +162,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   let responseBinding:{documentId:string;prompt:string}|undefined;
   let submissionAttempt:{tabId:number;url:string;documentId:string;text:string;observation:string;element:string}|undefined;
   let submissionChecks=0;
+  let submittedTurn:SubmittedTurnEvidence|undefined;
   let contextualItem:string|undefined;
   let contextFailure:{message:string;code:'INVALID_TARGET'}|undefined;
   const requestedCount=presentedCount(goal);
@@ -438,13 +439,32 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    const rebound=await adapter.bindDocument(document);
    const after=await active();
    if(rebound.documentIds[0]!==attempt.documentId||after.id!==current.id||after.url!==current.url)return false;
-   expected=current;return true;
+   expected=current;
+   submittedTurn=undefined;
+   try{
+    const baseline=responseBaseline;
+    if(!baseline||responseBinding?.documentId!==attempt.documentId||responseBinding.prompt!==attempt.text)return true;
+    const [rows]=await adapter.executeScript({target:document,func:captureResponseEvidence,args:[current.url,attempt.text]});
+    const snapshot=rows?.documentId===attempt.documentId?rows.result:undefined;
+    if(!snapshot?.promptMatches||snapshot.users!==baseline.users+1||!snapshot.userTurnKey)return true;
+    const proof=await bindPageProof(adapter,same,current.id,checkSignal,
+     {tabId:current.id,url:current.url,documentId:attempt.documentId});
+    if(!proof)return true;
+    const receipt=SubmittedTurnEvidence.safeParse({taskId,submitObservationId:attempt.observation,
+     page:{tabId:proof.tabId,windowId,documentId:proof.documentId,sourceKey:await referenceKey(proof.url)},
+     turnKey:snapshot.userTurnKey,previousUserCount:baseline.users});
+    if(receipt.success)submittedTurn=receipt.data;
+   }catch{/* A verified send can still lack usable evidence for the later response read. */}
+   return true;
   }
   async function verifyAssociatedResponse(checkSignal:AbortSignal):Promise<import('./outcomes').OutcomeCheck>{
      checkSignal.throwIfAborted();
      if(!responseBaseline||!responseBinding||!expected?.url)return {status:'uncertain',message:'This page does not expose response evidence I can verify. Check the AI tab.'};
-     const baseline=responseBaseline,{documentId,prompt}=responseBinding,tab=await same(),doc=await adapter.bindDocument({tabId:tab.id,documentIds:[documentId]});
-     if(!tab.url)return {status:'uncertain',message:'The conversation is no longer available.'};
+     const receipt=submittedTurn,baseline=responseBaseline,{documentId,prompt}=responseBinding,tab=await same();
+     if(!tab.url||!receipt||receipt.taskId!==taskId||receipt.page.windowId!==windowId||receipt.page.tabId!==tab.id||
+        receipt.page.documentId!==documentId||receipt.page.sourceKey!==await referenceKey(tab.url)||receipt.previousUserCount!==baseline.users)
+      return {status:'uncertain',message:'The submitted turn could not be pinned for response verification. Check the AI tab.'};
+     const doc=await adapter.bindDocument({tabId:tab.id,documentIds:[documentId]});
      const started=performance.now();
      let previous:ReturnType<typeof captureResponseEvidence>=null, sawBusy=false;
      while(performance.now()-started<4_400){
@@ -456,6 +476,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       if(!baseline.users&&!current.users&&!current.assistants&&!current.busy)
        return {status:'uncertain',message:'This page does not expose a recognizable response lifecycle. Check the AI tab.'};
       if(current.users>baseline.users+1)return {status:'uncertain',message:'More than one new message appeared. Check your conversation.'};
+      if(current.users===baseline.users+1&&current.promptMatches&&current.userTurnKey!==receipt.turnKey)
+       return {status:'uncertain',message:'The submitted turn was replaced before its response could be verified. Check the AI tab.'};
       if(current.users===baseline.users+1&&current.promptMatches){
        sawBusy ||= current.busy;
        if(current.assistants===baseline.assistants+1&&current.followingUser){
