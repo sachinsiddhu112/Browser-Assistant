@@ -144,6 +144,12 @@ Exact-head CI is pending. The broader phase boundaries and external live/provide
 
 The additional changes need exact-head CI. No live provider or account acceptance is claimed.
 
+### Local semantic effect composition and Gmail candidate discovery
+
+- **Intent and composition (1–2):** The existing source-complete public-effect reflow binder can use the independently grounded semantic ordinal anchor for a current-document clause that is not recognized by the deterministic ordinal parser. This allows a model-segmented search followed by unfamiliar ordinal wording to bind the verified result document. The anchor, not the model, fixes action, rank and scope; mismatched operation, placement, reference or ambiguous rank is rejected. Unit regression added. General semantic planning is still partial.
+- **Gmail (6):** Neutral application-specific subjects without sufficient receipt evidence can enter the existing bounded, local, individually approved body-review shortlist. They never count as successful submissions or named employers. Known older messages and explicit failures remain excluded, and changed previews invalidate approval. Missing receipt-status evidence is reported separately from missing date and employer evidence. Chromium regression added. On-device semantic body interpretation and comprehensive progressive coverage remain partial.
+- All changes preserve the current privacy and approval boundaries. Exact-head CI and actual live-provider testing are separate requirements.
+
 ## Historical implementation notes
 
 ## First implementation batch
