@@ -11,7 +11,13 @@ const extract=/^(?:please\s+)?search(?:\s+(google|youtube|you tube))?\s+for\s+(.
 const unsafe=/@|https?:|[\r\n\x00-\x1f]|\b(?:password|access token|api key|otp|private key)\b/i;
 // Relative queries are never literal public-search operands. The structured
 // graph binder may resolve this slot from one verified public section.
-export const relativeSectionQuery=(value:string)=>/^(?:tutorials?|videos?) (?:about|on|related to) (?:that|this|the) (?:section|topic)$/i.test(value.trim());
+export function relatedSectionTransform(engine:PublicSearchAuthority['engine'],value:string){
+ if(engine==='youtube'&&/^(?:tutorials?|videos?) (?:about|on|related to) (?:that|this|the) (?:section|topic)$/i.test(value.trim()))
+  return 'section_heading_tutorials' as const;
+ if(engine==='google'&&/^(?:that|this|the) (?:section|topic)$/i.test(value.trim()))
+  return 'section_heading' as const;
+}
+export const relativeSectionQuery=(value:string)=>!!(relatedSectionTransform('youtube',value)||relatedSectionTransform('google',value));
 const terminator=/\s+(?:in|on)\s+(?:a |the )?(new|another|separate|same|current|this|existing) tab$/i;
 
 // This parser supplies authority, not intent: models still parse or propose an

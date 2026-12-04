@@ -79,7 +79,7 @@ test('a retained source publishes the exact page for a separate verified read, w
 test('historical return-and-read uses the chosen document, and cancel or same-URL replacement cannot execute a stale choice',async()=>{
  const s=await setup(path=>{
   const name=path==='/alpha'?'Alpha':path==='/beta'?'Beta':'Unrelated';
-  return '<title>'+name+' reference</title><main><h1>'+name+' reference</h1><a href="/guide">'+name+' guide</a><a href="/tutorial">'+name+' tutorial</a></main>';
+  return '<title>'+name+' reference</title><main><h1>'+name+' reference</h1><p>'+name+' index details.</p><p>'+name+' retry details.</p><a href="/guide">'+name+' guide</a><a href="/tutorial">'+name+' tutorial</a></main>';
  });
  try{
   const [alpha,beta,current]=await Promise.all([s.open('/start'),s.open('/start'),s.open('/start')]);
@@ -116,5 +116,14 @@ test('historical return-and-read uses the chosen document, and cancel or same-UR
   await expect.poll(s.active).toBe('https://example.com/start');
   await expect(alpha).toHaveURL('https://example.com/alpha');
   await expect(beta).toHaveURL('https://example.com/beta');
+
+  await s.run(current,'Return to a previous website; then find index on this page; then find retry on this page');
+  await expect(choices.getByRole('button',{name:/Alpha reference/})).toBeEnabled();
+  await select(/Alpha reference/);
+  await expect(s.result).toContainText('Alpha index details.');
+  await expect(s.result).toContainText('Alpha retry details.');
+  await expect(s.result).not.toContainText('Beta retry details.');
+  await expect(s.outcome).toContainText('completed (3/3 verified)');
+  await expect.poll(s.active).toBe('https://example.com/alpha');
  }finally{await s.cleanup()}
 });

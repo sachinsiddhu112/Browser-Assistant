@@ -14,7 +14,7 @@ it('binds an explicit read to its own producer without importing a tab or page a
  expect(retainedSourceReadIntent('Return to the video results I came from and find closures on this page')).toMatchObject({
   kind:'provenance',scope:'video'});
  for(const goal of ['Return to the original source tab and send an email','Return to the original source tab and search Google for React in this tab',
-  'Return to the original source tab and list the first two links and open the second one',
+  'Return to the original source tab and list the first two links and open GitHub',
   'Return to the original source tab and find indexes on this page; mute the tab'])
   expect(retainedSourceReadIntent(goal)).toBeUndefined();
  if(!intent)throw Error('No verified intent');
@@ -50,4 +50,29 @@ it('demands the retained source, exact action provenance and correct scope, neve
   {...source,receipt:{...receipt,taskId:crypto.randomUUID()}},
   {...source,receipt:undefined},
  ])expect(sameNavigationSource(source,changed)).toBe(false);
+});
+
+it('extends the selected historical page into a bounded graph without changing source authority',()=>{
+ const positive=[
+  'Return to the earlier documentation tab; then find indexes on this page; then find retries on this page',
+  'Return to the original source tab; then summarize the second section in two points; then open a new tab; then search Google for that topic in this tab',
+ ];
+ for(const command of positive){
+  const i=retainedSourceReadIntent(command);
+  expect(i).toBeDefined();
+  const graph=retainedSourceReadGraph(i!,'c1');
+  expect(()=>new ObjectiveOutputStore(crypto.randomUUID(),graph)).not.toThrow();
+ }
+ const graph=retainedSourceReadGraph(retainedSourceReadIntent(positive[0])!,'c1');
+ expect(graph[2]).toMatchObject({id:'o3',dependsOn:['o2','o1'],input:{objectiveId:'o2',outputKey:'read_page'},
+  additionalInputs:[{objectiveId:'o1',outputKey:'page'}]});
+ const reviewed=retainedSourceReadGraph(retainedSourceReadIntent(positive[1])!,'c1');
+ expect(reviewed[3]).toMatchObject({authority:{kind:'search',engine:'google',section:{producer:'o2',targetTabProducer:'o3',position:2}},
+  input:{objectiveId:'o2',evidence:'section'},additionalInputs:[{objectiveId:'o3',outputKey:'tab'}]});
+ for(const command of [
+  'Return to the earlier documentation tab; then find indexes on this page; then send a message',
+  'Return to the earlier documentation tab; then summarize the second section in two points; then search this website for that topic',
+  'Return to the earlier documentation tab; then summarize this page; then search Google for that topic',
+  'Return to the earlier documentation tab; then list the first two links; then open GitHub',
+ ])expect(retainedSourceReadIntent(command)).toBeUndefined();
 });

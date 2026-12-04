@@ -144,6 +144,22 @@ describe('public objective compositions run through the Chrome agent',()=>{
   }
   expect(f.external).not.toHaveBeenCalled();
  });
+ it.each(['approve','cancel','changed'] as const)('reviews the exact Google argument derived from the section: %s',async derivedReview=>{
+  const f=fixture({derivedReview});
+  const task='Summarize the second section in two points; then search Google for that topic in this tab';
+  const result=await f.task(task);
+  expect(f.reviewDerived).toHaveBeenCalledExactlyOnceWith({
+   origin:'https://www.google.com',label:'Search using the verified section heading',text:'Storage limits',operation:'site_search',
+  });
+  if(derivedReview==='approve'){
+   expect(result).toMatchObject({kind:'result',outcome:{status:'completed',verified:2,required:2}});
+   expect(f.navigateTab).toHaveBeenCalledExactlyOnceWith(1,'https://www.google.com/search?q=Storage%20limits');
+  }else{
+   expect(result).toMatchObject({kind:'result',outcome:{status:'partially_completed',verified:1,required:2}});
+   expect(f.navigateTab).not.toHaveBeenCalled();
+  }
+  expect(f.external).not.toHaveBeenCalled();
+ });
  it.each([false,true])('uses the exact current section before sending the authored query (drift %s)',async changeActiveSection=>{
   const f=fixture({changeActiveSection});
   const result=await f.task('Summarize the section about Storage limits in two points; then search YouTube for tutorials about that section in this tab');

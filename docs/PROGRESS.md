@@ -308,3 +308,7 @@ The PR #29 cutoff-batch implementation, tests, and open architecture boundaries 
 - Related tutorial searches reobserve the exact source section on the active or independently scheduled source tab. For a page-derived heading, the shared contract restricts the transformation and destination and the user reviews the exact query before dispatch. No raw excerpts become search arguments.
 - Reissued read receipts can consume the corrected input snapshot, but original references and browser-effect consumers do not acquire the revised receipt.
 - Added shared-schema, transitive correction and same-document content-drift tests. The exact pushed commit's checks, not this entry, determine test status.
+
+
+- Phase 2 retained-page composition now validates separately authored follow-ups through the ordinary local objective binder. The selected historical resource is restored once and its new page receipt pins each read or list-bound selection; search can consume verified section evidence and a separately allocated verified tab. Unrelated effects or unsupported suffixes are not admitted to this graph.
+- In addition to YouTube tutorials, a source-bound Google topic search can consume the verified heading from a named or ordinal section. The destination-specific derived input excludes raw excerpts and always displays the exact page-derived query for review. Fresh permission, document, route, content and tab checks protect approval-time changes.

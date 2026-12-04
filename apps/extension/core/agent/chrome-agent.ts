@@ -210,7 +210,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   if(/^(?:please )?(?:open|visit|go to) (?:the link to )?(?:(?:my|the) )?payment settings[.!?]*$/i.test(goal.trim()))
    return {kind:'result',message:PAYMENT_BLOCKED};
   const closeTab=/^(?:please )?close (?:this|the current) tab[.!?]*$/i.test(goal.trim());
-  const restoreSelection=returnAndSelect(goal);
+  const restoreSelection=retainedRead?undefined:returnAndSelect(goal);
   const tabCapability=effectReflow?undefined:tabObjective(goal);
   const freshSearchTask=isSelfContainedSearchTask(goal);
   const standaloneNamed=namedIntent?.kind==='bound'&&namedIntent.scope==='current_page'?namedIntent.authority:undefined;
@@ -1083,15 +1083,17 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    if(queryInput.type!=='literal'||typeof queryInput.value!=='string')
     return status('The public search argument is invalid. No search was sent.','blocked');
    let query=queryInput.value;
-   const derivedSection=planned?.section?.position;
+   const derivedSection=planned?.section?.position??(engine==='google'?planned?.section?.heading:undefined);
+   const searchOrigin=engine==='youtube'?'https://www.youtube.com':'https://www.google.com';
    const derivedQuery=async()=>{
     const source=verifiedSearchSection;
-    if(!derivedSection||!source||source.objectiveId!==planned?.section?.producer||source.read.sectionPosition!==derivedSection||
+    if(derivedSection===undefined||!source||source.objectiveId!==planned?.section?.producer||
+       (typeof derivedSection==='number'&&source.read.sectionPosition!==derivedSection)||
        !source.read.topicKey||!source.read.contentKey||options.incognito||privateSurface())return;
     const targetProducer=planned?.section?.targetTabProducer;
     const declared=focus&&objectiveInputs(focus).find(ref=>ref.objectiveId===source.objectiveId&&ref.revision===source.revision);
     const argument=DerivedSectionQueryInput.safeParse({type:'derived_section_query',source:declared,
-     destination:engine,transform:'section_heading_tutorials',disclosure:'review_exact_query'});
+     destination:engine,transform:engine==='youtube'?'section_heading_tutorials':'section_heading',disclosure:'review_exact_query'});
     if(!argument.success)return;
     if(targetProducer){
      const target=verifiedSearchTab;
@@ -1102,13 +1104,13 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      {role:targetProducer?'inactive_source':'active',targetTabId:tab.id},canReadPublicSection,signal);
     if((await same()).id!==tab.id)return;
     if(!section||!/^[\p{L}\p{N}][\p{L}\p{N} .+#-]{0,63}$/u.test(section.heading))return;
-    const result=section.heading+' tutorials';
+    const result=argument.data.transform==='section_heading_tutorials'?section.heading+' tutorials':section.heading;
     return privateInferenceIntent(result)?undefined:result;
    };
    if(derivedSection){
     const candidate=await derivedQuery();
     if(!candidate)return status('The source section could not be freshly verified. No related search was sent.','blocked');
-    if(await options.reviewDraft({origin:'https://www.youtube.com',label:'Search using the verified section heading',
+    if(await options.reviewDraft({origin:searchOrigin,label:'Search using the verified section heading',
        text:candidate,operation:'site_search'})!==true)
      return status('The section-based search was declined. No search was sent.','blocked');
     query=candidate;

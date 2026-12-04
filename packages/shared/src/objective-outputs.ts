@@ -50,9 +50,10 @@ export type ObjectiveOutputReference=z.infer<typeof ObjectiveOutputReference>;
 export const DerivedSectionQueryInput=z.object({
  type:z.literal('derived_section_query'),
  source:ObjectiveOutputReference.refine(ref=>ref.outputKey==='read_page'&&ref.evidence==='section'),
- destination:z.literal('youtube'),transform:z.literal('section_heading_tutorials'),
+ destination:z.enum(['youtube','google']),transform:z.enum(['section_heading_tutorials','section_heading']),
  disclosure:z.literal('review_exact_query'),
-}).strict();
+}).strict().refine(input=>(input.destination==='youtube')===(input.transform==='section_heading_tutorials'),
+ {message:'The query transformation must match the authorized search engine'});
 export const ObjectiveInput=z.discriminatedUnion('type',[
  z.object({type:z.literal('literal'),value:z.union([z.string().max(1000),z.number().finite(),z.boolean()])}).strict(),
  ObjectiveOutputReference,

@@ -417,12 +417,13 @@ test('a verified public section feeds only the user-supplied topic to YouTube',a
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
 
-for(const mode of ['named','bridged','derived'] as const)test({
+for(const mode of ['named','bridged','derived','google'] as const)test({
  named:'a verified public section and separately allocated tab both gate a related search',
  bridged:'a related search keeps both typed sources across a local read and a setting',
  derived:'a reviewed query uses the verified source section in a separately allocated tab',
+ google:'a reviewed Google query uses the verified section in a separately allocated tab',
 }[mode],async()=>{
- const bridged=mode==='bridged',derived=mode==='derived';
+ const bridged=mode==='bridged',google=mode==='google',derived=mode==='derived'||google;
  const dir=await mkdtemp(resolve(tmpdir(),'assistant-related-tab-'));
  const extension=resolve('apps/extension/.output/chrome-mv3-test');
  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
@@ -432,10 +433,12 @@ for(const mode of ['named','bridged','derived'] as const)test({
   const docs='https://example.com/manual';
   await context.route(docs,r=>r.fulfill({contentType:'text/html',body:
    '<main><h1>Manual</h1><h2>Storage limits</h2><p>Accounts have ten slots.</p><p>Expired slots are reusable.</p></main>'}));
+  const query=google?'Storage limits':'Storage limits tutorials';
+  const destinationUrl=google?'https://www.google.com/search?q=Storage%20limits':'https://www.youtube.com/results?search_query=Storage%20limits%20tutorials';
   const queries:string[]=[];
-  await context.route('https://www.youtube.com/results?**',r=>{
-   queries.push(new URL(r.request().url()).searchParams.get('search_query')??'');
-   return r.fulfill({contentType:'text/html',body:'<main><h1>Tutorials</h1></main>'});
+  await context.route(google?'https://www.google.com/search?**':'https://www.youtube.com/results?**',r=>{
+   queries.push(new URL(r.request().url()).searchParams.get(google?'q':'search_query')??'');
+   return r.fulfill({contentType:'text/html',body:'<main><h1>Results</h1></main>'});
   });
   const source=await context.newPage();await source.goto(docs);
   const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
@@ -466,7 +469,7 @@ for(const mode of ['named','bridged','derived'] as const)test({
   const run=async()=>{
    const goal=(derived?'Summarize the first section':'Summarize the section about Storage limits')+' in two points; then '+
     (bridged?'find slots on this page; then ':'')+'open a new tab; then '+
-    (bridged?'mute this tab; then ':'')+'search YouTube for tutorials about that section in this tab';
+    (bridged?'mute this tab; then ':'')+(google?'search Google for that topic in this tab':'search YouTube for tutorials about that section in this tab');
    await panel.getByRole('textbox',{name:'Command'}).fill(goal);
    await source.bringToFront();await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
   };
@@ -475,11 +478,11 @@ for(const mode of ['named','bridged','derived'] as const)test({
   const destination=await first;
   if(derived){
    const review=panel.getByRole('region',{name:'Website search review'});
-   await expect(review).toContainText('Storage limits tutorials');
+   await expect(review).toContainText(query);
    expect(queries).toEqual([]);
    await review.getByRole('button',{name:'Search this website once'}).evaluate((button:HTMLButtonElement)=>button.click());
   }
-  await expect(destination).toHaveURL('https://www.youtube.com/results?search_query=Storage%20limits%20tutorials');
+  await expect(destination).toHaveURL(destinationUrl);
   await expect(panel.locator('.task-outcome summary')).toContainText(bridged?'completed (5/5 verified)':'completed (3/3 verified)');
   if(bridged){
    const muted=await worker.evaluate(async ({source,destination})=>{
@@ -490,15 +493,15 @@ for(const mode of ['named','bridged','derived'] as const)test({
    expect(muted).toEqual({source:false,destination:true});
   }
   await expect(source).toHaveURL(docs);
-  expect(queries).toEqual(['Storage limits tutorials']);
+  expect(queries).toEqual([query]);
   await panel.evaluate(()=>(globalThis as any).relatedTabFixture.mutate=true);
   const second=context.waitForEvent('page');
   await run();
   const untouched=await second;
   await expect(panel.locator('.task-outcome summary')).toContainText(bridged?'partially completed (4/5 verified)':'partially completed (2/3 verified)');
-  await expect(untouched).not.toHaveURL(/youtube/);
+  await expect(untouched).not.toHaveURL(/youtube|google/);
   await expect(source.getByText('The source changed in the background.')).toHaveCount(1);
-  expect(queries).toEqual(['Storage limits tutorials']);
+  expect(queries).toEqual([query]);
   expect(await panel.evaluate(()=>(globalThis as any).relatedTabFixture)).toMatchObject(
    {allocations:2,summaries:2,planning:0,cloud:0});
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}

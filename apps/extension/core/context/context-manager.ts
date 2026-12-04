@@ -112,7 +112,7 @@ export function resolveWorkingContext(chat:WorkingChat,input:string,options:Work
  const {relationship:intent,reference:structuredReference}=resolveStructuredTurnIntent(chat,input);
  const retained=retainedSourceReadIntent(input);
  // Exact saved-read continuation uses a signed Run task checkpoint, not unrelated history.
- if(readResumeCommand(input)||returnAndSelect(input)||retained?.kind==='provenance')return {status:'none',intent,candidates:[]};
+ if(readResumeCommand(input)||!retained&&returnAndSelect(input)||retained?.kind==='provenance')return {status:'none',intent,candidates:[]};
  if(intent==='new_task'||intent==='undo_action')return {status:'none',intent,candidates:[]};
  const reference=retained?.kind==='historical'?retained.target:input;
  const query=terms(reference).filter(term=>retained?.kind!=='historical'||!['page','tab','site','website','original'].includes(term));

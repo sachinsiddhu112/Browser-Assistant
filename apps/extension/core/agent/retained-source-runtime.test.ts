@@ -17,9 +17,9 @@ function storage(onSet?:(values:Record<string,unknown>)=>void){
 }
 afterEach(()=>vi.unstubAllGlobals());
 
-async function setup(mode:'lost-reply'|'replacement'|'switch-drift',historical?:'verified'|'foreign'){
- const windowId=2,goal=historical?'Return to a previous website and find indexes on this page':
-  'Return to the original source tab and find indexes on this page';
+async function setup(mode:'lost-reply'|'replacement'|'switch-drift',historical?:'verified'|'foreign',override?:string){
+ const windowId=2,goal=override??(historical?'Return to a previous website and find indexes on this page':
+  'Return to the original source tab and find indexes on this page');
  const baseline=beginChatTurn(freshChat(),goal);
  const source={tabId:11,url:'https://example.com/catalog',documentId:'source-witness'};
  const destination={tabId:12,url:'https://example.com/article',documentId:'destination-witness'};
@@ -60,9 +60,9 @@ async function setup(mode:'lost-reply'|'replacement'|'switch-drift',historical?:
    if(!page||page.url!==args[0]||page.documentId!==target.documentIds[0])throw Error('Unverified document script');
    if(func.name==='semanticPage'&&typeof args[1]!=='string')return [{frameId:0,documentId:page.documentId,
     result:{kind:'observation',id:args[1].id,elements:[],text:[],items:[]}}];
-   if(func.name==='capturePageDiscovery'&&args[1]==='indexes'){
+   if(func.name==='capturePageDiscovery'&&(args[1]==='indexes'||args[1]==='retries')){
     reads.push(target.tabId);
-    return [{frameId:0,documentId:page.documentId,result:{status:'verified',matches:[{label:'Original catalog indexes',kind:'heading',terms:['indexes']}]}}];
+    return [{frameId:0,documentId:page.documentId,result:{status:'verified',matches:[{label:'Original catalog '+args[1],kind:'heading',terms:[args[1]]}]}}];
    }
    return fail();
   }) as BrowserAdapter['executeScript'],
@@ -125,6 +125,21 @@ it('uses only the selected identity from this conversation’s resource registry
 
  const foreign=await setup('lost-reply','foreign');
  expect(await foreign.run()).toMatchObject({kind:'result',message:expect.stringMatching(/No tab was switched/)});
+ expect(foreign.activate).not.toHaveBeenCalled();
+ expect(foreign.reads).toEqual([]);
+});
+
+
+it('consumes two separately verified reads on a selected historical document, switching at most once',async()=>{
+ const goal='Return to a previous website; then find indexes on this page; then find retries on this page';
+ const f=await setup('lost-reply','verified',goal);
+ const result=await f.run();
+ expect(result).toMatchObject({kind:'result',outcome:{status:'completed',verified:3,required:3}});
+ expect('message' in result&&result.message).toMatch(/indexes[\s\S]+retries/);
+ expect(f.activate).toHaveBeenCalledExactlyOnceWith(f.source.tabId);
+ expect(f.reads).toEqual([f.source.tabId,f.source.tabId]);
+ const foreign=await setup('lost-reply','foreign',goal);
+ await foreign.run();
  expect(foreign.activate).not.toHaveBeenCalled();
  expect(foreign.reads).toEqual([]);
 });

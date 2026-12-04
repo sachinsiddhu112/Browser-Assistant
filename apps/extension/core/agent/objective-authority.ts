@@ -1,4 +1,4 @@
-import {relativeSectionQuery} from './search-authority';
+import {relativeSectionQuery,relatedSectionTransform} from './search-authority';
 import {pageDiscoveryAuthority} from './page-discovery';
 import {hasNativeSearchScope} from './native-search';
 import {explicitSequence} from './explicit-sequence';
@@ -559,7 +559,8 @@ function bindObjectiveEntries(entries:readonly WireObjective[],goal:string,bindS
      // Only ordered, document-preserving objectives may occur between
      // the public named source, optional tab allocation and this use.
      const provenance=relatedSectionProducers(orderedBindings,placement);
-     if(!provenance||engine!=='youtube'||!last||!dependsOn.includes(last.id)||
+     const transform=search.namedEngine&&relatedSectionTransform(engine,query);
+     if(!provenance||!transform||!last||!dependsOn.includes(last.id)||
         provenance.heading!==undefined&&!/^[\p{L}\p{N}][\p{L}\p{N} .+#-]{0,63}$/u.test(provenance.heading))return done(fallback(clause,id,dependsOn));
      const {source:producer,target,heading:topic,position}=provenance;
      const section:RelatedSectionSource={producer:producer.id,...(target?{targetTabProducer:target.id}:{}),
@@ -567,7 +568,7 @@ function bindObjectiveEntries(entries:readonly WireObjective[],goal:string,bindS
      const resource={type:'objective_output' as const,objectiveId:producer.id,revision:1,outputKey:'read_page' as const,evidence:'section' as const};
      const destinationTab=target?{type:'objective_output' as const,objectiveId:target.id,revision:1,outputKey:'tab' as const}:undefined;
      return done({...base,input:resource,requirement:'catalog_search',
-      authority:{kind:'search',query:topic!==undefined?topic+' tutorials':query,placement,engine,section},
+      authority:{kind:'search',query:topic!==undefined?(transform==='section_heading_tutorials'?topic+' tutorials':topic):query,placement,engine,section},
       ...(destinationTab?{additionalInputs:[destinationTab]}:{})});
     }
     return done({...base,requirement:'catalog_search',authority:{kind:'search',query,placement,engine}});
