@@ -586,3 +586,16 @@ it('binds a named item from this task to the exact list producer rather than the
  });
  expect(localObjectiveProposal('Mute this tab; then open the “Package setup” link from the results you just listed')).toBeUndefined();
 });
+
+it('binds relative mute and switch to an authored landing, without turning a query operand into a tab operation',()=>{
+ const command='Open GitHub in a new tab, mute it, zoom in twice, then switch to the previous tab.';
+ const proposal=localObjectiveProposal(command);
+ expect(proposal).toBeDefined();
+ const result=bindObjectiveAuthority(proposal!,command,()=> 'site-1');
+ expect(result.map(o=>o.authority.kind==='tab'?o.authority.operation:o.requirement))
+  .toEqual(['navigate','mute','zoom_in','zoom_in','previous']);
+ expect(result.slice(1).map(row=>row.input?.objectiveId)).toEqual(['o1','o1','o1','o1']);
+ expect(localObjectiveProposal('Mute it; then zoom in')).toBeUndefined();
+ const string='Search Google for “mute it, zoom in twice”';
+ expect(localObjectiveProposal(string)).toBeUndefined();
+});

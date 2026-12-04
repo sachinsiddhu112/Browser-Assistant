@@ -30,3 +30,12 @@ it('exports approved structural metadata without arguments or invalid values hid
  }]);
  expect(JSON.stringify(report)).not.toContain('PRIVATE_PAGE_TEXT');
 });
+
+it('keeps structural inference reasons and rejects arbitrary strings in that slot',()=>{
+ const event={provider:'on-device',action:'plan',stage:'planning',verification:'not_attempted',recovery:0} as const;
+ const permitted={...event,inferenceReason:'semantic_reference_resolution' as const};
+ const report=diagnosticBuildReport('0.11.0',null,[permitted,{...event,inferenceReason:'private arbitrary text'} as unknown as typeof permitted]);
+ expect(report.events[0].inferenceReason).toBe('semantic_reference_resolution');
+ expect(report.events[1].inferenceReason).toBeUndefined();
+ expect(JSON.stringify(report)).not.toContain('private arbitrary text');
+});

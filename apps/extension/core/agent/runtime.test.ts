@@ -665,7 +665,7 @@ describe('deterministic grounded search',()=>{
    captureResourceOutput:async()=>({outputKey:'page',page:{tabId:1,windowId:1,documentId:'doc',sourceKey:'a'.repeat(64)}}),validateResourceOutput:async()=>true});
   expect(input.tools.navigate).toHaveBeenCalledTimes(1);
   expect(input.tools.search).toHaveBeenCalledWith({kind:'search',text:'React official documentation',placement:'current'});
-  expect(input.decide).toHaveBeenCalledTimes(1);
+  expect(input.decide).not.toHaveBeenCalled();
   expect(result).toMatchObject({outcome:{status:'completed',verified:2}});
  });
  it('does not replay an uncertain authorized search',async()=>{
@@ -878,7 +878,7 @@ describe('journaled section and list discovery',()=>{
 });
 
 it.each(['verified','replaced','uncertain'] as const)('binds the later read to %s playback evidence',async mode=>{
- const {input}=fixture([{kind:'play_media',observation:'o',element:'video'}]);
+ const {input}=fixture([]);
  const player={tabId:9,windowId:1,documentId:'video-doc',sourceKey:'a'.repeat(64)};
  const play=vi.fn(async()=>mode==='uncertain'?{status:'uncertain' as const,summary:'Playback unverified'}:
   {status:'verified' as const,summary:'Playing',contextualTargetVerified:true as const,browserTabId:9});
@@ -892,7 +892,10 @@ it.each(['verified','replaced','uncertain'] as const)('binds the later read to %
     input:{type:'objective_output',outputKey:'playback_page',objectiveId:'o1',revision:1}},
   ],observe:async()=>({...observation,resolvedItem:'video',elements:[{id:'video',kind:'link',purpose:'video_result'}],
    items:[{id:'video',observationId:'o',title:'First video',kind:'video',position:1,groupId:'g1',collection:'content'}]}),
+  deterministicPlan:ctx=>ctx.observation.resolvedItem==='video'?
+   {kind:'play_media',observation:ctx.observation.id,element:'video'}:undefined,
   tools:{...input.tools,play_media:play},captureResourceOutput:capture,validateResourceOutput:validate,summarizePage});
+ expect(input.decide).not.toHaveBeenCalled();
  expect(play).toHaveBeenCalledTimes(1);
  if(mode!=='uncertain'){
   expect(capture).toHaveBeenCalledWith('playback_page',9);
@@ -1196,4 +1199,59 @@ it.each(['verified','foreign-task','wrong-observation'] as const)('gates respons
   taskId,actionId:3,revision:1,submitObservationId:'o',
  }));
  else expect(verifyPromptResponse).not.toHaveBeenCalled();
+});
+
+it('does not consult a provider when a bound action has no locally verified input path',async()=>{
+ const {input}=fixture([{kind:'open_link',observation:'o',element:'e3',placement:'current'}]);
+ const result=await runBrowserAgent({...input,goal:'Open the second item',modelObjectives:[
+  {id:'o1',requirement:'open_link',source:'Open the second item',dependsOn:[],authority:{kind:'item',action:'open',position:2,placement:'current'}},
+ ],observe:async()=>({...observation,elements:[...observation.elements,{id:'e3',kind:'link'}]})});
+ expect(result).toMatchObject({outcome:{status:'failed',verified:0}});
+ expect(input.decide).not.toHaveBeenCalled();
+ expect(input.tools.open_link).not.toHaveBeenCalled();
+});
+
+it('schedules exact authored composer text and its separately authorized send through the registry',async()=>{
+ const {input}=fixture([]);
+ const diagnostic=vi.fn(),journal=vi.fn(async(_e:JournalEvent)=>{});
+ const literal='Grounded text, not a reconstruction.';
+ const result=await runBrowserAgent({...input,goal:'Type a prompt: “'+literal+'”; then submit it',taskId:crypto.randomUUID(),diagnostic,journal,
+  modelObjectives:[
+   {id:'o1',requirement:'draft',source:'Type a prompt',dependsOn:[],authority:{kind:'draft'}},
+   {id:'o2',requirement:'send_prompt',source:'Submit it',dependsOn:['o1'],authority:{kind:'send'}},
+  ],
+  composer:objective=>({literal,verifiedDraft:objective?.id==='o2'}),
+  observe:async()=>({...observation,elements:[{id:'e1',kind:'editable',purpose:'composer'},observation.elements[1]]}),
+ });
+ expect(result).toMatchObject({outcome:{status:'completed',verified:2}});
+ expect(input.decide).not.toHaveBeenCalled();
+ expect(input.tools.draft).toHaveBeenCalledExactlyOnceWith({kind:'draft',observation:'o',element:'e1',text:literal});
+ expect(input.tools.send_prompt).toHaveBeenCalledExactlyOnceWith({kind:'send_prompt',observation:'o',element:'e2'});
+ expect(journal.mock.calls.map(([e])=>[e.operation,e.phase])).toEqual([
+  ['draft','dispatching'],['draft','verified'],['send_prompt','dispatching'],['send_prompt','verified'],
+ ]);
+ expect(JSON.stringify(diagnostic.mock.calls)).not.toContain(literal);
+});
+
+it('settles a reserved action as not dispatched if its typed resource changes during reservation',async()=>{
+ const {input}=fixture([]);
+ let replaced=false;
+ const events:JournalEvent[]=[];
+ const page={tabId:5,windowId:1,documentId:'original',sourceKey:'d'.repeat(64)};
+ const result=await runBrowserAgent({...input,goal:'Open example.com in this tab; then mute this tab',taskId:crypto.randomUUID(),
+  modelObjectives:[
+   {id:'o1',requirement:'navigate',source:'Open example.com in this tab',target:'site-1',dependsOn:[],
+    authority:{kind:'navigate',destination:{reference:'example.com',key:'example com',tab:'current',literal:'https://example.com',follow:undefined,explicitSite:true}}},
+   {id:'o2',requirement:'tab',source:'Mute this tab',dependsOn:['o1'],authority:{kind:'tab',operation:'mute'},
+    input:{type:'objective_output',objectiveId:'o1',revision:1,outputKey:'page'}},
+  ],
+  captureResourceOutput:async()=>({outputKey:'page',page}),
+  validateResourceOutput:async()=>!replaced,
+  journal:async e=>{events.push(e);if(e.operation==='tab'&&e.phase==='dispatching')replaced=true},
+ });
+ expect(input.tools.navigate).toHaveBeenCalledOnce();
+ expect(input.tools.tab).not.toHaveBeenCalled();
+ expect(input.decide).not.toHaveBeenCalled();
+ expect(result).toMatchObject({outcome:{status:'partially_completed',verified:1}});
+ expect(events.slice(-2).map(e=>e.phase)).toEqual(['dispatching','not_dispatched']);
 });

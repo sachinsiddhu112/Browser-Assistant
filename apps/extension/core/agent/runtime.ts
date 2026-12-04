@@ -11,7 +11,7 @@ import {capabilityRegistry,verifiesCapability} from './capabilities';
 import {authorizedTabPlan,type TabObjective} from './browser-objectives';
 import {TaskState} from './task-state';
 import {BrowserPreflightFailure,classifyBrowserPreflight,RecoveryBudget} from './recovery';
-import {PlannerFailure,type Diagnostic,type PlannerProvider} from './diagnostics';
+import {PlannerFailure,type Diagnostic,type InferenceReason,type PlannerProvider} from './diagnostics';
 import type {VisibleApplicationReview} from '../private-mail';
 import type {ChatNote} from '../working-chat';
 import {evaluateOutcomes,outcomeReport,type OutcomeCheck,type PromptResponseCheck,type OutcomeDefinition,type ObjectiveRequirement,
@@ -80,13 +80,14 @@ type Input={
  requiredNavigation?:boolean;
  mailApplications?(signal:AbortSignal,advance:(dispatch:()=>Promise<MailPageDispatch>,kind?:MailDispatchKind)=>Promise<MailPageDispatch>):Promise<{message:string;complete:boolean;verified:boolean;visibleReview?:VisibleApplicationReview}>;
  navigationPlacement?:'new'|'current';
+ composer?(objective:BoundObjective|undefined):{literal?:string;verifiedDraft:boolean}|undefined;
  deterministicPlan?(context:AgentContext):AgentDecision|undefined|Promise<AgentDecision|undefined>;
  ordinalDiscovery?:boolean;
  contextualAction?:'open_link'|'play_media';
  contextualFailure?():{message:string;code:Diagnostic['code']}|undefined;
  navigationTargets?:readonly string[];
  candidates():AgentContext['candidates'];
- decide(context:AgentContext,signal:AbortSignal):Promise<AgentDecision>;
+ decide(context:AgentContext,signal:AbortSignal,reason:InferenceReason):Promise<AgentDecision>;
  tools:ToolHandlers;
  progress(message:string):void;
  provider?:PlannerProvider;
@@ -506,7 +507,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   input.signal.throwIfAborted();
   if(independentReadGate&&state.current&&state.current.id!==independentReadGate.nextId)
    return result('An earlier read is still unfinished. No later action was taken.','OUTCOME_UNVERIFIED');
-  sequence++;correlationId=undefined;deterministic=state.active==='tab'&&approvedTabSteps.length>0;
+  sequence++;correlationId=undefined;deterministic=true;
   const observeStarted=performance.now();
   let observation:AgentContext['observation'];
   try{
@@ -747,21 +748,27 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
     code:mail.complete?undefined:'OUTCOME_UNVERIFIED'});
    return {...result((state.has('navigate')?'Gmail opened. ':'')+mail.message,mail.complete?undefined:'OUTCOME_UNVERIFIED'),private:true,visibleReview:mail.visibleReview};
   }
-  let decision:AgentDecision;
+  let decision:AgentDecision,inferenceReason:InferenceReason|undefined;
   const plannerStarted=performance.now();
   try{
    const context={goal:input.goal,observation,candidates,history:history.slice(-6),previous:input.previous,draftPending,recovery:nextRecovery,taskState};
-   // The authorized sequence, not another provider prediction, determines the next tab effect.
-   // Only verified tab receipts advance the sequence. Keep the existing dispatch gate below.
    const nextTab=approvedTabSteps[state.receipts.filter(r=>r.kind==='tab').length];
-   const authority=input.modelObjectives?.find(o=>o.id===state.current?.id)?.authority;
+   const authority=activeBound?.authority;
    const search=authority?.kind==='search'?authority:!input.modelObjectives?.length?input.authorizedSearch:undefined;
-   const trusted:AgentDecision|undefined=sectionCandidate?{kind:'navigate',candidate:sectionCandidate}:state.active==='tab'&&nextTab?{kind:'tab',operation:nextTab}:
-    state.active==='catalog_search'&&search?{kind:search.engine==='youtube'?'youtube_search':'search',text:search.query,placement:search.placement}:
-    await input.deterministicPlan?.(context);
-   deterministic=!!trusted;
-   if(trusted)deterministicDecisions++;else providerDecisions++;
-   decision=trusted??await input.decide(context,input.signal);
+   const schedule=await tools.schedule({context,objective:activeBound,requirement:state.active,
+    sectionCandidate,tab:nextTab,search,composer:input.composer?.(activeBound),localDecision:()=>input.deterministicPlan?.(context)});
+   deterministic=schedule.kind!=='needs_semantic_inference';
+   if(schedule.kind==='blocked'){
+    emit({action:'plan',stage:'authorization',verification:'stopped',code:'ACTION_UNAVAILABLE',sideEffect:'none'});
+    return result(input.contextualFailure?.()?.message??schedule.message,'ACTION_UNAVAILABLE');
+   }
+   if(schedule.kind==='needs_observation'){
+    if(!recover('observe','observation','PAGE_NOT_READY',schedule.message))return result(schedule.message,'PAGE_NOT_READY');
+    await (input.pause??(ms=>new Promise<void>(resolve=>setTimeout(resolve,ms))))(250);
+    continue;
+   }
+   if(schedule.kind==='ready'){deterministicDecisions++;decision=schedule.decision}
+   else{providerDecisions++;inferenceReason=schedule.reason;decision=await input.decide(context,input.signal,inferenceReason)}
   }
   catch(error){
    input.signal.throwIfAborted();
@@ -778,9 +785,9 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    continue;
   }
   input.signal.throwIfAborted();
-  correlationId=input.correlation?.();
+  correlationId=deterministic?undefined:input.correlation?.();
   const itemAuthority=input.modelObjectives?.find(o=>o.id===state.current?.id)?.authority;
-   emit({action:decision.kind,stage:'planning',verification:'not_attempted',correlationId,durationMs:Math.round(performance.now()-plannerStarted),observedItemCount:observation.items?.length,requestedPosition:itemAuthority?.kind==='item'?itemAuthority.position:input.authorizedSearch?.result?.position});
+   emit({action:decision.kind,stage:'planning',verification:'not_attempted',correlationId,inferenceReason,durationMs:Math.round(performance.now()-plannerStarted),observedItemCount:observation.items?.length,requestedPosition:itemAuthority?.kind==='item'?itemAuthority.position:input.authorizedSearch?.result?.position});
   if(sent&&decision.kind!=='finish'&&decision.kind!=='wait')return result('Prompt submission verified. No further action ran.');
   if(decision.kind==='ask'){
    if(/\?\s*$/.test(decision.message)&&!/^\s*(?:(?:please|can you|could you|would you)\s+)*(?:write|draft|compose|generate|create|tell me|explain|summari[sz]e)\b/i.test(decision.message)){
@@ -888,6 +895,18 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   await journalPhase('dispatching');
   emit({action:kind,stage:'execution',verification:'not_attempted',dispatchState:'dispatching',objectiveId});
   if(input.signal.aborted){await journalPhase('not_dispatched');input.signal.throwIfAborted()}
+  // Reserving the attempt may yield to browser changes or revoked access.
+  // Nothing reached the handler yet: settle a failed recheck as no dispatch.
+  if(schedule.length){
+   let current=false;
+   try{current=await validateScheduledInputs()}catch{/* Invalid input never reaches the executor. */}
+   if(!current||input.signal.aborted){
+    await journalPhase('not_dispatched');
+    await input.checkpoint({history,inFlight:false});
+    input.signal.throwIfAborted();
+    return result('The verified resource changed while reserving the browser action. No dependent action ran.','BROWSER_CONTEXT_CHANGED');
+   }
+  }
   let outcome:Outcome;
   dispatchStarted=performance.now();
   try{outcome=await invocation.execute()}
@@ -980,6 +999,8 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
     'Opened '+count+' new tabs':outcome.summary);
   }
   if(!state.current&&input.modelObjectives)return result(kind==='draft'?'Draft verified, not sent.':outcome.summary);
+  if(!state.current&&kind==='draft'&&input.composer?.(activeBound)?.literal!==undefined)
+   return result('Draft verified, not sent.');
   if(!state.current&&input.authorizedSearch&&(kind==='search'||kind==='youtube_search'||kind==='open_link'||kind==='play_media'))return result(outcome.summary);
   if(!state.current&&input.standaloneNavigation)
    return result('Opened the verified website in '+(input.navigationPlacement==='current'?'this tab.':'a new tab.'));

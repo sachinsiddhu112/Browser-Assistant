@@ -1,3 +1,4 @@
+import {literalComposerText} from './composer-intent';
 import {numberedTabReadGraph,numberedTabReadIntent} from './numbered-tab-read';
 import {eligibleRetainedSource,retainedSourceReadGraph,retainedSourceReadIntent} from './retained-source-read';
 import {compareTabHeadings,tabHeadingComparison} from './tab-comparison';
@@ -51,7 +52,7 @@ import {repositoryComparisonScope} from './repository-intent';
 import {captureRepositoryEvidence} from './repository-evidence';
 import {bindPlannerReply,decideWithCloud,proposeCloudObjectives} from './planner';
 import {BrowserPreflightFailure,classifyBrowserPreflight} from './recovery';
-import {PlannerFailure,type Diagnostic,type PlannerResponseMetadata} from './diagnostics';
+import {PlannerFailure,type Diagnostic,type InferenceReason,type PlannerResponseMetadata} from './diagnostics';
 import {maskCloudText} from '../cloud-client';
 import {PLANNER_ORIGIN} from '../cloud-config';
 import {classifyDraftFollowup,DraftContinuations,type DraftRecord} from '../context/draft-continuation';
@@ -253,8 +254,9 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   const draftScope=!options.incognito&&options.chatId?windowId+':'+options.chatId:undefined;
   const draftStore=draftScope?new DraftContinuations(browser.storage.session):undefined;
   let retainedDraft:DraftRecord|undefined;
+  const authoredDraft=literalComposerText(directDestination?.follow??goal);
   let local:Awaited<ReturnType<typeof createLocalTaskModel>>|undefined;
-  if(!effectReflow&&!conditional&&!numberedTabRead&&!retainedRead&&reference?.scope!=='current'&&!savedRead&&!options.continueReadOnly&&!localCompound&&!standaloneNamed&&!historicalNamed&&!datedMailScan&&!unreadMailReview&&!ambiguousMailReview&&!openedMailEvidence&&!nativeScope&&!pageDiscovery&&!undo&&!draftFollowup&&!restoreSelection&&!returnResource&&!tabCapability&&!closeTab&&!repositoryPair&&!standaloneSummary?.paragraphsOnly&&!ownedGuide&&(!directDestination?.savedOnly||!!directDestination.follow)&&await checkGuidedModel()==='available'){
+  if(!effectReflow&&!conditional&&!numberedTabRead&&!retainedRead&&reference?.scope!=='current'&&!savedRead&&!options.continueReadOnly&&!localCompound&&!standaloneNamed&&!historicalNamed&&!datedMailScan&&!unreadMailReview&&!ambiguousMailReview&&!openedMailEvidence&&!nativeScope&&!pageDiscovery&&!undo&&!draftFollowup&&!restoreSelection&&!returnResource&&!tabCapability&&!closeTab&&!repositoryPair&&!standaloneSummary?.paragraphsOnly&&!ownedGuide&&!authoredDraft&&(!directDestination?.savedOnly||!!directDestination.follow)&&await checkGuidedModel()==='available'){
    try{local=await createLocalTaskModel(agentPrompt+' '+dynamicAgentTaskPrompt,signal)}catch{signal.throwIfAborted()}
   }
   let cloudCalls=0,cloudRecoveries=0;
@@ -289,11 +291,12 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    provider:'cloud',action:'plan',stage:'planning',verification:'not_attempted',recovery:0,
    taskId,objectiveId:focus?.id,...metadata,
   });
-  const notePlannerRequest=(plannerRequest:NonNullable<Diagnostic['plannerRequest']>,contextBytes?:number)=>{
+  const notePlannerRequest=(plannerRequest:NonNullable<Diagnostic['plannerRequest']>,contextBytes?:number,
+   inferenceReason:InferenceReason=plannerRequest.endsWith('objectives')?'intent_interpretation':'legacy_semantic_step')=>{
    options.diagnostic?.({provider:plannerRequest.startsWith('cloud')?'cloud':'on-device',action:'plan',stage:'planning',
-    verification:'not_attempted',recovery:0,taskId,objectiveId:focus?.id,plannerRequest,...(contextBytes?{contextBytes}:{})});
+    verification:'not_attempted',recovery:0,taskId,objectiveId:focus?.id,plannerRequest,inferenceReason,...(contextBytes?{contextBytes}:{})});
   };
-  async function decide(context:AgentContext,signal:AbortSignal){
+  async function decide(context:AgentContext,signal:AbortSignal,reason:InferenceReason){
    const routed=(provenPublicLane?:'navigation'|'search_selection')=>objectiveInferenceRoute({
     wholeGoal:context.goal,source:focus?.source,incognito:options.incognito,mailContinuation:resumeMail&&!!options.pendingMail?.mail,
     privateSurface:privateSurface(context.observation),provenPublicLane});
@@ -301,7 +304,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    if(local){
     try{
      planningProvider='on-device';
-     if(!privateSurface(context.observation)&&!protectsInference&&!options.incognito)notePlannerRequest('on_device_step');
+     if(!privateSurface(context.observation)&&!protectsInference&&!options.incognito)notePlannerRequest('on_device_step',undefined,reason);
      const raw=await local.prompt(JSON.stringify({...context,goal:route.goal,...(focus?{previous:undefined}:{})}),{signal,
       responseConstraint:context.taskState?dynamicAgentDecisionSchema(context.taskState,{snapshot:context}):agentDecisionSchema});
      try{return bindPlannerReply(JSON.parse(raw),context)}
@@ -320,7 +323,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    correlationId=undefined;
    planningProvider='cloud';
    const scoped=objectiveCloudContext({...context,publicSearch},route.goal,route.cloud,focus?.target);
-   const planned=await decideWithCloud(scoped,signal,notePlannerResponse,bytes=>notePlannerRequest('cloud_step',bytes));
+   const planned=await decideWithCloud(scoped,signal,notePlannerResponse,bytes=>notePlannerRequest('cloud_step',bytes,reason));
    correlationId=planned.correlationId;
    return planned.decision;
   }
@@ -336,9 +339,11 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   }
   const key=agentCheckpointKey(windowId);
   let taskId:string=crypto.randomUUID();
-  if(semanticOrdinalBytes)notePlannerRequest('on_device_objectives',semanticOrdinalBytes);
+  if(semanticOrdinalBytes)notePlannerRequest('on_device_objectives',semanticOrdinalBytes,'semantic_reference_resolution');
   let resourceId:string|undefined;
   const changes:TabChange[]=[];
+  const allocatedBlankTabs=new Set<number>();
+  const reselectedBlankTabs=new Set<number>();
   let untrackedChange=false;
   let reversibleCreatedAt:number|undefined;
   let journalScope:TaskScope|undefined=!options.incognito&&options.chatId&&options.turnId&&
@@ -1339,7 +1344,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
          selector=await createLocalTaskModel(extractiveSummaryPrompt,check);
          const payload=JSON.stringify({mode:'extractive_summary',count:heading.count,sentences:candidates});
          options.diagnostic?.({provider:'on-device',action:'summarize_page',stage:'execution',verification:'not_attempted',
-          taskId,objectiveId:focus?.id,recovery:0,processorRequest:'on_device_summary',contextBytes:new TextEncoder().encode(payload).byteLength});
+          taskId,objectiveId:focus?.id,recovery:0,processorRequest:'on_device_summary',inferenceReason:'summarization',contextBytes:new TextEncoder().encode(payload).byteLength});
          const raw=await selector.prompt(payload,{signal:check,responseConstraint:extractiveSummaryFormat(heading.count,candidates.length)});
          check.throwIfAborted();
          points=bindExtractiveSummary(raw,candidates,heading.count);
@@ -1425,7 +1430,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        checkSignal.throwIfAborted();
        if(!options.incognito&&!protectsInference&&!privateSurface(observation)&&publicResearchUrl(url)===url)
         taskDiagnostic({provider:'on-device',action:'summarize_page',stage:'execution',verification:'not_attempted',
-         recovery:0,taskId,objectiveId:focus?.id,processorRequest:'on_device_summary'});
+         recovery:0,taskId,objectiveId:focus?.id,processorRequest:'on_device_summary',inferenceReason:'summarization'});
        result=await summarizer.prompt(JSON.stringify({instruction:'Summarize the visible document',...(count?{count}:{}),excerpts}),{signal:AbortSignal.any([checkSignal,AbortSignal.timeout(10_000)]),
        ...(count?{responseConstraint:{type:'object',additionalProperties:false,required:['points'],properties:{points:{type:'array',maxItems:count,items:{type:'string',maxLength:220}}}}}:{})});
       }catch{checkSignal.throwIfAborted()}
@@ -1450,7 +1455,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
          // preflight. Record only wire size, never the reviewed body.
          const contextBytes=typeof init?.body==='string'?new TextEncoder().encode(init.body).byteLength:undefined;
          taskDiagnostic({provider:'cloud',action:'summarize_page',stage:'execution',verification:'not_attempted',
-          recovery:0,taskId,objectiveId:focus?.id,processorRequest:'cloud_summary',contextBytes});
+          recovery:0,taskId,objectiveId:focus?.id,processorRequest:'cloud_summary',inferenceReason:'summarization',contextBytes});
          return fetch(resource,init);
         });
         if(result)cloudSummaryNotice='The document or summary could not be verified after cloud processing.';
@@ -2554,6 +2559,11 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      await same();
      if(proof)await journal.bindReadOnlyIntent(durableScope,activeObjective.id,proof);
     },actualProvider:()=>planningProvider,
+    composer:objective=>({
+     literal:objective?.authority.kind==='draft'?literalComposerText(objective.source):authoredDraft,
+     verifiedDraft:!!draft&&!!bound&&draft.documentId===bound.documentIds[0]&&draft.tabId===expected?.id&&
+      draft.url===expected?.url&&allowPromptSend(),
+    }),
     stageObjectives:journal&&durableScope&&!resumed?specs=>journal.stageObjectives(durableScope,specs):undefined,
     journal:async event=>{
      const scoped=resumed?{...event,objectiveId:resumed.objectiveId,objectiveRevision:resumed.objectiveRevision,objectives:resumed.objectives}:event;
@@ -3029,62 +3039,9 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      if(focus?.authority.kind==='repository_open')
       return context.observation.elements.some(element=>element.id==='e80')?{kind:'open_link',observation:context.observation.id,element:'e80',placement:'current'}:
        {kind:'finish',status:'partial',message:'The ranked repository results changed. No repository opened.'};
-     const candidate=focus?.authority.kind==='navigate'||focus?.authority.kind==='restore_search'||focus?.authority.kind==='activate_numbered_tab'?focus.target:!inferred&&!navigationFinished?directCandidate:undefined;
-     return candidate&&context.candidates.some(c=>c.id===candidate)&&context.taskState?.availableActions.includes('navigate')?
-      {kind:'navigate',candidate}:undefined;
-    },
-    previous:options.previous,progress:options.progress,provider:local?'on-device':'cloud',
-    diagnostic:taskDiagnostic,correlation:()=>correlationId,
-    checkpoint:async record=>{
-     // Store progress types only, not goals, draft text, page text or model summaries.
-     if(record.receipt)receipts.push(resumed&&record.receipt.objectiveId==='o1'?
-      {...record.receipt,...originalReadObjective(resumed)}:record.receipt);
-     await browser.storage.session.set({[key]:{taskId,inFlight:record.inFlight,receipts:receipts.slice(-10),
-      history:record.history.slice(-8).map(({kind,status})=>({kind,status})),updatedAt:Date.now()}});
-    },
-    observe,
-    ready:async(requirement,initial)=>{
-     let snapshot=initial;
-     const until=performance.now()+5_000;
-     while(bound&&performance.now()<until){
-      signal.throwIfAborted();
-      await new Promise<void>(resolve=>setTimeout(resolve,150));
-      signal.throwIfAborted();
-      const document=bound.documentIds[0];
-      snapshot=await observe();
-      if(!bound||bound.documentIds[0]!==document)break;
-      if(requirement==='send_prompt'?snapshot.canSend:snapshot.elements.some(e=>e.kind==='editable'&&e.purpose!=='search'))break;
-     }
-     return snapshot;
-    },
-    candidates:()=>[...candidates].map(([id,{label}])=>({id,label})),
-    contextualAction:(ownedGuide||liveOrdinal||nameReference||reference&&collectionChoices.length)?((reference??nameReference)?.action==='play'?'play_media':'open_link'):undefined,
-    contextualFailure:()=>contextFailure,
-    listOutcome:listCount&&!protectsInference?{expectedCount:listCount,requiresSearch:!resumed&&needsSearch,
-     verify:(observation,signal,scroll)=>verifyList(observation,signal,scroll),
-     recheck:resumed||options.incognito?undefined:async checkSignal=>{
-       // correctOutcome already holds the window's exclusive browser lock.
-       if(!currentPresented)return;
-       const prior=currentPresented;
-       checkSignal.throwIfAborted();
-       const tab=await same();
-       if(!tab.url||tab.id!==prior.tabId||prior.sourceKey!==await referenceKey(tab.url)||privateSurface())return;
-       const page=await adapter.bindDocument({tabId:tab.id,documentIds:[prior.documentId]});
-       if(page.documentIds[0]!==prior.documentId)return;
-       const snapshot=await observe();
-       checkSignal.throwIfAborted();
-       if(!bound||bound.documentIds[0]!==prior.documentId)return;
-       const check=await verifyList(snapshot,checkSignal);
-       const fresh=check?.collection;
-       if(!fresh||prior.items.some(item=>!fresh.items.some(row=>row.position===item.position&&row.identity===item.identity))){
-        currentPresented=prior;
-        return;
-       }
-       return check;
-     },
-    }:undefined,
-    decide:async(context,planningSignal)=>{
-
+     const candidate=!inferred&&!navigationFinished?directCandidate:undefined;
+     if(candidate&&context.candidates.some(c=>c.id===candidate)&&context.taskState?.availableActions.includes('navigate'))
+      return {kind:'navigate',candidate};
      if(ownedGuide){
       const tab=await same();
       const source=tab.url&&bound&&targetResource&&!protectsInference&&!privateSurface()?
@@ -3158,6 +3115,58 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       contextualItem=item.id;
       return {kind:'resolve_item',observation:context.observation.id,referenceType:'position',value:String(item.position),group:item.groupId};
      }
+    },
+    previous:options.previous,progress:options.progress,provider:local?'on-device':'cloud',
+    diagnostic:taskDiagnostic,correlation:()=>correlationId,
+    checkpoint:async record=>{
+     // Store progress types only, not goals, draft text, page text or model summaries.
+     if(record.receipt)receipts.push(resumed&&record.receipt.objectiveId==='o1'?
+      {...record.receipt,...originalReadObjective(resumed)}:record.receipt);
+     await browser.storage.session.set({[key]:{taskId,inFlight:record.inFlight,receipts:receipts.slice(-10),
+      history:record.history.slice(-8).map(({kind,status})=>({kind,status})),updatedAt:Date.now()}});
+    },
+    observe,
+    ready:async(requirement,initial)=>{
+     let snapshot=initial;
+     const until=performance.now()+5_000;
+     while(bound&&performance.now()<until){
+      signal.throwIfAborted();
+      await new Promise<void>(resolve=>setTimeout(resolve,150));
+      signal.throwIfAborted();
+      const document=bound.documentIds[0];
+      snapshot=await observe();
+      if(!bound||bound.documentIds[0]!==document)break;
+      if(requirement==='send_prompt'?snapshot.canSend:snapshot.elements.some(e=>e.kind==='editable'&&e.purpose!=='search'))break;
+     }
+     return snapshot;
+    },
+    candidates:()=>[...candidates].map(([id,{label}])=>({id,label})),
+    contextualAction:(ownedGuide||liveOrdinal||nameReference||reference&&collectionChoices.length)?((reference??nameReference)?.action==='play'?'play_media':'open_link'):undefined,
+    contextualFailure:()=>contextFailure,
+    listOutcome:listCount&&!protectsInference?{expectedCount:listCount,requiresSearch:!resumed&&needsSearch,
+     verify:(observation,signal,scroll)=>verifyList(observation,signal,scroll),
+     recheck:resumed||options.incognito?undefined:async checkSignal=>{
+       // correctOutcome already holds the window's exclusive browser lock.
+       if(!currentPresented)return;
+       const prior=currentPresented;
+       checkSignal.throwIfAborted();
+       const tab=await same();
+       if(!tab.url||tab.id!==prior.tabId||prior.sourceKey!==await referenceKey(tab.url)||privateSurface())return;
+       const page=await adapter.bindDocument({tabId:tab.id,documentIds:[prior.documentId]});
+       if(page.documentIds[0]!==prior.documentId)return;
+       const snapshot=await observe();
+       checkSignal.throwIfAborted();
+       if(!bound||bound.documentIds[0]!==prior.documentId)return;
+       const check=await verifyList(snapshot,checkSignal);
+       const fresh=check?.collection;
+       if(!fresh||prior.items.some(item=>!fresh.items.some(row=>row.position===item.position&&row.identity===item.identity))){
+        currentPresented=prior;
+        return;
+       }
+       return check;
+     },
+    }:undefined,
+    decide:async(context,planningSignal,reason)=>{
      // Structured conversation is advisory. The cloud planner never sees private
      // list titles, destination URLs or the local reconciliation fingerprints.
      const prior=options.continuity;
@@ -3178,7 +3187,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        ...(context.taskState?{taskState:{...context.taskState,
         availableActions:context.taskState.availableActions.filter(action=>['open_link','ask','finish'].includes(action))}}:{})};
      }
-     const decision=await decide({...scoped,...(continuity?{continuity}:{})},planningSignal);
+     const decision=await decide({...scoped,...(continuity?{continuity}:{})},planningSignal,reason);
      const request=directDestination;
      if((decision.kind==='finish'&&request?.explicitSite||decision.kind==='ask'&&/\b(?:website|site|url|address|link)\b/i.test(decision.message))&&request&&!request.literal&&!protectsInference&&
       !context.candidates.length&&context.taskState?.phase==='start'&&
@@ -3827,13 +3836,17 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       try{
        if(d.operation==='new'){
         dispatched=true;
-        const next=await adapter.createTab(windowId);
+        const next=await adapter.createTab(windowId,'about:blank');
         // Reconcile this exact returned tab ID; never create a replacement.
         if(next.id===undefined||next.id===tab.id)return status('Could not verify a distinct new tab.','uncertain');
         for(let attempt=0;attempt<4;attempt++){
          signal.throwIfAborted();
          const actual=await active();
          if(actual.id===next.id){
+          const reached=await adapter.getTab(actual.id);
+          if(reached.windowId!==windowId||reached.id!==actual.id||reached.pendingUrl&&reached.pendingUrl!=='about:blank'||
+             actual.url&&actual.url!=='about:blank')return uncertain();
+          if(actual.url==='about:blank')allocatedBlankTabs.add(actual.id);
           expected=actual;
           return {...status('Opened a blank new tab'),browserTabId:actual.id};
          }
@@ -3842,17 +3855,26 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
         }
         return status('Could not verify the new tab. I didn’t create another.','uncertain');
        }else if(d.operation==='next'||d.operation==='previous'){
-        const tabs=(await adapter.listTabs({windowId})).sort((a,b)=>a.index-b.index);
-        if(tabs.length<2)return status('There is no other tab in this window.','blocked');
-        const index=tabs.findIndex(t=>t.id===tab.id);
-        const next=tabs[(index+(d.operation==='next'?1:tabs.length-1))%tabs.length];
-        if(index<0||next.id===undefined)return status('Could not resolve the next tab.','stale');
+        const neighbor=async()=>{
+         const tabs=(await adapter.listTabs({windowId})).sort((a,b)=>a.index-b.index);
+         const index=tabs.findIndex(t=>t.id===tab.id);
+         if(tabs.length<2||index<0)return;
+         return tabs[(index+(d.operation==='next'?1:tabs.length-1))%tabs.length];
+        };
+        const next=await neighbor(),nextId=next?.id;
+        if(nextId===undefined||!next||next.windowId!==windowId||next.pendingUrl)return status('Could not resolve an eligible neighboring tab.','blocked');
         await assertTabOriginAllowed(next,true);if(next.url?.startsWith('https:'))await assertSiteAccess(next.url);
+        const pin=(other:Awaited<ReturnType<typeof adapter.getTab>>|undefined)=>other?.id===nextId&&other.windowId===windowId&&
+         other.url===next.url&&other.index===next.index&&!other.pendingUrl;
+        if(!await valid()||!pin(await neighbor())||!pin(await adapter.getTab(nextId)))return changed();
         await same();signal.throwIfAborted();
-        dispatched=true;await adapter.activateTab(next.id);
-        const actual=await active();if(actual.id!==next.id)return status('The tab switch could not be verified.','uncertain');
+        dispatched=true;
+        try{await adapter.activateTab(nextId)}catch{signal.throwIfAborted()}
+        const actual=await active();
+        if(actual.id!==nextId||actual.url!==next.url||!pin(await adapter.getTab(nextId)))return uncertain();
+        if(actual.url==='about:blank'&&allocatedBlankTabs.has(nextId))reselectedBlankTabs.add(nextId);
         expected=actual;
-        return status(d.operation==='next'?'Switched to the next tab':'Switched to the previous tab');
+        return {...status(d.operation==='next'?'Switched to the next tab':'Switched to the previous tab'),browserTabId:nextId};
        }else if(d.operation==='back'){
         return status('The prior destination cannot be checked before Chrome opens it. Use Chrome’s Back button.','blocked');
        }else if(d.operation==='mute'||d.operation==='unmute'){
@@ -3867,7 +3889,10 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
         await captureChange(binding&&afterBinding?.documentId===binding.documentId&&typeof before==='boolean'?{...binding,property:'muted',before,after:muted}:null).catch(()=>{});
         return status(muted?'Tab muted':'Tab unmuted');
        }else{
-        if(!tab.url?.startsWith('https:'))return status('Select a regular HTTPS page before zooming.','blocked');
+        // Zoom is a tab setting, not a grant of page access. A blank tab is
+        // eligible only if this run created it and explicitly reselected it.
+        const ownedBlank=tab.url==='about:blank'&&reselectedBlankTabs.has(tab.id);
+        if(!ownedBlank&&!tab.url?.startsWith('https:'))return status('Select a regular HTTPS page before zooming.','blocked');
         const binding=await reversibleDocument(tab);
         const old=await adapter.getZoom(tab.id),zoom=nextZoom(old,d.operation==='zoom_reset'?'reset':d.operation==='zoom_in'?'in':'out');
         const counted=focus?.countedSetting;
@@ -3877,7 +3902,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
           return status('Zoom changed after the previous verified step. No further zoom change was made.','blocked');
          if(Math.abs(zoom-old)<.005)return status('This tab reached the zoom limit. No further zoom change was made.','blocked');
         }
-        if(!await valid())return changed();
+        if(!await valid()||ownedBlank&&(await adapter.getTab(tab.id)).pendingUrl)return changed();
         if(!await conditionalMatch())return status('The conditional heading changed. No tab setting was attempted.','blocked');
         signal.throwIfAborted();
         dispatched=true;await adapter.enablePerTabZoom(tab.id);

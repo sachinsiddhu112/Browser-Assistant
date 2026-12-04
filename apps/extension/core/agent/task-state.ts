@@ -1,4 +1,4 @@
-import type {AgentContext,AgentDecision,AgentTaskState} from '@browser-assistant/shared';
+import {objectiveClauseMask,type AgentContext,type AgentDecision,type AgentTaskState} from '@browser-assistant/shared';
 import {validateObjectivePlan,verifiesCapability,type CapabilityRequirement} from './capabilities';
 import type {TabObjective} from './browser-objectives';
 import type {BoundObjective} from './objective-authority';
@@ -20,7 +20,17 @@ const follow=/\b(?:and(?: then)?|then|after that)\s+(?:please\s+)?(ask|prompt|se
 // not a second browser action or permission to infer a send from draft prose.
 function explicitDraftSendChain(tail:string|undefined){
  if(!tail)return false;
- const clauses=tail.trim().replace(/[.!?]+$/,'').split(/[,;]\s*(?:(?:and\s+)?then\s+|and\s+)?|\s+(?:and(?: then)?|then|after that)\s+(?=(?:please\s+)?(?:send|submit|verify|check|confirm)\b)/i);
+ const source=tail.trim().replace(/[.!?]+$/,'');
+ const mask=objectiveClauseMask(source);
+ if(mask===undefined)return false;
+ const separator=/[,;]\s*(?:(?:and\s+)?then\s+|and\s+)?(?=(?:please\s+)?(?:send|submit|verify|check|confirm)\b)|\s+(?:and(?: then)?|then|after that)\s+(?=(?:please\s+)?(?:send|submit|verify|check|confirm)\b)/gi;
+ const clauses:string[]=[];
+ let start=0;
+ for(const match of mask.matchAll(separator)){
+  clauses.push(source.slice(start,match.index));
+  start=match.index+match[0].length;
+ }
+ clauses.push(source.slice(start));
  return (clauses.length===2||clauses.length===3)&&
   /^(?:please\s+)?(?:draft|type|enter|write)\s+(?:a|the|this)\s+prompt\b/i.test(clauses[0])&&
   /^(?:please\s+)?(?:send|submit)\s+(?:it|(?:the|this)\s+prompt)$/i.test(clauses[1])&&
@@ -56,12 +66,12 @@ export class TaskState {
    return;
   }
   const followUp=groundedDestination(goal)?.follow;
-  const approvedPromptChain=explicitDraftSendChain(followUp);
+  const approvedPromptChain=explicitDraftSendChain(followUp??goal);
   const next=navigation.test(goal)?follow.exec(goal):null;
   const site=parseSiteIntent(goal);
   const required:Requirement[]=scope.tabPlan?.length?scope.tabPlan.flatMap(({count})=>Array<Requirement>(count).fill('tab')):scope.mailApplications?(scope.standaloneNavigation?['navigate','mail_applications']:['mail_applications']):scope.standaloneNavigation?['navigate']:scope.list?(scope.list.requiresSearch?['catalog_search','list_items']:['list_items']):
    scope.contextualAction?[scope.contextualAction]:targets.length?targets.map(()=> 'navigate' as const):
-   approvedPromptChain?['navigate','draft','send_prompt']:
+   approvedPromptChain?(followUp?['navigate','draft','send_prompt']:['draft','send_prompt']):
    next?['navigate','draft',...(/^(?:ask|prompt|send|submit)$/i.test(next[1])?['send_prompt' as const]:[])]:
    directDraft.test(goal)?['draft']:site&&!site.goal||parseNamedSite(goal)?['navigate']:[];
   if(!scope.tabPlan?.length&&!scope.contextualAction&&scope.requiredNavigation&&!required.includes('navigate'))required.unshift('navigate');

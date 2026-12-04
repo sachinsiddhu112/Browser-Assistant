@@ -27,7 +27,7 @@ export function tabObjective(goal:string):TabObjective|undefined{
 export function authorizedTabPlan(goal:string):TabObjective[]{
  const normalized=goal.trim().toLowerCase().replace(/[.!?]+$/,'').replace(/\s+/g,' ')
   .replace(/^(?:please |could you |can you |would you )+/,'').replace(/ please$/,'');
- const parts=normalized.split(/,\s*(?:(?:and )?then )?|(?:;\s*|\s+)(?:and then |then |and )/);
+ const parts=normalized.split(/[,;]\s*(?:(?:and\s+)?then\s+|and\s+)?|\s+(?:and\s+then|then|and)\s+/);
  const plan=parts.map(part=>{
   const exact=tabObjective(part);
   if(exact)return exact;

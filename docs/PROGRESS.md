@@ -312,3 +312,7 @@ The PR #29 cutoff-batch implementation, tests, and open architecture boundaries 
 
 - Phase 2 retained-page composition now validates separately authored follow-ups through the ordinary local objective binder. The selected historical resource is restored once and its new page receipt pins each read or list-bound selection; search can consume verified section evidence and a separately allocated verified tab. Unrelated effects or unsupported suffixes are not admitted to this graph.
 - In addition to YouTube tutorials, a source-bound Google topic search can consume the verified heading from a named or ordinal section. The destination-specific derived input excludes raw excerpts and always displays the exact page-derived query for review. Fresh permission, document, route, content and tab checks protect approval-time changes.
+
+### Original Phase 3: deterministic execution
+
+The existing tool registry schedules ready actions, bounded observation, or explicit semantic resolution. Bound resources are revalidated after dispatch reservation. Fixed tab/landing/count composition and added exact quoted composer entry plus deterministic reviewed send. The capability-level audit is in `PR29-DETERMINISTIC-EXECUTION.md`; exact-head testing is tracked by PR CI.

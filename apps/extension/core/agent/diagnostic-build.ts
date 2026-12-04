@@ -2,7 +2,7 @@ import {TurnIntentKind,agentActionKinds,plannerErrorCodes,plannerErrorStages,pla
 import {z} from 'zod';
 import {capabilityRegistry} from './capabilities';
 import {diagnosticMetrics} from './diagnostic-metrics';
-import {localDiagnosticCodes,outcomeCodes,safeCorrelation,type Diagnostic} from './diagnostics';
+import {inferenceReasons,localDiagnosticCodes,outcomeCodes,safeCorrelation,type Diagnostic} from './diagnostics';
 
 export function buildCommitIdentity(value:unknown){
  return typeof value==='string'&&/^[a-f0-9]{40}$/i.test(value)?value.toLowerCase():undefined;
@@ -43,6 +43,7 @@ const diagnosticEvent=z.object({
  plannerRequest:optional(z.enum(['cloud_step','cloud_objectives','on_device_step','on_device_objectives'])),
  processorRequest:optional(z.enum(['cloud_summary','on_device_summary'])),
  contextBytes:optional(z.number().int().min(1).max(128_000)),
+ inferenceReason:optional(z.enum(inferenceReasons)),
  providerDecisions:optional(count),
  deterministicDecisions:optional(count),
  dispatchState:optional(z.enum(['dispatching','not_dispatched','verified','uncertain'])),

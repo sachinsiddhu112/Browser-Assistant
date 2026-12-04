@@ -2,6 +2,9 @@ import type {TurnIntentKind} from '@browser-assistant/shared';
 import type {AgentDecision,PlannerErrorCode,PlannerErrorStage,PlannerValidationRule,PlannerRecoveryCode} from '@browser-assistant/shared';
 
 export type PlannerProvider='on-device'|'cloud'|'deterministic';
+export const inferenceReasons=['intent_interpretation','semantic_reference_resolution','semantic_destination_resolution',
+ 'semantic_discovery','summarization','draft_generation','derived_argument','bounded_replanning','legacy_semantic_step'] as const;
+export type InferenceReason=typeof inferenceReasons[number];
 export type PlannerCode=PlannerErrorCode;
 export const outcomeCodes=['OUTCOME_MISMATCH','OUTCOME_UNVERIFIED','RESPONSE_GENERATION_FAILED','RESPONSE_GENERATION_CANCELLED','RESPONSE_GENERATION_TIMEOUT','USER_REVIEW_REQUIRED','DEPENDENCY_INVALIDATED','EXPECTED_COUNT_MISMATCH','RECONCILIATION_REQUIRED','NAVIGATION_NOT_DISPATCHED','REFERENCE_NOT_GROUNDED','REFERENCE_AMBIGUOUS','REFERENCE_COLLECTION_MISSING','REFERENCE_COLLECTION_STALE','REFERENCE_ITEM_MISSING','REFERENCE_TARGET_CHANGED','REFERENCE_CONTEXT_UNAVAILABLE','REFERENCE_REQUIRES_APPROVAL'] as const;
 export type OutcomeCode=typeof outcomeCodes[number];
@@ -37,6 +40,7 @@ export type Diagnostic={
  plannerRequest?:'cloud_step'|'cloud_objectives'|'on_device_step'|'on_device_objectives';
  processorRequest?:'cloud_summary'|'on_device_summary';
  contextBytes?:number;
+ inferenceReason?:InferenceReason;
  providerDecisions?:number;
  deterministicDecisions?:number;
  dispatchState?:'dispatching'|'not_dispatched'|'verified'|'uncertain';

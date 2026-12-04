@@ -28,7 +28,7 @@ type SourceAuthority=
  | {kind:'repository_open'}
  | {kind:'tab_headings'}
  | {kind:'heading_comparison'}
- | {kind:'tab';operation:TabObjective['operation']}
+ | {kind:'tab';operation:TabObjective['operation'];requiresVerifiedResource?:true}
  | {kind:'draft'}
  | {kind:'summary';count?:number;heading?:string;sectionPosition?:number;paragraphsOnly?:true}
  | {kind:'page_discovery';query:string}
@@ -58,7 +58,7 @@ export function objectiveEvidenceView(producer:BoundObjective,consumer:BoundObje
 }
 export function resourceOutputKind(o:BoundObjective):BrowserResourceOutput['outputKey']|undefined{
  const a=o.authority;
- return a.kind==='tab'&&a.operation==='new'?'tab':
+ return a.kind==='tab'&&['new','next','previous'].includes(a.operation)?'tab':
   (a.kind==='item'||a.kind==='named_item')&&a.action==='play'&&o.requirement==='play_media'?'playback_page':
   (a.kind==='summary'||a.kind==='page_discovery'||a.kind==='tab_headings'||a.kind==='exact_heading'||a.kind==='heading_paragraphs'||a.kind==='quoted_section'||a.kind==='excerpt_summary')&&o.requirement==='summarize_page'?'read_page':
   a.kind==='navigate'||a.kind==='restore_search'||a.kind==='activate_numbered_tab'||a.kind==='search'||a.kind==='reviewed_search_item'||(a.kind==='item'||a.kind==='named_item')&&a.action==='open'?'page':undefined;
@@ -69,7 +69,7 @@ export function acceptsResourceOutput(o:BoundObjective,key:BrowserResourceOutput
   a.kind==='list'||a.kind==='item'||a.kind==='named_item'||a.kind==='page_discovery';
  if(key==='playback_page'&&a.kind!=='tab')return ['list','summary','page_discovery'].includes(a.kind);
  if(a.kind==='navigate')return key==='tab'&&a.destination.tab==='current';
- if(a.kind==='tab')return ['mute','unmute','zoom_in','zoom_out','zoom_reset','reset_zoom'].includes(a.operation);
+ if(a.kind==='tab')return ['mute','unmute','zoom_in','zoom_out','zoom_reset','reset_zoom','next','previous'].includes(a.operation);
  if(a.kind==='search')return a.placement==='current';
  return key==='page'&&['item','named_item','reviewed_search_item','list','summary','page_discovery'].includes(a.kind);
 }
@@ -140,10 +140,14 @@ function rawObjectiveClauses(goal:string,sentences=false){
   // requires an independently complete instruction on the left and an
   // operation cue on the right; the ordinary binder still validates both.
   const boundaryStart=from;
-  for(const join of masked.slice(from,end).matchAll(/\s+and\s+/gi)){
+  for(const join of masked.slice(from,end).matchAll(/\s+and\s+|,\s*(?:and\s+)?/gi)){
    const at=(join.index??0)+boundaryStart;
    const next=at+join[0].length;
-   if(hasClosedOperand(goal.slice(from,at))&&leadingOperation.test(stripPoliteness(goal.slice(next,end)))){
+   const left=stripPoliteness(trim(goal.slice(from,at))),right=stripPoliteness(goal.slice(next,end));
+   const destination=groundedDestination(left);
+   const tabComma=join[0].startsWith(',')&&(objectiveTabAuthority(left)||destination&&!destination.follow)&&
+    /^(?:mute|unmute|zoom|reset|switch)\b/i.test(right);
+   if(tabComma||!join[0].startsWith(',')&&hasClosedOperand(left)&&leadingOperation.test(right)){
     append(from,at);
     from=next;
    }
@@ -389,7 +393,7 @@ function structuralPublicClauses(goal:string):string[]|undefined{
   const search=catalogAuthority(clause);
   const ordinal=contextualOrdinal(clause)??semanticOrdinalAnchor(source);
   const destination=reviewedResultClause.test(clause)?undefined:groundedDestination(clause);
-  if(tab&&compoundTabCount(tab)&&['new','mute','unmute','zoom_in','zoom_out','zoom_reset','reset_zoom'].includes(tab.operation)||
+  if(tab&&compoundTabCount(tab)&&['new','mute','unmute','zoom_in','zoom_out','zoom_reset','reset_zoom','next','previous'].includes(tab.operation)||
      search?.namedEngine||ordinal||namedItemAuthority(clause)||reviewedResultClause.test(clause)||destination&&!destination.follow){
    effects++;continue;
   }
@@ -537,7 +541,7 @@ function bindObjectiveEntries(entries:readonly WireObjective[],goal:string,bindS
     (tab.operation!=='new'||newTabs<3)){
     if(tab.operation==='new')newTabs++;
     if(tab.count>1)settingCounts.set(id,tab.count);
-    return done({...base,requirement:'tab',authority:{kind:'tab',operation:tab.operation}});
+    return done({...base,requirement:'tab',authority:{kind:'tab',operation:tab.operation,...(pronounTabSetting(clause)?{requiresVerifiedResource:true}:{})}});
    }
   }
   if(capability==='navigate'){
@@ -695,6 +699,8 @@ function bindObjectiveEntries(entries:readonly WireObjective[],goal:string,bindS
   const resource=key&&!(key==='read_page'&&producer.authority.kind==='tab_headings'&&item.authority.kind!=='heading_comparison')&&acceptsResourceOutput(item,key)?
    {type:'objective_output' as const,objectiveId:producer.id,revision:1,outputKey:key,...(evidence?{evidence}:{})}:undefined;
   const input=item.input??collection??resource;
+  if(item.authority.kind==='tab'&&item.authority.requiresVerifiedResource&&!input)
+   return fallback(item.source,item.id,dependsOn);
   if(input&&!dependsOn.includes(input.objectiveId))dependsOn.push(input.objectiveId);
   // A presented collection can retain the producing page as a separate
   // prerequisite, but only if no navigation intervened before the list.
@@ -706,6 +712,9 @@ function bindObjectiveEntries(entries:readonly WireObjective[],goal:string,bindS
   for(const ref of additionalInputs)if(!dependsOn.includes(ref.objectiveId))dependsOn.push(ref.objectiveId);
   return {...item,dependsOn,...(input?{input}:{}),...(additionalInputs.length?{additionalInputs}:{})};
  });
+ const unboundPronoun=bound.find((row,index)=>row.authority.kind==='unsupported'&&
+  bindings[index]?.authority.kind==='tab'&&pronounTabSetting(stripPoliteness(row.source)));
+ if(unboundPronoun)return [fallback(unboundPronoun.source,'o1',[])];
  if(!settingCounts.size)return bound;
  const reject=(row:BoundObjective)=>[fallback(row.source,row.id,[])];
  const first=bound.find(row=>settingCounts.has(row.id))!;
@@ -718,7 +727,7 @@ function bindObjectiveEntries(entries:readonly WireObjective[],goal:string,bindS
  const used=new Set(bound.map(row=>row.id)),terminal=new Map<string,string>(),byId=new Map<string,BoundObjective[]>();
  for(const row of bound){
   const count=settingCounts.get(row.id)??1;
-  if(count>1&&row.input?.outputKey!=='page')return reject(row);
+  if(count>1&&row.input?.outputKey!=='page'&&row.input?.outputKey!=='tab')return reject(row);
   const step=count>1?{...row,countedSetting:{group:row.id,step:1}}:row;
   const chain:BoundObjective[]=[step];
   for(let stepNumber=1;stepNumber<count;stepNumber++){
@@ -737,7 +746,10 @@ function bindObjectiveEntries(entries:readonly WireObjective[],goal:string,bindS
 // Reuse the existing browser-level language normalizer for one authored
 // capability clause. Do not import its multi-operation splitting into a
 // single objective or infer a new quantity, resource or placement.
+const pronounTabSetting=(clause:string)=>/^(mute|unmute) it$/i.exec(clause)?.[1].toLowerCase() as 'mute'|'unmute'|undefined;
 function objectiveTabAuthority(clause:string):TabObjective|undefined{
+ const relative=pronounTabSetting(clause);
+ if(relative)return {operation:relative,count:1};
  const direct=tabObjective(clause);
  if(direct)return direct;
  const plan=authorizedTabPlan(clause);

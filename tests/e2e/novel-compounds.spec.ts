@@ -42,11 +42,12 @@ const test=base.extend<{browserFixture:Fixture}>({
    const panel=await browser.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
    const tabId=await worker.evaluate(async url=>(await chrome.tabs.query({url}))[0].id!,sourceUrl);
    await panel.evaluate(()=>{
-    const state={cloud:0,local:[] as {instruction:string;excerpts:string[];count:number}[]};
+    const state={cloud:0,localAttempts:0,local:[] as {instruction:string;excerpts:string[];count:number}[]};
     Object.assign(globalThis,{novelFixture:state});
     globalThis.fetch=async()=>{state.cloud++;throw Error('Unexpected external planner call')};
     Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{availability:async()=> 'available',
      create:async()=>({destroy(){},prompt:async(raw:string)=>{
+      state.localAttempts++;
       const input=JSON.parse(raw);
       if(input.instruction!=='Summarize the visible document')throw Error('Unexpected local planner call');
       state.local.push(input);
@@ -440,4 +441,65 @@ test('approved unavailable-device cloud intent uses the same source-complete loc
   expect(payload.goal).toBe(command);
   expect(payload.snapshot.selectors).toEqual([]);
  }
+});
+
+test('Run task switches to the previously allocated blank tab and zooms only the verified target',async({browserFixture:f})=>{
+ await f.panel.evaluate(()=>{
+  const c=chrome.tabs.create.bind(chrome.tabs),z=chrome.tabs.setZoom.bind(chrome.tabs);
+  const state={created:[] as number[],zoom:[] as {id:number;zoom:number}[]};
+  Object.assign(globalThis,{phase3TabFixture:state});
+  chrome.tabs.create=(async(options:chrome.tabs.CreateProperties)=>{
+   const tab=await c(options);state.created.push(tab.id!);return tab;
+  }) as typeof chrome.tabs.create;
+  chrome.tabs.setZoom=(async(id:number,zoom:number)=>{
+   state.zoom.push({id,zoom});return z(id,zoom);
+  }) as typeof chrome.tabs.setZoom;
+ });
+ const before=f.context.pages().length;
+ await f.run('Open two new tabs, switch to the previous tab, and zoom in once.');
+ await f.verified(4);
+ expect(await f.panel.evaluate(()=>(globalThis as any).novelFixture.localAttempts)).toBe(0);
+ const state=await f.panel.evaluate(()=>(globalThis as any).phase3TabFixture as {created:number[];zoom:{id:number;zoom:number}[]});
+ expect(state.created).toHaveLength(2);
+ expect(new Set(state.created).size).toBe(2);
+ expect(state.zoom).toEqual([{id:state.created[0],zoom:1.1}]);
+ expect(await tabState(f.worker,state.created[0])).toEqual({muted:false,zoom:1.1});
+ expect(await tabState(f.worker,state.created[1])).toEqual({muted:false,zoom:1});
+ expect(await f.worker.evaluate(async()=>(await chrome.tabs.query({active:true,currentWindow:true}))[0].id)).toBe(state.created[0]);
+ expect(f.context.pages()).toHaveLength(before+2);
+ expect(f.visits).toEqual([sourceUrl]);
+});
+
+test('Run task consumes a GitHub landing for mute, two zoom increments, and one previous-tab switch',async({browserFixture:f})=>{
+ const target='https://github.com/';
+ await f.route(target,'<main><h1>Phase 3 fixture</h1></main>');
+ await f.panel.evaluate(()=>{
+  const update=chrome.tabs.update.bind(chrome.tabs),zoom=chrome.tabs.setZoom.bind(chrome.tabs);
+  const state={activations:[] as number[],mutes:[] as number[],zooms:[] as {tabId:number;factor:number}[]};
+  Object.assign(globalThis,{phase3EffectFixture:state});
+  chrome.tabs.update=(async(id:number,props:chrome.tabs.UpdateProperties)=>{
+   if(props.active&&!props.url)state.activations.push(id);
+   if(props.muted===true)state.mutes.push(id);
+   return update(id,props);
+  }) as typeof chrome.tabs.update;
+  chrome.tabs.setZoom=(async(tabId:number,factor:number)=>{state.zooms.push({tabId,factor});return zoom(tabId,factor)}) as typeof chrome.tabs.setZoom;
+ });
+ const tabs=f.context.pages().length;
+ await f.run('Open GitHub in a new tab, mute it, zoom in twice, then switch to the previous tab.');
+ await f.approve(target);
+ await f.verified(5);
+ expect(await f.panel.evaluate(()=>(globalThis as any).novelFixture.localAttempts)).toBe(0);
+ const verified=await f.worker.evaluate(async url=>{
+  const tabs=(await chrome.tabs.query({currentWindow:true})).sort((a,b)=>a.index-b.index);
+  const index=tabs.findIndex(t=>t.url===url);
+  return {id:tabs[index]?.id,previous:tabs[(index+tabs.length-1)%tabs.length]?.id,active:tabs.find(t=>t.active)?.id};
+ },target);
+ expect(verified.id).toBeDefined();
+ expect(verified.active).toBe(verified.previous);
+ expect(await tabState(f.worker,verified.id!)).toEqual({muted:true,zoom:1.25});
+ expect(await f.panel.evaluate(()=>(globalThis as any).phase3EffectFixture)).toEqual({
+  activations:[verified.previous],mutes:[verified.id],
+  zooms:[{tabId:verified.id,factor:1.1},{tabId:verified.id,factor:1.25}],
+ });
+ expect(f.context.pages()).toHaveLength(tabs+1);
 });

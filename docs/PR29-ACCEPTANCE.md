@@ -6,6 +6,10 @@ Base: merged PR #28, main 6f532dd9c2edb26f549832891a3f1284f7136733. This is an i
 
 - **P0-READ-CHAIN:** At `c876f10726c9417740d4f7df6e1bfd2fe5030c73`, [CI run 47358120080](https://github.com/sachinsiddhu112/Browser-Assistant/actions/runs/47358120080) passed the targeted Chromium suites and reported 228 passes and two failures in the full suite. Both failures occurred when `session-read-resume.spec.ts` replaced the eligible paragraphs in the saved document with a bare text node. The Run task page reader (`page-discovery.ts`) inspects rendered paragraphs, headings and links. The temporary and durable long-chain fixtures now keep the test content in rendered paragraphs, with the continuation, final outcome and no-repeat-navigation assertions preserved. See the replacement commit's checks for rerun evidence.
 
+## Original Phase 3: deterministic execution
+
+The [capability execution matrix](PR29-DETERMINISTIC-EXECUTION.md) maps the Run task path, registered executors, independent checks, permitted inference and unsupported boundaries. The registry now schedules locally known actions and the runtime revalidates typed resources after reservation. Provider calls record structural reasons. Use the exact-head checks and the Chromium fixture artifact for acceptance; no live provider claim is made here.
+
 ## Current acceptance register (expanded review)
 
 This table is authoritative; the entries below it preserve earlier development and test evidence. “Partial” means that the listed paths are integrated, not that the full product requirement has passed. The previous known green SHA is `0397bdc3378665da8ccbcee6d4b3887f6dade614` ([Actions run 47287408402](https://github.com/sachinsiddhu112/Browser-Assistant/actions/runs/47287408402)): 160 Chromium fixtures, 633 unit and contract tests, offline staging contract fixtures, typecheck, build, and high-severity audit. For this checkout, follow [the PR checks](https://github.com/sachinsiddhu112/Browser-Assistant/pull/29/checks) and the artifact's `tested-commit.txt` / `fixture-metrics.json`. Evidence for a prior commit does not qualify a later one.

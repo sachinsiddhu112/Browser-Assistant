@@ -379,3 +379,52 @@ test(constraint==='weighted_over_limit'?'BA-07: X-weighted CJK crosses the limit
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
 }
+
+test('an exact authored prompt is drafted and submitted once with independent reviews and zero provider calls',async()=>{
+ const dir=await mkdtemp(resolve(tmpdir(),'assistant-deterministic-composer-'));
+ const extension=resolve('apps/extension/.output/chrome-mv3-test');
+ const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
+  args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ try{
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  const page=await context.newPage();
+  await context.route('https://chatgpt.com/**',r=>r.fulfill({contentType:'text/html',body:`<main>
+   <section role="log" id="transcript"></section><textarea aria-label="Message"></textarea><button type="button" disabled>Send message</button>
+   <script>
+   const box=document.querySelector('textarea'),send=document.querySelector('button');
+   box.addEventListener('input',()=>{send.disabled=!box.value;document.body.dataset.writes=String(1+Number(document.body.dataset.writes??0))});
+   send.addEventListener('click',()=>{const p=document.createElement('p');p.dataset.messageAuthorRole='user';p.dataset.messageId='exact';
+    p.textContent=box.value;document.querySelector('#transcript').append(p);box.value='';send.disabled=true;
+    const answer=document.createElement('p');answer.dataset.messageAuthorRole='assistant';answer.dataset.messageId='answer';
+    answer.dataset.messageStatus='complete';answer.textContent='A fixture response.';document.querySelector('#transcript').append(answer);
+    document.body.dataset.sends=String(1+Number(document.body.dataset.sends??0));
+   });
+   </script></main>`}));
+  await page.goto('https://chatgpt.com/');
+  const panel=await context.newPage();
+  await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  await panel.evaluate(()=>{
+   const calls={local:0,cloud:0};Object.assign(globalThis,{deterministicComposerCalls:calls});
+   Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{
+    availability:async()=> 'available',create:async()=>({destroy(){},prompt:async()=>{calls.local++;throw Error('Unexpected model call')}}),
+   }});
+   globalThis.fetch=async()=>{calls.cloud++;throw Error('Unexpected cloud call')};
+  });
+  const exact='Explain caching, then show one example.';
+  await panel.getByRole('textbox',{name:'Command'}).fill('Type a prompt: “'+exact+'”; then submit it');
+  await page.bringToFront();
+  await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  const approval=panel.getByRole('region',{name:'Review browser draft'});
+  await expect(approval.getByRole('textbox',{name:'Draft text'})).toHaveValue(exact);
+  await expect(page.getByRole('textbox',{name:'Message'})).toHaveValue('');
+  await approval.getByRole('button',{name:'Enter draft'}).evaluate((button:HTMLButtonElement)=>button.click());
+  await expect(page.getByRole('textbox',{name:'Message'})).toHaveValue(exact);
+  await expect(page.locator('body')).not.toHaveAttribute('data-sends');
+  await approval.getByRole('button',{name:'Send prompt'}).evaluate((button:HTMLButtonElement)=>button.click());
+  await expect(page.locator('[data-message-id="exact"]')).toHaveText(exact);
+  await expect(page.locator('body')).toHaveAttribute('data-writes','1');
+  await expect(page.locator('body')).toHaveAttribute('data-sends','1');
+  await expect(panel.locator('.result-message')).toContainText(/submission was verified/i);
+  expect(await panel.evaluate(()=>(globalThis as any).deterministicComposerCalls)).toEqual({local:0,cloud:0});
+ }finally{await context.close();await rm(dir,{recursive:true,force:true})}
+});
