@@ -417,9 +417,12 @@ test('a verified public section feeds only the user-supplied topic to YouTube',a
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
 
-for(const bridged of [false,true])test(bridged?
- 'a related search keeps both typed sources across a local read and a setting':
- 'a verified public section and separately allocated tab both gate a related search',async()=>{
+for(const mode of ['named','bridged','derived'] as const)test({
+ named:'a verified public section and separately allocated tab both gate a related search',
+ bridged:'a related search keeps both typed sources across a local read and a setting',
+ derived:'a reviewed query uses the verified source section in a separately allocated tab',
+}[mode],async()=>{
+ const bridged=mode==='bridged',derived=mode==='derived';
  const dir=await mkdtemp(resolve(tmpdir(),'assistant-related-tab-'));
  const extension=resolve('apps/extension/.output/chrome-mv3-test');
  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
@@ -461,7 +464,7 @@ for(const bridged of [false,true])test(bridged?
    }) as typeof chrome.tabs.create;
   },sourceTabId);
   const run=async()=>{
-   const goal='Summarize the section about Storage limits in two points; then '+
+   const goal=(derived?'Summarize the first section':'Summarize the section about Storage limits')+' in two points; then '+
     (bridged?'find slots on this page; then ':'')+'open a new tab; then '+
     (bridged?'mute this tab; then ':'')+'search YouTube for tutorials about that section in this tab';
    await panel.getByRole('textbox',{name:'Command'}).fill(goal);
@@ -470,6 +473,12 @@ for(const bridged of [false,true])test(bridged?
   const first=context.waitForEvent('page');
   await run();
   const destination=await first;
+  if(derived){
+   const review=panel.getByRole('region',{name:'Website search review'});
+   await expect(review).toContainText('Storage limits tutorials');
+   expect(queries).toEqual([]);
+   await review.getByRole('button',{name:'Search this website once'}).evaluate((button:HTMLButtonElement)=>button.click());
+  }
   await expect(destination).toHaveURL('https://www.youtube.com/results?search_query=Storage%20limits%20tutorials');
   await expect(panel.locator('.task-outcome summary')).toContainText(bridged?'completed (5/5 verified)':'completed (3/3 verified)');
   if(bridged){

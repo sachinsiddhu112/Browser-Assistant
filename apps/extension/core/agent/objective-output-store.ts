@@ -1,6 +1,6 @@
 import {ObjectiveOutputReference,VerifiedObjectiveOutput,type ObjectiveOutputReference as Reference,type VerifiedObjectiveOutput as Output} from '@browser-assistant/shared';
 import {validateObjectiveSpecs} from '../context/contracts';
-import {resourceOutputKind,acceptsResourceOutput,objectiveInputs,relatedSectionProducers,type BoundObjective} from './objective-authority';
+import {resourceOutputKind,acceptsObjectiveOutput,objectiveInputs,relatedSectionProducers,type BoundObjective} from './objective-authority';
 
 type Read = Extract<Output,{outputKey:'read_page'}>['read'];
 type Page = Extract<Output,{outputKey:'read_page'}>['page'];
@@ -34,7 +34,8 @@ export function matchesReadOutputCriteria(producer:BoundObjective,read:Read):boo
  if(authority.kind!=='summary'||authority.count!==undefined&&read.count!==authority.count)return false;
  if(authority.paragraphsOnly)return read.kind==='paragraphs'&&!read.topicKey;
  if(authority.heading||authority.sectionPosition!==undefined)
-  return read.kind==='section_summary'&&(!read.topicKey||!!authority.heading);
+  return read.kind==='section_summary'&&(read.sectionPosition!==undefined?read.sectionPosition===authority.sectionPosition:
+   !read.topicKey||!!authority.heading);
  return read.kind==='page_summary'&&!read.topicKey;
 }
 
@@ -59,7 +60,7 @@ export class ObjectiveOutputStore{
    if(section&&objective.authority.kind==='search'){
     const expected=relatedSectionProducers(graph.slice(0,index),objective.authority.placement);
     const path=expected&&[...expected.path,objective];
-    if(!expected||!path||expected.source.id!==section.producer||expected.heading!==section.heading||
+    if(!expected||!path||expected.source.id!==section.producer||expected.heading!==section.heading||expected.position!==section.position||
        expected.target?.id!==section.targetTabProducer||
        path.some((step,at)=>at>0&&!step.dependsOn.includes(path[at-1].id))||
        refs.length!==(section.targetTabProducer?2:1)||
@@ -73,10 +74,10 @@ export class ObjectiveOutputStore{
     throw Error('A heading comparison requires two explicit read inputs');
    for(const input of objectiveInputs(objective)){
     const ref=ObjectiveOutputReference.parse(input),producer=graph.find(item=>item.id===ref.objectiveId);
-    const allowed=ref.outputKey==='collection'?objective.authority.kind==='item'&&producer?.requirement==='list_items':
-     !!producer&&resourceOutputKind(producer)===ref.outputKey&&acceptsResourceOutput(objective,ref.outputKey);
+    const allowed=!!producer&&acceptsObjectiveOutput(producer,objective,ref.outputKey);
     const matchesSectionSource=!section||ref.outputKey!=='read_page'||section.producer===ref.objectiveId&&
-     producer?.authority.kind==='summary'&&!producer.authority.paragraphsOnly&&producer.authority.heading===section.heading;
+     producer?.authority.kind==='summary'&&!producer.authority.paragraphsOnly&&producer.authority.heading===section.heading&&
+     (section.position===undefined||producer.authority.sectionPosition===section.position);
     const matchesHeading=!paragraphs||ref.outputKey==='read_page'&&paragraphs.producer===ref.objectiveId&&
      producer?.authority.kind==='exact_heading'&&producer.authority.heading===paragraphs.heading;
     const matchesExcerpt=!extraction||ref.outputKey==='read_page'&&extraction.producer===ref.objectiveId&&
@@ -160,6 +161,17 @@ export class ObjectiveOutputStore{
    this.revisions.get(ref.objectiveId)!==receipt.revision||!this.dependenciesVerified(ref.objectiveId,verified))return;
   return {reference:{...ref,revision:receipt.revision},receipt:structuredClone(receipt)};
  }
+ resolveInputs(consumerId:string,verified:ReadonlySet<string>):Output[]|undefined{
+  const consumer=this.graph.find(step=>step.id===consumerId);
+  if(!consumer)return;
+  const resolved:Output[]=[];
+  for(const ref of objectiveInputs(consumer)){
+   const output=this.resolve(consumerId,ref,verified);
+   if(!output)return;
+   resolved.push(output);
+  }
+  return resolved;
+ }
  resolve(consumerId:string,reference:Reference,verified:ReadonlySet<string>){
   const ref=ObjectiveOutputReference.parse(reference);
   const consumer=this.graph.find(o=>o.id===consumerId);
@@ -167,8 +179,7 @@ export class ObjectiveOutputStore{
   const output=this.outputs.get(ref.objectiveId);
   if(!consumer||!producer||!consumer.dependsOn.includes(ref.objectiveId)||
    !objectiveInputs(consumer).some(input=>input.objectiveId===ref.objectiveId&&input.revision===ref.revision&&input.outputKey===ref.outputKey)||
-   (ref.outputKey==='collection'?(consumer.authority.kind!=='item'||producer.requirement!=='list_items'):
-    (!acceptsResourceOutput(consumer,ref.outputKey)||resourceOutputKind(producer)!==ref.outputKey))||!this.dependenciesVerified(ref.objectiveId,verified)||!output||
+   !acceptsObjectiveOutput(producer,consumer,ref.outputKey)||!this.dependenciesVerified(ref.objectiveId,verified)||!output||
    output.taskId!==this.taskId||ref.revision!==this.revisions.get(ref.objectiveId)||output.revision!==ref.revision||output.outputKey!==ref.outputKey)return;
   return structuredClone(output);
  }

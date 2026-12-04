@@ -528,17 +528,17 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   input.signal.throwIfAborted();
   const activeBound=input.modelObjectives?.find(o=>o.id===state.current?.id);
   const references=activeBound?objectiveInputs(activeBound):[];
-  const dependencyOutputs:VerifiedObjectiveOutput[]=[];
-  for(const ref of references){
-   const output=outputs.resolve(activeBound!.id,ref,verifiedIds());
-   if(!output)return result('The required verified objective output is missing or stale. No dependent action ran.','OUTCOME_UNVERIFIED');
-   if(output.outputKey!=='collection'&&!await input.validateResourceOutput?.(output,activeBound!.id))return result('The verified tab or page changed. No dependent action ran.','BROWSER_CONTEXT_CHANGED');
-   dependencyOutputs.push(output);
+  const dependencyOutputs=activeBound?outputs.resolveInputs(activeBound.id,verifiedIds()):[];
+  if(!dependencyOutputs)return result('The required verified objective output is missing or stale. No dependent action ran.','OUTCOME_UNVERIFIED');
+  for(const output of dependencyOutputs){
+   if(output.outputKey!=='collection'&&!await input.validateResourceOutput?.(output,activeBound!.id))
+    return result('The verified tab or page changed. No dependent action ran.','BROWSER_CONTEXT_CHANGED');
   }
   const dependencyOutput=dependencyOutputs[0];
   const section=activeBound?.authority.kind==='search'?activeBound.authority.section:undefined;
   if(section&&!dependencyOutputs.some(row=>row.objectiveId===section.producer&&row.outputKey==='read_page'&&
-    row.read.kind==='section_summary'&&!!row.read.topicKey))
+    row.read.kind==='section_summary'&&!!row.read.topicKey&&
+    (section.position===undefined||row.read.sectionPosition===section.position&&!!row.read.contentKey)))
    return result('The verified public section is unavailable. No related search was sent.','OUTCOME_UNVERIFIED');
   const collectionInput=dependencyOutputs.find(row=>row.outputKey==='collection');
   const pageInput=dependencyOutputs.find(row=>row.outputKey==='page'||row.outputKey==='read_page'||row.outputKey==='playback_page');

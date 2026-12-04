@@ -69,8 +69,10 @@ describe('multiple prerequisites and revision invalidation',()=>{
   expect(()=>store.publish(list,new Set(['o2']))).toThrow();
   store.publish(page,verified);
   expect(store.resolve('o3',pageRef,verified)).toEqual(page);
+  expect(store.resolveInputs('o3',verified)).toBeUndefined();
   expect(store.resolve('o3',listRef,verified)).toBeUndefined();
   store.publish(list,verified);
+  expect(store.resolveInputs('o3',verified)).toEqual([list,page]);
   expect(store.resolve('o3',listRef,verified)).toEqual(list);
   expect(store.resolve('o3',listRef,new Set(['o2']))).toBeUndefined();
  });

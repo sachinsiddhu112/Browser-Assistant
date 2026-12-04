@@ -8,7 +8,7 @@ import {SubmittedTurnEvidence,type BrowserResourceOutput,type VerifiedObjectiveO
 import {scriptedSiteSuggestions} from './scripted-site-suggestions';
 import {scriptedSiteSearch,type ScriptedSearchOperation} from './scripted-site-search';
 import {awaitNativeSearchObservation,captureNativeSearchResult,captureNativeSearchRoute,hasNativeSearchScope,isScriptedSearchRoute,nativeSearchAuthority} from './native-search';
-import {AgentDecisionError,agentDecisionSchema,agentPrompt,dynamicAgentDecisionSchema,dynamicAgentTaskPrompt,objectRecord,objectivePlanFormat,objectivePlanPrompt,parseObjectivePlanInput,parseObjectivePlanReply,projectPublicSearchCandidates,type ObjectivePlan,type ObjectivePlanInput,type AgentContext,type AgentContinuity,type AgentDecision} from '@browser-assistant/shared';
+import {ObjectiveInput,AgentDecisionError,agentDecisionSchema,agentPrompt,dynamicAgentDecisionSchema,dynamicAgentTaskPrompt,objectRecord,objectivePlanFormat,objectivePlanPrompt,parseObjectivePlanInput,parseObjectivePlanReply,projectPublicSearchCandidates,type ObjectivePlan,type ObjectivePlanInput,type AgentContext,type AgentContinuity,type AgentDecision} from '@browser-assistant/shared';
 import {createLocalTaskModel,checkGuidedModel} from '../guided-model';
 import {assertSiteAccess,PAYMENT_BLOCKED} from '../page-access';
 import {bindPageProof,createChromeBrowserAdapter,type BrowserAdapter,type BoundDocument,type PageProof} from './browser-adapter';
@@ -43,8 +43,8 @@ import {coversExplicitSequence} from './explicit-sequence';
 import {conditionalReadIntent,confirmConditionalRead} from './conditional-read';
 import {bindExtractiveSummary,extractiveSummaryCandidates,extractiveSummaryFormat,extractiveSummaryPrompt} from './extractive-summary';
 import {bindObjectiveAuthority,exactExcerptFlowRequest,exactHeadingCompoundRequest,namedItemIntent,compoundObjectiveIntent,publicReflowCapabilities,compoundSearchObjectives,summaryAuthority,type BoundObjective} from './objective-authority';
-import {captureSectionEvidence,captureSectionLink} from './section-evidence';
-import {sectionContentKey,verifyInactiveSection} from './section-source-proof';
+import {captureSectionEvidence,type SectionEvidence,captureSectionLink} from './section-evidence';
+import {sectionContentKey,readVerifiedInactiveSection,verifyInactiveSection} from './section-source-proof';
 import {prepareCloudSummary,summarizeApprovedCloud} from './cloud-summary';
 import {countedSummaryGrounded} from './summary-grounding';
 import {repositoryComparisonScope} from './repository-intent';
@@ -113,6 +113,8 @@ if(typeof browser!=='undefined'){
 export function agentCheckpointKey(windowId:number){return 'assistant.agent.'+windowId}
 export async function runChromeAgent(options:Options):Promise<AgentRunResult & {continuedCollection?:PresentedCollection;resourceId?:string}>{
  const {signal,windowId}=options;
+ const targetInput=ObjectiveInput.safeParse({type:'context_resource',resourceId:options.targetResource});
+ const targetResource=targetInput.success&&targetInput.data.type==='context_resource'?targetInput.data.resourceId:undefined;
  let goal=options.goal;
  const adapter=options.adapter??createChromeBrowserAdapter();
  return navigator.locks.request('browser-assistant-agent-'+windowId,{ifAvailable:true},async lock=>{
@@ -135,6 +137,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   const conditional=conditionalReadIntent(goal);
   const namedIntent=namedItemIntent(goal);
   if(namedIntent?.kind==='clarify')return {kind:'question',message:namedIntent.message};
+  if(namedIntent?.kind==='bound'&&namedIntent.scope==='task_output')return {kind:'question',
+   message:'List the items and state which title you want in the same request, or explicitly refer to the earlier list.'};
   if(conditional?.kind==='clarify')return {kind:'question',message:conditional.message};
   if(conditional?.kind==='unsupported')return {kind:'result',private:true,
    message:'For a condition about an exact rendered heading on the current page, I can quote its next one to four paragraphs, or change the sound or zoom on this tab. No action ran.'};
@@ -1051,15 +1055,17 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    };
   let verifiedSearchSection:Extract<VerifiedObjectiveOutput,{outputKey:'read_page'}>|undefined;
   let verifiedSearchTab:Extract<VerifiedObjectiveOutput,{outputKey:'tab'}>|undefined;
-  async function validSearchSection(source:NonNullable<typeof verifiedSearchSection>,heading:string,targetTabId?:number){
+  async function canReadPublicSection(url:string){
+   await assertTabOriginAllowed({url},true);
+   await assertSiteAccess(url);
+   return browser.permissions.contains({origins:[new URL(url).origin+'/*']});
+  }
+  async function validSearchSection(source:NonNullable<typeof verifiedSearchSection>,selector:string|number,targetTabId?:number){
    if(targetTabId===undefined)return resourceOutputIsCurrent(source);
    if(options.incognito||protectsInference||privateSurface())return false;
    const target=await same();
-   if(target.id!==targetTabId||!await verifyInactiveSection(adapter,source,heading,windowId,targetTabId,async url=>{
-    await assertTabOriginAllowed({url},true);
-    await assertSiteAccess(url);
-    return browser.permissions.contains({origins:[new URL(url).origin+'/*']});
-   },signal))return false;
+   if(target.id!==targetTabId||!await verifyInactiveSection(adapter,source,selector,windowId,targetTabId,canReadPublicSection,signal))
+    return false;
    return (await same()).id===targetTabId;
   }
   async function searchDestination(text:string,engine:'google'|'youtube'){
@@ -1067,11 +1073,50 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    const scope=planned?{...planned,hasFollowUp:false}:searchScope??publicSearchAuthority(goal,undefined,true);
    if(pageDiscovery||protectsInference||!scope||text.length>200||/@|https?:|[\n\r]/.test(text)||!matchesPublicSearch(scope,engine,text))
     return status('I could not ground that public search in your request. No search was sent.','blocked');
-   const tab=await same(),query=scope.query;
+   const tab=await same();
+   const queryInput=ObjectiveInput.parse({type:'literal',value:scope.query});
+   if(queryInput.type!=='literal'||typeof queryInput.value!=='string')
+    return status('The public search argument is invalid. No search was sent.','blocked');
+   let query=queryInput.value;
+   const derivedSection=planned?.section?.position;
+   const derivedQuery=async()=>{
+    const source=verifiedSearchSection;
+    if(!derivedSection||!source||source.objectiveId!==planned?.section?.producer||source.read.sectionPosition!==derivedSection||
+       !source.read.topicKey||!source.read.contentKey||options.incognito||privateSurface())return;
+    const targetProducer=planned?.section?.targetTabProducer;
+    let section:Extract<SectionEvidence,{status:'verified'}>|undefined;
+    if(targetProducer){
+     const target=verifiedSearchTab;
+     if(!target||target.objectiveId!==targetProducer||target.tab.tabId!==tab.id||target.tab.windowId!==windowId||
+        scope.placement!=='current')return;
+     section=await readVerifiedInactiveSection(adapter,source,derivedSection,windowId,tab.id,canReadPublicSection,signal);
+     if((await same()).id!==tab.id)return;
+    }else{
+     if(!tab.url||publicResearchUrl(tab.url)!==tab.url||!await resourceOutputIsCurrent(source))return;
+     const doc=await adapter.bindDocument({tabId:tab.id,documentIds:[source.page.documentId]});
+     const [capture]=await adapter.executeScript({target:doc,func:captureSectionEvidence,args:[tab.url,derivedSection]});
+     if(capture?.documentId!==source.page.documentId||capture.result?.status!=='verified'||
+        await referenceKey('public section:'+capture.result.heading)!==source.read.topicKey||
+        await sectionContentKey(capture.result)!==source.read.contentKey||!await resourceOutputIsCurrent(source))return;
+     section=capture.result;
+    }
+    if(!section||!/^[\p{L}\p{N}][\p{L}\p{N} .+#-]{0,63}$/u.test(section.heading))return;
+    const result=section.heading+' tutorials';
+    return privateInferenceIntent(result)?undefined:result;
+   };
+   if(derivedSection){
+    const candidate=await derivedQuery();
+    if(!candidate)return status('The source section could not be freshly verified. No related search was sent.','blocked');
+    if(await options.reviewDraft({origin:'https://www.youtube.com',label:'Search using the verified section heading',
+       text:candidate,operation:'site_search'})!==true)
+     return status('The section-based search was declined. No search was sent.','blocked');
+    query=candidate;
+   }
    const sectionValid=async()=>{
+    if(derivedSection)return await derivedQuery()===query;
     if(!planned?.section)return true;
     const section=planned.section,receipt=verifiedSearchSection,target=verifiedSearchTab;
-    if(!receipt||receipt.objectiveId!==section.producer||receipt.read.kind!=='section_summary'||
+    if(section.heading===undefined||!receipt||receipt.objectiveId!==section.producer||receipt.read.kind!=='section_summary'||
        receipt.read.topicKey!==await referenceKey('public section:'+section.heading))return false;
     if(section.targetTabProducer){
      if(!target||target.objectiveId!==section.targetTabProducer||target.tab.windowId!==windowId||target.tab.tabId!==tab.id||
@@ -1424,9 +1469,11 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
           fresh.result.text.slice(0,16).map(t=>t.slice(0,450)).join('\n')!==excerpts.join('\n'))return undefined;
       }
       const kind=section?'section_summary':'page_summary';
-      const topicKey=section&&summary?.heading&&publicResearchUrl(url)===url?
-       await referenceKey('public section:'+summary.heading):undefined;
-      const sectionProof=topicKey&&section?{topicKey,contentKey:await sectionContentKey(section)}:{};
+      const topic=summary?.heading??(summary?.sectionPosition?section?.heading:undefined);
+      const topicKey=section&&topic&&publicResearchUrl(url)===url?
+       await referenceKey('public section:'+topic):undefined;
+      const sectionProof=topicKey&&section?{topicKey,contentKey:await sectionContentKey(section),
+       ...(summary?.sectionPosition?{sectionPosition:summary.sectionPosition}:{})}:{};
       if(count){
        const value:unknown=JSON.parse(result);
        if(!objectRecord(value)||Object.keys(value).length!==1||!Array.isArray(value.points)||value.points.length!==count||
@@ -1459,9 +1506,9 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    }catch{signal.throwIfAborted();return undefined}
   }
   async function resumeResource():Promise<AgentRunResult & {resourceId?:string}>{
-   if(!options.chatId||!options.targetResource||protectsInference)
+   if(!options.chatId||!targetResource||protectsInference)
     return {kind:'question',message:'Which previously visited page should I return to? Name it or open its tab first.'};
-   const previous=resources.get(options.targetResource);
+   const previous=resources.get(targetResource);
    if(!previous||previous.windowId!==windowId||previous.classification==='private'||previous.classification==='sensitive')
     return {kind:'result',message:'The earlier page is no longer verified in this window. No tab was switched.'};
    let targetTab:{url?:string;windowId?:number;active?:boolean};
@@ -2209,8 +2256,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     searchScope=undefined;
    }else if(retainedRead?.kind==='historical'&&!restart){
     if(options.incognito||protectsInference||privateSurface())return {kind:'result',message:'Return-and-read is unavailable for protected tasks. No tab was switched.'};
-    if(!options.targetResource)return {kind:'question',message:'Which earlier page should I read? Name the verified page or open its tab first. No tab was switched.'};
-    historicalReturn=await bindHistoricalPage(options.targetResource);await same();
+    if(!targetResource)return {kind:'question',message:'Which earlier page should I read? Name the verified page or open its tab first. No tab was switched.'};
+    historicalReturn=await bindHistoricalPage(targetResource);await same();
     const site=historicalReturn&&(restorationSite(restorableSearch(historicalReturn.url))??checkedSite(historicalReturn.url,'current'));
     if(!site)return {kind:'result',message:'The earlier page closed, navigated, or lost access. No tab was switched.'};
     inferred=retainedSourceReadGraph(retainedRead,add(site,'Verified earlier page',false));
@@ -2433,7 +2480,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       const target=await same();
       // The second typed input is independently resolved as the actual
       // active destination tab before focus or dispatch can run.
-      return validSearchSection(output,separate.heading,target.id);
+      return validSearchSection(output,separate.heading??separate.position!,target.id);
      }
      if(await resourceOutputIsCurrent(output))return true;
      const journey=sectionJourney,original=journey?.dependency;
@@ -2781,7 +2828,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     ordinalDiscovery:!!(restoreSelection||liveOrdinal||searchScope?.result||inferred?.some(o=>o.authority.kind==='item'||o.authority.kind==='named_item')),
     discoverMore:async(observation,checkSignal,reserve)=>{
      const objective=focus,authority=objective?.authority,doc=bound;
-     if(!objective||authority?.kind!=='named_item'||authority.action!=='open'||authority.match||!doc||
+     if(!objective||authority?.kind!=='named_item'||authority.action!=='open'||authority.match||authority.fromList||!doc||
         protectsInference||privateSurface()||observation.id!==observed.id||loadMoreAttempts.has(objective.id)||
         namedExpansions.has(objective.id)||namedScrolled.has(objective.id))return;
      const tab=await same();
@@ -2876,7 +2923,16 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        context.observation.elements.some(e=>e.id===i.id)&&(!paged||paged.evidence.items.includes(i.url)));
       let exact=resolveItem(eligible,named.match??'title',named.title);
       const tab=await same(),doc=bound;
-      if(named.action==='open'&&tab.url&&!googleResultsPage(tab.url)&&publicResearchUrl(tab.url)===tab.url){
+      if(named.fromList){
+       if(!dependencyCollection||!tab.url)return {kind:'finish',status:'partial',message:'The required verified list is unavailable.'};
+       const found=await reconcilePresentedPhrase(dependencyCollection,named.title,
+        {tabId:tab.id,url:tab.url,documentId:doc.documentIds[0]},eligible,named.match??'title');
+       if('error' in found&&found.error==='REFERENCE_AMBIGUOUS')
+        return {kind:'ask',message:'More than one item in the verified list matches. Give a unique title or position.'};
+       if(!('item' in found)||!found.item)return {kind:'finish',status:'partial',message:'The matching item could not be verified in the requested list.'};
+       exact=[found.item];
+      }
+      if(!named.fromList&&named.action==='open'&&tab.url&&!googleResultsPage(tab.url)&&publicResearchUrl(tab.url)===tab.url){
        const [census]=await adapter.executeScript({target:doc,func:discoverRenderedExactLink,args:[tab.url,named.title,null,named.match??'title',true]});
        await same();signal.throwIfAborted();
        if(census?.documentId!==doc.documentIds[0])return {kind:'finish',status:'partial',message:'The intended document could not be verified.'};
@@ -3022,8 +3078,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
 
      if(ownedGuide){
       const tab=await same();
-      const source=tab.url&&bound&&options.targetResource&&!protectsInference&&!privateSurface()?
-       resources.selectForRestoration(options.targetResource,await liveBinding(tab.id,tab.url,bound.documentIds[0])):undefined;
+      const source=tab.url&&bound&&targetResource&&!protectsInference&&!privateSurface()?
+       resources.selectForRestoration(targetResource,await liveBinding(tab.id,tab.url,bound.documentIds[0])):undefined;
       if(!source||source.classification==='private'||source.classification==='sensitive')
        return {kind:'ask',message:'Which site’s guide do you mean?'};
       const candidates=items.filter(item=>item.kind!=='video'&&item.collection==='content'&&
@@ -3292,7 +3348,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
         if(!page||!bound||d.candidate!==focus.target||candidate.site.url!==page.url||privateSurface())
          return status('The selected page is no longer verified. No tab was switched.','blocked');
         const current=await same(),origin=bound;
-        if(!await bindHistoricalPage(options.targetResource,page))
+        if(!await bindHistoricalPage(targetResource,page))
          return status('The selected page closed, navigated, or lost access. No tab was switched.','blocked');
         try{await adapter.bindDocument(origin);await same()}
         catch{signal.throwIfAborted();return status('The current page changed. No tab was switched.','blocked')}
@@ -3302,7 +3358,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
         try{
          if(needsSwitch)try{await adapter.activateTab(page.tabId)}catch{signal.throwIfAborted()}
          const reached=await active();
-         if(reached.id!==page.tabId||reached.url!==page.url||!await bindHistoricalPage(options.targetResource,page,true))
+         if(reached.id!==page.tabId||reached.url!==page.url||!await bindHistoricalPage(targetResource,page,true))
           return status('The selected page could not be verified. No read ran and no switch was repeated.',needsSwitch?'uncertain':'blocked');
          expected=reached;
          landing.proof=await bindLanding(page.tabId,page);
@@ -3472,7 +3528,14 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       }else if(!permission||focus?.authority.kind==='named_item'&&focus.authority.match==='description'||
        !selected.reviewed&&contextualItem!==item.id&&!explicitItemOpen(goal,item,items))await options.reviewSite(site,!permission);
       if(!await recheckItem(item,tab,d.observation))return status('The approved result changed. No link opened.','blocked');
-      if(focus?.authority.kind==='named_item'&&!googleResultsPage(tab.url)&&publicResearchUrl(tab.url)===tab.url){
+      if(focus?.authority.kind==='named_item'&&focus.authority.fromList){
+       const receipt=dependencyCollection;
+       const target=receipt&&await reconcilePresentedPhrase(receipt,focus.authority.title,
+        {tabId:tab.id,url:tab.url,documentId:bound.documentIds[0]},items,focus.authority.match??'title');
+       if(!target||!('item' in target)||target.item?.id!==item.id)
+        return status('The matching item changed in the verified list. No link was opened.','blocked');
+      }
+      if(focus?.authority.kind==='named_item'&&!focus.authority.fromList&&!googleResultsPage(tab.url)&&publicResearchUrl(tab.url)===tab.url){
        const paged=pagedCatalogs.get(focus.id);
        if(paged){
         const [proof]=await adapter.executeScript({target:bound,func:inspectCatalogPage,args:[tab.url]});
@@ -3512,6 +3575,13 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       if(!await options.reviewDraft({origin:new URL(item.url).origin,label:item.title,text:'',operation:'play'}))
        return status('Playback was cancelled. Nothing played.','blocked');
       if(!await recheckItem(item,tab,d.observation))return status('The approved video changed. Nothing played.','blocked');
+      if(focus?.authority.kind==='named_item'&&focus.authority.fromList){
+       const receipt=dependencyCollection;
+       const matched=receipt&&await reconcilePresentedPhrase(receipt,focus.authority.title,
+        {tabId:tab.id,url:tab.url,documentId:bound.documentIds[0]},items,focus.authority.match??'title');
+       if(!matched||!('item' in matched)||matched.item?.id!==item.id)
+        return status('The video changed in the verified list. Nothing played.','blocked');
+      }
       await assertSiteAccess(item.url);
       await same();signal.throwIfAborted();
       const source={tabId:tab.id,url:tab.url,documentId:bound.documentIds[0]};

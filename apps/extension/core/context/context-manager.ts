@@ -53,7 +53,7 @@ function selfContainedPresentation(input:string){
 
 export function classifyWorkingTurn(chat:WorkingChat,input:string):TurnIntent{
  const named=namedItemIntent(input);
- if(named?.kind==='bound')return named.scope==='current_page'?'new_task':'reference_previous_item';
+ if(named?.kind==='bound')return named.scope==='historical_collection'?'reference_previous_item':'new_task';
  if(named?.kind==='clarify')return 'new_task';
  if(readResumeCommand(input))return 'continue_task';
  if(/\b(?:undo|revert|reverse)\b/i.test(input))return 'undo_action';

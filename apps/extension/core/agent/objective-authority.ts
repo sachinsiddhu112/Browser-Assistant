@@ -12,13 +12,16 @@ import {authorizedTabPlan,tabObjective,type TabObjective} from './browser-object
 import {requestedTab} from '../navigation-intent';
 
 type WireObjective={id:string;capability:string;dependsOn:readonly string[];source:string;args:object};
+type RelatedSectionSource={producer:string;targetTabProducer?:string}&(
+ {heading:string;position?:never}|{position:number;heading?:never});
+
 type SourceAuthority=
  | {kind:'navigate';destination:NonNullable<ReturnType<typeof groundedDestination>>}
  | {kind:'restore_search'}
  | {kind:'activate_numbered_tab';index:number}
- | {kind:'search';query:string;placement:'new'|'current';engine:'google'|'youtube';section?:{producer:string;heading:string;targetTabProducer?:string}}
+ | {kind:'search';query:string;placement:'new'|'current';engine:'google'|'youtube';section?:RelatedSectionSource}
  | {kind:'item';action:'open'|'play';position:number;placement:'new'|'current'}
- | {kind:'named_item';action:'open'|'play';title:string;match?:'description';placement:'new'|'current'}
+ | {kind:'named_item';action:'open'|'play';title:string;match?:'description';fromList?:true;placement:'new'|'current'}
  | {kind:'reviewed_search_item';placement:'new'|'current'}
  | {kind:'repository_search';query:string}
  | {kind:'repository_compare'}
@@ -38,6 +41,10 @@ type SourceAuthority=
  | {kind:'unsupported'};
 export type BoundObjective=ObjectiveSpec & {source:string;authority:SourceAuthority;input?:ObjectiveOutputReference;additionalInputs?:readonly ObjectiveOutputReference[];independentReadAfter?:string;countedSetting?:{group:string;step:number}};
 export function objectiveInputs(o:BoundObjective):readonly ObjectiveOutputReference[]{return [...(o.input?[o.input]:[]),...(o.additionalInputs??[])];}
+export function acceptsObjectiveOutput(producer:BoundObjective,consumer:BoundObjective,key:ObjectiveOutputReference['outputKey']){
+ return key==='collection'?producer.authority.kind==='list'&&producer.requirement==='list_items'&&(consumer.authority.kind==='item'||consumer.authority.kind==='named_item'&&consumer.authority.fromList===true):
+  resourceOutputKind(producer)===key&&acceptsResourceOutput(consumer,key);
+}
 export function resourceOutputKind(o:BoundObjective):BrowserResourceOutput['outputKey']|undefined{
  const a=o.authority;
  return a.kind==='tab'&&a.operation==='new'?'tab':
@@ -78,8 +85,10 @@ export function relatedSectionProducers(ordered:readonly BoundObjective[],placem
   return;
  }
  const source=ordered[index];
- if(source?.authority.kind!=='summary'||source.authority.paragraphsOnly||!source.authority.heading)return;
- return {source,target,heading:source.authority.heading,path:ordered.slice(index)};
+ if(source?.authority.kind!=='summary'||source.authority.paragraphsOnly)return;
+ const {heading,sectionPosition:position}=source.authority;
+ if(heading)return {source,target,heading,path:ordered.slice(index)};
+ if(position)return {source,target,position,path:ordered.slice(index)};
 }
 
 const forbidden=/\b(?:do not|don['’]t|never|instead|unless|except|password|passcode|otp|secret|token|credit card|api key|cvv)\b/i;
@@ -162,7 +171,7 @@ const namedItemPlacement=/\s+(?:in|on) ((?:a |the )?(?:new|another|separate|same
 const namedItemScope=/\s+(?:on|from|within) (?:this|the current) (?:page|document)$/i;
 
 type NamedItemIntent=
- | {kind:'bound';scope:'current_page'|'historical_collection';authority:Extract<SourceAuthority,{kind:'named_item'}>}
+ | {kind:'bound';scope:'current_page'|'historical_collection'|'task_output';authority:Extract<SourceAuthority,{kind:'named_item'}>}
  | {kind:'clarify';message:string};
 
 /** Parse capability, reference and placement separately so quoted labels are
@@ -182,11 +191,12 @@ export function namedItemIntent(source:string):NamedItemIntent|undefined{
   target=target.slice(0,placementMatch.index);
   maskedTarget=maskedTarget.slice(0,placementMatch.index);
  }
+ const freshList=/\s+from (?:the )?(?:list|results|videos|items) you (?:just )?(?:listed|showed)(?: me)?\s*$/i.exec(maskedTarget);
  const historical=/\s+from (?:the|that|my) (?:earlier|previous|last) (?:list|results)\s*$/i.exec(maskedTarget);
  const scope=namedItemScope.exec(maskedTarget);
  if(historical&&(currentPrefix.test(authored)||namedItemScope.test(maskedTarget.slice(0,historical.index))))
   return {kind:'clarify',message:'Do you mean an item on this page or one from the earlier list?'};
- if(historical||scope)target=target.slice(0,(historical??scope)!.index);
+ if(historical||scope||freshList)target=target.slice(0,(historical??scope??freshList)!.index);
  const nounFirst=namedItemNoun.exec(target),nounLast=/\s+(link|item|result|article|video|clip)$/i.exec(target);
  const noun=nounFirst?.[1]??nounLast?.[1];
  if(!noun||(action==='play')!==/^(?:video|clip)$/i.test(noun))return;
@@ -206,12 +216,12 @@ export function namedItemIntent(source:string):NamedItemIntent|undefined{
  if(action==='play'&&placement!=='current')return {kind:'clarify',message:'Should I play the video on this page, or open its link in a new tab?'};
  const title=quoted?operand.slice(1,-1).trim():operand;
  if(!title||match&&title.length<3||title.length>100||/[@<>;\r\n]|https?:|\b(?:then|and\s+(?:open|click|submit|play|send|search|type))\b/i.test(title))return;
- return {kind:'bound',scope:historical?'historical_collection':'current_page',authority:{kind:'named_item',action,title,placement,...(match?{match}:{})}};
+ return {kind:'bound',scope:historical?'historical_collection':freshList?'task_output':'current_page',authority:{kind:'named_item',action,title,placement,...(freshList?{fromList:true as const}:{}),...(match?{match}:{})}};
 }
 
 export function namedItemAuthority(source:string):Extract<SourceAuthority,{kind:'named_item'}>|undefined{
  const intent=namedItemIntent(source);
- return intent?.kind==='bound'&&intent.scope==='current_page'?intent.authority:undefined;
+ return intent?.kind==='bound'&&intent.scope!=='historical_collection'?intent.authority:undefined;
 }
 
 export function summaryAuthority(clause:string):Extract<SourceAuthority,{kind:'summary'}>|undefined{
@@ -538,14 +548,15 @@ function bindObjectiveEntries(entries:readonly WireObjective[],goal:string,bindS
      // Only ordered, document-preserving objectives may occur between
      // the public named source, optional tab allocation and this use.
      const provenance=relatedSectionProducers(orderedBindings,placement);
-     // Never derive a public query from page content or a model response.
      if(!provenance||engine!=='youtube'||!last||!dependsOn.includes(last.id)||
-        !/^[\p{L}\p{N}][\p{L}\p{N} .+#-]{0,63}$/u.test(provenance.heading))return done(fallback(clause,id,dependsOn));
-     const {source:producer,target,heading:topic}=provenance;
+        provenance.heading!==undefined&&!/^[\p{L}\p{N}][\p{L}\p{N} .+#-]{0,63}$/u.test(provenance.heading))return done(fallback(clause,id,dependsOn));
+     const {source:producer,target,heading:topic,position}=provenance;
+     const section:RelatedSectionSource={producer:producer.id,...(target?{targetTabProducer:target.id}:{}),
+      ...(topic!==undefined?{heading:topic}:{position:position!})};
      const resource={type:'objective_output' as const,objectiveId:producer.id,revision:1,outputKey:'read_page' as const};
      const destinationTab=target?{type:'objective_output' as const,objectiveId:target.id,revision:1,outputKey:'tab' as const}:undefined;
      return done({...base,input:resource,requirement:'catalog_search',
-      authority:{kind:'search',query:topic+' tutorials',placement,engine,section:{producer:producer.id,heading:topic,...(target?{targetTabProducer:target.id}:{})}},
+      authority:{kind:'search',query:topic!==undefined?topic+' tutorials':query,placement,engine,section},
       ...(destinationTab?{additionalInputs:[destinationTab]}:{})});
     }
     return done({...base,requirement:'catalog_search',authority:{kind:'search',query,placement,engine}});
@@ -556,6 +567,7 @@ function bindObjectiveEntries(entries:readonly WireObjective[],goal:string,bindS
    if(named&&named.action===(capability==='open_link'?'open':'play')&&args.placement===named.placement&&
      typeof args.reference==='string'&&normalize(args.reference)===normalize(named.title)&&
      (named.placement==='current'||newTabs<3)){
+    if(named.fromList&&(last?.authority.kind!=='list'||!dependsOn.includes(last.id)))return done(fallback(clause,id,dependsOn));
     if(named.placement==='new')newTabs++;
     return done({...base,requirement:capability,authority:named});
    }
@@ -659,7 +671,8 @@ function bindObjectiveEntries(entries:readonly WireObjective[],goal:string,bindS
   }
   const prior=bindings[priorIndex];
   const immediate=bindings[index-1];
-  const collection=item.authority.kind==='item'&&prior?.authority.kind==='list'?
+  const usesList=item.authority.kind==='item'||item.authority.kind==='named_item'&&item.authority.fromList;
+  const collection=usesList&&prior?.authority.kind==='list'?
    {type:'objective_output' as const,objectiveId:prior.id,revision:1,outputKey:'collection' as const}:undefined;
   // A list itself is a read-only observation, but does not publish a page
   // output. For a subsequent settings operation, keep the conservative

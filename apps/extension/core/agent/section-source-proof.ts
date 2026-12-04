@@ -11,32 +11,39 @@ export const sectionContentKey=(section:Extract<SectionEvidence,{status:'verifie
 
 /** Resolve a source receipt without activating its tab. Valid only when the
  * caller has separately bound the user-authorized destination TabRef. */
-export async function verifyInactiveSection(
+export async function readVerifiedInactiveSection(
  adapter:Pick<BrowserAdapter,'getTab'|'bindDocument'|'executeScript'>,
- source:ReadReceipt,heading:string,windowId:number,targetTabId:number,
+ source:ReadReceipt,selector:string|number,windowId:number,targetTabId:number,
  allowed:(url:string)=>Promise<boolean>,signal:AbortSignal,
 ){
  const {tabId,documentId,sourceKey}=source.page;
  if(tabId===targetTabId||source.page.windowId!==windowId||source.read.kind!=='section_summary'||
-    !source.read.contentKey||source.read.topicKey!==await referenceKey('public section:'+heading))return false;
+    !source.read.contentKey||!source.read.topicKey||
+    (typeof selector==='number'?source.read.sectionPosition!==selector:
+     source.read.topicKey!==await referenceKey('public section:'+selector)))return;
  try{
   signal.throwIfAborted();
   const original=await adapter.getTab(tabId),url=original.url;
-  if(!url||publicResearchUrl(url)!==url||privateInferenceSurface(url)||sourceKey!==await referenceKey(url))return false;
+  if(!url||publicResearchUrl(url)!==url||privateInferenceSurface(url)||sourceKey!==await referenceKey(url))return;
   const matches=(tab:typeof original)=>tab.id===tabId&&tab.windowId===windowId&&tab.url===url&&
    !tab.active&&!tab.pendingUrl&&tab.status==='complete';
-  if(!matches(original)||!await allowed(url))return false;
+  if(!matches(original)||!await allowed(url))return;
   const target=await adapter.bindDocument({tabId,documentIds:[documentId]});
-  if(target.tabId!==tabId||target.documentIds.length!==1||target.documentIds[0]!==documentId)return false;
-  const [capture]=await adapter.executeScript({target,func:captureSectionEvidence,args:[url,heading,false]});
+  if(target.tabId!==tabId||target.documentIds.length!==1||target.documentIds[0]!==documentId)return;
+  const [capture]=await adapter.executeScript({target,func:captureSectionEvidence,args:[url,selector,false]});
   signal.throwIfAborted();
   if(capture?.documentId!==documentId||capture.result?.status!=='verified'||
-     await sectionContentKey(capture.result)!==source.read.contentKey||!matches(await adapter.getTab(tabId))||!await allowed(url))return false;
+     await sectionContentKey(capture.result)!==source.read.contentKey||
+     (typeof selector==='number'&&source.read.topicKey!==await referenceKey('public section:'+capture.result.heading))||!matches(await adapter.getTab(tabId))||!await allowed(url))return;
   // The route alone cannot distinguish a same-address reload that happened
   // while the content digest or permission check was awaiting completion.
   const current=await adapter.bindDocument(target);
   signal.throwIfAborted();
-  return current.tabId===tabId&&current.documentIds.length===1&&current.documentIds[0]===documentId&&
-   matches(await adapter.getTab(tabId));
- }catch{signal.throwIfAborted();return false}
+  if(current.tabId===tabId&&current.documentIds.length===1&&current.documentIds[0]===documentId&&
+     matches(await adapter.getTab(tabId)))return capture.result;
+ }catch{signal.throwIfAborted()}
+}
+
+export async function verifyInactiveSection(...args:Parameters<typeof readVerifiedInactiveSection>){
+ return !!await readVerifiedInactiveSection(...args);
 }

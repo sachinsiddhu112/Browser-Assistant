@@ -575,3 +575,14 @@ it('reuses browser capability language normalization inside arbitrary ordered co
  expect(localObjectiveProposal(goal.replace('quiet this tab','quiet another tab'))).toBeUndefined();
  expect(localObjectiveProposal(goal.replace('quiet this tab','do not quiet this tab'))).toBeUndefined();
 });
+
+it('binds a named item from this task to the exact list producer rather than the entire page',()=>{
+ const goal='Show the first three results; then open the “Package setup” link from the results you just listed';
+ const local=localObjectiveProposal(goal);
+ expect(local).toBeDefined();
+ expect(bindObjectiveAuthority(local!,goal,()=>undefined)[1]).toMatchObject({
+  authority:{kind:'named_item',title:'Package setup',fromList:true},
+  input:{type:'objective_output',objectiveId:'o1',revision:1,outputKey:'collection'},
+ });
+ expect(localObjectiveProposal('Mute this tab; then open the “Package setup” link from the results you just listed')).toBeUndefined();
+});

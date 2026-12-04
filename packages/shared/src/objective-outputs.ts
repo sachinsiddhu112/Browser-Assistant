@@ -23,8 +23,17 @@ export const SubmittedTurnEvidence=z.object({
 export type SubmittedTurnEvidence=z.infer<typeof SubmittedTurnEvidence>;
 export const ObjectiveOutputReference=z.object({type:z.literal('objective_output'),objectiveId,revision:z.number().int().positive(),outputKey:z.enum(['collection','tab','page','playback_page','read_page'])}).strict();
 export type ObjectiveOutputReference=z.infer<typeof ObjectiveOutputReference>;
-const PageReadEvidence=z.object({kind:z.enum(['page_match','exact_heading','paragraphs','bound_paragraphs','extractive_summary','section_summary','page_summary','tab_headings']),count:z.number().int().min(1).max(16),topicKey:hash.optional(),contentKey:hash.optional()}).strict()
- .refine(read=>!read.contentKey||read.kind==='section_summary'&&!!read.topicKey,{message:'A section fingerprint requires a verified named section'});
+export const ObjectiveInput=z.discriminatedUnion('type',[
+ z.object({type:z.literal('literal'),value:z.union([z.string().max(1000),z.number().finite(),z.boolean()])}).strict(),
+ ObjectiveOutputReference,
+ z.object({type:z.literal('context_resource'),resourceId:uuid}).strict(),
+]);
+export type ObjectiveInput=z.infer<typeof ObjectiveInput>;
+
+const PageReadEvidence=z.object({kind:z.enum(['page_match','exact_heading','paragraphs','bound_paragraphs','extractive_summary','section_summary','page_summary','tab_headings']),count:z.number().int().min(1).max(16),topicKey:hash.optional(),contentKey:hash.optional(),sectionPosition:z.number().int().min(1).max(4).optional()}).strict()
+ .refine(read=>(!read.contentKey||read.kind==='section_summary'&&!!read.topicKey)&&
+  (read.sectionPosition===undefined||read.kind==='section_summary'&&!!read.topicKey&&!!read.contentKey),
+ {message:'A section fingerprint requires verified section evidence'});
 const base=z.object({taskId:uuid,objectiveId,revision:z.number().int().positive(),actionId:z.number().int().positive(),
  observationId:z.string().min(1).max(200)});
 export const BrowserResourceOutput=z.discriminatedUnion('outputKey',[

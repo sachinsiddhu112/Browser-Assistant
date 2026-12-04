@@ -12,7 +12,7 @@ const reflow=search+', once you’re done with that, '+read+'; then '+mute+'.';
 const section='Summarize the section about Storage limits in two points; then open a new tab; then search YouTube for tutorials about that section in this tab';
 const condition='If this page has a rendered heading titled “Install”, mute this tab.';
 const unused=async()=>{throw Error('Unexpected browser operation');};
-function fixture({changeSection=false,displace=false,wrongPlacement=false,missing=false,displaceAfterZoom=false,readReview}: {changeSection?:boolean;displace?:boolean;wrongPlacement?:boolean;missing?:boolean;displaceAfterZoom?:boolean;readReview?:'approve'|'cancel'|'invalid-local'}={}){
+function fixture({changeSection=false,displace=false,wrongPlacement=false,missing=false,displaceAfterZoom=false,readReview,derivedReview}: {changeSection?:boolean;displace?:boolean;wrongPlacement?:boolean;missing?:boolean;displaceAfterZoom?:boolean;readReview?:'approve'|'cancel'|'invalid-local';derivedReview?:'approve'|'cancel'|'changed'}={}){
  const memory:Record<string,unknown>={};
  vi.stubGlobal('navigator',{locks:{request:async (_name:unknown,_options:unknown,callback:(lock:object)=>Promise<unknown>)=>callback({})}});
  vi.stubGlobal('browser',{storage:{local:{get:async()=>({})},session:{
@@ -46,7 +46,11 @@ function fixture({changeSection=false,displace=false,wrongPlacement=false,missin
  vi.stubGlobal('LanguageModel',{availability:async()=>readReview==='approve'||readReview==='cancel'?'unavailable':'available',create:async()=>({destroy(){},prompt:prompts})});
  const tabs=new Map<number,BrowserTab>([[1,{id:1,index:0,windowId:8,active:true,url:docs,status:'complete',mutedInfo:{muted:false}}]]);
  const get=(id:number)=>tabs.get(id)!;
- let created=false,predicateReads=0;
+ let created=false,predicateReads=0,derivedChanged=false;
+ const reviewDerived=vi.fn(async()=>{
+  derivedChanged=derivedReview==='changed';
+  return derivedReview!=='cancel';
+ });
  const createTab=vi.fn(async(windowId:number)=>{
   created=true;
   tabs.set(1,{...get(1),active:false});
@@ -69,8 +73,8 @@ function fixture({changeSection=false,displace=false,wrongPlacement=false,missin
   if(func===discoverResearchSources)return [{documentId,result:[]}];
   if(func===capturePageDiscovery)return [{documentId,result:{status:'verified',matches:[{label:'Compiler Handbook',kind:'heading',terms:['handbook']}]}}];
   if(func===captureSectionEvidence){
-   if(args[1]==='Storage limits')return [{documentId,result:{status:'verified',heading:'Storage limits',
-    excerpts:created&&changeSection?['Changed excerpt.']:['Ten slots.','Reset after expiry.']}}];
+   if(args[1]==='Storage limits'||args[1]===2)return [{documentId,result:{status:'verified',heading:'Storage limits',
+    excerpts:derivedChanged||created&&changeSection?['Changed excerpt.']:['Ten slots.','Reset after expiry.']}}];
    predicateReads++;
    return [{documentId,result:missing?{status:'missing'}:{status:'verified',heading:'Install',excerpts:[],
     headingWitness:displace&&predicateReads>2||displaceAfterZoom&&predicateReads>4?'replaced':'original'}}];
@@ -88,10 +92,10 @@ function fixture({changeSection=false,displace=false,wrongPlacement=false,missin
   activateTab:unused,closeTab:unused,getZoom:async()=>zoom,setZoom,enablePerTabZoom,
  };
  const task=(goal:string)=>runChromeAgent({adapter,goal,windowId:8,signal:new AbortController().signal,
-  selectSite:unused,selectItem:unused,reviewSite:unused,reviewDraft:unused,startResearch:unused,startApplication:unused,startYouTube:unused,
+  selectSite:unused,selectItem:unused,reviewSite:unused,reviewDraft:derivedReview?reviewDerived:unused,startResearch:unused,startApplication:unused,startYouTube:unused,
   progress:()=>{},reviewCloudObjectives:readReview?review:undefined,
  });
- return {task,prompts,external,review,reviewedReadGoal,createTab,navigateTab,setMuted,setZoom,get};
+ return {task,prompts,external,review,reviewDerived,reviewedReadGoal,createTab,navigateTab,setMuted,setZoom,get};
 }
 
 afterEach(()=>vi.unstubAllGlobals());
@@ -120,6 +124,22 @@ describe('public objective compositions run through the Chrome agent',()=>{
   }
   expect(f.review).toHaveBeenCalledTimes(readReview==='invalid-local'?0:1);
   expect(f.navigateTab).not.toHaveBeenCalled();
+ });
+ it.each(['approve','cancel','changed'] as const)('only sends reviewed and freshly verified section-derived arguments: %s',async derivedReview=>{
+  const f=fixture({derivedReview});
+  const task='Summarize the second section in two points; then search YouTube for tutorials about that topic';
+  const result=await f.task(task);
+  expect(f.reviewDerived).toHaveBeenCalledExactlyOnceWith({
+   origin:'https://www.youtube.com',label:'Search using the verified section heading',text:'Storage limits tutorials',operation:'site_search',
+  });
+  if(derivedReview==='approve'){
+   expect(result).toMatchObject({kind:'result',outcome:{status:'completed',verified:2,required:2}});
+   expect(f.navigateTab).toHaveBeenCalledExactlyOnceWith(1,'https://www.youtube.com/results?search_query=Storage%20limits%20tutorials');
+  }else{
+   expect(result).toMatchObject({kind:'result',outcome:{status:'partially_completed',verified:1,required:2}});
+   expect(f.navigateTab).not.toHaveBeenCalled();
+  }
+  expect(f.external).not.toHaveBeenCalled();
  });
  it('executes one bounded mixed plan through typed observations instead of a second planner',async()=>{
   const f=fixture();
