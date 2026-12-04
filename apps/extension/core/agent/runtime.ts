@@ -695,7 +695,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
     return result(partial!+summary,'OUTCOME_UNVERIFIED');
    }
    if(partial){
-    const referenceFailure=input.contextualAction?input.contextualFailure?.():undefined;
+    const referenceFailure=input.contextualAction||itemAuthority?.kind==='named_item'?input.contextualFailure?.():undefined;
     if(referenceFailure)return result(referenceFailure.message,referenceFailure.code);
     if(decision.status==='partial')return result(partial,'PREMATURE_FINISH');
     if(!recover('finish','validation','PREMATURE_FINISH',partial+' Continue the unfinished objective, or report a partial result.'))return result(partial,'PREMATURE_FINISH');

@@ -1,5 +1,5 @@
 import {describe,expect,it} from 'vitest';
-import {bindObjectiveAuthority,localObjectiveProposal,possibleCompound,summaryAuthority} from './objective-authority';
+import {bindObjectiveAuthority,localObjectiveProposal,namedItemAuthority,possibleCompound,summaryAuthority} from './objective-authority';
 
 const goal='Open GitHub in this tab; then search Google for JavaScript';
 const nav={id:'o1',capability:'navigate',dependsOn:[],source:'Open GitHub in this tab',args:{destination:'GitHub',placement:'current'}};
@@ -223,4 +223,20 @@ describe('novel compound command acceptance (local authority and dependency cont
 it('binds describe-page phrasing to the same verified local summary capability',()=>{
  expect(summaryAuthority('describe the page')).toEqual({kind:'summary'});
  expect(summaryAuthority('describe the page and send it')).toBeUndefined();
+});
+
+
+it('normalizes conversational wrappers while binding exact titles to a verified prior page',()=>{
+ const command='Could you open GitHub in this tab; then would you open the link titled “Installation notes” on this page please';
+ const proposal=localObjectiveProposal(command);
+ expect(proposal).toBeDefined();
+ const graph=bindObjectiveAuthority(proposal!,command,()=> 'site-1');
+ expect(graph[1]).toMatchObject({source:'would you open the link titled “Installation notes” on this page please',
+  authority:{kind:'named_item',title:'Installation notes',placement:'current'},
+  input:{objectiveId:'o1',outputKey:'page'}});
+ const tampered=proposal!.map((entry,index)=>index?{...entry,args:{...entry.args,reference:'Different title'}}:entry);
+ expect(bindObjectiveAuthority(tampered,command,()=> 'site-1')[1].authority).toEqual({kind:'unsupported'});
+ expect(namedItemAuthority('Never open the link titled Installation notes')).toBeUndefined();
+ expect(namedItemAuthority('Play the video called Intro in a new tab')).toBeUndefined();
+ expect(namedItemAuthority('Open the link titled Release notes and send it')).toBeUndefined();
 });

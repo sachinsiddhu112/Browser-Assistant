@@ -28,7 +28,7 @@ import {captureResponseEvidence} from './response-evidence';
 import {semanticPage,verifyDraft,scrollObservedRankedList,scrollObservedDocument} from './semantic-page';
 import {explicitDestinationSequence,TaskState} from './task-state';
 import {runBrowserAgent,type AgentRunResult,type DiscoveryScroll} from './runtime';
-import {bindObjectiveAuthority,localObjectiveProposal,possibleCompound,compoundSearchObjectives,summaryAuthority,type BoundObjective} from './objective-authority';
+import {bindObjectiveAuthority,localObjectiveProposal,namedItemAuthority,possibleCompound,compoundSearchObjectives,summaryAuthority,type BoundObjective} from './objective-authority';
 import {captureSectionEvidence,captureSectionLink} from './section-evidence';
 import {prepareCloudSummary,summarizeApprovedCloud} from './cloud-summary';
 import {repositoryComparisonScope} from './repository-intent';
@@ -128,7 +128,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   const freshSearchTask=isSelfContainedSearchTask(goal);
   const nameReference=freshSearchTask?undefined:contextualItemPhrase(goal);
   const reference=freshSearchTask||restoreSelection?undefined:contextualOrdinal(goal);
-  const directDestination=nameReference||ownedGuide||reference?null:groundedDestination(goal);
+  const standaloneNamed=namedItemAuthority(goal);
+  const directDestination=nameReference||ownedGuide||reference||standaloneNamed?null:groundedDestination(goal);
   const repositoryScope=repositoryComparisonScope(goal);
   const repositoryPair=/^(?:please )?which of these two (?:observed )?repositories has more stars[.!?]*$/i.test(goal.trim());
   const pageDiscovery=pageDiscoveryAuthority(goal);
@@ -147,7 +148,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   const draftStore=draftScope?new DraftContinuations(browser.storage.session):undefined;
   let retainedDraft:DraftRecord|undefined;
   let local:Awaited<ReturnType<typeof createLocalTaskModel>>|undefined;
-  if(!datedMailScan&&!unreadMailReview&&!openedMailEvidence&&!nativeScope&&!pageDiscovery&&!undo&&!draftFollowup&&!restoreSelection&&!returnResource&&!tabCapability&&!closeTab&&!repositoryPair&&!standaloneSummary?.paragraphsOnly&&!ownedGuide&&(!directDestination?.savedOnly||!!directDestination.follow)&&await checkGuidedModel()==='available'){
+  if(!standaloneNamed&&!datedMailScan&&!unreadMailReview&&!openedMailEvidence&&!nativeScope&&!pageDiscovery&&!undo&&!draftFollowup&&!restoreSelection&&!returnResource&&!tabCapability&&!closeTab&&!repositoryPair&&!standaloneSummary?.paragraphsOnly&&!ownedGuide&&(!directDestination?.savedOnly||!!directDestination.follow)&&await checkGuidedModel()==='available'){
    try{local=await createLocalTaskModel(agentPrompt+' '+dynamicAgentTaskPrompt,signal)}catch{signal.throwIfAborted()}
   }
   let cloudCalls=0,cloudRecoveries=0;
@@ -1561,7 +1562,10 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    else if(repositoryPair&&!protectsInference&&!privateSurface()){
     inferred=[{id:'o1',requirement:'compare_repositories',dependsOn:[],source:goal,authority:{kind:'repository_compare'}}];
    }
-   else if(pageDiscovery){
+   else if(standaloneNamed&&!protectsInference&&!privateSurface()){
+    inferred=[{id:'o1',requirement:standaloneNamed.action==='play'?'play_media':'open_link',dependsOn:[],source:goal,authority:standaloneNamed}];
+    searchScope=undefined;
+   }else if(pageDiscovery){
     if(protectsInference||privateSurface()||!expected.url?.startsWith('https:'))return {kind:'result',message:'Current-page discovery is unavailable on this protected or unsupported page. No web search was sent.'};
     inferred=[{id:'o1',requirement:'summarize_page',dependsOn:[],source:goal,authority:{kind:'page_discovery',query:pageDiscovery.query}}];
     searchScope=undefined;
@@ -1840,6 +1844,23 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     ordinalDiscovery:!!(restoreSelection||liveOrdinal||searchScope?.result||inferred?.some(o=>o.authority.kind==='item')),
     deterministicPlan:context=>{
      pendingDiscovery=undefined;
+     const named=focus?.authority.kind==='named_item'?focus.authority:undefined;
+     if(named){
+      if(!bound||protectsInference||privateSurface(context.observation))return {kind:'finish',status:'partial',message:'The intended document could not be verified.'};
+      const exact=resolveItem(items.filter(i=>i.collection==='content'&&(named.action==='play'?i.kind==='video':i.kind!=='video')&&
+       context.observation.elements.some(e=>e.id===i.id)),'title',named.title);
+      if(exact.length!==1){
+       if(exact.length>1)return {kind:'ask',message:'More than one item has that exact title. Can you specify its position or section?'};
+       contextFailure={message:'No visible item had that exact title. Nothing was opened or played.',code:'INVALID_TARGET'};
+       return {kind:'finish',status:'partial',message:contextFailure.message};
+      }
+      const item=exact[0];
+      contextualItem=item.id;
+      if(selected?.id===item.id&&!selectionInvalid)return named.action==='play'?
+       {kind:'play_media',observation:context.observation.id,element:item.id}:
+       {kind:'open_link',observation:context.observation.id,element:item.id,placement:named.placement};
+      return {kind:'resolve_item',observation:context.observation.id,referenceType:'title',value:named.title,group:item.groupId};
+     }
      const request=focus?focus.authority.kind==='item'&&focus.input?.outputKey!=='collection'?focus.authority:undefined:
       searchScope?.result&&scopedSearchTab?searchScope.result:liveOrdinal;
      if(request&&typeof request.position==='number'&&expected?.url&&bound&&!protectsInference&&!privateSurface()&&
@@ -2266,7 +2287,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       if(selectionInvalid||!selected||selected.id!==item.id||selected.action!=='open')
        return status('The link was not resolved and bound to this request. Nothing was opened.','blocked');
       if(!await recheckItem(item,tab,d.observation))return status('The visible items changed. Re-run the request.','blocked');
-      const place=focus?.authority.kind==='item'&&contextualItem===item.id?focus.authority.placement:
+      const place=(focus?.authority.kind==='item'||focus?.authority.kind==='named_item')&&contextualItem===item.id?focus.authority.placement:
        searchScope?.result?.action==='open'&&contextualItem===item.id?searchScope.result.placement:requestedTab(goal,d.placement);
       const site=parseSiteIntent('Open '+item.url+' in '+(place==='current'?'the same':'a new')+' tab');
       if(!site||publicResearchUrl(item.url)!==item.url)return status('The link is not a supported public destination.','blocked');

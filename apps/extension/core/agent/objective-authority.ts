@@ -13,6 +13,7 @@ type SourceAuthority=
  | {kind:'restore_search'}
  | {kind:'search';query:string;placement:'new'|'current';engine:'google'|'youtube'}
  | {kind:'item';action:'open'|'play';position:number;placement:'new'|'current'}
+ | {kind:'named_item';action:'open'|'play';title:string;placement:'new'|'current'}
  | {kind:'reviewed_search_item';placement:'new'|'current'}
  | {kind:'repository_search';query:string}
  | {kind:'repository_compare'}
@@ -29,9 +30,9 @@ export function objectiveInputs(o:BoundObjective):readonly ObjectiveOutputRefere
 export function resourceOutputKind(o:BoundObjective):BrowserResourceOutput['outputKey']|undefined{
  const a=o.authority;
  return a.kind==='tab'&&a.operation==='new'?'tab':
-  a.kind==='item'&&a.action==='play'&&o.requirement==='play_media'?'playback_page':
+  (a.kind==='item'||a.kind==='named_item')&&a.action==='play'&&o.requirement==='play_media'?'playback_page':
   (a.kind==='summary'||a.kind==='page_discovery')&&o.requirement==='summarize_page'?'read_page':
-  a.kind==='navigate'||a.kind==='restore_search'||a.kind==='search'||a.kind==='reviewed_search_item'||a.kind==='item'&&a.action==='open'?'page':undefined;
+  a.kind==='navigate'||a.kind==='restore_search'||a.kind==='search'||a.kind==='reviewed_search_item'||(a.kind==='item'||a.kind==='named_item')&&a.action==='open'?'page':undefined;
 }
 export function acceptsResourceOutput(o:BoundObjective,key:BrowserResourceOutput['outputKey']){
  const a=o.authority;
@@ -40,7 +41,7 @@ export function acceptsResourceOutput(o:BoundObjective,key:BrowserResourceOutput
  if(a.kind==='navigate')return key==='tab'&&a.destination.tab==='current';
  if(a.kind==='tab')return ['mute','unmute','zoom_in','zoom_out','zoom_reset','reset_zoom'].includes(a.operation);
  if(a.kind==='search')return a.placement==='current';
- return key==='page'&&['item','reviewed_search_item','list','summary','page_discovery'].includes(a.kind);
+ return key==='page'&&['item','named_item','reviewed_search_item','list','summary','page_discovery'].includes(a.kind);
 }
 
 const forbidden=/\b(?:do not|don't|never|instead|unless|except|password|passcode|otp|secret|token|credit card|api key|cvv)\b/i;
@@ -66,18 +67,32 @@ function objectiveClauses(goal:string){
 export const possibleCompound=(goal:string)=>objectiveClauses(goal).length>1;
 export function compoundSearchObjectives(goal:string){
  const clauses=objectiveClauses(goal);
- return clauses.length>=3&&clauses.some(source=>summaryAuthority(source)!==undefined||pageDiscoveryAuthority(source)!==undefined||presentedCount(source)!==undefined);
+ return clauses.length>=2&&clauses.some(source=>namedItemAuthority(source)!==undefined)||clauses.length>=3&&clauses.some(source=>summaryAuthority(source)!==undefined||pageDiscoveryAuthority(source)!==undefined||presentedCount(source)!==undefined);
 }
 
 const trim=(t:string)=>t.trim().replace(/[.!?]+$/,'').trim();
 const normalize=(t:string)=>t.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
-const operations=/\b(?:navigate|visit|open|search|find|list|play|watch|draft|write|type|fill|enter|send|submit|prompt|ask|scroll|summarize|compare|show|read|mute|unmute|zoom|reset|switch|create)\b/i;
+const operations=/\b(?:navigate|visit|view|open|search|find|list|play|watch|draft|write|type|fill|enter|send|submit|prompt|ask|scroll|summarize|compare|show|read|mute|unmute|zoom|reset|switch|create)\b/i;
 const sideEffects=/\b(?:click|send|delete|purchase|submit|pay|change|upload|download|sign in|log in|archive|unsubscribe)\b/i;
 // These phrases select an observed search result, never a website name.
 const reviewedResultClause=/^(?:please\s+)?(?:open|visit|go to)\s+((?:the\s+)?(?:official (?:website|site|documentation)|(?:most )?relevant (?:result|link)))(?:\s+(?:in|on)\s+(?:a |the )?(?:new|another|separate|same|current|this|existing) tab)?$/i;
 const reviewedResultReference=/^(?:the\s+)?(?:official (?:website|site|documentation)|(?:most )?relevant (?:result|link))$/i;
+const stripPoliteness=(source:string)=>source.replace(/^(?:(?:please|could you|can you|would you|I'd like you to|I would like you to)\s+)+/i,'').replace(/\s+please$/i,'').trim();
+export function namedItemAuthority(source:string):Extract<SourceAuthority,{kind:'named_item'}>|undefined{
+ const phrase=stripPoliteness(trim(source));
+ if(forbidden.test(phrase))return;
+ const row=/^(open|view|play|watch) (?:the )?(link|item|result|article|video) (?:titled|named|called) (.+?)(?: on (?:this|the current) page)?(?: in (?:a |the )?(?:new|another|same|current|this) tab)?$/i.exec(phrase);
+ if(!row)return;
+ const action=/^(?:play|watch)$/i.test(row[1])?'play':'open';
+ if((action==='play')!==/^video$/i.test(row[2]))return;
+ const title=row[3].trim().replace(/^["“']|["”']$/g,'').trim();
+ const placement=requestedTab(phrase,'current');
+ if(!title||title.length>100||/[@<>;\r\n]|https?:|\b(?:then|and\s+(?:open|click|submit|play|send|search|type))\b/i.test(title)||action==='play'&&placement!=='current')return;
+ return {kind:'named_item',action,title,placement};
+}
+
 export function summaryAuthority(clause:string):Extract<SourceAuthority,{kind:'summary'}>|undefined{
- const clean=trim(clause);
+ const clean=stripPoliteness(trim(clause));
  const excerpts=/^(?:please\s+)?(?:find|locate) (?:the )?(.{1,88}?) heading,?\s+and\s+(?:show|quote) (?:me )?the next (one|two|three|four|[1-4]) paragraphs?$/i.exec(clean);
  if(excerpts){
   const heading=trim(excerpts[1]).replace(/^["“']|["”']$/g,'').trim();
@@ -121,9 +136,9 @@ export function bindObjectiveAuthority(entries:readonly WireObjective[],goal:str
   // surrounding text or count the same source material as independent permissions.
   if(matches.length!==1||!goal.includes(entry.source)||forbidden.test(source)||covered.has(matches[0]))
    return done(fallback(source,id,dependsOn));
-  const clause=matches[0],sourceOrder=clauses.indexOf(clause);
+  const rawClause=matches[0],clause=stripPoliteness(rawClause),sourceOrder=clauses.indexOf(rawClause);
   if(sourceOrder<=lastClause)throw Error('The proposed objectives changed the user’s operation order.');
-  lastClause=sourceOrder;covered.add(clause);
+  lastClause=sourceOrder;covered.add(rawClause);
   if(!operations.test(clause)||!operations.test(source)||sideEffects.test(clause)&&capability!=='send_prompt')
    return done(fallback(clause,id,dependsOn));
   if(capability==='tab'){
@@ -160,6 +175,13 @@ export function bindObjectiveAuthority(entries:readonly WireObjective[],goal:str
    }
   }
   if(capability==='open_link'||capability==='play_media'){
+   const named=namedItemAuthority(clause);
+   if(named&&named.action===(capability==='open_link'?'open':'play')&&args.placement===named.placement&&
+     typeof args.reference==='string'&&normalize(args.reference)===normalize(named.title)&&
+     (named.placement==='current'||newTabs<3)){
+    if(named.placement==='new')newTabs++;
+    return done({...base,requirement:capability,authority:named});
+   }
    const ordinal=contextualOrdinal(clause),placement=requestedTab(clause,'current');
    if(ordinal&&typeof ordinal.position==='number'&&typeof args.reference==='string'&&goalContains(clause,args.reference)&&
       args.placement===placement&&ordinal.action===(capability==='open_link'?'open':'play')&&
@@ -249,19 +271,22 @@ export function localObjectiveProposal(goal:string):WireObjective[]|undefined{
   if(forbidden.test(source))return;
   const id='o'+(index+1),dependsOn=index?['o'+index]:[];
   const base={id,dependsOn,source};
-  const tab=tabObjective(source);
-  const reviewed=reviewedResultClause.exec(source);
-  const destination=reviewed?null:groundedDestination(source);
-  const ordinal=contextualOrdinal(source);
-  const count=presentedCount(source);
+  const command=stripPoliteness(source);
+  const tab=tabObjective(command);
+  const named=namedItemAuthority(command);
+  const reviewed=reviewedResultClause.exec(command);
+  const destination=reviewed?null:groundedDestination(command);
+  const ordinal=contextualOrdinal(command);
+  const count=presentedCount(command);
   const summary=summaryAuthority(source);
-  const discovery=pageDiscoveryAuthority(source);
-  const search=/^(?:please\s+)?search\s+(?:(google|youtube|you tube)\s+)?for\s+(.+)$/i.exec(source);
+  const discovery=pageDiscoveryAuthority(command);
+  const search=/^(?:please\s+)?search\s+(?:(google|youtube|you tube)\s+)?for\s+(.+)$/i.exec(command);
   const query=search?.[2].replace(/\s+(?:in|on)\s+(?:a |the )?(?:new|another|separate|same|current|this|existing) tab$/i,'').trim();
   if(discovery)entries.push({...base,capability:'summarize_page',args:{instruction:source}});
   else if(query&&query.length<=200&&!/@|https?:|[\r\n]/i.test(query))entries.push({...base,capability:'catalog_search',args:{query,placement:requestedTab(source,'current')}});
   else if(tab&&tab.count===1&&tab.operation!=='back')entries.push({...base,capability:'tab',args:{operation:tab.operation,count:1}});
   else if(reviewed)entries.push({...base,capability:'open_link',args:{reference:reviewed[1],selector:null,placement:requestedTab(source,'current')}});
+  else if(named)entries.push({...base,capability:named.action==='play'?'play_media':'open_link',args:{reference:named.title,placement:named.placement}});
   else if(destination&&!destination.follow)entries.push({...base,capability:'navigate',args:{destination:destination.reference,placement:destination.tab}});
   else if(ordinal&&typeof ordinal.position==='number')entries.push({...base,capability:ordinal.action==='play'?'play_media':'open_link',args:{reference:source,placement:requestedTab(source,'current')}});
   else if(count)entries.push({...base,capability:'list_items',args:{count}});

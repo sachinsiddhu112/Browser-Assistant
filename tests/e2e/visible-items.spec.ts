@@ -131,6 +131,15 @@ test('BA-20/25: resolves page items, searches YouTube without autoplay and verif
   await expect(panel.getByRole('status')).toContainText('Opened Gamma guide in a new tab');
   await expect(site).toHaveURL('https://example.com/catalog');
   await gamma.close();
+  await site.route('https://example.com/gamma',r=>r.fulfill({contentType:'text/html',body:'<main>Gamma verified</main>'}));
+  await site.goto('https://example.com/ambiguous');
+  const beforeNamed=await panel.evaluate(()=>(globalThis as any).itemRequests.length);
+  await run('Could you open https://example.com/catalog in this tab; then would you open the link titled Gamma guide on this page please');
+  await panel.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
+  await expect(site).toHaveURL('https://example.com/gamma');
+  await expect(panel.locator('.task-outcome summary')).toContainText('completed (2/2 verified)');
+  expect(await panel.evaluate(()=>(globalThis as any).itemRequests.length)).toBe(beforeNamed);
+  await site.goto('https://example.com/catalog');
   await run('Open the hidden item');
   await expect(panel.getByRole('status')).toContainText('No eligible visible item matched');
   await expect(site).toHaveURL('https://example.com/catalog');
