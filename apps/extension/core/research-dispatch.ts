@@ -91,11 +91,20 @@ export class ResearchDispatch {
     throw Error('The research tab changed before verification.');
    return tab;
   };
+  const staged=async(tabId:number)=>{
+   // Older Chrome versions redact extension-owned tab URLs without the broad
+   // tabs permission. The packaged page can verify its own exact nonce and
+   // returning browser-tab identity without requesting that permission.
+   const proof=await browser.runtime.sendMessage({type:'RESEARCH_STAGE_PROBE',stage}).catch(()=>null);
+   return proof?.stage===stage&&proof.tabId===tabId&&proof.windowId===this.windowId&&
+    proof.active===active&&proof.incognito===false;
+  };
   const waitFor=async(tabId:number,expected:string)=>{
    for(let i=0;i<70;i++){
     signal.throwIfAborted();
     const tab=await boundTab(tabId,expected);
-    if(tab.status==='complete'&&tab.url===expected&&!tab.pendingUrl)return;
+    if(tab.status==='complete'&&!tab.pendingUrl&&
+     (expected===stage?await staged(tabId):tab.url===expected))return;
     await new Promise(resolve=>setTimeout(resolve,140));
    }
    throw Error('The expected research page did not load.');
@@ -116,7 +125,8 @@ export class ResearchDispatch {
    landing=await this.run('research_navigate',async()=>{
     await permission();
     const fresh=await boundTab(tab.outcome,stage);
-    if(fresh.url!==stage||fresh.status!=='complete'||fresh.pendingUrl)throw Error('The new research tab changed.');
+    if(fresh.status!=='complete'||fresh.pendingUrl||!await staged(tab.outcome))
+     throw Error('The new research tab changed.');
     signal.throwIfAborted();
    },async()=>{
     try{await browser.tabs.update(tab.outcome,{url})}catch{/* Observe this exact known tab; do not send another navigation. */}
