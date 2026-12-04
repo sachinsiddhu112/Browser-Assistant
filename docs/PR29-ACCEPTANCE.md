@@ -285,3 +285,5 @@ Historical page choices use the verified live browser tab title and tab number. 
 - Same-tab public catalog return requires an exact previously observed safe source, live destination proof, explicit site review and a fresh match for the observed ordinal prefix. It does not execute Chrome Back or replay private, ambiguous or unbound URLs.
 - Session accounting independently caps nested effects and blocks duplicate writes across revisions. Exported diagnostics validate a structural allowlist; transcript text and arbitrary tool payloads are excluded.
 - Exact Chromium workflows include a verified third-result return and a drifting counterpart, named lazy discovery with a stable/replaced anchor, the ten novel compound fixture cases, and stopping a real synthetic navigation after dispatch while retaining an uncertain durable attempt.
+
+The integrated browser run passed all new fixture cases. One existing undo fixture initially reached the worker before its extension storage API was ready. It now waits for the extension background and that API before setting up the test; its behavioral assertions are unchanged.

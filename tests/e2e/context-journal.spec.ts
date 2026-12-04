@@ -90,7 +90,14 @@ for(const scoped of [false,true])test(scoped
  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
   args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
  try{
-  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  // Wait for this extension's background worker and API bindings, not
+  // whichever Chromium service worker reports registration first.
+  const isExtensionWorker=(candidate:{url():string})=>{
+   const url=new URL(candidate.url());
+   return url.protocol==='chrome-extension:'&&url.pathname==='/background.js';
+  };
+  const worker=context.serviceWorkers().find(isExtensionWorker)??await context.waitForEvent('serviceworker',{predicate:isExtensionWorker});
+  await expect.poll(()=>worker.evaluate(()=>typeof globalThis.chrome?.storage?.local?.set==='function').catch(()=>false)).toBe(true);
   if(scoped)await worker.evaluate(()=>chrome.storage.local.set({'assistant.context.durableHistory':true}));
   await context.route('https://example.com/**',r=>r.fulfill({contentType:'text/html',body:'<main>Undo fixture</main>'}));
   const source=await context.newPage();await source.goto('https://example.com/');
