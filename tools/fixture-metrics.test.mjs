@@ -41,3 +41,24 @@ test('exports only structural samples from successful, explicitly instrumented f
  assert.doesNotMatch(JSON.stringify(summary),/DO-NOT-EXPORT|\/secret\/path/);
  assert.equal(summary.taskOutcomes,null);
 });
+
+test('accepts separately asserted command samples within one successful fixture and preserves unknowns',()=>{
+ const attachment=(id,data={})=>({
+  name:'verified-browser-command-metrics-v2',contentType:'application/json',
+  body:Buffer.from(JSON.stringify({id,outcome:'partial',taskResultMs:55,...data})).toString('base64'),
+ });
+ const report={suites:[{specs:[{title:'combined browser workflow',tests:[{status:'expected',results:[{status:'passed',attachments:[
+  attachment('BA-06',{tabsCreated:1,cloudRequests:0,privateBody:'DO-NOT-EXPORT'}),
+  attachment('BA-07',{responsesVerified:1}),
+  attachment('BA-02',{tabsCreated:1}),attachment('BA-02',{tabsCreated:2}),
+  attachment('BA-08',{tabsCreated:-1}),attachment('not-ba'),
+ ]}]}]}]}]};
+ const samples=fixtureMetrics(report,'c'.repeat(40)).measuredCommandSamples.taggedCases;
+ assert.deepEqual(Object.keys(samples),['BA-06','BA-07']);
+ assert.equal(samples['BA-06'][0].tabsCreated,1);
+ assert.equal(samples['BA-06'][0].cloudRequests,0);
+ assert.equal(samples['BA-06'][0].responsesVerified,null);
+ assert.equal(samples['BA-07'][0].responsesVerified,1);
+ assert.equal(samples['BA-07'][0].submissionsObserved,null);
+ assert.doesNotMatch(JSON.stringify(samples),/DO-NOT-EXPORT/);
+});

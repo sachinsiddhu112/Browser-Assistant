@@ -1,9 +1,10 @@
+import {measureCommand} from './command-metrics';
 import {test,expect,chromium} from '@playwright/test';
 import {resolve} from 'node:path';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 
-test('BA-20/25: resolves page items, searches YouTube without autoplay and verifies a reviewed video',async()=>{
+test('BA-20/25: resolves page items, searches YouTube without autoplay and verifies a reviewed video',async({},testInfo)=>{
  const dir=await mkdtemp(resolve(tmpdir(),'assistant-visible-items-'));
  const extension=resolve('apps/extension/.output/chrome-mv3-test');
  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
@@ -189,6 +190,7 @@ test('BA-20/25: resolves page items, searches YouTube without autoplay and verif
   expect(await site.locator('video').evaluate(el=>({paused:(el as HTMLVideoElement).paused,muted:(el as HTMLVideoElement).muted}))).toEqual({paused:true,muted:false});
   const before=context.pages().length;
   const pendingTab=context.waitForEvent('page');
+  const playbackMetrics=measureCommand(),beforeWatch=loads.length;
   await run('Open YouTube in a new tab, search for JavaScript event loop, and play the first video.');
   await panel.getByRole('region',{name:'Website access review'}).getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
   const compound=await pendingTab;
@@ -203,6 +205,8 @@ test('BA-20/25: resolves page items, searches YouTube without autoplay and verif
   await expect(panel.getByRole('status')).toContainText('The video is playing muted',{timeout:12000});
   await expect(panel.locator('.task-outcome summary')).toContainText('completed (3/3 verified)');
   expect(loads).toEqual(['zyxwvutsrqp','lmnopqrstuv','abcdefghijk']);
+  await playbackMetrics(testInfo,'BA-05','completed',{verifiedObjectives:3,tabsCreated:context.pages().length-before,
+   playbacksVerified:loads.length-beforeWatch});
   await site.goto('https://www.youtube.com/results?search_query=JavaScript%20closures');
   await run('Play the first video.');
   await expect(review).toContainText('First song');

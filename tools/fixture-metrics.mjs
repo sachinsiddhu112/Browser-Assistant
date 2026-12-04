@@ -6,21 +6,45 @@ import {fileURLToPath} from 'node:url';
 
 const outcomes=['expected','unexpected','flaky','skipped'];
 const attachmentName='verified-browser-command-metrics-v1';
+const scopedAttachmentName='verified-browser-command-metrics-v2';
+const benchmarkId=/^BA-(?:0[1-9]|[1-4][0-9]|50)$/;
 const commandOutcomes=['completed','partial','blocked','uncertain'];
 const sampleFields=['taskResultMs','verifiedEffects','auxiliaryEffectCalls','effectCalls','wrongTargets','cloudCalls','onDeviceCalls','historicalClarifications'];
+const scopedCounts=['verifiedObjectives','tabsCreated','navigationsObserved','playbacksVerified',
+ 'submissionsObserved','responsesVerified','cloudRequests','onDeviceRequests','readRows','readPages','resultItems','summaryPoints',
+ 'muteChangesVerified','zoomChangesVerified'];
+const validCount=value=>Number.isSafeInteger(value)&&value>=0;
 
-function commandSample(run){
- if(run?.status!=='passed'||!Array.isArray(run.attachments))return null;
+function commandSamples(run,legacyId){
+ if(run?.status!=='passed'||!Array.isArray(run.attachments))return [];
+ const samples=new Map(),duplicates=new Set();
+ if(legacyId){
+  const legacy=legacyCommandSample(run);
+  if(legacy)samples.set(legacyId,legacy);
+ }
+ for(const entry of run.attachments){
+  if(entry?.name!==scopedAttachmentName)continue;
+  const parsed=attachmentObject(entry);
+  if(typeof parsed?.id!=='string'||!benchmarkId.test(parsed.id)||!commandOutcomes.includes(parsed.outcome)||
+    !validCount(parsed.taskResultMs)||!scopedCounts.every(key=>parsed[key]===undefined||validCount(parsed[key])))continue;
+  if(samples.has(parsed.id)){duplicates.add(parsed.id);continue}
+  samples.set(parsed.id,{outcome:parsed.outcome,taskResultMs:parsed.taskResultMs,
+   ...Object.fromEntries(scopedCounts.map(key=>[key,parsed[key]??null]))});
+ }
+ return [...samples].filter(([id])=>!duplicates.has(id));
+}
+
+function attachmentObject(entry){
+ if(entry?.contentType!=='application/json'||typeof entry.body!=='string'||entry.body.length>1024)return null;
+ try{return JSON.parse(Buffer.from(entry.body,'base64').toString('utf8'))}catch{return null}
+}
+
+function legacyCommandSample(run){
  const attachments=run.attachments.filter(a=>a?.name===attachmentName);
  if(attachments.length!==1)return null;
- const entry=attachments[0];
- if(entry.contentType!=='application/json'||typeof entry.body!=='string'||entry.body.length>1024)return null;
- try{
-  const parsed=JSON.parse(Buffer.from(entry.body,'base64').toString('utf8'));
-  if(!commandOutcomes.includes(parsed?.outcome)||
-    !sampleFields.every(key=>Number.isSafeInteger(parsed[key])&&parsed[key]>=0))return null;
-  return {outcome:parsed.outcome,...Object.fromEntries(sampleFields.map(key=>[key,parsed[key]]))};
- }catch{return null}
+ const parsed=attachmentObject(attachments[0]);
+ if(!commandOutcomes.includes(parsed?.outcome)||!sampleFields.every(key=>validCount(parsed[key])))return null;
+ return {outcome:parsed.outcome,...Object.fromEntries(sampleFields.map(key=>[key,parsed[key]]))};
 }
 const percentile=(ordered,fraction)=>ordered.length?ordered[Math.max(0,Math.ceil(fraction*ordered.length)-1)]:null;
 
@@ -43,12 +67,10 @@ export function fixtureMetrics(report,commit){
     if(id){
      const row=cases.get(id)??{expected:0,unexpected:0,flaky:0,skipped:0,unknown:0,fixtureAttempts:0};
      row[status??'unknown']++;row.fixtureAttempts+=runs.length;cases.set(id,row);
-     for(const run of runs){
-      const sample=commandSample(run);
-      if(!sample)continue;
-      const samples=measuredCommands.get(id)??[];
-      samples.push(sample);measuredCommands.set(id,samples);
-     }
+    }
+    for(const run of runs)for(const [sampleId,sample] of commandSamples(run,id)){
+     const samples=measuredCommands.get(sampleId)??[];
+     samples.push(sample);measuredCommands.set(sampleId,samples);
     }
    }
   }

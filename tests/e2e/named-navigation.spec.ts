@@ -1,3 +1,4 @@
+import {measureCommand} from './command-metrics';
 import {stubAgentPlan} from './agent-fixtures';
 import {test,expect,chromium} from '@playwright/test';
 import {resolve} from 'node:path';
@@ -183,7 +184,7 @@ for(const [id,goal] of [
  ['BA-02','Open GitHub in the current tab.'],
  ['BA-44','Open GitHub in this tab.'],
  ['BA-48','Open GitHub in the current tab.'],
-] as const)test(id+(id==='BA-48'?' denies navigation if Chrome access is revoked':' opens the trusted GitHub address in the original tab'),async()=>{
+] as const)test(id+(id==='BA-48'?' denies navigation if Chrome access is revoked':' opens the trusted GitHub address in the original tab'),async({},testInfo)=>{
  const dir=await mkdtemp(resolve(tmpdir(),'assistant-ba02-'));
  const extension=resolve('apps/extension/.output/chrome-mv3-test');
  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
@@ -213,6 +214,7 @@ for(const [id,goal] of [
     return false;
    };
   });
+  const sample=measureCommand();
   await panel.getByRole('textbox',{name:'Command'}).fill(goal);
   await source.bringToFront();
   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
@@ -237,6 +239,7 @@ for(const [id,goal] of [
   expect((await worker.evaluate(async()=>(await chrome.tabs.query({url:'https://github.com/'}))[0].id))).toBe(originalTab);
   expect(context.pages()).toHaveLength(baseline);
   expect(visits).toBe(1);
+  if(id==='BA-02')await sample(testInfo,id,'completed',{verifiedObjectives:1,navigationsObserved:visits,tabsCreated:context.pages().length-baseline});
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
 

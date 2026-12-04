@@ -1,10 +1,11 @@
+import {measureCommand} from './command-metrics';
 import {chromium,expect,test} from '@playwright/test';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
 
 const command='Open GitHub in a new tab, search for NestJS repositories, identify three repositories with the most stars among the results, compare their descriptions, and open the repository with the highest star count.';
-for(const tied of [false,true])test('BA-10: compares rendered repository evidence '+(tied?'and stops for ties':'and opens the reviewed unique winner'),async()=>{
+for(const tied of [false,true])test('BA-10: compares rendered repository evidence '+(tied?'and stops for ties':'and opens the reviewed unique winner'),async({},testInfo)=>{
  const profile=await mkdtemp(resolve(tmpdir(),'assistant-github-benchmark-'));
  const extension=resolve('apps/extension/.output/chrome-mv3-test');
  const context=await chromium.launchPersistentContext(profile,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
@@ -39,6 +40,7 @@ for(const tied of [false,true])test('BA-10: compares rendered repository evidenc
     return new Promise(resolve=>{fixture.release=()=>resolve(tab)});
    };
   });
+  const sample=measureCommand();
   await panel.getByRole('textbox',{name:'Command'}).fill(command);
   await start.bringToFront();
   const initialCount=context.pages().length,newTab=context.waitForEvent('page');
@@ -72,6 +74,8 @@ for(const tied of [false,true])test('BA-10: compares rendered repository evidenc
   expect(context.pages()).toHaveLength(initialCount+1);
   expect(visits).toEqual(['https://github.com/',expectedSearch,...(tied?[]:['https://github.com/nestjs/nest'])]);
   expect(await panel.evaluate(()=>(globalThis as any).repoFixture.planner)).toBe(0);
+  if(!tied)await sample(testInfo,'BA-10','completed',{verifiedObjectives:4,tabsCreated:context.pages().length-initialCount,
+   navigationsObserved:visits.length,cloudRequests:0,resultItems:3});
  }finally{await context.close();await rm(profile,{recursive:true,force:true})}
 });
 

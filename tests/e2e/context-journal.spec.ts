@@ -1,3 +1,4 @@
+import {measureCommand} from './command-metrics';
 import {chromium,expect,test} from '@playwright/test';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -84,7 +85,7 @@ test('durable execution history is opt-in, relational, private, and deletable fr
 
 for(const scoped of [false,true])test(scoped
  ? 'BA-35 and BA-36: undo only zoom, then decline to undo a non-reversible tab action'
- : 'BA-34: undo follows only the previous turn and restores the verified nondefault tab settings',async()=>{
+ : 'BA-34: undo follows only the previous turn and restores the verified nondefault tab settings',async({},testInfo)=>{
  const dir=await mkdtemp(resolve(tmpdir(),'assistant-undo-'));
  const extension=resolve('apps/extension/.output/chrome-mv3-test');
  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
@@ -123,10 +124,12 @@ for(const scoped of [false,true])test(scoped
    await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
   };
   const read=()=>worker.evaluate(async id=>({muted:(await chrome.tabs.get(id)).mutedInfo?.muted,zoom:await chrome.tabs.getZoom(id)}),id);
+  const muteZoomMetrics=measureCommand();
   await run('Mute this tab and zoom in once.');
   await expect(result).toHaveText('Page zoom is 150%');
   expect(await read()).toEqual({muted:true,zoom:1.5});
   await expect(panel.locator('.task-outcome summary')).toContainText('completed (2/2 verified)');
+  if(!scoped)await muteZoomMetrics(testInfo,'BA-03','completed',{verifiedObjectives:2,muteChangesVerified:1,zoomChangesVerified:1});
   if(scoped){
    await run('Undo only the zoom change.');
    await expect(result).toHaveText('Restored the previous task’s 1 change.');
@@ -194,7 +197,7 @@ for(const scoped of [false,true])test(scoped
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
 
-test('a search requested in one new tab ends after that exact verified search',async()=>{
+test('a search requested in one new tab ends after that exact verified search',async({},testInfo)=>{
  const dir=await mkdtemp(resolve(tmpdir(),'assistant-search-scope-'));
  const extension=resolve('apps/extension/.output/chrome-mv3-test');
  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
@@ -224,6 +227,7 @@ test('a search requested in one new tab ends after that exact verified search',a
   },destination);
   const before=context.pages().length;
   const next=context.waitForEvent('page');
+  const searchMetrics=measureCommand();
   await panel.getByRole('textbox',{name:'Command'}).fill('Open a new tab and search Google for Agents-Kart.');
   await page.bringToFront();
   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
@@ -238,6 +242,7 @@ test('a search requested in one new tab ends after that exact verified search',a
   expect(await panel.evaluate(()=>{
    const {creates,plans}=(globalThis as any).fixtureSearchScope;return {creates,plans};
   })).toEqual({creates:1,plans:0});
+  await searchMetrics(testInfo,'BA-04','completed',{verifiedObjectives:1,tabsCreated:context.pages().length-before,cloudRequests:0});
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
 

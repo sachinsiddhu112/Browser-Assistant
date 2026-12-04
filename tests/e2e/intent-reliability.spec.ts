@@ -1,9 +1,10 @@
+import {measureCommand} from './command-metrics';
 import {test,expect,chromium} from '@playwright/test';
 import {resolve} from 'node:path';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 
-test('the extension stops after the verified tab count and checks dated Gmail receipts without inference',async()=>{
+test('the extension stops after the verified tab count and checks dated Gmail receipts without inference',async({},testInfo)=>{
  const directory=await mkdtemp(resolve(tmpdir(),'assistant-intent-reliability-'));
  const extension=resolve('apps/extension/.output/chrome-mv3-test');
  const context=await chromium.launchPersistentContext(directory,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
@@ -39,6 +40,7 @@ test('the extension stops after the verified tab count and checks dated Gmail re
   };
   const baseline=context.pages().length;
   const originalTabs=await worker.evaluate(async()=>(await chrome.tabs.query({currentWindow:true})).map(tab=>tab.id));
+  const blankMetrics=measureCommand();
   const openedBlank=context.waitForEvent('page');
   await run('Open a new tab.');
   const blank=await openedBlank;
@@ -49,6 +51,8 @@ test('the extension stops after the verified tab count and checks dated Gmail re
   const activeBlank=await worker.evaluate(async()=>(await chrome.tabs.query({active:true,lastFocusedWindow:true}))[0]?.id);
   expect(activeBlank).toBeDefined();
   expect(originalTabs).not.toContain(activeBlank);
+  await blankMetrics(testInfo,'BA-01','completed',{tabsCreated:context.pages().length-baseline,
+   cloudRequests:await panel.evaluate(()=>(window as any).intentFixture.cloudCalls)});
   await run('Open three new tabs');
   await expect(panel.locator('.result-message')).toContainText('Opened 3 new tabs');
   expect(context.pages()).toHaveLength(baseline+4);
@@ -71,6 +75,7 @@ test('the extension stops after the verified tab count and checks dated Gmail re
   await expect(panel.locator('.result-message')).toContainText('Opened the verified website in a new tab');
   const row=(subject:string,date:string)=>'<tr class="zA"><td><span class="bog">'+subject+'</span><time datetime="'+date+'">Date</time></td></tr>';
   const gmailTask="Open Gmail in a new tab, check today's job application confirmation emails, and list the company names.";
+  const gmailMetrics=measureCommand(),mailTabsBefore=context.pages().length;
   const mail=await openMailbox(gmailTask,
    '<main aria-label="Inbox"><table>'+row('Thanks for applying to Acme',dates.today)+row('Application received: Acme',dates.today)+
    row('Thank you for applying to Zenith',dates.today)+row('Thanks for applying to YesterdayCo',dates.yesterday)+
@@ -102,6 +107,8 @@ test('the extension stops after the verified tab count and checks dated Gmail re
   ]);
   expect(JSON.stringify(attempts)).not.toMatch(/Acme|Zenith|Northwind|YesterdayCo/);
   await expect(result).toContainText('page change could not be verified and was not repeated');
+  await gmailMetrics(testInfo,'BA-06','uncertain',{tabsCreated:context.pages().length-mailTabsBefore,
+   readPages:2,readRows:9,resultItems:3,cloudRequests:await panel.evaluate(()=>(window as any).intentFixture.cloudCalls)});
   await openMailbox(gmailTask,'<main aria-label="Inbox"></main><script>'+
    'setTimeout(()=>document.querySelector("main").innerHTML='+JSON.stringify('<table>'+row('Application received: DelayedCo',dates.today)+'</table>')+',850);</script>');
   await expect(result).toContainText('Employers named in those confirmations: DelayedCo');

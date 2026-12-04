@@ -1,3 +1,4 @@
+import {measureCommand} from './command-metrics';
 import {chromium,expect,test} from '@playwright/test';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -50,7 +51,7 @@ test('a model can suggest a relevant public result but only a fresh review opens
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
 
-test('benchmark BA-08: list the first three and open the second observed result in the same new tab',async()=>{
+test('benchmark BA-08: list the first three and open the second observed result in the same new tab',async({},testInfo)=>{
  const dir=await mkdtemp(resolve(tmpdir(),'assistant-list-then-open-'));
  const extension=resolve('apps/extension/.output/chrome-mv3-test');
  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
@@ -90,6 +91,7 @@ test('benchmark BA-08: list the first three and open the second observed result 
     return Response.json({decision:{kind:'search',text:'NestJS documentation',placement:'current'}});
    };
   });
+  const sample=measureCommand();
   const goal='Open Google in a new tab, search for NestJS documentation, list the first three results, and open the second result.';
   await panel.getByRole('textbox',{name:'Command'}).fill(goal);
   await starter.bringToFront();
@@ -110,5 +112,6 @@ test('benchmark BA-08: list the first three and open the second observed result 
   await expect(starter).toHaveURL('https://example.com/start');
   expect(context.pages()).toHaveLength(before+1);
   expect(visits).toEqual(['https://www.google.com/','https://www.google.com/search?q=NestJS%20documentation','https://example.org/result-2']);
+  await sample(testInfo,'BA-08','completed',{verifiedObjectives:4,tabsCreated:context.pages().length-before,navigationsObserved:visits.length});
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });

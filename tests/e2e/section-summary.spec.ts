@@ -1,3 +1,4 @@
+import {measureCommand} from './command-metrics';
 import {chromium,expect,test} from '@playwright/test';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -50,7 +51,7 @@ test('a counted on-device summary uses only the requested visible section and ve
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
 
-test('benchmark G: one new search tab, reviewed official documentation, and five local useEffect points',async()=>{
+test('benchmark G: one new search tab, reviewed official documentation, and five local useEffect points',async({},testInfo)=>{
  const dir=await mkdtemp(resolve(tmpdir(),'assistant-react-benchmark-'));
  const extension=resolve('apps/extension/.output/chrome-mv3-test');
  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
@@ -71,6 +72,7 @@ test('benchmark G: one new search tab, reviewed official documentation, and five
     '},{once:true})</script>'})});
   const starter=await context.newPage();await starter.goto('https://example.com/start');
   const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  const sample=measureCommand();
   const goal='Open a new tab, search for React official documentation, open the official website, find the section about useEffect, and summarize it in five points.';
   await panel.evaluate(({excerpts})=>{
    const state={cloud:[] as any[],local:[] as unknown[]};
@@ -136,6 +138,8 @@ test('benchmark G: one new search tab, reviewed official documentation, and five
    {id:expect.any(String),title:'Third-party tutorial',domain:'example.org'},{id:expect.any(String),title:'useEffect – React',domain:'react.dev'}]);
   expect(JSON.stringify(cloud)).not.toMatch(/ORIGIN-PAGE-ONLY|SEARCH-BODY-ONLY|UNRELATED-APPENDIX|react\.dev\/reference|Cleanup also runs/);
   expect(local).toEqual([{instruction:'Summarize the visible document',count:5,excerpts}]);
+  await sample(testInfo,'BA-09','completed',{verifiedObjectives:3,tabsCreated:context.pages().length-before,
+   navigationsObserved:searches+visits,cloudRequests:cloud.length,onDeviceRequests:local.length,summaryPoints:5});
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
 

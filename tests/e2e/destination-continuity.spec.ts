@@ -1,3 +1,4 @@
+import {measureCommand} from './command-metrics';
 import {test,expect,chromium} from '@playwright/test';
 import {resolve} from 'node:path';
 import {mkdtemp,rm} from 'node:fs/promises';
@@ -17,7 +18,7 @@ const lateSubmission=terminal==='late-submission';
 test(followup==='send'?'BA-32: resumes and approves a verified draft once':
  followup==='drift'?'BA-33: a changed draft is not sent or overwritten':
  followup==='reconcile'?'BA-40/42: rechecks a possible submission without dispatching again':
- benchmark?'BA-07: benchmark ChatGPT draft, one approved send, and independently verified response':'the '+provider+' planner waits for a delayed editor and recovers on the verified destination'+(streaming?' with response evidence: '+terminal:''),async()=>{
+ benchmark?'BA-07: benchmark ChatGPT draft, one approved send, and independently verified response':'the '+provider+' planner waits for a delayed editor and recovers on the verified destination'+(streaming?' with response evidence: '+terminal:''),async({},testInfo)=>{
  const goal=benchmark?'Open ChatGPT in a new tab, type a prompt asking it to write a morning post for X under 280 characters, submit it, and verify that a response is generated.':
   'Open ChatGPT in new tab and ask for writing a morning post for X';
  const prompt=benchmark?'Write a morning post for X under 280 characters.':'Write a short morning greeting post for X.';
@@ -99,6 +100,7 @@ test(followup==='send'?'BA-32: resumes and approves a verified draft once':
     return Response.json({decision,correlationId:'278544b2-39d1-4f38-b122-6bdd46ccde58'});
    };
   },{prompt,provider,pageOnly,benchmark});
+  const sample=measureCommand();
   await panel.getByRole('textbox',{name:'Command'}).fill(goal);
   await source.bringToFront();
   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
@@ -299,6 +301,8 @@ test(followup==='send'?'BA-32: resumes and approves a verified draft once':
     expect((await fresh.innerText()).length).toBeLessThan(280); // ASCII fixture, not a claim of automatic X counting.
     await expect(outcome.getByText('Verify that a new response finished')).toBeVisible();
     await expect(outcome.getByText('Check the response against your request')).toBeVisible();
+    if(!followup)await sample(testInfo,'BA-07','partial',{verifiedObjectives:4,
+     submissionsObserved:Number(await destination.locator('body').getAttribute('data-sends')),responsesVerified:1});
     await panel.evaluate(()=>{
      Object.defineProperty(navigator.clipboard,'writeText',{configurable:true,value:async(value:string)=>{
       Object.assign(window,{copiedDiagnosticReport:value});
