@@ -129,6 +129,14 @@ The latest completed baseline inspected, `caabe56a8e69eb71e47f7794607e565de197f4
 
 These changes were pushed on the existing PR branch. Exact-head checks and live/provider acceptance must be assessed separately. The remaining phase boundaries above have not been waived. No merge, deployment or publication was performed.
 
+### Continuation, native search, and dispatch hardening
+
+- **Continuation (3):** A rearmed pure read must match the original saved command. Successor promotion accepts only the exact stored queue suffix, with the original command, identity, revision, fingerprint and independent-read marker. The tests reject substituted criteria and injected successor tails. This does not enable replay of browser writes or arbitrary graph recovery.
+- **Native search (5):** The existing isolated-world scripted search adapter also accepts an explicitly marked native text searchbox. It binds the control ID, name, type, role and result-region ID through dispatch and verification, rejects autocomplete controls in this lane and retains the existing single-effect approval and result checks. Unit coverage exercises the new control shape and control drift. Arbitrary autocomplete selection and unsupported SPA routes remain partial.
+- **Dispatch accounting (8):** Session ledger dependency checks require current-revision transitive receipts in their original causal order. A locally revised parent cannot be verified by an inherited or older receipt; a fresh parent receipt cannot revive an earlier dependent receipt. Regression tests cover failed revision attempts, stale descendants and re-verification. This strengthens the existing accounting path, not a certification of all legacy effects.
+
+Exact-head CI is pending. The broader phase boundaries and external live/provider prerequisites remain unchanged.
+
 ## Historical implementation notes
 
 ## First implementation batch
