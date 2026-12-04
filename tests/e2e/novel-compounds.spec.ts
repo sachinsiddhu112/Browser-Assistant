@@ -269,7 +269,13 @@ test('Run task opens one reviewed tab, verifies two zoom increments on that tab,
  await f.route(target,'<main><h1>Counted settings destination</h1></main>');
  await f.worker.evaluate(()=>{
   const zooms:{tabId:number;from:number;to:number}[]=[];
-  Object.assign(globalThis,{countedZoomLog:zooms});
+  const visits:{tabId:number;url:string}[]=[];
+  Object.assign(globalThis,{countedZoomLog:zooms,countedVisitLog:visits});
+  // Extension-created tabs can commit their first request before Playwright
+  // attaches a page target. Count completed Chrome navigations independently.
+  chrome.tabs.onUpdated.addListener((tabId,change,tab)=>{
+   if(change.status==='complete'&&tab.url?.startsWith('https://'))visits.push({tabId,url:tab.url});
+  });
   chrome.tabs.onZoomChange.addListener(e=>zooms.push({tabId:e.tabId,from:Number(e.oldZoomFactor.toFixed(4)),to:Number(e.newZoomFactor.toFixed(4))}));
  });
  const before=f.context.pages().length;
@@ -283,6 +289,7 @@ test('Run task opens one reviewed tab, verifies two zoom increments on that tab,
  expect(await tabState(f.worker,f.tabId)).toEqual({muted:false,zoom:1});
  await expect.poll(()=>f.worker.evaluate(id=>(globalThis as any).countedZoomLog.filter((entry:{tabId:number;to:number})=>entry.tabId===id&&entry.to>1),id))
   .toEqual([{tabId:id,from:1,to:1.1},{tabId:id,from:1.1,to:1.25}]);
- expect(f.visits).toEqual([sourceUrl,target]);
+ await expect.poll(()=>f.worker.evaluate(()=>(globalThis as any).countedVisitLog)).toEqual([{tabId:id,url:target}]);
+ await expect(f.page).toHaveURL(sourceUrl);
  expect(f.context.pages()).toHaveLength(before+1);
 });

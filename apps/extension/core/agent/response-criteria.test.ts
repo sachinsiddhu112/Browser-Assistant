@@ -1,5 +1,5 @@
 import {describe,expect,it} from 'vitest';
-import {evaluateResponseCriteria,responseCriteria} from './response-criteria';
+import {captureStableResponseMetrics,evaluateResponseCriteria,responseCriteria} from './response-criteria';
 
 describe('independent approved response constraints',()=>{
  const original='Open ChatGPT in a new tab, type a prompt asking it to reply with exactly the text “Ready.” and nothing else, submit it, and verify that a response is generated.';
@@ -30,5 +30,23 @@ describe('independent approved response constraints',()=>{
   expect(responseCriteria(goal,'Write a post from the quote “under 280 characters”.')).toBeUndefined();
   expect(responseCriteria(goal,'Do not keep it under 280 characters.')).toBeUndefined();
   expect(responseCriteria(goal,'Write under 280 characters unless it needs more.')).toBeUndefined();
+ });
+});
+
+
+describe('optional response measurements',()=>{
+ it('requires two equal reads of the same assistant turn',async()=>{
+  const signal=new AbortController().signal;
+  const stable={responseTurnKey:'verified-reply',metrics:{asciiLength:20}} as const;
+  expect(await captureStableResponseMetrics(async()=>stable,signal)).toEqual(stable.metrics);
+  let checked=0;
+  expect(await captureStableResponseMetrics(async()=>checked++?{...stable,responseTurnKey:'replacement'}:stable,signal)).toBeUndefined();
+ });
+ it('treats unavailable measurement as review but preserves cancellation',async()=>{
+  const controller=new AbortController();
+  const broken=async()=>{throw Error('Optional content read failed')};
+  expect(await captureStableResponseMetrics(broken,controller.signal)).toBeUndefined();
+  controller.abort();
+  await expect(captureStableResponseMetrics(broken,controller.signal)).rejects.toMatchObject({name:'AbortError'});
  });
 });

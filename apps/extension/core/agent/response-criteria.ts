@@ -48,3 +48,21 @@ export function evaluateResponseCriteria(criteria:ResponseCriteria|undefined,met
   'I couldn’t reliably verify the requested response constraint. Review the response in the destination tab.':
   'Review the response in the destination tab.'};
 }
+
+
+/** A content-measurement failure is never a failed generation observation.
+ * The caller also checks tab, submitted turn, lifecycle and document identity. */
+export async function captureStableResponseMetrics(
+ capture:()=>Promise<{responseTurnKey?:string;metrics?:ResponseMetrics}|undefined>,signal:AbortSignal,
+):Promise<ResponseMetrics|undefined>{
+ try{
+  signal.throwIfAborted();
+  const first=await capture();
+  signal.throwIfAborted();
+  if(!first?.responseTurnKey||!first.metrics)return;
+  const second=await capture();
+  signal.throwIfAborted();
+  if(second?.responseTurnKey===first.responseTurnKey&&
+   JSON.stringify(second.metrics)===JSON.stringify(first.metrics))return first.metrics;
+ }catch{signal.throwIfAborted()}
+}

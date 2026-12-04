@@ -31,7 +31,7 @@ import {assertTabOriginAllowed,BLOCKED_ORIGINS_KEY} from '../blocked-origins';
 import {approvesNextMailPage,captureMailPreviews,captureApplicationEvidence,type ApplicationEvidence,type UnreadReview,type VisibleApplicationReview,verifiedApplicationReviewTargets,applicationEvidenceCriteria,gmailApplicationQuestion,nextApplicationEvidencePage,reconcilesApplicationPage,applicationMailboxAdvance,sameApplicationMailbox,requestsOpenApplicationMessage,requestsUnreadApplicationReview,requestsAmbiguousApplicationReview,captureUnreadApplicationReview,mailboxPage,privateMailbox} from '../private-mail';
 import {parseNamedSite,parseSiteIntent,type SiteIntent,type TabPlacement} from '../site-intent';
 import {captureResponseEvidence} from './response-evidence';
-import {evaluateResponseCriteria,responseCriteria} from './response-criteria';
+import {captureStableResponseMetrics,evaluateResponseCriteria,responseCriteria} from './response-criteria';
 import {semanticPage,verifyDraft,scrollObservedRankedList,scrollObservedDocument} from './semantic-page';
 import {explicitDestinationSequence,TaskState} from './task-state';
 import {runBrowserAgent,type AgentRunResult,type DiscoveryScroll} from './runtime';
@@ -538,11 +538,24 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       return {status:'uncertain',message:'The submitted turn could not be pinned for response verification. Check the AI tab.'};
      const doc=await adapter.bindDocument({tabId:tab.id,documentIds:[documentId]});
      const criteria=responseCriteria(goal,prompt);
+     const finished=(metrics?:import('./response-criteria').ResponseMetrics):import('./outcomes').PromptResponseCheck=>({
+      status:'verified',message:'A new response finished in the AI tab.',criteria:evaluateResponseCriteria(criteria,metrics),
+     });
+     const captureMetrics=criteria&&tab.url?async()=>{
+      checkSignal.throwIfAborted();
+      const [captured]=await adapter.executeScript({target:doc,func:captureResponseEvidence,args:[tab.url!,prompt,criteria]});
+      await same();checkSignal.throwIfAborted();
+      const observed=captured?.documentId===documentId?captured.result:undefined;
+      if(observed?.userTurnKey!==receipt.turnKey||observed?.users!==baseline.users+1||
+         observed.assistants!==baseline.assistants+1||!observed.promptMatches||!observed.followingUser||
+         observed.busy||observed.terminal!=='complete'||!observed.hasContent)return;
+      return observed;
+     }:undefined;
      const started=performance.now();
      let previous:ReturnType<typeof captureResponseEvidence>=null, sawBusy=false;
      while(performance.now()-started<4_400){
       checkSignal.throwIfAborted();
-      const [read]=await adapter.executeScript({target:doc,func:captureResponseEvidence,args:[tab.url,prompt,criteria]});
+      const [read]=await adapter.executeScript({target:doc,func:captureResponseEvidence,args:[tab.url,prompt]});
       await same();
       if(read?.documentId!==documentId||!read.result)return {status:'uncertain',message:'The conversation changed before its response could be verified.'};
       const current=read.result;
@@ -558,11 +571,11 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
         if(current.terminal==='interrupted')return {status:'failed',code:'RESPONSE_GENERATION_FAILED',message:'The site reports that response generation was interrupted.'};
         if(current.terminal==='error')return {status:'failed',code:'RESPONSE_GENERATION_FAILED',message:'The site reported a response error.'};
         if(current.terminal==='complete'&&!current.busy&&current.hasContent){
-         const stable=current.responseTurnKey&&previous?.responseTurnKey===current.responseTurnKey&&
-          previous.userTurnKey===receipt.turnKey&&previous.users===current.users&&previous.assistants===current.assistants&&
-          JSON.stringify(previous.metrics)===JSON.stringify(current.metrics);
-         if(!current.metrics||stable)return {status:'verified',message:'A new response finished in the AI tab.',
-          criteria:evaluateResponseCriteria(criteria,stable?current.metrics:undefined)};
+         // Lifecycle proof is independent of optional content measurements.
+         // Chrome script arguments must be JSON values: an absent optional
+         // criterion must never be serialized as an undefined slot.
+         const metrics=captureMetrics?await captureStableResponseMetrics(captureMetrics,checkSignal):undefined;
+         return finished(metrics);
         }
        }
       }
