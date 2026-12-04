@@ -170,3 +170,29 @@ it('refuses a collection whose quantity or source differs from its verified prod
   expect(()=>store.publish({...list,collection:{...list.collection,...mutation}},verified)).toThrow('Invalid verified collection source');
  expect(()=>store.publish(list,verified)).not.toThrow();
 });
+
+
+it('requires the original page evidence throughout a read, list, and item chain',()=>{
+ const ref=(objectiveId:string,outputKey:'page'|'read_page'|'collection')=>({type:'objective_output' as const,objectiveId,revision:1,outputKey});
+ const chain:BoundObjective[]=[
+  {id:'o1',requirement:'catalog_search',dependsOn:[],source:'Search Google for React',authority:{kind:'search',engine:'google',query:'React',placement:'current'}},
+  {id:'o2',requirement:'summarize_page',dependsOn:['o1'],source:'Find React on this page',authority:{kind:'page_discovery',query:'React'},input:ref('o1','page')},
+  {id:'o3',requirement:'list_items',dependsOn:['o2'],source:'List two results',authority:{kind:'list',count:2},input:ref('o2','read_page')},
+  {id:'o4',requirement:'open_link',dependsOn:['o2','o3'],source:'Open second result',authority:{kind:'item',position:2,action:'open',placement:'current'},input:ref('o3','collection'),additionalInputs:[ref('o2','read_page')]},
+ ];
+ const store=new ObjectiveOutputStore(taskId,chain),verified=new Set(['o1','o2','o3']);
+ const page={tabId:1,windowId:1,documentId:'doc',sourceKey:'a'.repeat(64)};
+ store.publish({taskId,objectiveId:'o1',revision:1,actionId:1,observationId:'page',outputKey:'page',page},verified);
+ const read={taskId,objectiveId:'o2',revision:1,actionId:2,observationId:'read',outputKey:'read_page' as const,page,read:{kind:'page_match' as const,count:1}};
+ for(const mutation of [{tabId:2},{windowId:2},{documentId:'replacement'},{sourceKey:'d'.repeat(64)}])
+  expect(()=>store.publish({...read,page:{...page,...mutation}},verified)).toThrow('Invalid verified read source');
+ store.publish(read,verified);
+ if(output.outputKey!=='collection')throw Error('Expected collection');
+ const list={...output,objectiveId:'o3',actionId:3};
+ expect(()=>store.publish({...list,collection:{...list.collection,documentId:'replacement'}},verified)).toThrow('Invalid verified collection source');
+ store.publish(list,verified);
+ expect(store.resolve('o4',ref('o2','read_page'),verified)).toEqual(read);
+ expect(store.resolve('o4',ref('o3','collection'),verified)).toEqual(list);
+ store.invalidate('o1',2);
+ expect(store.resolve('o4',ref('o3','collection'),verified)).toBeUndefined();
+});
