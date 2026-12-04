@@ -384,3 +384,60 @@ test('on-device semantic interpretation consumes every authored numbered instruc
  expect(f.context.pages()).toHaveLength(tabs);
  expect(await f.panel.evaluate(()=>(globalThis as any).structuredSequenceFixture.calls)).toBe(2);
 });
+
+test('approved unavailable-device cloud intent uses the same source-complete local binder',async({browserFixture:f})=>{
+ const search='Search Google for compiler design';
+ const read='find Handbook on this page';
+ const mute='mute this tab';
+ const command=search+', once you’re done with that, '+read+'; then '+mute+'.';
+ const url=google+'?q=compiler%20design';
+ await f.route(url,'<main><h1>Compiler Handbook</h1><p>Start with an abstract syntax tree.</p></main>');
+ await f.panel.evaluate(({search,read,mute,command})=>{
+  const state={calls:0,mutate:true,payloads:[] as unknown[]};
+  Object.assign(globalThis,{cloudIntentFixture:state});
+  Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{availability:async()=> 'unavailable'}});
+  globalThis.fetch=async(_resource,init)=>{
+   const input=JSON.parse(String(init?.body));
+   state.calls++;state.payloads.push(input);
+   if(input.goal!==command||input.mode!=='objectives'||input.snapshot.selectors.length)throw Error('Unexpected cloud input');
+   return new Response(JSON.stringify({decision:{version:1,objectives:[
+    {id:'o1',capability:'catalog_search',source:search,dependsOn:[],args:{query:'compiler design',placement:state.mutate?'new':'current'}},
+    {id:'o2',capability:'summarize_page',source:read,dependsOn:['o1'],args:{instruction:read}},
+    {id:'o3',capability:'tab',source:mute,dependsOn:['o2'],args:{operation:'mute',count:1}},
+   ]}}),{status:200,headers:{'Content-Type':'application/json'}});
+  };
+ },{search,read,mute,command});
+ const tabs=f.context.pages().length;
+ const review=f.panel.getByRole('region',{name:'Cloud intent review'});
+ await f.run(command);
+ await expect(review).toContainText(command);
+ expect(await f.panel.evaluate(()=>(globalThis as any).cloudIntentFixture.calls)).toBe(0);
+ await review.getByRole('button',{name:'Cancel'}).evaluate((b:HTMLButtonElement)=>b.click());
+ await expect(f.panel.locator('.result-message')).toContainText('No step ran.');
+ expect(await f.panel.evaluate(()=>(globalThis as any).cloudIntentFixture.calls)).toBe(0);
+ expect(f.visits).toEqual([sourceUrl]);
+ await f.run(command);
+ await expect(review).toBeVisible();
+ await review.getByRole('button',{name:'Send request once'}).evaluate((b:HTMLButtonElement)=>b.click());
+ await expect(f.panel.locator('.result-message')).toContainText('No step ran.');
+ expect(await f.panel.evaluate(()=>(globalThis as any).cloudIntentFixture.calls)).toBe(1);
+ expect(f.visits).toEqual([sourceUrl]);
+ expect(await tabState(f.worker,f.tabId)).toEqual({muted:false,zoom:1});
+ await f.panel.evaluate(()=>(globalThis as any).cloudIntentFixture.mutate=false);
+ await f.run(command);
+ await expect(review).toBeVisible();
+ await review.getByRole('button',{name:'Send request once'}).evaluate((b:HTMLButtonElement)=>b.click());
+ await f.verified(3);
+ await expect(f.panel.locator('.result-message')).toContainText('Compiler Handbook');
+ expect(f.visits).toEqual([sourceUrl,url]);
+ expect(await tabState(f.worker,f.tabId)).toEqual({muted:true,zoom:1});
+ expect(f.context.pages()).toHaveLength(tabs);
+ const payloads=await f.panel.evaluate(()=>(globalThis as any).cloudIntentFixture.payloads);
+ expect(payloads).toHaveLength(2);
+ for(const payload of payloads){
+  expect(Object.keys(payload).sort()).toEqual(['goal','mode','snapshot','version']);
+  expect(Object.keys(payload.snapshot).sort()).toEqual(['capabilities','selectors','surface']);
+  expect(payload.goal).toBe(command);
+  expect(payload.snapshot.selectors).toEqual([]);
+ }
+});

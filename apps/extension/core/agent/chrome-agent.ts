@@ -25,7 +25,7 @@ import {mediaDestination,observeMediaItems,verifyMediaPlayback} from './media-ad
 import {OrdinalDiscovery} from './item-discovery';
 import {ordinalClarificationAnchor} from './ordinal-language';
 import {bindSemanticOrdinal,semanticOrdinalAnchor,semanticOrdinalFormat,semanticOrdinalPrompt} from './semantic-ordinal';
-import {objectiveInferenceRoute,privateInferenceIntent,privateInferenceSurface} from './data-policy';
+import {objectiveInferenceRoute,privateInferenceIntent,privateInferenceSurface,publicObjectiveDisclosure} from './data-policy';
 import {objectiveCloudContext} from './inference-context';
 import {matchesPublicSearch,publicSearchAuthority,type PublicSearchAuthority} from './search-authority';
 import {tabObjective} from './browser-objectives';
@@ -53,6 +53,7 @@ import {bindPlannerReply,decideWithCloud,proposeCloudObjectives} from './planner
 import {BrowserPreflightFailure,classifyBrowserPreflight} from './recovery';
 import {PlannerFailure,type Diagnostic,type PlannerResponseMetadata} from './diagnostics';
 import {maskCloudText} from '../cloud-client';
+import {PLANNER_ORIGIN} from '../cloud-config';
 import {classifyDraftFollowup,DraftContinuations,type DraftRecord} from '../context/draft-continuation';
 import {BrowserResourceRegistry,SessionResources,type LiveResource} from '../context/resource-registry';
 import {resolveReversibleContext,isSelfContainedSearchTask} from '../context/context-manager';
@@ -79,6 +80,7 @@ type Options={
  reviewSite(site:SiteIntent,needsPermission:boolean,rememberEligible?:boolean,canDiscover?:boolean):Promise<boolean|'search'|void>;
  reviewDraft(draft:{origin:string;label:string;text:string;operation:'draft'|'send'|'select'|'expand'|'play'|'close_tab'|'open_unread_mail'|'open_mail'|'site_search'}):Promise<boolean|string>;
  reviewCloudSummary?(preview:{origin:string;text:string},signal:AbortSignal):Promise<boolean>;
+ reviewCloudObjectives?(preview:{origin:string;text:string},signal:AbortSignal):Promise<boolean>;
  pendingMail?:ReturnType<typeof pendingQuestion>;
  previousSources?:ResearchSource[];
  presented?:readonly PresentedCollection[];
@@ -2130,19 +2132,35 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     if(!blank&&(!url||!replayableCatalogUrl(url)&&publicResearchUrl(url)!==url))return stop();
     let interpreter:Awaited<ReturnType<typeof createLocalTaskModel>>|undefined;
     try{
-     // Preserve the starting live document even if the provider response is
-     // delayed. Only the request itself is sent to the on-device model.
-     const check=AbortSignal.any([signal,AbortSignal.timeout(8_000)]);
+     // The request has no observation contents, previous turns or selectors.
+     // A provider proposes intent only; local binding remains authoritative.
+     let check=AbortSignal.any([signal,AbortSignal.timeout(8_000)]);
      const before=blank?undefined:await bindPageProof(adapter,same,id,check);
-     if(!blank&&!before||await checkGuidedModel()!=='available')return stop();
-     interpreter=await createLocalTaskModel(objectivePlanPrompt+' Copy every complete request instruction verbatim in written order; use one objective per instruction and omit only the transition words between them. Preserve explicit quantities and tab placement. Never supply selectors or decide what else to do.',check);
+     if(!blank&&!before)return stop();
      const input=parseObjectivePlanInput({mode:'objectives',version:1,goal,snapshot:{
       surface:blank?'blank':'public',capabilities:publicReflowCapabilities,selectors:[]}});
-     const payload=JSON.stringify(input);
-     notePlannerRequest('on_device_objectives',new TextEncoder().encode(payload).byteLength);
-     const raw=await interpreter.prompt(payload,{signal:check,responseConstraint:objectivePlanFormat(input).schema});
+     let proposal:ObjectivePlan;
+     if(await checkGuidedModel()==='available'){
+      interpreter=await createLocalTaskModel(objectivePlanPrompt+' Copy every complete request instruction verbatim in written order; use one objective per instruction and omit only the transition words between them. Preserve explicit quantities and tab placement. Never supply selectors or decide what else to do.',check);
+      const payload=JSON.stringify(input);
+      notePlannerRequest('on_device_objectives',new TextEncoder().encode(payload).byteLength);
+      const raw=await interpreter.prompt(payload,{signal:check,responseConstraint:objectivePlanFormat(input).schema});
+      check.throwIfAborted();
+      proposal=parseObjectivePlanReply(JSON.parse(raw),input);
+     }else{
+      // No automatic escalation after an invalid local proposal. Cloud
+      // interpretation is only an unavailable-device fallback, reviewed
+      // separately from website access and every subsequent browser effect.
+      if(!options.reviewCloudObjectives||!publicObjectiveDisclosure(goal,{incognito:options.incognito,privateSurface:privateSurface()}))return stop();
+      check.throwIfAborted();
+      if(!await options.reviewCloudObjectives({origin:PLANNER_ORIGIN,text:input.goal},signal))return stop();
+      signal.throwIfAborted();
+      check=AbortSignal.any([signal,AbortSignal.timeout(16_000)]);
+      await same();
+      if(before&&!await bindPageProof(adapter,same,id,check,before)||privateSurface())return stop();
+      proposal=await proposeCloudObjectives(input,check,notePlannerResponse,bytes=>notePlannerRequest('cloud_objectives',bytes));
+     }
      check.throwIfAborted();
-     const proposal=parseObjectivePlanReply(JSON.parse(raw),input);
      if(before&&!await bindPageProof(adapter,same,id,check,before))return stop();
      await same();
      const sites:string[]=[];

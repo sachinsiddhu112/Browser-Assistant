@@ -225,6 +225,13 @@ The additional changes need exact-head CI. No live provider or account acceptanc
 - CI 47356248338 passed typecheck and 813 of 814 extension tests. The remaining new duplicate-effect regression exposed case-variant repeated clauses. Reject repeated effect clauses using normalized case and spacing before authority binding, while retaining exact repeated local discovery reads. Earlier deterministic routing and ambiguity tests now passed on that CI run.
 - Exact replacement-head verification remains required.
 
+### Phase 1 — reviewed cloud intent fallback
+
+- The source-complete public compound interpreter prefers on-device AI and uses the existing shared objective-plan backend contract only when the on-device model is unavailable and the user explicitly approves the exact request. A malformed or rejected local proposal cannot trigger cloud escalation. No document excerpts, selectors, prior turns, sensitive or redacted operands enter this fallback.
+- The Run task path rechecks the original live document before and after provider interpretation, and binds both provider results using the same local capability, source, argument and dependency checks. Approval to disclose the request does not authorize a browser effect.
+- Added disclosure-policy tests and a Chromium regression exercising cancellation, an invalid cloud proposal and a complete verified compound. Previous stabilization head 36a0415 passed typecheck, unit tests, fixture collector, staging contract smoke and build; Chromium was in progress when checked. Exact new head checks remain required.
+- This closes the missing unavailable-device approved fallback for the supported public compound lane. General semantic reference resolution and unsupported capability combinations remain separate open work; no real cloud provider or private mailbox was used in these fixtures.
+
 ## Historical implementation notes
 
 ## First implementation batch
