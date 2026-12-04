@@ -11,3 +11,22 @@ it.each([null,undefined,'a67b06c', 'https://example.org/private', 'a'.repeat(41)
  expect(buildCommitIdentity(value)).toBeUndefined();
  expect(diagnosticBuildReport('0.11.0',value,[])).toMatchObject({buildCommit:null,buildCommitStatus:'unavailable'});
 });
+
+it('exports approved structural metadata without arguments or invalid values hidden under known keys',()=>{
+ const privateText='https://example.org/private?q=PRIVATE_PAGE_TEXT';
+ const taskId='93ace01d-e3ff-f63b-cee4-7e853bf15964';
+ const polluted={
+  provider:'cloud',action:'send_prompt',stage:'verification',verification:'uncertain',recovery:1,
+  taskId,objectiveId:'o1',objective:'send_prompt',objectiveRevision:2,requirementId:'submission_confirmed',
+  code:'RECONCILIATION_REQUIRED',dispatchState:'uncertain',sideEffect:'possible',outcomeAttempt:2,
+  url:privateText,text:privateText,arguments:{query:privateText},correlationId:privateText,backendBuildCommit:privateText,
+ } as const;
+ const invalid={...polluted,action:privateText};
+ const report=diagnosticBuildReport('0.11.0',null,[polluted,invalid as unknown as typeof polluted]);
+ expect(JSON.parse(JSON.stringify(report)).events).toEqual([{
+  provider:'cloud',action:'send_prompt',stage:'verification',verification:'uncertain',recovery:1,
+  taskId,objectiveId:'o1',objective:'send_prompt',objectiveRevision:2,requirementId:'submission_confirmed',
+  code:'RECONCILIATION_REQUIRED',dispatchState:'uncertain',sideEffect:'possible',outcomeAttempt:2,
+ }]);
+ expect(JSON.stringify(report)).not.toContain('PRIVATE_PAGE_TEXT');
+});

@@ -7,6 +7,7 @@ import {resourceOutputKind,acceptsResourceOutput,objectiveInputs,type BoundObjec
 export class ObjectiveOutputStore{
  private readonly outputs=new Map<string,Output>();
  private readonly revisions=new Map<string,number>();
+ private readonly seenActions=new Set<number>();
  constructor(private readonly taskId:string,private readonly graph:readonly BoundObjective[]){
   validateObjectiveSpecs(graph);
   for(const objective of graph){
@@ -46,8 +47,22 @@ export class ObjectiveOutputStore{
   const output=VerifiedObjectiveOutput.parse(value);
   const producer=this.graph.find(o=>o.id===output.objectiveId);
   if(output.taskId!==this.taskId||output.revision!==this.revisions.get(output.objectiveId)||(!producer||(output.outputKey==='collection'?producer.requirement!=='list_items':resourceOutputKind(producer)!==output.outputKey))||
-   !this.dependenciesVerified(output.objectiveId,verified)||this.outputs.has(output.objectiveId))throw Error('Invalid verified objective output');
-  this.outputs.set(output.objectiveId,structuredClone(output));
+   !this.dependenciesVerified(output.objectiveId,verified)||this.outputs.has(output.objectiveId)||this.seenActions.has(output.actionId))throw Error('Invalid verified objective output');
+  this.outputs.set(output.objectiveId,structuredClone(output));this.seenActions.add(output.actionId);
+ }
+ /** Issue a fresh local reference for a corrected page only to its
+  * original, direct read-only consumer. Normal v1 refs stay invalidated. */
+ rebindCorrectedRead(consumerId:string,original:Reference,verified:ReadonlySet<string>){
+  const ref=ObjectiveOutputReference.parse(original),consumer=this.graph.find(row=>row.id===consumerId);
+  const receipt=this.outputs.get(ref.objectiveId);
+  if(ref.outputKey!=='page'||ref.revision!==1||!consumer||consumer.dependsOn.length!==1||
+   consumer.dependsOn[0]!==ref.objectiveId||objectiveInputs(consumer).length!==1||
+   !objectiveInputs(consumer).some(input=>input.outputKey==='page'&&input.objectiveId===ref.objectiveId&&input.revision===1)||
+   !(consumer.requirement==='list_items'&&consumer.authority.kind==='list'||consumer.requirement==='summarize_page'&&
+   (consumer.authority.kind==='summary'||consumer.authority.kind==='page_discovery'))||
+   receipt?.outputKey!=='page'||receipt.revision<=ref.revision||this.revisions.get(consumerId)!==receipt.revision||
+   this.revisions.get(ref.objectiveId)!==receipt.revision||!this.dependenciesVerified(ref.objectiveId,verified))return;
+  return {reference:{...ref,revision:receipt.revision},receipt:structuredClone(receipt)};
  }
  resolve(consumerId:string,reference:Reference,verified:ReadonlySet<string>){
   const ref=ObjectiveOutputReference.parse(reference);

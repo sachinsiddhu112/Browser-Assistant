@@ -28,12 +28,13 @@ export function captureSectionEvidence(expectedUrl:string,heading:string|number,
   return !!(rect.width&&rect.height);
  };
  const mains='main,article,[role="main"]';
+ const regions='section:is([aria-label],[aria-labelledby]),article:is([aria-label],[aria-labelledby]),[role="region"]:is([aria-label],[aria-labelledby])';
  const candidates=document.querySelectorAll<HTMLElement>('main :is('+headingSelector+'),article :is('+headingSelector+'),[role="main"] :is('+headingSelector+')');
  // A truncated index cannot establish uniqueness.
  if(candidates.length>600)return {status:'unavailable'};
  const eligible=Array.from(candidates).filter(h=>levelFor(h)&&rendered(h)&&!h.querySelector(excluded))
-  .map(h=>({node:h,label:normalized(h.innerText)}));
- let anchor:HTMLElement|undefined;
+  .map(h=>({node:h,label:clean(h.innerText),isRegion:false}));
+ let selected:(typeof eligible)[number]|undefined;
  if(typeof heading==='number'){
   // A document title is not a section. Require one shared structural root and
   // use its outermost visible section-heading level.
@@ -41,31 +42,68 @@ export function captureSectionEvidence(expectedUrl:string,heading:string|number,
   const roots=new Set(sections.map(h=>h.node.closest(mains)));
   if(roots.size>1)return {status:'ambiguous'};
   const level=Math.min(...sections.map(h=>levelFor(h.node)));
-  anchor=sections.filter(h=>levelFor(h.node)===level)[heading-1]?.node;
+  selected=sections.filter(h=>levelFor(h.node)===level)[heading-1];
  }else{
   const needle=normalized(heading),phrase=terms(needle);
   if(!phrase)return {status:'missing'};
-  const exact=eligible.filter(h=>h.label===needle);
-  // Exact labels outrank descriptive matches, but never guess among matches.
-  const descriptive=exact.length?[]:eligible.map(h=>({...h,phrase:terms(h.label)}));
-  const equivalent=descriptive.filter(h=>h.phrase===phrase);
-  const matches=exact.length?exact:equivalent.length?equivalent:descriptive.filter(h=>(' '+h.phrase+' ').includes(' '+phrase+' '));
-  if(matches.length>1)return {status:'ambiguous'};
-  anchor=matches[0]?.node;
+  const landmarks=document.querySelectorAll<HTMLElement>(regions);
+  if(landmarks.length>300)return {status:'unavailable'};
+  for(const node of landmarks){
+   if(!rendered(node)||!node.closest(mains))continue;
+   const references=node.getAttribute('aria-labelledby');
+   let label='';
+   if(references!==null){
+    const ids=clean(references).split(' ');
+    if(!ids[0]||ids.length>4||ids.some(id=>id.length>200))continue;
+    const sources=ids.map(id=>document.getElementById(id));
+    // Resolve only visible label text from this exact region, never from
+    // unrelated headings, hidden accessible names, or private descendants.
+    if(sources.some(source=>!source||source===node||!node.contains(source)||
+      source.closest(regions)!==node||!rendered(source)||source.querySelector(excluded)))continue;
+    label=clean(sources.map(source=>source!.innerText).join(' '));
+   }else{
+    label=clean(node.getAttribute('aria-label')??'');
+   }
+   if(label&&label.length<=200)eligible.push({node,label,isRegion:true});
+  }
+  const ranked=eligible.map(candidate=>{
+   const key=normalized(candidate.label),words=terms(key);
+   const rank=key===needle?3:words===phrase?2:(' '+words+' ').includes(' '+phrase+' ')?1:0;
+   return {...candidate,rank,words};
+  });
+  const best=Math.max(0,...ranked.map(candidate=>candidate.rank));
+  const matches=best?ranked.filter(candidate=>candidate.rank===best):[];
+  // A landmark and its own identically named heading identify one section.
+  // Distinct matching headings/regions still fail closed.
+  const distinct=matches.filter(candidate=>!candidate.isRegion||
+   !matches.some(other=>!other.isRegion&&other.words===candidate.words&&other.node.closest(regions)===candidate.node));
+  if(distinct.length>1)return {status:'ambiguous'};
+  selected=distinct[0];
  }
- if(!anchor)return {status:'missing'};
- const root=anchor.closest(mains);
- if(!root)return {status:'unavailable'};
+ if(!selected)return {status:'missing'};
+ const {node:anchor,isRegion}=selected;
+ const main=anchor.closest<HTMLElement>(mains);
+ if(!main)return {status:'unavailable'};
+ const region=anchor.closest<HTMLElement>(regions);
+ const root=region??main;
  const level=levelFor(anchor);
  const nodes=root.querySelectorAll<HTMLElement>(headingSelector+',p,blockquote,li,dd');
  if(nodes.length>1200)return {status:'unavailable'};
- let within=false,total=0;
+ let within=isRegion,total=0;
  const excerpts:string[]=[];
  for(const node of nodes){
   if(node===anchor){within=true;continue}
-  if(!within||node.closest(mains)!==root||!rendered(node))continue;
+  if(!within||node.closest(mains)!==main||!rendered(node))continue;
+  const nodeRegion=node.closest(regions);
+  if(nodeRegion!==region){
+   // Do not let a seemingly flat section resume after a different labeled region.
+   if(!isRegion&&!region&&nodeRegion)break;
+   continue;
+  }
   const nextLevel=levelFor(node);
   if(nextLevel){
+   // A region can have its own heading; subsection headings stop paragraph-only extraction.
+   if(isRegion&&(!paragraphsOnly||(!excerpts.length&&terms(node.innerText)===terms(selected.label))))continue;
    if(paragraphsOnly||nextLevel<=level)break;
    continue;
   }
@@ -78,7 +116,7 @@ export function captureSectionEvidence(expectedUrl:string,heading:string|number,
   excerpts.push(excerpt);total+=excerpt.length;
   if(excerpts.length>=8||total>=1800)break;
  }
- return excerpts.length?{status:'verified',heading:clean(anchor.innerText).slice(0,200),excerpts}:{status:'unavailable'};
+ return excerpts.length?{status:'verified',heading:selected.label.slice(0,200),excerpts}:{status:'unavailable'};
 }
 
 /** Read only: an exact, uniquely identified same-origin documentation link.

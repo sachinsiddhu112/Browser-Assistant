@@ -93,3 +93,24 @@ it('rejects malformed ordered graphs and substituted declared inputs before disp
  expect(()=>new ObjectiveOutputStore(taskId,[graph[0],{...graph[1],input:{...graph[1].input!,outputKey:'page'}}])).toThrow('Invalid declared objective input');
  expect(()=>new ObjectiveOutputStore(taskId,[graph[0],{...graph[1],additionalInputs:[graph[1].input!]}])).toThrow('Invalid declared objective input');
 });
+
+it('rebinds a fresh corrected page only to its original read and never accepts an old action receipt',()=>{
+ const ref={type:'objective_output' as const,objectiveId:'o1',revision:1,outputKey:'page' as const};
+ const chain:BoundObjective[]=[
+  {id:'o1',requirement:'catalog_search',dependsOn:[],source:'Search for React',authority:{kind:'search',engine:'google',query:'React',placement:'current'}},
+  {id:'o2',requirement:'summarize_page',dependsOn:['o1'],source:'Describe the page',authority:{kind:'summary'},input:ref},
+  {id:'o3',requirement:'open_link',dependsOn:['o1'],source:'Open the first result',authority:{kind:'item',action:'open',position:1,placement:'current'},input:ref},
+ ];
+ const store=new ObjectiveOutputStore(taskId,chain),verified=new Set(['o1']);
+ const original={taskId,objectiveId:'o1',revision:1,actionId:1,observationId:'old',outputKey:'page' as const,
+  page:{tabId:2,windowId:1,documentId:'old',sourceKey:'b'.repeat(64)}};
+ store.publish(original,verified);
+ expect(store.rebindCorrectedRead('o2',ref,verified)).toBeUndefined();
+ expect(store.invalidate('o1',2)).toEqual(['o1','o2','o3']);
+ expect(()=>store.publish({...original,revision:2},verified)).toThrow();
+ store.publish({...original,revision:2,actionId:2,observationId:'new',page:{...original.page,documentId:'new'}},verified);
+ expect(store.resolve('o2',ref,verified)).toBeUndefined();
+ expect(store.rebindCorrectedRead('o2',ref,verified)).toMatchObject({reference:{revision:2},receipt:{actionId:2,page:{documentId:'new'}}});
+ expect(store.rebindCorrectedRead('o3',ref,verified)).toBeUndefined();
+ expect(store.rebindCorrectedRead('o2',ref,new Set())).toBeUndefined();
+});

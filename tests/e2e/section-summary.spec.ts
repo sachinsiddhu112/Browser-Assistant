@@ -11,8 +11,8 @@ test('a counted on-device summary uses only the requested visible section and ve
  try{
   const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
   await context.route('https://example.com/**',r=>r.fulfill({contentType:'text/html; charset=utf-8',body:
-   '<main><h1>Docs</h1><p>UNRELATED-BEFORE</p><h2>Message lifecycle</h2><p>Start by opening a connection.</p><p>End by closing the connection.</p>'+
-   '<form><p>NOT-FOR-INFERENCE</p><input type="password" value="NEVER-SEND"></form><h2>Appendix</h2><p>UNRELATED-AFTER</p></main>'}));
+   '<main><h1>Docs</h1><p>UNRELATED-BEFORE</p><section aria-label="Message lifecycle"><p>Start by opening a connection.</p><p>End by closing the connection.</p>'+
+   '<form><p>NOT-FOR-INFERENCE</p><input type="password" value="NEVER-SEND"></form></section><h2>Appendix</h2><p>UNRELATED-AFTER</p></main>'}));
   const page=await context.newPage();await page.goto('https://example.com/docs');
   const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
   await panel.evaluate(()=>{

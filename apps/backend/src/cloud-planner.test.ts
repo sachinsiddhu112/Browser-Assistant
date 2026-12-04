@@ -711,3 +711,16 @@ test('planner stamps trusted version headers on error responses without echoing 
   assert.equal((await capture('not a sha')).has('X-Planner-Build-Commit'),false);
  }finally{if(original===undefined)delete process.env[key];else process.env[key]=original}
 });
+
+test('objective planning cannot cite instructions buried in a quoted operand or cut words in half',async()=>{
+ const {parseObjectivePlanInput,parseObjectivePlanReply}=await import('./objective-plan.generated');
+ const first='Search Google for “before; then open GitHub”';
+ const input=parseObjectivePlanInput({mode:'objectives',version:1,goal:first+'; then list the first three results',
+  snapshot:{surface:'public',capabilities:['catalog_search','navigate','list_items'],selectors:[]}});
+ const search={id:'o1',capability:'catalog_search',dependsOn:[],source:first,args:{query:'before; then open GitHub',placement:'current'}};
+ const list={id:'o2',capability:'list_items',dependsOn:['o1'],source:'list the first three results',args:{count:3}};
+ const reply=(proposal:unknown)=>({decision:{version:1,objectives:[search,proposal]}});
+ assert.equal(parseObjectivePlanReply(reply(list),input).objectives.length,2);
+ assert.throws(()=>parseObjectivePlanReply(reply({...list,source:'open GitHub',capability:'navigate',args:{destination:'GitHub',placement:'current'}}),input),{rule:'source'});
+ assert.throws(()=>parseObjectivePlanReply(reply({...list,source:'list the first th'}),input),{rule:'source'});
+});

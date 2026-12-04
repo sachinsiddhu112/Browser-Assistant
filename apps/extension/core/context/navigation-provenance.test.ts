@@ -1,6 +1,7 @@
 import {describe,expect,it} from 'vitest';
 import {chatKey} from '../working-chat';
-import {navigationProvenanceKey,rememberNavigation,resolveNavigationSource,returnAndSelect,restorableSearch,restorationSite} from './navigation-provenance';
+import {navigationProvenanceKey,rememberNavigation,resolveNavigationSource,returnAndSelect,restorableSearch,restorationSite,witnessedCatalog,verifiesCatalogRank,type PublicCatalogSource} from './navigation-provenance';
+import type {BoundItem} from '../agent/item-catalog';
 describe('verified search restoration',()=>{
  it('parses a return followed by an explicit ordinal, never arbitrary effects',()=>{
   expect(returnAndSelect('No go back and open third one')).toMatchObject({action:'open',position:3,placement:'current'});
@@ -66,4 +67,46 @@ it('retains only metadata for a live, ordinary source tab and never stores a URL
  await rememberNavigation(storage,1,identity,{...source,url:'https://example.com/private/catalog'},{...destination,tabId:5});
  expect(await resolveNavigationSource(storage,1,chatId,{...destination,tabId:5})).toBeUndefined();
  expect(returnAndSelect('Return to the previous page and open the second item')).toMatchObject({action:'open',position:2});
+});
+
+it('requires an exact same-tab destination proof, bounded rank evidence and a replay-eligible source',async()=>{
+ const chatId=crypto.randomUUID(),identity={chatId,taskId:crypto.randomUUID(),objectiveId:'o2',actionId:2};
+ const data:Record<string,unknown>={[chatKey(1)]:{id:chatId}};
+ const storage={get:async(keys:string[])=>Object.fromEntries(keys.map(k=>[k,data[k]])),set:async(items:Record<string,unknown>)=>{Object.assign(data,structuredClone(items))}};
+ const destination={tabId:3,url:'https://example.com/article',documentId:'destination'};
+ const source={tabId:3,url:'https://example.com/catalog',documentId:'source'};
+ const rankKeys=await witnessedCatalog(catalog());
+ expect(rankKeys).toHaveLength(3);
+ await rememberNavigation(storage,1,identity,source,destination,[]);
+ expect(await resolveNavigationSource(storage,1,chatId,destination)).toBeUndefined();
+ for(const path of ['/catalog?q=work','/catalog#chapter','/invite/abcdefg','/private/catalog','/my%2Dcatalog','/preview/0123456789abcdef0123456789abcdef']){
+  await rememberNavigation(storage,1,identity,{...source,url:'https://example.com'+path},destination,rankKeys);
+  expect(await resolveNavigationSource(storage,1,chatId,destination)).toBeUndefined();
+ }
+ await rememberNavigation(storage,1,identity,source,destination,rankKeys);
+ const verified=await resolveNavigationSource(storage,1,chatId,destination);
+ expect(verified).toEqual({engine:'public_catalog',url:source.url,sourceDocumentId:source.documentId,rankKeys});
+ expect(JSON.stringify(data[navigationProvenanceKey(1)])).not.toMatch(/article|\/second|Second item/);
+ expect(await resolveNavigationSource(storage,1,chatId,{...destination,documentId:'reloaded'})).toBeUndefined();
+ expect(await resolveNavigationSource(storage,1,chatId,{...destination,url:'https://example.com/other'})).toBeUndefined();
+ expect(await resolveNavigationSource(storage,1,chatId,destination,Date.now()+16*60_000)).toBeUndefined();
+ expect(await resolveNavigationSource(storage,1,crypto.randomUUID(),destination)).toBeUndefined();
+});
+
+function catalog():BoundItem[]{
+ return ['First','Second','Third'].map((title,index)=>({
+  id:'e'+index,observationId:'old',kind:'link',title:title+' item',url:'https://example.com/'+title.toLowerCase(),
+  position:index+1,groupId:'old group',collection:'content',
+ }));
+}
+it('proves the entire ordinal prefix, not only the selected item, on the new document',async()=>{
+ const items=catalog(),source:PublicCatalogSource={engine:'public_catalog',url:'https://example.com/catalog',sourceDocumentId:'old document',rankKeys:await witnessedCatalog(items)};
+ const fresh=items.map(item=>({...item,id:item.id+'fresh',groupId:'new group',observationId:'new'}));
+ expect(await verifiesCatalogRank(source,3,fresh)).toBe(true);
+ expect(await verifiesCatalogRank(source,4,fresh)).toBe(false);
+ expect(await verifiesCatalogRank(source,3,fresh.slice(1))).toBe(false);
+ expect(await verifiesCatalogRank(source,3,fresh.map((item,index)=>index===0?{...item,title:'Different first item'}:item))).toBe(false);
+ expect(await verifiesCatalogRank(source,3,fresh.map((item,index)=>index<2?{...item,position:2-index}:item))).toBe(false);
+ expect(await verifiesCatalogRank(source,3,[...fresh,{...fresh[2],id:'e5',groupId:'ambiguous'}])).toBe(false);
+ expect(await witnessedCatalog(fresh.map((item,index)=>index===2?{...item,url:fresh[0].url}:item))).toHaveLength(2);
 });

@@ -1,5 +1,5 @@
 import {describe,expect,it,vi} from 'vitest';
-import {captureApplicationEvidence,gmailApplicationQuestion,applicationMailboxAdvance,sameApplicationMailbox,mailboxPage,mailPreviewCount,privateMailbox,requestsTodayApplications,requestsOpenApplicationMessage,requestsUnreadApplicationReview} from './private-mail';
+import {applicationEvidenceCriteria,captureApplicationEvidence,gmailApplicationQuestion,applicationMailboxAdvance,sameApplicationMailbox,mailboxPage,mailPreviewCount,nextApplicationEvidencePage,privateMailbox,requestsTodayApplications,requestsOpenApplicationMessage,requestsUnreadApplicationReview} from './private-mail';
 describe('local inbox preview',()=>{
  it('recognizes common count and preview requests without interpreting mutations',()=>{
   expect(mailPreviewCount('read first five mails')).toBe(5);
@@ -182,4 +182,28 @@ it('binds a full mailbox navigation to the exact next page in the same account',
  expect(applicationMailboxAdvance(root+'#inbox',root+'#inbox/p2',1)).toBe('exact_next_route');
  expect(applicationMailboxAdvance(root,root+'page3',1)).toBeUndefined();
  expect(applicationMailboxAdvance(root,root.replace('/0/','/1/')+'page2',1)).toBeUndefined();
+});
+
+it('creates only the bounded local read criteria, not authorization for additional mailbox effects',()=>{
+ expect(applicationEvidenceCriteria("Please tell me which companies I applied to today")).toEqual({
+  date:'today',evidenceType:'application_confirmation',requestedFields:['company_name'],deduplicate:true
+ });
+ for(const text of [
+  "Tell me which companies I applied to today, open the first receipt",
+  "Check which employers I applied to yesterday",
+  "Find today's application confirmations and list company names and reply to them",
+ ])expect(applicationEvidenceCriteria(text)).toBeUndefined();
+});
+
+it('binds Gmail pagination to an adjacent visible range when the source supplied one',()=>{
+ const result={companies:[],scanned:2,ambiguous:0,hasMore:true,fingerprint:'fingerprint'};
+ const page=(first:number,last:number,total?:number)=>({...result,coverage:{rendered:2,uninspected:0,duplicate:0,
+  range:{first,last,total}}});
+ expect(nextApplicationEvidencePage(page(1,2,6),page(3,4,6))).toBe(true);
+ expect(nextApplicationEvidencePage(page(1,2),page(3,4))).toBe(true);
+ expect(nextApplicationEvidencePage(page(1,2,6),page(2,3,6))).toBe(false);
+ expect(nextApplicationEvidencePage(page(1,2,6),page(5,6,6))).toBe(false);
+ expect(nextApplicationEvidencePage(page(1,2,6),page(3,4,9))).toBe(false);
+ expect(nextApplicationEvidencePage(page(1,2,6),result)).toBe(false);
+ expect(nextApplicationEvidencePage(result,result)).toBe(true); // Caller still checks document and fingerprint.
 });

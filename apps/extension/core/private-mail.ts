@@ -94,10 +94,13 @@ export function gmailApplicationQuestion(text:string){
  return match&&requestsTodayApplications(match[1])?match[1]:undefined;
 }
 
-export function requestsTodayApplications(text:string){
+export type LocalApplicationCriteria={
+ date:'today'; evidenceType:'application_confirmation'; requestedFields:readonly ['company_name']; deduplicate:true;
+};
+export function applicationEvidenceCriteria(text:string):LocalApplicationCriteria|undefined{
  const coordinated=/^(?:(?:please|could you|can you)\s+)*(?:check|scan|look (?:at|in)) (?:my )?(?:e-?mails?|inbox|mailbox),?\s+and\s+((?:tell me|show me|list)\b.+)$/i.exec(text.trim());
  const s=(coordinated?.[1]??text).trim().replace(/[.!?]+$/,'').replace(/[’]/g,"'");
- if(/\b(?:not|don't|never|send|delete|archive|forward|mark|then)\b/i.test(s))return false;
+ if(/\b(?:not|don’t|don't|never|send|delete|archive|forward|mark|then|click|open|reply|download|upload|move|apply now)\b/i.test(s))return;
  // "List the company names" is an output request for the read-only scan, not
  // another mailbox action. Other clauses need their own authorized capability.
  const output=/(?:,\s*)?\band\s+(?:list|show|give me|tell me)\s+(?:the\s+)?(?:company|employer) names$/i.exec(s);
@@ -105,8 +108,9 @@ export function requestsTodayApplications(text:string){
  return /^(?:(?:please|could you|can you)\s+)*(?:check|find|show|list|tell me|look up)\b/i.test(read)&&
   /\b(?:today|today's)\b/i.test(read)&&!!(output||/\b(?:companies|employers)\b/i.test(read))&&
   /\b(?:i applied|i have applied|(?:job )?application confirmation(?:s| e-?mails?)|job applications)\b/i.test(read)&&
-  !/\band\b/i.test(read);
+  !/\band\b/i.test(read)?{date:'today',evidenceType:'application_confirmation',requestedFields:['company_name'],deduplicate:true}:undefined;
 }
+export function requestsTodayApplications(text:string){return !!applicationEvidenceCriteria(text)}
 
 export function requestsOpenApplicationMessage(raw:string){
  return /^(?:(?:please|could you|can you) )*(?:check|read|inspect) (?:this|the open|the current) gmail (?:message|email) for (?:a |an |today[’']s )?(?:job )?application (?:receipt|confirmation)[.!?]*$/i.test(raw.trim());
@@ -136,7 +140,17 @@ export function applicationMailboxAdvance(source:string,current:string,page:numb
  return sameApplicationMailbox(source,current)?'same_document' as const:undefined;
 }
 
-export type ApplicationEvidence={companies:string[];scanned:number;ambiguous:number;missingDate?:number;missingEmployer?:number;unreadable?:number;otherDateReceipts?:number;verifiedReceiptRows?:number;excluded?:{declined:number;recruiting:number;other:number};hasMore:boolean;fingerprint:string;advanced?:true};
+type ApplicationPageRange={first:number;last:number;total?:number};
+export type ApplicationEvidence={companies:string[];scanned:number;ambiguous:number;missingDate?:number;missingEmployer?:number;unreadable?:number;otherDateReceipts?:number;verifiedReceiptRows?:number;excluded?:{declined:number;recruiting:number;other:number};hasMore:boolean;fingerprint:string;advanced?:true;coverage?:{rendered:number;uninspected:number;duplicate:number;expected?:number;range?:ApplicationPageRange}};
+
+/** After an Older click, a visible Gmail range must prove the exact next
+ * window. Fixtures/UI states without a prior range fall back to the
+ * caller's separate same-document and changed-fingerprint requirements. */
+export function nextApplicationEvidencePage(previous:ApplicationEvidence,current:ApplicationEvidence){
+ const from=previous.coverage?.range,to=current.coverage?.range;
+ return !from||!!to&&to.first===from.last+1&&
+  (from.total===undefined||to.total===undefined||from.total===to.total);
+}
 /** Read rendered Gmail rows or an explicitly requested already opened message. Match structured dates and conservative
  * receipt language; never guess from the sender when the employer is unclear. */
 export function captureApplicationEvidence(expectedUrl:string,today:string,advanceFrom?:string|null,openedMessage=false,reviewedSubject?:string):ApplicationEvidence|null{
@@ -147,16 +161,41 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
  if(!main)return null;
  const visible=(el:Element)=>{
   const box=el.getBoundingClientRect();
-  return !!box.width&&!!box.height&&getComputedStyle(el).visibility==='visible'&&!el.closest('[hidden],[aria-hidden="true"]');
+  return !!box.width&&!!box.height&&getComputedStyle(el).visibility==='visible'&&!el.closest('[hidden],[inert],[aria-hidden="true"]');
  };
  const day=(date:Date)=>[date.getFullYear(),String(date.getMonth()+1).padStart(2,'0'),String(date.getDate()).padStart(2,'0')].join('-');
  const read=(el:Element|null)=>el?.textContent?.replace(/\s+/g,' ').trim().slice(0,240)??'';
+ const isCalendarDay=(value:string)=>{
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(value))return false;
+  const parsed=new Date(value+'T00:00:00.000Z');
+  return Number.isFinite(parsed.getTime())&&parsed.toISOString().slice(0,10)===value;
+ };
+ if(!isCalendarDay(today))return null;
+ const dateKey=(raw:string)=>{
+  if(isCalendarDay(raw))return raw;
+  if(/^\d{4}-\d{2}-\d{2}T/.test(raw)){
+   const time=new Date(raw);
+   return isCalendarDay(raw.slice(0,10))&&Number.isFinite(time.getTime())?day(time):undefined;
+  }
+  const stamp=raw.replace(/^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*,?\s+/i,'');
+  const english=stamp.match(/^([A-Za-z]{3,9}) (\d{1,2}),? (\d{4})(?:,| |$)/);
+  const reversed=stamp.match(/^(\d{1,2}) ([A-Za-z]{3,9}) (\d{4})(?:,| |$)/);
+  const month=(english?.[1]??reversed?.[2])?.toLowerCase();
+  if(!month)return;
+  const months=['january','february','march','april','may','june','july','august','september','october','november','december'];
+  const index=months.findIndex(full=>full===month||full.slice(0,3)===month);
+  if(index<0)return;
+  const key=(english?.[3]??reversed?.[3])+'-'+String(index+1).padStart(2,'0')+'-'+(english?.[2]??reversed?.[1])?.padStart(2,'0');
+  if(isCalendarDay(key))return key;
+ };
  const named=new Map<string,string>();
  let scanned=0,ambiguous=0,missingDate=0,missingEmployer=0,unreadable=0,otherDateReceipts=0,verifiedReceiptRows=0;
+ let rendered=0,duplicate=0,uninspected=0;
+
  const excluded={declined:0,recruiting:0,other:0};
  let hash=2166136261;
  const fingerprint=(s:string)=>{for(const c of s)hash=Math.imul(hash^c.charCodeAt(0),16777619)};
- let bodySource:{row:Element;node:Element;subject:string;body:string}|undefined;
+ let bodySource:{row:Element;node:Element;subject:string;body:string;parts:string[]}|undefined;
  if(openedMessage){
   const headings=[...main.querySelectorAll('h2.hP,.hP[role="heading"]')].filter(visible);
   const bodies=[...main.querySelectorAll('.a3s.aiL')].filter(node=>visible(node)&&!node.closest('blockquote,.gmail_quote,[data-private],[data-sensitive]'));
@@ -168,44 +207,64 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
   // sections, links, attachments and interactive controls before looking for evidence.
   const exclusion='blockquote,.gmail_quote,.gmail_signature,[hidden],[aria-hidden="true"],[data-private],[data-sensitive],a[href],form,input,textarea,script,style,iframe';
   const walker=document.createTreeWalker(node,NodeFilter.SHOW_TEXT);
-  const parts:string[]=[];
+  const parts:string[]=[],blocks=new Map<Element,string[]>(),omitted=new Set<Element>();
   let chars=0,visited=0,next:Node|null;
   while((next=walker.nextNode())){
    if(++visited>500||parts.length>=140||chars>=2400)return null;
    const parent=next.parentElement;
-   if(!parent||parent.closest(exclusion)||!visible(parent))continue;
+   if(!parent)continue;
+   const group=parent.closest('p,li,td,div,section,h1,h2,h3,h4')??parent;
+   const hidden=parent.closest(exclusion);
+   if(hidden||!visible(parent)){
+    if(hidden&&hidden!==group&&group.contains?.(hidden))omitted.add(group);
+    continue;
+   }
    const text=(next.textContent??'').replace(/\s+/g,' ').trim();
    if(text.length+chars>2400)return null;
-   if(text){parts.push(text);chars+=text.length;}
+   if(text){
+    const values=blocks.get(group)??[];values.push(text);blocks.set(group,values);
+    parts.push(text);chars+=text.length+1;
+   }
   }
   if(!parts.length)return null;
-  bodySource={row,node,subject,body:parts.join(' ')};
+  bodySource={row,node,subject,body:parts.join(' '),parts:[...blocks].filter(([group])=>!omitted.has(group)).map(([,values])=>values.join(' '))};
  }
+ const rows:{row:Element;subject:string;snippet:string;threadId:string}[]=[];
+ const rowCounts=new Map<string,number>();
  for(const row of bodySource?[bodySource.row]:main.querySelectorAll('tr.zA,[role="row"]')){
   if(!visible(row))continue;
-  const subject=bodySource?.subject??read(row.querySelector('.bog,.y6 span,[data-legacy-thread-id]'));
-  if(!subject){
-   if(row.matches?.('tr.zA')||row.querySelector('[data-legacy-thread-id],.bog,.y6')){unreadable++;fingerprint('unreadable\u001e')}
-   continue;
-  }
-  if(++scanned>150)break;
-  const snippet=bodySource?.body??read(row.querySelector('.y2'));
+  // Gmail roles can include headers and grid layout. Count a real thread row
+  // even when its subject did not render, but don't count unrelated grid rows.
+  const subjectNode=row.querySelector('.bog,.y6 span,[data-thread-subject]');
+  const subject=bodySource?.subject??read(subjectNode);
   const thread=row.querySelector('[data-legacy-thread-id]');
-  const threadId=thread?.getAttribute?.('data-legacy-thread-id')?.slice(0,100)??'';
-  // Stay local: only the volatile fingerprint binds the pagination click.
+  const flagged=bodySource||row.matches?.('tr.zA,[data-thread-id],[data-legacy-thread-id],[data-unread]')||
+   thread||row.querySelector('.bog,.y6,.y2,.xW,a[href*="#inbox/"],a[href*="#all/"]');
+  if(!flagged&&!subject)continue;
+  // Read at most 150 row previews. Keep counting only a bounded number of
+  // rendered rows so unusually large or hostile lists cannot hide omissions.
+  if(++rendered>300){uninspected++;break}
+  if(rendered>150){uninspected++;continue}
+  const snippet=bodySource?.body??read(row.querySelector('.y2'));
+  const threadId=thread?.getAttribute?.('data-legacy-thread-id')?.slice(0,100)||
+   row.getAttribute?.('data-legacy-thread-id')?.slice(0,100)||row.getAttribute?.('data-thread-id')?.slice(0,100)||'';
+  if(threadId)rowCounts.set(threadId,(rowCounts.get(threadId)??0)+1);
+  rows.push({row,subject,snippet,threadId});
+ }
+ for(const {row,subject,snippet,threadId} of rows){
+  // Stale or duplicate DOM copies can disagree. Neither copy may establish
+  // employer evidence, and no stable thread ID leaves this isolated capture.
   fingerprint(threadId+'\u001f'+subject+'\u001f'+snippet+'\u001e');
+  if(!subject){unreadable++;uninspected++;continue}
+  if(threadId&&(rowCounts.get(threadId)??0)>1){duplicate++;uninspected++;continue}
+  scanned++;
   const keys=new Set<string>();
   for(const node of Array.from(row.querySelectorAll(openedMessage?'time[datetime],.g3[title],.g3[aria-label]':'time[datetime],.xW [title],.xW[title],.xW [aria-label],.xW[aria-label]')).slice(0,12)){
-   if(bodySource&&(bodySource.node.contains(node)||!visible(node)))continue;
+   if(bodySource?.node.contains(node)||typeof node.getBoundingClientRect==='function'&&!visible(node))continue;
    for(const attr of ['datetime','title','aria-label']){
     const raw=(node.getAttribute(attr)??'').trim().slice(0,130);
     if(raw)fingerprint(attr+':'+raw+'\u001d');
-    const stamp=raw.replace(/^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*,?\s+/i,'');
-    const english=stamp.match(/^([A-Za-z]{3,9}) (\d{1,2}),? (\d{4})(?:,| |$)/);
-    const reversed=stamp.match(/^(\d{1,2}) ([A-Za-z]{3,9}) (\d{4})(?:,| |$)/);
-    const date=/^\d{4}-\d{2}-\d{2}T/.test(raw)?new Date(raw):english?new Date(english[1]+' '+english[2]+', '+english[3]):
-     reversed?new Date(reversed[2]+' '+reversed[1]+', '+reversed[3]):null;
-    const key=/^\d{4}-\d{2}-\d{2}$/.test(raw)?raw:date&&Number.isFinite(date.getTime())?day(date):undefined;
+    const key=dateKey(raw);
     if(key)keys.add(key);
    }
   }
@@ -219,7 +278,7 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
      /\b(?:schedule an interview|invite you to (?:an|a) (?:interview|assessment)|complete your application|your application is incomplete|are you interested in (?:this|a) (?:job|role|position))\b/i.test(snippet)){
    excluded.recruiting++;continue;
   }
-  if(/\bjobs? alert\b/i.test(subject)||!/\b(?:thanks? for applying|thank you for (?:applying|your application)|application (?:received|submitted|confirmation)|we (?:have )?received your application)\b/i.test(bodySource?snippet:preview)){
+  if(/\bjobs? alert\b/i.test(subject)||!/\b(?:thanks? for applying|thank you for (?:applying|your (?:job )?application)|application (?:received|submitted|confirmation)|we (?:have )?(?:successfully )?received your (?:job )?application|your (?:job )?application (?:to|at|with) .{2,80}? (?:has been|was|is) (?:successfully )?(?:received|submitted))\b/i.test(bodySource?snippet:preview)){
    excluded.other++;continue;
   }
   // A bare clock time or conflicting dates cannot verify the requested day.
@@ -227,15 +286,22 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
   if(!key){ambiguous++;missingDate++;continue}
   if(key!==today){otherDateReceipts++;continue}
   const employers=new Map<string,string>();
-  for(const text of bodySource?[snippet]:[subject,snippet]){
-   const explicit=text.match(/\b(?:thanks? for applying|thank you for (?:applying|your application)|we (?:have )?received your application) (?:to|at|with) (.{2,80}?)(?=[.!?](?:\s|$)|\s+for\s+(?:the|a|an)\b|$)/i)?.[1]
-    ??text.match(/^(?:application (?:received|submitted|confirmation))\s*[:|–-]\s*(.{2,80})$/i)?.[1]
-    ??text.match(/\byour application (?:to|at|with) (.{2,80}?) (?:has been|was|is) (?:received|submitted)\b/i)?.[1];
-   const company=explicit?.replace(/[!.]+$/,'').trim();
-   if(!company||!/^\p{L}[\p{L}\p{N} &.'-]{1,79}$/u.test(company)||
-    /\b(?:role|position|job|team|application|interview|http|received|submitted)\b/i.test(company)||
-    /^(?:linkedin|indeed|workday|greenhouse|lever|naukri|ashby|smartrecruiters|the company|our company|us)$/i.test(company))continue;
-   employers.set(company.normalize('NFKC').toLowerCase(),company);
+  // Allow several independently phrased, local receipt assertions. A conflict
+  // or an ATS standing in for the employer leaves the row unverified.
+  const surfaces=bodySource?bodySource.parts:[subject,snippet];
+  for(const text of surfaces){
+   const names=[
+    ...text.matchAll(/\b(?:thanks? for applying|thank you for (?:applying|your (?:job )?application)|we (?:have )?(?:successfully )?received your (?:job )?application) (?:to|at|with) (.{2,80}?)(?=[.!?](?:\s|$)|\s+for\s+(?:the|a|an)\b|$)/gi),
+    ...text.matchAll(/^(?:(?:job )?application (?:received|submitted|confirmation))\s*[:|–-]\s*(.{2,80})$/gi),
+    ...text.matchAll(/\byour (?:job )?application (?:to|at|with) (.{2,80}?) (?:has been|was|is) (?:successfully )?(?:received|submitted)\b/gi),
+   ];
+   for(const name of names){
+    const company=name[1].replace(/[!.]+$/,'').trim();
+    if(!company||!/^\p{L}[\p{L}\p{M}\p{N} &.'’()-]{1,79}$/u.test(company)||
+     /\b(?:role|position|job|team|application|interview|http|received|submitted)\b/i.test(company)||
+     /^(?:linkedin|indeed|workday|greenhouse|lever|naukri|ashby|smartrecruiters|the company|our company|us)$/i.test(company))continue;
+    employers.set(company.normalize('NFKC').toLowerCase(),company);
+   }
   }
   if(employers.size!==1){ambiguous++;missingEmployer++;continue}
   verifiedReceiptRows++;
@@ -243,15 +309,24 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
  }
  const next=openedMessage?[]:[...document.querySelectorAll<HTMLElement>('[role="button"],button')].filter(el=>visible(el)&&
   !el.matches('[disabled],[aria-disabled="true"]')&&[el.getAttribute('aria-label'),el.getAttribute('data-tooltip'),el.getAttribute('title')].some(label=>!!label&&/^(?:older|next page|older messages)$/i.test(label.trim())));
- const hasMore=scanned>150||next.length>0;
+ const rangeText=openedMessage?'':read(document.querySelector('.Dj'));
+ const match=/^(\d{1,3}(?:,\d{3})*|\d+)\s*[-–]\s*(\d{1,3}(?:,\d{3})*|\d+)\s+of\s+(\d{1,3}(?:,\d{3})*|\d+|many)$/i.exec(rangeText);
+ const first=match?Number(match[1].replace(/,/g,'')):0,last=match?Number(match[2].replace(/,/g,'')):0;
+ const claimedTotal=match&&!/^many$/i.test(match[3])?Number(match[3].replace(/,/g,'')):undefined;
+ const range=Number.isSafeInteger(first)&&Number.isSafeInteger(last)&&first>=1&&last>=first&&
+  (claimedTotal===undefined||Number.isSafeInteger(claimedTotal)&&claimedTotal>=last)?
+  {first,last,...claimedTotal===undefined?{}:{total:claimedTotal}}:undefined;
+ const expected=range?last-first+1:undefined;
+ if(expected!==undefined)uninspected=Math.max(uninspected,expected-scanned);
+ const hasMore=uninspected>0||next.length>0||!!range&&(range.total===undefined||last<range.total);
  if(main.closest('[aria-busy="true"]')||[...main.querySelectorAll('[aria-busy="true"]')].some(visible))return null;
- if(!scanned&&
+ if(!rendered&&expected===undefined&&
    ![...main.querySelectorAll('[role="status"]')].some(el=>visible(el)&&/^(?:No conversations|No messages match your search|Your (?:inbox|[a-z ]+ tab) is empty)[.!]?$/i.test(read(el))))return null;
- fingerprint(read(document.querySelector('.Dj')));
+ fingerprint(rangeText+'|'+rendered+'|'+uninspected);
  const page=String(hash>>>0);
- const result={companies:[...named.values()].slice(0,30),scanned:Math.min(150,scanned),ambiguous,missingDate,missingEmployer,unreadable,otherDateReceipts,verifiedReceiptRows,excluded,hasMore:hasMore||named.size>30,fingerprint:page};
+ const result={companies:[...named.values()].slice(0,30),scanned,ambiguous,missingDate,missingEmployer,unreadable,otherDateReceipts,verifiedReceiptRows,excluded,hasMore:hasMore||named.size>30,fingerprint:page,coverage:{rendered,uninspected,duplicate,...range?{range,expected}:{}}};
  if(advanceFrom!=null){
-  if(advanceFrom!==page||next.length!==1||unreadable||scanned>150||named.size>30)return null;
+  if(advanceFrom!==page||next.length!==1||uninspected||named.size>30)return null;
   next[0].click();
   return {...result,advanced:true};
  }
@@ -290,7 +365,7 @@ export function captureUnreadApplicationReview(expectedUrl:string,approved?:Unre
   if(!visible(row))continue;
   const subjectNode=row.querySelector('.bog,[data-thread-subject]');
   const subject=subjectNode?.textContent?.replace(/\s+/g,' ').trim();
-  if(!subject||!/\b(?:thanks? for applying|thank you for (?:applying|your application)|application (?:received|submitted|confirmation)|we (?:have )?received your application)\b/i.test(subject)||
+  if(!subject||!/\b(?:thanks? for applying|thank you for (?:applying|your (?:job )?application)|application (?:received|submitted|confirmation)|we (?:have )?(?:successfully )?received your (?:job )?application|your (?:job )?application (?:to|at|with) .{2,80}? (?:has been|was|is) (?:successfully )?(?:received|submitted))\b/i.test(subject)||
      /\b(?:rejection|not selected|moving forward|interview|assessment invitation|application update|complete your application)\b/i.test(subject))continue;
   if(subject.length>160){unsupportedReceipts++;continue}
   const anchor=subjectNode?.closest('a[href]');

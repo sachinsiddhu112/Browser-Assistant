@@ -101,3 +101,55 @@ test('competing historical pages require an explicit selection before activation
   await expect(source).toHaveURL('https://example.com/start');
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
+
+for(const changed of [false,true])test('reviewed same-tab catalog return '+(changed?'stops when the original ranking changed':'opens the verified third item'),async()=>{
+ const dir=await mkdtemp(resolve(tmpdir(),'assistant-same-tab-catalog-return-'));
+ const extension=resolve('apps/extension/.output/chrome-mv3-test');
+ const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
+  args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ try{
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  let catalogRequests=0;
+  await context.route('https://example.com/**',route=>{
+   const path=new URL(route.request().url()).pathname;
+   if(path!=='/catalog')return route.fulfill({contentType:'text/html',body:'<main>Article reached</main>'});
+   catalogRequests++;
+   const links=changed&&catalogRequests>1?['Second','First','Third']:['First','Second','Third'];
+   return route.fulfill({contentType:'text/html',body:'<main>'+links.map(title=>'<a href="/'+title.toLowerCase()+'">'+title+' article</a>').join('')+'</main>'});
+  });
+  const source=await context.newPage();
+  const committed:string[]=[];
+  source.on('framenavigated',frame=>{if(frame===source.mainFrame())committed.push(new URL(frame.url()).pathname)});
+  await source.goto('https://example.com/catalog');
+  const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  await panel.evaluate(()=>{
+   Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{availability:async()=> 'unavailable'}});
+   globalThis.fetch=async()=>{throw Error('Same-tab provenance must stay local')};
+  });
+  const startingPageCount=context.pages().length;
+  const submit=async(goal:string)=>{
+   await panel.getByRole('textbox',{name:'Command'}).fill(goal);
+   await source.bringToFront();await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  };
+  await submit('Open the first item on this page in this tab');
+  await expect(source).toHaveURL('https://example.com/first');
+  await expect(panel.locator('.result-message')).toContainText('Opened First article');
+  await submit('No, go back and open the third result');
+  const review=panel.getByRole('region',{name:'Website access review'});
+  await expect(review).toContainText('https://example.com/catalog');
+  await expect(source).toHaveURL('https://example.com/first');
+  expect(catalogRequests).toBe(1);
+  await review.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
+  if(changed){
+   await expect(panel.locator('.result-message')).toContainText('The original item order could not be verified');
+   await expect(source).toHaveURL('https://example.com/catalog');
+   expect(committed).toEqual(['/catalog','/first','/catalog']);
+  }else{
+   await expect(source).toHaveURL('https://example.com/third');
+   await expect(panel.locator('.result-message')).toContainText('Opened Third article');
+   expect(committed).toEqual(['/catalog','/first','/catalog','/third']);
+  }
+  expect(catalogRequests).toBe(2);
+  expect(context.pages()).toHaveLength(startingPageCount);
+ }finally{await context.close();await rm(dir,{recursive:true,force:true})}
+});

@@ -1,0 +1,54 @@
+import {expect,test} from '@playwright/test';
+import {captureApplicationEvidence} from '../../apps/extension/core/private-mail';
+
+const install=async(page:import('@playwright/test').Page)=>{
+ await page.addScriptTag({content:'globalThis.verifyMail=('+captureApplicationEvidence.toString()+')'});
+};
+const url='https://mail.google.com/mail/u/0/#inbox',today='2026-12-03';
+const row=(id:string,subject:string,date=today,snippet='')=>
+ '<tr class="zA" data-thread-id="'+id+'"><td><span class="bog">'+subject+'</span>'+
+ '<span class="y2">'+snippet+'</span><span class="xW"><time datetime="'+date+'">Date</time></span></td></tr>';
+
+test('missing rows and conflicting copies are not evidence or authority to advance Gmail',async({page})=>{
+ let clicks=0;
+ await page.exposeFunction('nextClick',()=>{clicks++});
+ await page.route('https://mail.google.com/**',route=>route.fulfill({contentType:'text/html; charset=utf-8',body:
+  '<div class="Dj">1–8 of 21</div><main><table>'+
+  row('unique-1','Application received: Example Labs')+
+  row('unique-2','Application confirmation','2026-12-03','Thank you for applying to Example Labs for the developer position.')+
+  row('duplicated','Application received: Wrong Corp')+
+  row('duplicated','Application received: Rival Corp')+
+  row('invalid-date','Thank you for applying to Invalid Labs','Feb 31, 2026')+
+  row('empty-subject','')+
+  '</table><button title="Older" onclick="nextClick()">Older</button></main>'}));
+ await page.goto(url);
+ await install(page);
+ const capture=await page.evaluate(({url,today})=>(globalThis as any).verifyMail(url,today),{url,today});
+ expect(capture).toMatchObject({
+  companies:['Example Labs'],scanned:3,verifiedReceiptRows:2,unreadable:1,missingDate:1,
+  coverage:{rendered:6,uninspected:5,duplicate:2,expected:8},hasMore:true
+ });
+ expect(JSON.stringify(capture)).not.toMatch(/Wrong Corp|Rival Corp|duplicated|invalid-date/);
+ const fingerprint=capture!.fingerprint;
+ expect(await page.evaluate(({url,today,fingerprint})=>{
+  const run=(globalThis as any).verifyMail;
+  return run(url,today,fingerprint);
+ },{url,today,fingerprint})).toBeNull();
+ expect(clicks).toBe(0);
+});
+
+test('approved open body checks explicit receipt statements without crossing excluded DOM',async({page})=>{
+ const thread=url+'/threadFixture01';
+ await page.route('https://mail.google.com/**',route=>route.fulfill({contentType:'text/html; charset=utf-8',body:
+  '<main><h2 class="hP">Application confirmation</h2><article data-message-id="m1"><time datetime="'+today+'">Today</time>'+
+  '<div class="a3s aiL">'+
+  '<p>Your job application to <strong>Example Labs (India)</strong> was successfully submitted.</p>'+
+  '<p>Thank you for applying to Fabricated <a href="/profile">Private</a> Company.</p>'+
+  '<blockquote class="gmail_quote"><p>Thank you for applying to Quoted Corp.</p></blockquote>'+
+  '</div></article></main>'}));
+ await page.goto(thread);
+ await install(page);
+ const capture=await page.evaluate(({thread,today})=>(globalThis as any).verifyMail(thread,today,null,true),{thread,today});
+ expect(capture).toMatchObject({companies:['Example Labs (India)'],verifiedReceiptRows:1});
+ expect(JSON.stringify(capture)).not.toMatch(/Fabricated|Private|Quoted Corp|threadFixture01/);
+});

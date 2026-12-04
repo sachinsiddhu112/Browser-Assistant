@@ -56,3 +56,37 @@ it('permits only two verified section navigations without crediting the summary 
  expect(()=>journal.record({...event,actionId:3})).toThrow(/navigation limit/);
  expect(journal.snapshot().attempts.every(row=>!row.objectiveVerified)).toBe(true);
 });
+
+it.each(['draft','send_prompt','select_option','expand','tab_close','mail_next','mail_thread_open'])(
+ 'does not authorize a second %s merely because the same objective was revised',operation=>{
+  const ledger=new SessionAttempts(scope);
+  const first=attempt({operation});
+  ledger.record(first);
+  ledger.record({...first,phase:'verified'});
+  expect(()=>ledger.record({...first,actionId:2,objectiveRevision:2})).toThrow(/already ran/);
+  expect(ledger.snapshot().attempts).toHaveLength(1);
+ });
+
+it('cannot downgrade an uncertain effect into a safe retry or dispatch an unrelated objective around it',()=>{
+ const ledger=new SessionAttempts(scope);
+ const first=attempt({operation:'send_prompt',objectives:[objective,{...objective,id:'o2'}]});
+ ledger.record(first);
+ ledger.record({...first,phase:'uncertain'});
+ expect(()=>ledger.record({...first,phase:'not_dispatched'})).toThrow(/does not match/);
+ expect(()=>ledger.record({...first,actionId:2,objectiveId:'o2',operation:'open_link'})).toThrow(/may already have run/);
+ expect(ledger.snapshot().attempts).toEqual([expect.objectContaining({actionId:1,phase:'uncertain'})]);
+});
+
+it.each([['discovery_scroll','list_items'],['discovery_scroll','summarize_page'],['mail_page_advance','mail_applications']])(
+ 'keeps %s within the %s objective and does not let it verify that read', (operation,requirement)=>{
+  const ledger=new SessionAttempts(scope);
+  expect(()=>ledger.record(attempt({operation}))).toThrow(/scope/);
+  const first=attempt({operation,objectives:[{...objective,requirement}]});
+  ledger.record(first);
+  expect(()=>ledger.record({...first,phase:'verified',objectiveVerified:true})).toThrow(/scope/);
+  ledger.record({...first,phase:'verified'});
+  ledger.record({...first,actionId:2});
+  ledger.record({...first,actionId:2,phase:'not_dispatched'});
+  expect(()=>ledger.record({...first,actionId:3})).toThrow(/limit/);
+  expect(ledger.snapshot().attempts.every(row=>!row.objectiveVerified)).toBe(true);
+ });

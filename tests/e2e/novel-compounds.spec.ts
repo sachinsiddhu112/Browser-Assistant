@@ -1,0 +1,265 @@
+import {chromium,expect,test as base} from '@playwright/test';
+import type {BrowserContext,Page,Route,Worker} from '@playwright/test';
+import {mkdtemp,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {resolve} from 'node:path';
+
+const sourceUrl='https://example.com/start';
+const google='https://www.google.com/search';
+const headings=['Introduction','Storage limits','Failure recovery'];
+const paragraphs=[
+ ['Read startup configuration before initialization.'],
+ ['Each namespace allows ten entries.','Old entries expire after one hour.','EXCLUDED-THIRD-PARAGRAPH.'],
+ ['Retain the previous checkpoint.','Retry transient errors only.','Report an exhausted retry budget.','Keep recovery settings local.'],
+];
+const sections='<main>'+headings.map((title,index)=>'<h2>'+title+'</h2>'+
+ paragraphs[index].map(line=>'<p>'+line+'</p>').join('')).join('')+'</main>';
+
+type Fixture={
+ context:BrowserContext;worker:Worker;page:Page;panel:Page;visits:string[];tabId:number;
+ route:(url:string|RegExp,body:string)=>Promise<void>;
+ run:(command:string)=>Promise<void>; verified:(count:number)=>Promise<void>;approve:(url:string)=>Promise<void>;
+};
+const test=base.extend<{browserFixture:Fixture}>({
+ browserFixture:async({},use)=>{
+  const directory=await mkdtemp(resolve(tmpdir(),'assistant-novel-compounds-'));
+  const extension=resolve('apps/extension/.output/chrome-mv3-test');
+  let context:BrowserContext|undefined;
+  try{
+   const browser=context=await chromium.launchPersistentContext(directory,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
+    args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+   const worker=browser.serviceWorkers()[0]??await browser.waitForEvent('serviceworker');
+   const visits:string[]=[];
+   const route=(url:string|RegExp,body:string)=>browser.route(url,(r:Route)=>r.fulfill({contentType:'text/html; charset=utf-8',body:'<!DOCTYPE html>'+body}));
+   // All normal web requests are either fixture-backed or blocked.
+   await browser.route(/^https?:\/\//,r=>r.abort());
+   browser.on('request',request=>{
+    if(request.isNavigationRequest()&&/^https?:\/\//.test(request.url()))visits.push(request.url());
+   });
+   await route(sourceUrl,'<main><h1>Eviction policies</h1><p>Cache eviction starts with the oldest unused entry.</p>'+
+    '<h2>Retry budget</h2><p>Retry at most three times.</p></main>');
+   const page=await browser.newPage();await page.goto(sourceUrl);
+   const panel=await browser.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+   const tabId=await worker.evaluate(async url=>(await chrome.tabs.query({url}))[0].id!,sourceUrl);
+   await panel.evaluate(()=>{
+    const state={cloud:0,local:[] as {instruction:string;excerpts:string[];count:number}[]};
+    Object.assign(globalThis,{novelFixture:state});
+    globalThis.fetch=async()=>{state.cloud++;throw Error('Unexpected external planner call')};
+    Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{availability:async()=> 'available',
+     create:async()=>({destroy(){},prompt:async(raw:string)=>{
+      const input=JSON.parse(raw);
+      if(input.instruction!=='Summarize the visible document')throw Error('Unexpected local planner call');
+      state.local.push(input);
+      return JSON.stringify({points:input.excerpts.slice(0,input.count)});
+     }})}});
+   });
+   const run=async(command:string)=>{
+    await panel.getByRole('textbox',{name:'Command'}).fill(command);
+    await page.bringToFront();await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+   };
+   const verified=async(count:number)=>{
+    await expect(panel.locator('.task-outcome summary')).toHaveText('Outcome: completed ('+count+'/'+count+' verified)',{timeout:15000});
+    expect(await panel.evaluate(()=>(globalThis as any).novelFixture.cloud)).toBe(0);
+   };
+   const approve=async(url:string)=>{
+    const review=panel.getByRole('region',{name:'Website access review'});
+    await expect(review).toContainText(url);
+    await review.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
+   };
+   await use({context:browser,worker,page,panel,visits,tabId,route,run,verified,approve});
+  }finally{await context?.close();await rm(directory,{recursive:true,force:true})}
+ },
+});
+
+async function tabState(worker:Worker,tabId:number){
+ return worker.evaluate(async id=>{
+  const tab=await chrome.tabs.get(id);
+  return {muted:tab.mutedInfo?.muted??false,zoom:await chrome.tabs.getZoom(id)};
+ },tabId);
+}
+
+for(const row of [
+ {command:'Find eviction policies within this document; then zoom in on this tab', count:2, evidence:'Eviction policies', muted:false, zoom:1.1},
+ {command:'Find retry budget on this page; then mute this tab; then zoom out on this page', count:3, evidence:'Retry budget', muted:true, zoom:0.9},
+] as const)test(row.command,async({browserFixture:f})=>{
+ const tabs=f.context.pages().length;
+ await f.run(row.command);
+ await f.verified(row.count);
+ await expect(f.panel.locator('.result-message')).toContainText(row.evidence);
+ const state=await tabState(f.worker,f.tabId);
+ expect(state.muted).toBe(row.muted);
+ expect(state.zoom).toBeCloseTo(row.zoom);
+ expect(f.visits).toEqual([sourceUrl]);
+ expect(f.context.pages()).toHaveLength(tabs);
+});
+
+test('Find the Storage limits heading and show the next two paragraphs; then reset the tab zoom',async({browserFixture:f})=>{
+ await f.route(sourceUrl,sections);
+ await f.page.reload();
+ await f.worker.evaluate(async id=>{await chrome.tabs.setZoomSettings(id,{mode:'automatic',scope:'per-tab'});await chrome.tabs.setZoom(id,1.25)},f.tabId);
+ await f.run('Find the Storage limits heading and show the next two paragraphs; then reset the tab zoom');
+ await f.verified(2);
+ const output=f.panel.locator('.result-message');
+ for(const text of paragraphs[1].slice(0,2))await expect(output).toContainText(text);
+ await expect(output).not.toContainText(paragraphs[1][2]);
+ await expect(output).not.toContainText(paragraphs[2][0]);
+ expect(await tabState(f.worker,f.tabId)).toEqual({muted:false,zoom:1});
+ expect(await f.panel.evaluate(()=>(globalThis as any).novelFixture.local)).toEqual([]);
+ expect(f.visits).toEqual([sourceUrl,sourceUrl]);
+});
+
+test('Summarize the third section in four points; then unmute this tab',async({browserFixture:f})=>{
+ await f.route(sourceUrl,sections);
+ await f.page.reload();
+ await f.worker.evaluate(id=>chrome.tabs.update(id,{muted:true}),f.tabId);
+ await f.run('Summarize the third section in four points; then unmute this tab');
+ await f.verified(2);
+ await expect(f.panel.locator('.result-message')).toContainText('4. '+paragraphs[2][3]);
+ expect(await f.panel.evaluate(()=>(globalThis as any).novelFixture.local)).toEqual([
+  {instruction:'Summarize the visible document',count:4,excerpts:paragraphs[2]},
+ ]);
+ expect(await tabState(f.worker,f.tabId)).toEqual({muted:false,zoom:1});
+ expect(f.visits).toEqual([sourceUrl,sourceUrl]);
+});
+
+test('Search Google for Rust lifetime elision; then find Handbook on this page',async({browserFixture:f})=>{
+ const search=google+'?q=Rust%20lifetime%20elision';
+ await f.route(search,'<main><div id="search"><a href="https://example.org/handbook"><h3>Rust Handbook</h3></a></div><p>Handbook notes on lifetime elision.</p></main>');
+ const tabs=f.context.pages().length;
+ await f.run('Search Google for Rust lifetime elision; then find Handbook on this page');
+ await f.verified(2);
+ await expect(f.panel.locator('.result-message')).toContainText('Handbook');
+ await expect(f.page).toHaveURL(search);
+ expect(f.visits).toEqual([sourceUrl,search]);
+ expect(f.context.pages()).toHaveLength(tabs);
+});
+
+test('Search Google for CSS anchor positioning; then list the first three results; then open the second result',async({browserFixture:f})=>{
+ const search=google+'?q=CSS%20anchor%20positioning';
+ const chosen='https://example.org/second';
+ await f.route(search,'<main><div id="search">'+['first','second','third','fourth'].map(label=>
+  '<a href="https://example.org/'+label+'"><h3>'+label+' CSS guide</h3></a>').join('')+'</div></main>');
+ await f.route(chosen,'<main><h1>Selected CSS guide</h1></main>');
+ const tabs=f.context.pages().length;
+ await f.run('Search Google for CSS anchor positioning; then list the first three results; then open the second result');
+ await f.verified(3);
+ await expect(f.page.getByRole('heading')).toHaveText('Selected CSS guide');
+ const output=f.panel.locator('.result-message');
+ await expect(output).toContainText('2. second CSS guide');
+ await expect(output).toContainText('3. third CSS guide');
+ await expect(output).not.toContainText('fourth CSS guide');
+ expect(f.visits).toEqual([sourceUrl,search,chosen]);
+ expect(f.context.pages()).toHaveLength(tabs);
+});
+
+test('Open GitHub in this tab; then find Changelog in this document; then zoom in',async({browserFixture:f})=>{
+ const destination='https://github.com/';
+ await f.route(destination,'<main><h1>Release Changelog</h1><p>Versioned notes for browser users.</p></main>');
+ const tabs=f.context.pages().length;
+ await f.run('Open GitHub in this tab; then find Changelog in this document; then zoom in');
+ await expect(f.panel.getByRole('region',{name:'Website access review'})).toContainText(destination);
+ expect(f.visits).toEqual([sourceUrl]);
+ expect(await tabState(f.worker,f.tabId)).toEqual({muted:false,zoom:1});
+ await f.approve(destination);
+ await f.verified(3);
+ await expect(f.panel.locator('.result-message')).toContainText('Release Changelog');
+ const state=await tabState(f.worker,f.tabId);
+ expect(state.muted).toBe(false);
+ expect(state.zoom).toBeCloseTo(1.1);
+ expect(f.visits).toEqual([sourceUrl,destination]);
+ expect(f.context.pages()).toHaveLength(tabs);
+});
+
+test('Open a blank tab; then mute this tab; then zoom out',async({browserFixture:f})=>{
+ const tabs=f.context.pages().length;
+ await f.panel.evaluate(()=>{
+  const state={zoomWrites:0};Object.assign(globalThis,{blankFixture:state});
+  const setZoom=chrome.tabs.setZoom.bind(chrome.tabs);
+  chrome.tabs.setZoom=async(id,zoom)=>{state.zoomWrites++;return setZoom(id,zoom)};
+ });
+ const newPage=f.context.waitForEvent('page');
+ await f.run('Open a blank tab; then mute this tab; then zoom out');
+ const opened=await newPage;
+ await expect(f.panel.locator('.task-outcome summary')).toHaveText('Outcome: partially completed (2/3 verified)');
+ await expect(f.panel.locator('.result-message')).toContainText('Select a regular HTTPS page before zooming.');
+ expect(await f.panel.evaluate(()=>(globalThis as any).novelFixture.cloud)).toBe(0);
+ expect(f.context.pages()).toHaveLength(tabs+1);
+ expect(f.visits).toEqual([sourceUrl]);
+ expect(await tabState(f.worker,f.tabId)).toEqual({muted:false,zoom:1});
+ const active=await f.worker.evaluate(async()=>(await chrome.tabs.query({active:true,currentWindow:true}))[0].id!);
+ expect(active).not.toBe(f.tabId);
+ expect(opened.url()).toMatch(/^(?:about:blank|chrome:\/\/new-?tab(?:-page)?\/?)$/);
+ expect(await f.worker.evaluate(async id=>(await chrome.tabs.get(id)).mutedInfo?.muted,active)).toBe(true);
+ expect(await f.panel.evaluate(()=>(globalThis as any).blankFixture.zoomWrites)).toBe(0);
+});
+
+test('Search YouTube for Berlin tram sounds; then play the second video; then find Credits on this page',async({browserFixture:f})=>{
+ const origin='https://www.youtube.com';
+ const search=origin+'/results?search_query=Berlin%20tram%20sounds';
+ const target=origin+'/watch?v=lmnopqrstuv';
+ await f.route(search,'<main><ytd-video-renderer><a id="video-title" href="/watch?v=abcdefghijk">First tram</a></ytd-video-renderer>'+
+  '<ytd-video-renderer><a id="video-title" href="/watch?v=lmnopqrstuv">Second tram</a></ytd-video-renderer>'+
+  '<ytd-video-renderer><a id="video-title" href="/watch?v=zyxwvutsrqp">Third tram</a></ytd-video-renderer></main>');
+ await f.route(target,'<main><h1>Credits</h1><p>Recorded on the tram platform.</p>'+
+  '<div id="movie_player"><video autoplay muted playsinline loop src="/fixture.wav"></video></div></main>');
+ // A five-second PCM fixture. Chrome's actual media clock, not a stubbed
+ // playback probe, is responsible for the verified playback result.
+ const audio=Buffer.alloc(44+80_000);
+ audio.write('RIFF',0);audio.writeUInt32LE(audio.length-8,4);audio.write('WAVEfmt ',8);
+ audio.writeUInt32LE(16,16);audio.writeUInt16LE(1,20);audio.writeUInt16LE(1,22);
+ audio.writeUInt32LE(8000,24);audio.writeUInt32LE(16000,28);audio.writeUInt16LE(2,32);audio.writeUInt16LE(16,34);
+ audio.write('data',36);audio.writeUInt32LE(audio.length-44,40);
+ await f.context.route(origin+'/fixture.wav',r=>r.fulfill({contentType:'audio/wav',body:audio}));
+ const tabs=f.context.pages().length;
+ await f.run('Search YouTube for Berlin tram sounds; then play the second video; then find Credits on this page');
+ const review=f.panel.getByRole('region',{name:'Media review'});
+ await expect(review).toContainText('Second tram');
+ expect(f.visits).toEqual([sourceUrl,search]);
+ await review.getByRole('button',{name:'Play this video'}).evaluate((button:HTMLButtonElement)=>button.click());
+ await f.verified(3);
+ await expect(f.panel.locator('.result-message')).toContainText('Credits');
+ await expect(f.page).toHaveURL(target);
+ await expect.poll(()=>f.page.locator('video').evaluate((video:HTMLVideoElement)=>video.currentTime)).toBeGreaterThan(0);
+ expect(f.visits).toEqual([sourceUrl,search,target]);
+ expect(f.context.pages()).toHaveLength(tabs);
+});
+
+test('Search Google for SQLite covering indexes; then open the third result in a new tab; then summarize the second section in three points',async({browserFixture:f})=>{
+ const search=google+'?q=SQLite%20covering%20indexes';
+ const selected='https://example.org/index-guide';
+ await f.route(search,'<main><div id="search"><a href="https://example.org/getting-started"><h3>First SQLite guide</h3></a>'+
+  '<a href="https://example.org/reference"><h3>Second SQLite guide</h3></a><a href="'+selected+'"><h3>Third SQLite guide</h3></a></div></main>');
+ const lines=['The covering index contains all required columns.','SQLite can read rows directly from this index.','No table lookup is necessary for this query.'];
+ await f.route(selected,'<main><h2>Overview</h2><p>PRIVATE-UNRELATED-OVERVIEW</p><h2>Covering indexes</h2>'+
+  lines.map(line=>'<p>'+line+'</p>').join('')+'<h2>Appendix</h2><p>UNRELATED-APPENDIX</p></main>');
+ // Allow Playwright's route interception to attach to the real new tab
+ // before directing it to the exact URL that the extension authorized.
+ await f.panel.evaluate(selected=>{
+  const state={} as {target?:string;release?:()=>void};Object.assign(globalThis,{thirdResultFixture:state});
+  const create=chrome.tabs.create.bind(chrome.tabs);
+  chrome.tabs.create=async options=>{
+   if(options.url!==selected)return create(options);
+   const tab=await create({...options,url:'about:blank'});
+   return new Promise(resolve=>{
+    state.target=options.url;
+    state.release=()=>resolve(tab);
+   });
+  };
+ },selected);
+ const tabs=f.context.pages().length;
+ const next=f.context.waitForEvent('page');
+ await f.run('Search Google for SQLite covering indexes; then open the third result in a new tab; then summarize the second section in three points');
+ const result=await next;
+ await expect.poll(()=>f.panel.evaluate(()=>(globalThis as any).thirdResultFixture.target)).toBe(selected);
+ await result.goto(selected);
+ await f.panel.evaluate(()=>(globalThis as any).thirdResultFixture.release());
+ await f.verified(3);
+ await expect(f.panel.locator('.result-message')).toContainText('3. '+lines[2]);
+ expect(await f.panel.evaluate(()=>(globalThis as any).novelFixture.local)).toEqual([
+  {instruction:'Summarize the visible document',count:3,excerpts:lines},
+ ]);
+ await expect(f.page).toHaveURL(search);
+ await expect(result).toHaveURL(selected);
+ expect(f.visits).toEqual([sourceUrl,search,selected]);
+ expect(f.context.pages()).toHaveLength(tabs+1);
+});

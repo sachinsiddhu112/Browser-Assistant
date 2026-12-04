@@ -250,3 +250,74 @@ it('binds an explicitly separate read to the same exact producer without relaxin
  const proposal=localObjectiveProposal(command)!;
  expect(bindObjectiveAuthority(proposal,command,()=> 'site-1')[2]).toMatchObject({independentReadAfter:'o2',dependsOn:['o1'],input:{objectiveId:'o1',outputKey:'page'}});
 });
+
+describe('literal-preserving conversational compounds',()=>{
+ it('does not split inside a quote, nor interpret a quoted tab qualifier',()=>{
+  const command='Could you search Google for “now; then later, open in a new tab”; then give me a short overview of the results in two points';
+  const proposal=localObjectiveProposal(command);
+  expect(proposal?.map(o=>o.source)).toEqual([
+   'Could you search Google for “now; then later, open in a new tab”',
+   'give me a short overview of the results in two points',
+  ]);
+  const graph=bindObjectiveAuthority(proposal!,command,()=>undefined);
+  expect(graph.map(o=>o.authority)).toEqual([
+   {kind:'search',query:'now; then later, open in a new tab',placement:'current',engine:'google'},
+   {kind:'summary',count:2},
+  ]);
+ });
+ it('preserves actual tab placement outside the quote and rejects model placement changes',()=>{
+  const command='Would you mind looking up YouTube for “tabs on this page” in a new tab; then zoom in once';
+  const proposal=localObjectiveProposal(command)!;
+  expect(bindObjectiveAuthority(proposal,command,()=>undefined)[0].authority).toEqual({
+   kind:'search',query:'tabs on this page',placement:'new',engine:'youtube',
+  });
+  const changed=[{...proposal[0],args:{...proposal[0].args,placement:'current'}},proposal[1]];
+  expect(bindObjectiveAuthority(changed,command,()=>undefined)[0].authority.kind).toBe('unsupported');
+ });
+ it.each([
+  ['Search Google for "a quote; then mute this tab', 'a quote'],
+  ['Search Google for https://example.org; then mute this tab', 'https://example.org'],
+  ['Search for titles in this website; then mute this tab', 'titles in this website'],
+ ])('does not propose incomplete or unsupported clauses: %s',(command,query)=>{
+  expect(localObjectiveProposal(command)).toBeUndefined();
+  const entry={...search,id:'o1',dependsOn:[],source:command.split(';')[0],args:{query,placement:'current'}};
+  expect(bindObjectiveAuthority([entry],command,()=>undefined)[0].authority.kind).toBe('unsupported');
+ });
+ it('handles an apostrophe without changing an exact public query',()=>{
+  const command="Look up Google's C++ style guide; then mute this tab";
+  const proposal=localObjectiveProposal(command)!;
+  expect(bindObjectiveAuthority(proposal,command,()=>undefined)[0].authority).toMatchObject({query:"Google's C++ style guide"});
+  const changed=[{...proposal[0],args:{...proposal[0].args,query:"Google's C style guide"}},proposal[1]];
+  expect(bindObjectiveAuthority(changed,command,()=>undefined)[0].authority.kind).toBe('unsupported');
+ });
+ it('binds a tab allocation and public lookup as one action with no extra tab authority',()=>{
+  const command='Open a new tab; then search Google for CSS; then find Box geometry on this page';
+  const proposal=localObjectiveProposal(command)!;
+  expect(bindObjectiveAuthority(proposal,command,()=>undefined).map(o=>o.authority)).toEqual([
+   {kind:'search',query:'CSS',placement:'new',engine:'google'},
+   {kind:'page_discovery',query:'Box geometry'},
+  ]);
+  expect(localObjectiveProposal('Open a new tab; then search Google for CSS in another tab; then mute this tab')).toBeUndefined();
+ });
+ it('does not repair effect verbs, replace the user’s count, or resolve a prohibited qualifier',()=>{
+  expect(localObjectiveProposal('Open GitHub in this tab; then muet this tab')).toBeUndefined();
+  expect(localObjectiveProposal('Open GitHub in this tab; then would you mind summarizing the page in 20 points')).toBeUndefined();
+  expect(localObjectiveProposal('Open GitHub in this tab; then don’t give me a summary of this page')).toBeUndefined();
+  expect(localObjectiveProposal('Open GitHub in this tab; then give me a summary of this page and send it')).toBeUndefined();
+ });
+ it('keeps duplicate source phrases ambiguous instead of borrowing a different occurrence',()=>{
+  const command='open a new tab; then search for CSS; then open a new tab; then search for CSS';
+  expect(localObjectiveProposal(command)).toBeUndefined();
+ });
+});
+
+it('splits plain conjunctions only after a complete, disambiguated instruction',()=>{
+ const command='Could you open GitHub in this tab and show me the first three links and open the second link';
+ const proposal=localObjectiveProposal(command);
+ expect(proposal?.map(o=>o.source)).toEqual([
+  'Could you open GitHub in this tab','show me the first three links','open the second link',
+ ]);
+ expect(bindObjectiveAuthority(proposal!,command,()=> 'site-1').map(o=>o.requirement)).toEqual(['navigate','list_items','open_link']);
+ expect(localObjectiveProposal('Search Google for quick start and open the second link; then mute this tab')).toBeUndefined();
+ expect(localObjectiveProposal('Open GitHub in this tab; then list the first three links from yesterday')).toBeUndefined();
+});

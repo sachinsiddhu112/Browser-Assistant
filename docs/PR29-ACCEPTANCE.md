@@ -170,15 +170,15 @@ Explicit “open this permitted website, then search this site” requests now k
 | Plan | Integrated and under test | Still open |
 | --- | --- | --- |
 | A. Semantic intent | Scoped structured turns, conversational wrappers, exact title and description authority, local compound compilation, validated provider proposals and ordinal repair | Open-ended natural-language compositions outside supported authority contracts |
-| B. Typed composition | Exact tab, page, playback, document-read and collection bindings; typed submitted-turn proof; revision invalidation; same-page independent reads | Rebinding and scheduling across arbitrary browser effects |
+| B. Typed composition | Exact tab, page, playback, document-read and collection bindings; typed submitted-turn proof; revision invalidation and explicit revised-page rebinding; same-page independent reads | Rebinding and scheduling across arbitrary browser effects |
 | C. Continuation | Explicit pending read/draft continuation and up to three pinned reads after a verified navigation correction | Safe continuation across other kinds of revised effects |
-| D. Item discovery | Bounded ranked discovery, title and description matching, one offscreen reveal, and overlap proof for supported recycled lists | Unrendered titles in unknown recycled lists and broader adapters |
-| E. Site/document discovery | Distinct public, current-document and validated same-origin GET flows; exact local summaries and up to two reviewed section links | Deeper and cross-origin discovery, broader summary shapes |
-| F. Gmail evidence | Local dated previews, exact Gmail wording, account-bound paging, coverage counts, evidence classes, and a separately approved, locally checked unread shortlist | Broader local extraction and scan coverage beyond the bounded visible shortlist |
-| G. Provenance | Canonical search restoration, exact retained-document activation, and user choice between competing historical pages | General same-tab restoration for non-search pages |
-| H. Dispatch | Dependency and receipt gates; capped section navigation, Gmail clicks and returns; terminal uncertainty for reviewed browser effects | Complete audit and unification of remaining legacy and nested effects |
-| I. Diagnostics | Build/contract identity, separate planner/local counts, step timings, requested/verified counts, and terminal/revision events | Complete provider/recovery and terminal-event coverage |
-| Acceptance | Chromium suite, workflow matrix and ten novel compound authority/graph contracts | Exact-head Actions, additional exact browser workflows rather than analogs, and deferred live acceptance |
+| D. Item discovery | Bounded ranked discovery, title and description matching, one offscreen reveal or bounded lazy append after rechecking prefix identities, and overlap proof for supported recycled lists | Unknown recycled lists without stable identities |
+| E. Site/document discovery | Distinct public, current-document and validated same-origin GET flows; exact local heading/landmark summaries and up to two reviewed section links | Deeper and cross-origin discovery, broader summary shapes |
+| F. Gmail evidence | Local dated previews, exact Gmail wording, account-bound paging, coverage counts and exact adjacent page ranges, evidence classes, and a separately approved, locally checked unread shortlist | Broader local extraction and scan coverage beyond the bounded visible shortlist |
+| G. Provenance | Canonical search restoration, exact retained-document activation, explicit historical-page choice, and reviewed same-tab reopen of bounded public catalogs with a fresh matching rank-prefix proof | Arbitrary or private history replay is not an authorized lane |
+| H. Dispatch | Dependency and receipt gates; capped section navigation, Gmail clicks and returns; terminal uncertainty for reviewed browser effects | Legacy adapters remain separate; they do not grant unrestricted dispatch |
+| I. Diagnostics | Build/contract identity, separate planner/local counts, step timings, requested/verified counts, and terminal/revision events | Provider-internal execution (outside the client contract) remains outside these diagnostics |
+| Acceptance | Chromium suite, workflow matrix, ten novel compound authority/graph contracts and ten corresponding browser fixtures | Exact-head Actions and deferred live acceptance |
 
 CI on `971b2fe` identified two distinct failures: the destination parser left “then” in the follow-up after a comma, and the return fixture counted unrelated asset requests while expecting the new tab's initial request to be intercepted. The parser now consumes the transition and keeps the actual follow-up verbatim. The return fixture counts committed navigations on the original tab and still verifies the URL of both tabs. Neither change removes an authorization or runtime assertion.
 
@@ -208,7 +208,7 @@ These entries point to relevant checked-in tests, not live website acceptance. A
 | 1 | Mute and zoom once | Chromium: `context-journal.spec.ts` |
 | 2 | Revert preceding settings | Chromium: `context-journal.spec.ts` |
 | 3 | Separate tab and search Agents-Kart | Chromium: `context-journal.spec.ts` |
-| 4 | Return and select third result | Chromium analog: return to retained public catalog and select a different ranked link in `public-page-return.spec.ts`; not a universal same-tab guarantee |
+| 4 | Return and select third result | Exact wording in `public-page-return.spec.ts`, including accepted reviewed same-tab reopen and rejection when the prior rank prefix changed |
 | 5 | YouTube event loop and first video | Chromium: `visible-items.spec.ts` verifies on-page advancing playback and approval |
 | 6 | Fourth video below initial viewport | Exact lazy fourth-video fixture in `visible-items.spec.ts`; recycled article overlaps separately covered in `virtualized-items.spec.ts` |
 | 7 | Typo-heavy fourth-video request | Exact spelling in `ordinal-language.test.ts` and exact late-rendered playback with approval in `visible-items.spec.ts` |
@@ -276,3 +276,12 @@ CI identified an overly broad duplicate-action guard for the second section hop,
 An explicitly separate same-document read may run after an earlier independent read misses, provided both consume the original verified page and no physical action may have happened in the failed read. The original miss stays failed, the two reads retain their written attempt order, and dependencies around browser effects are unchanged.
 
 Historical page choices use the verified live browser tab title and tab number. This keeps independent pages on the same site distinguishable even when stored user commands have redacted URLs.
+
+
+### Review batch before 10:00 IST
+- A corrected navigation publishes a new typed page receipt. Only its original read-only consumer can rebind; stale references and previously used action IDs remain invalid. Continued reads retain the exact document and matching reissued criteria.
+- Named discovery expands the rendered catalog at most once for a lazy append, and verifies the earlier ordered identities before opening. Replaced anchors or ambiguous titles stop without opening an item.
+- Local Gmail evidence counts uninspected and conflicting rows, binds typed application criteria, and validates adjacent Gmail ranges where present. Each unread body still requires separate approval. The legacy flow does not accept another account or an arbitrary new page as the next page.
+- Same-tab public catalog return requires an exact previously observed safe source, live destination proof, explicit site review and a fresh match for the observed ordinal prefix. It does not execute Chrome Back or replay private, ambiguous or unbound URLs.
+- Session accounting independently caps nested effects and blocks duplicate writes across revisions. Exported diagnostics validate a structural allowlist; transcript text and arbitrary tool payloads are excluded.
+- Exact Chromium workflows include a verified third-result return and a drifting counterpart, named lazy discovery with a stable/replaced anchor, and the ten novel compound fixture cases.

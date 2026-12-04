@@ -1,6 +1,6 @@
 import {z} from 'zod';
 import {chatKey} from '../working-chat';
-import {referenceKey,contextualOrdinal} from '../agent/item-catalog';
+import {referenceKey,contextualOrdinal,itemIdentity,type BoundItem} from '../agent/item-catalog';
 import {requestedTab} from '../navigation-intent';
 import {publicResearchUrl} from '../research';
 import {privateInferenceSurface} from '../agent/data-policy';
@@ -32,31 +32,70 @@ export function returnAndSelect(goal:string){
  if(item.action==='play'&&placement!=='current')return;
  return {source:match[1],action:item.action,position:item.position,placement};
 }
+const fingerprint=z.string().regex(/^[0-9a-f]{64}$/);
+const ranks=z.array(fingerprint).min(1).max(12).refine(keys=>new Set(keys).size===keys.length);
 const schema=z.object({chatId:z.string().uuid(),taskId:z.string().uuid(),objectiveId:z.string().regex(/^o[1-9]\d?$/),
  actionId:z.number().int().positive(),tabId:z.number().int().nonnegative(),sourceTabId:z.number().int().nonnegative().optional(),
- sourceUrl:z.string().max(1500).optional(),sourceKey:z.string().regex(/^[0-9a-f]{64}$/).optional(),sourceDocumentId:z.string().min(1).max(100),
+ sourceUrl:z.string().max(1500).optional(),sourceKey:fingerprint.optional(),rankKeys:ranks.optional(),sourceDocumentId:z.string().min(1).max(100),
  destinationKey:z.string().regex(/^[0-9a-f]{64}$/),destinationDocumentId:z.string().min(1).max(100),
  createdAt:z.number().int().nonnegative()}).strict().refine(row=>
-  row.sourceUrl!==undefined?row.sourceKey===undefined:
-   row.sourceKey!==undefined&&row.sourceTabId!==undefined&&row.sourceTabId!==row.tabId);
+  row.sourceUrl!==undefined?row.sourceKey===undefined&&(row.rankKeys===undefined||row.sourceTabId===undefined):
+   row.rankKeys===undefined&&row.sourceKey!==undefined&&row.sourceTabId!==undefined&&row.sourceTabId!==row.tabId);
 type Row=z.infer<typeof schema>;
 type Storage={get(key:string[]):Promise<Record<string,unknown>>;set(values:Record<string,unknown>):Promise<void>};
 function matchesChat(raw:unknown,id:string){return !!raw&&typeof raw==='object'&&'id' in raw&&raw.id===id}
 type Page={tabId:number;url:string;documentId:string};
 type SearchSource=NonNullable<ReturnType<typeof restorableSearch>>&{sourceTabId?:number;sourceDocumentId?:string};
 type GeneralSource={engine:'page';sourceKey:string;sourceTabId:number;sourceDocumentId:string};
-export type NavigationSource=SearchSource|GeneralSource;
+export type PublicCatalogSource={engine:'public_catalog';url:string;rankKeys:readonly string[];sourceDocumentId:string};
+export type NavigationSource=SearchSource|GeneralSource|PublicCatalogSource;
 export function restorablePublicPage(raw:string){
  return publicResearchUrl(raw)===raw&&!privateInferenceSurface(raw)?raw:undefined;
 }
-export async function rememberNavigation(storage:Storage,windowId:number,identity:Pick<Row,'chatId'|'taskId'|'objectiveId'|'actionId'>,source:Page,destination:Page){
+// URL replay is narrower than activating an already open document. Do not
+// keep encoded, token-like, or action-specific paths as replay authority.
+export function replayableCatalogUrl(raw:string){
+ if(!restorablePublicPage(raw))return;
+ const {hostname,pathname:path}=new URL(raw);
+ if(/^(?:drive|docs|calendar|workspace|portal|intranet|admin)\./i.test(hostname)||!/^\/[a-z0-9._/-]{0,180}$/i.test(path)||
+    /(?:^|[\/_.-])(?:auth|token|secret|session|invite|invitation|reset|verify|activation|register|signup|user|profile|drafts|impersonate|callback)(?:[\/_.-]|$)/i.test(path)||
+    /[a-z0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}/i.test(path))return;
+ return raw;
+}
+/**
+ * Accept one unambiguous content catalog and a continuous visible prefix.
+ * IDs and group IDs only identify nodes in one observation; across a reload
+ * compare ordered hashes of exact URL, kind and normalized visible title.
+ */
+export async function witnessedCatalog(items:readonly BoundItem[]){
+ const ranked=items.filter(item=>(item.kind==='link'||item.kind==='card')&&item.collection==='content');
+ if(new Set(ranked.map(item=>item.groupId)).size!==1)return [];
+ const prefix:BoundItem[]=[],seen=new Set<string>();
+ for(let rank=1;rank<=12;rank++){
+  const atRank=ranked.filter(item=>item.position===rank);
+  const item=atRank[0];
+  if(atRank.length!==1||!item.title.trim()||item.title.length>300||seen.has(item.url)||!restorablePublicPage(item.url))break;
+  prefix.push(item);seen.add(item.url);
+ }
+ return await Promise.all(prefix.map(itemIdentity));
+}
+export async function verifiesCatalogRank(source:PublicCatalogSource,rank:number,items:readonly BoundItem[]){
+ if(!Number.isInteger(rank)||rank<1||rank>source.rankKeys.length)return false;
+ const fresh=await witnessedCatalog(items);
+ return fresh.length>=rank&&source.rankKeys.slice(0,rank).every((key,index)=>key===fresh[index]);
+}
+export async function rememberNavigation(storage:Storage,windowId:number,identity:Pick<Row,'chatId'|'taskId'|'objectiveId'|'actionId'>,source:Page,destination:Page,witnessedRanks?:readonly string[]){
  const safe=restorableSearch(source.url);
- const liveOnly=source.tabId!==destination.tabId&&!!restorablePublicPage(source.url);
- if((!safe&&!liveOnly)||source.documentId===destination.documentId)return;
+ const publicSource=restorablePublicPage(source.url),crossTab=source.tabId!==destination.tabId;
+ const replaySource=!safe&&!crossTab?replayableCatalogUrl(source.url):undefined;
+ const rankKeys=replaySource&&restorablePublicPage(destination.url)&&source.url!==destination.url?
+  ranks.safeParse(witnessedRanks):undefined;
+ const liveOnly=crossTab&&!!publicSource;
+ if((!safe&&!liveOnly&&!rankKeys?.success)||source.documentId===destination.documentId)return;
  const key=navigationProvenanceKey(windowId),ck=chatKey(windowId);
  const stored=await storage.get([key,ck]);
  if(!matchesChat(stored[ck],identity.chatId))return;
- const row=schema.parse({...identity,tabId:destination.tabId,...(source.tabId!==destination.tabId?{sourceTabId:source.tabId}:{}),...(safe?{sourceUrl:safe.url}:{sourceKey:await referenceKey(source.url)}),sourceDocumentId:source.documentId,
+ const row=schema.parse({...identity,tabId:destination.tabId,...(source.tabId!==destination.tabId?{sourceTabId:source.tabId}:{}),...(safe?{sourceUrl:safe.url}:rankKeys?.success?{sourceUrl:replaySource,rankKeys:rankKeys.data}:{sourceKey:await referenceKey(source.url)}),sourceDocumentId:source.documentId,
   destinationKey:await referenceKey(destination.url),destinationDocumentId:destination.documentId,createdAt:Date.now()});
  const parsed=z.array(schema).max(16).safeParse(stored[key]);
  const previous=parsed.success?parsed.data.filter(r=>r.chatId===identity.chatId&&r.tabId!==row.tabId):[];
@@ -75,6 +114,9 @@ export async function resolveNavigationSource(storage:Storage,windowId:number,ch
  if(row.sourceKey&&row.sourceTabId!==undefined)return {
   engine:'page',sourceKey:row.sourceKey,sourceTabId:row.sourceTabId,sourceDocumentId:row.sourceDocumentId,
  };
+ if(row.rankKeys&&row.sourceUrl&&row.sourceTabId===undefined&&replayableCatalogUrl(row.sourceUrl)&&
+    restorablePublicPage(current.url)&&row.sourceUrl!==current.url)
+  return {engine:'public_catalog',url:row.sourceUrl,rankKeys:row.rankKeys,sourceDocumentId:row.sourceDocumentId};
  const source=row.sourceUrl?restorableSearch(row.sourceUrl):undefined;
  if(!source)return;
  return row.sourceTabId===undefined?source:{...source,sourceTabId:row.sourceTabId,sourceDocumentId:row.sourceDocumentId};

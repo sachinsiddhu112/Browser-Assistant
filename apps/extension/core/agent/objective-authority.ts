@@ -1,5 +1,5 @@
 import {pageDiscoveryAuthority} from './page-discovery';
-import type {BrowserResourceOutput,ObjectiveOutputReference} from '@browser-assistant/shared';
+import {objectiveClauseMask as clauseMask,objectiveQuoteEnds,type BrowserResourceOutput,type ObjectiveOutputReference} from '@browser-assistant/shared';
 import type {ObjectiveSpec} from './capabilities';
 
 import {groundedDestination} from './site-resolver';
@@ -44,41 +44,64 @@ export function acceptsResourceOutput(o:BoundObjective,key:BrowserResourceOutput
  return key==='page'&&['item','named_item','reviewed_search_item','list','summary','page_discovery'].includes(a.kind);
 }
 
-const forbidden=/\b(?:do not|don't|never|instead|unless|except|password|passcode|otp|secret|token|credit card|api key|cvv)\b/i;
-const markers=/\s*(?:;|,\s*(?:and\s+)?then\b|\b(?:and\s+then|then|followed\s+by|after\s+that|afterwards)\b)\s*/i;
-const commaAction=/,\s*(?:and\s+)?(?=(?:please\s+)?(?:open|visit|search|find|locate|list|show|play|draft|send|summari[sz]e|scroll|read)\b)/i;
+const forbidden=/\b(?:do not|don['’]t|never|instead|unless|except|password|passcode|otp|secret|token|credit card|api key|cvv)\b/i;
+const clauseBoundary=/\s*(?:;|,\s*(?:and\s+)?then\b|\b(?:and\s+then|then|followed\s+by|after\s+that|afterwards)\b)\s*|,\s*(?:and\s+)?(?=(?:please\s+)?(?:open|visit|search|look up|find|locate|list|show|play|draft|send|summari[sz]e|scroll|read)\b)/gi;
 function objectiveClauses(goal:string){
- const sections=goal.split(markers).flatMap(part=>part.split(commaAction)).map(trim).filter(Boolean);
- const clauses:string[]=[];
- // Keep a tab allocation with the search it authorizes and a section lookup
- // with the read it supplies, rather than turning either into a second effect.
- for(const part of sections){
+ const masked=clauseMask(goal);
+ if(masked===undefined)return [];
+ const boundaries=Array.from(masked.matchAll(clauseBoundary));
+ const clauses:{source:string;start:number}[]=[];
+ const append=(from:number,end:number)=>{
+  const raw=goal.slice(from,end);
+  const source=trim(raw);
+  if(!source)return;
+  const start=from+raw.indexOf(source);
   const previous=clauses.at(-1);
-  const tab=previous&&tabObjective(previous);
-  if(previous&&(tab&&tab.operation==='new'&&tab.count===1&&/^(?:please\s+)?search\b/i.test(part)||
-   /^(?:please\s+)?(?:find|locate) (?:the )?section\b/i.test(previous)&&/^summari[sz]e it\b/i.test(part))){
-   const from=goal.indexOf(previous),through=goal.indexOf(part,from+previous.length);
-   if(from>=0&&through>=0){clauses[clauses.length-1]=goal.slice(from,through+part.length);continue}
+  const tab=previous&&tabObjective(stripPoliteness(previous.source));
+  if(previous&&(tab&&tab.operation==='new'&&tab.count===1&&/^(?:search|look up)\b/i.test(stripPoliteness(source))||
+   /^(?:find|locate) (?:the )?section\b/i.test(stripPoliteness(previous.source))&&/^summari[sz]e it\b/i.test(stripPoliteness(source)))){
+   previous.source=goal.slice(previous.start,start+source.length);
+  }else clauses.push({source,start});
+ };
+ let from=0;
+ for(const boundary of [...boundaries,undefined]){
+  const end=boundary?.index??goal.length;
+  // "And" is a soft boundary, never a cut inside an opaque operand. It
+  // requires an independently complete instruction on the left and an
+  // operation cue on the right; the ordinary binder still validates both.
+  const boundaryStart=from;
+  for(const join of masked.slice(from,end).matchAll(/\s+and\s+/gi)){
+   const at=(join.index??0)+boundaryStart;
+   const next=at+join[0].length;
+   if(hasClosedOperand(goal.slice(from,at))&&leadingOperation.test(stripPoliteness(goal.slice(next,end)))){
+    append(from,at);
+    from=next;
+   }
   }
-  clauses.push(part);
+  append(from,end);
+  from=end+(boundary?.[0].length??0);
  }
- return clauses;
+ return clauses.map(({source})=>source);
 }
 export const possibleCompound=(goal:string)=>objectiveClauses(goal).length>1;
 export function compoundSearchObjectives(goal:string){
  const clauses=objectiveClauses(goal);
- return clauses.length>=2&&clauses.some(source=>namedItemAuthority(source)!==undefined)||clauses.length>=3&&clauses.some(source=>summaryAuthority(source)!==undefined||pageDiscoveryAuthority(source)!==undefined||presentedCount(source)!==undefined);
+ if(clauses.length<2)return false;
+ if(clauses.some(source=>namedItemAuthority(source)!==undefined))return true;
+ if(!clauses.some(source=>summaryAuthority(source)!==undefined||pageDiscoveryAuthority(source)!==undefined||listAuthority(source)!==undefined))return false;
+ return clauses.length>=3||localObjectiveProposal(goal)!==undefined;
 }
 
 const trim=(t:string)=>t.trim().replace(/[.!?]+$/,'').trim();
 const normalize=(t:string)=>t.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
-const operations=/\b(?:navigate|visit|view|open|search|find|list|play|watch|draft|write|type|fill|enter|send|submit|prompt|ask|scroll|summarize|compare|show|read|mute|unmute|zoom|reset|switch|create)\b/i;
+const operations=/\b(?:look(?:ing)? up|give me|give|tell|describe|what does|locate|navigate|visit|view|open|search|find|list|play|watch|draft|write|type|fill|enter|send|submit|prompt|ask|scroll|summarize|compare|show|read|summarizing|mute|unmute|zoom|reset|switch|create)\b/i;
+const leadingOperation=/^(?:open|visit|view|search|look(?:ing)? up|find|locate|list|show|describe|summari[sz]e|summarizing|give|play|watch|draft|mute|unmute|zoom|reset|switch)\b/i;
 const sideEffects=/\b(?:click|send|delete|purchase|submit|pay|change|upload|download|sign in|log in|archive|unsubscribe)\b/i;
 // These phrases select an observed search result, never a website name.
 const reviewedResultClause=/^(?:please\s+)?(?:open|visit|go to)\s+((?:the\s+)?(?:official (?:website|site|documentation)|(?:most )?relevant (?:result|link)))(?:\s+(?:in|on)\s+(?:a |the )?(?:new|another|separate|same|current|this|existing) tab)?$/i;
 const reviewedResultReference=/^(?:the\s+)?(?:official (?:website|site|documentation)|(?:most )?relevant (?:result|link))$/i;
 const independentMarker=/^separately(?:,\s*|\s+)/i;
-const stripPoliteness=(source:string)=>source.replace(independentMarker,'').replace(/^(?:(?:please|could you|can you|would you|I'd like you to|I would like you to)\s+)+/i,'').replace(/\s+please$/i,'').trim();
+const stripPoliteness=(source:string)=>source.replace(independentMarker,'').replace(/^(?:(?:please|could you|can you|would you mind|would you|I'd like you to|I would like you to)\s+)+/i,'').replace(/\s+please$/i,'').trim();
 export function namedItemAuthority(source:string):Extract<SourceAuthority,{kind:'named_item'}>|undefined{
  const phrase=stripPoliteness(trim(source));
  if(forbidden.test(phrase))return;
@@ -106,12 +129,13 @@ export function summaryAuthority(clause:string):Extract<SourceAuthority,{kind:'s
  const count=points?(['one','two','three','four','five','six','seven','eight'].indexOf(points[1].toLowerCase())+1||
   (/^[1-8]$/.test(points[1])?Number(points[1]):0)):undefined;
  if(count===0)return;
- const body=clean.slice(0,points?.index??clean.length);
+ const body=clean.slice(0,points?.index??clean.length).replace(/^summarizing\s+/i,'summarize ');
  const base={kind:'summary' as const,...(count?{count}:{})};
  const ordinal=/^(?:please\s+)?summari[sz]e the (first|second|third|fourth) section$/i.exec(body);
  if(ordinal)return {...base,sectionPosition:['first','second','third','fourth'].indexOf(ordinal[1].toLowerCase())+1};
 
  if(/^(?:please\s+)?summari[sz]e (?:it|the (?:page|article|documentation|results)|this (?:page|article))$/i.test(body))return base;
+ if(/^(?:please\s+)?give(?: me)? (?:a |the )?(?:brief |short )?(?:summary|overview) of (?:it|(?:this|the) (?:page|article|document|documentation|results))$/i.test(body))return base;
  if(!count&&/^(?:please\s+)?describe (?:this|the) (?:page|article|document)$/i.test(body))return base;
  const heading=(
   /^(?:please\s+)?what does (?:this|the) page say about (.{1,88})$/i.exec(body)?.[1]??
@@ -122,9 +146,67 @@ export function summaryAuthority(clause:string):Extract<SourceAuthority,{kind:'s
  return {...base,heading};
 }
 
+function catalogQuery(clause:string){
+ if(pageDiscoveryAuthority(clause))return;
+ const masked=clauseMask(clause);
+ if(masked===undefined)return;
+ const targetPlacement=/\s+(?:in|on)\s+(?:a |the )?(?:new|another|separate|same|current|this|existing) tab\s*$/i.exec(masked);
+ const body=clause.slice(0,targetPlacement?.index??clause.length).trim();
+ // Generic "find" might refer to the visible page; only an explicitly
+ // named public engine makes it a catalog search.
+ const named=/^(?:search|find|look(?:ing)? up)\s+(google|youtube|you tube)\s+(?:for\s+)?(.+)$/i.exec(body);
+ const generic=/^(?:search|look(?:ing)? up)\s+(?:for\s+)?(.+)$/i.exec(body);
+ const operand=(named?.[2]??generic?.[1])?.trim();
+ if(!operand||/^(?:for|google(?: for)?|you ?tube(?: for)?)$/i.test(operand))return;
+ // Page and site locatives not matched by the local search grammar must
+ // never silently become a public search. Inspect only outside literals.
+ const maskedOperand=clauseMask(operand);
+ if(maskedOperand===undefined||
+  /\b(?:on|in|within) (?:this|the current) (?:page|site|website|document)\b/i.test(maskedOperand)||
+  /\b(?:and|or)\s+(?:also\s+)?(?:ask|open|visit|click|search|look up|list|show|read|summari[sz]e|play|draft|type|send|close|delete|mute|unmute|zoom)\b/i.test(maskedOperand))return;
+ const closing=objectiveQuoteEnds[operand[0]];
+ const query=closing&&operand.endsWith(closing)?operand.slice(1,-1):operand;
+ if(!query.trim()||query.length>200||/@|https?:|[\r\n]/i.test(query))return;
+ return {query,operand,engine:named&&/^you ?tube$/i.test(named[1])?'youtube' as const:'google' as const,
+  placement:targetPlacement?requestedTab(targetPlacement[0],'current'):'current' as const};
+}
+
+function catalogAuthority(clause:string){
+ const assigned=/^(.+?)(?:[;,]\s*(?:(?:and\s+)?then\s+)?|\s+(?:and then|then|and|followed by|after that|afterwards)\s+)((?:please\s+)?(?:search|look up)\b.*)$/i.exec(clause);
+ const allocation=assigned&&tabObjective(assigned[1]);
+ const allocates=allocation&&allocation.operation==='new'&&allocation.count===1;
+ const searchClause=allocates?assigned![2]:clause;
+ const search=catalogQuery(stripPoliteness(searchClause));
+ if(!search||allocates&&search.placement==='new')return;
+ return {...search,placement:allocates?'new' as const:search.placement};
+}
+
+function listAuthority(source:string){
+ const command=stripPoliteness(trim(source));
+ if(!/^(?:list|show(?: me)?|tell me what (?:are|is)|what (?:are|is)) (?:the )?(?:first|top) [\p{L}\p{N}]+ (?:items|(?:search )?results|links|videos)(?: on (?:this|the current) page)?$/iu.test(command))return;
+ return presentedCount(command);
+}
+
+function hasClosedOperand(source:string):boolean{
+ const clause=stripPoliteness(trim(source));
+ if(forbidden.test(clause)||sideEffects.test(clause))return false;
+ if(tabObjective(clause)||reviewedResultClause.test(clause)||listAuthority(clause))return true;
+ const item=contextualOrdinal(clause);
+ if(item&&typeof item.position==='number')return true;
+ const summary=summaryAuthority(clause);
+ if(summary&&!summary.heading)return true;
+ // Do not infer a boundary in a free-text heading, destination, or search
+ // term. These must have an explicit closer (quote or tab-placement suffix).
+ const masked=clauseMask(clause);
+ if(masked?.endsWith('\u0000')&&(catalogAuthority(clause)||summary||namedItemAuthority(clause)))return true;
+ return /\b(?:in|on) (?:a |the )?(?:same|current|this|existing|new|another|separate) tab$/i.test(clause)&&
+  !!(groundedDestination(clause)||catalogAuthority(clause));
+}
+
 export function bindObjectiveAuthority(entries:readonly WireObjective[],goal:string,bindSite:(destination:NonNullable<ReturnType<typeof groundedDestination>>)=>string|undefined):BoundObjective[]{
  const clauses=objectiveClauses(goal);
  const fallback=(source:string,id:string,dependsOn:readonly string[]):BoundObjective=>({id,dependsOn,source,requirement:'unverified_follow_up',authority:{kind:'unsupported'}});
+ if(!clauses.length)return entries.map(entry=>fallback(entry.source,entry.id,entry.dependsOn));
  let last:BoundObjective|undefined;
  let newTabs=0,lastClause=-1;
  const covered=new Set<string>();
@@ -160,20 +242,13 @@ export function bindObjectiveAuthority(entries:readonly WireObjective[],goal:str
     if(target){if(destination.tab==='new')newTabs++;return done({...base,requirement:'navigate',target,authority:{kind:'navigate',destination}})}
    }
   }
-  const assignedSearch=/^(.+?)(?:,\s*|\s+(?:and then|then|and)\s+)((?:please\s+)?search\b.*)$/i.exec(clause);
-  const tabAllocation=assignedSearch&&tabObjective(assignedSearch[1]);
-  const allocatesTab=tabAllocation&&tabAllocation.operation==='new'&&tabAllocation.count===1;
-  const searchClause=allocatesTab?assignedSearch![2]:clause;
-  if(capability==='catalog_search'&&!pageDiscoveryAuthority(clause)&&/^\s*(?:please\s+)?(?:search|find|look up)\b/i.test(searchClause)&&typeof args.query==='string'&&
-   args.query.length<=200&&goalContains(clause,args.query)&&!/@|https?:|[\r\n]/i.test(args.query)){
-   const match=/\b(?:search|look up|find)\s+(?:(google|youtube|you tube)\s+)?(?:for\s+)?(.+)$/i.exec(searchClause);
-   const query=match?.[2].replace(/\s+(?:in|on)\s+(?:a |the )?(?:new|another|separate|same|current|this|existing) tab$/i,'').trim();
-   if(query&&normalize(query)===normalize(args.query)){
-    const placement=allocatesTab?'new':requestedTab(searchClause,'current'),engine=match?.[1]&&/^you ?tube$/i.test(match[1])?'youtube':'google';
-    if((placement==='current'||newTabs<3)&&args.placement===placement){
-     if(placement==='new')newTabs++;
-     return done({...base,requirement:'catalog_search',authority:{kind:'search',query,placement,engine}});
-    }
+  if(capability==='catalog_search'){
+   const search=catalogAuthority(clause);
+   if(search&&(args.query===search.query||args.query===search.operand)&&
+    (search.placement==='current'||newTabs<3)&&args.placement===search.placement){
+    if(search.placement==='new')newTabs++;
+    const {query,engine,placement}=search;
+    return done({...base,requirement:'catalog_search',authority:{kind:'search',query,placement,engine}});
    }
   }
   if(capability==='open_link'||capability==='play_media'){
@@ -200,7 +275,7 @@ export function bindObjectiveAuthority(entries:readonly WireObjective[],goal:str
     return done({...base,requirement:'open_link',authority:{kind:'reviewed_search_item',placement}});
    }
   }
-  if(capability==='list_items'&&presentedCount(clause)===args.count&&typeof args.count==='number'&&
+  if(capability==='list_items'&&listAuthority(clause)===args.count&&typeof args.count==='number'&&
     !entries.slice(0,entries.indexOf(entry)).some(v=>v.capability==='list_items'))
    return done({...base,requirement:'list_items',authority:{kind:'list',count:args.count}});
   if(capability==='summarize_page'&&typeof args.instruction==='string'&&goalContains(rawClause,args.instruction)){
@@ -291,13 +366,12 @@ export function localObjectiveProposal(goal:string):WireObjective[]|undefined{
   const reviewed=reviewedResultClause.exec(command);
   const destination=reviewed?null:groundedDestination(command);
   const ordinal=contextualOrdinal(command);
-  const count=presentedCount(command);
+  const count=listAuthority(command);
   const summary=summaryAuthority(source);
   const discovery=pageDiscoveryAuthority(command);
-  const search=/^(?:please\s+)?search\s+(?:(google|youtube|you tube)\s+)?for\s+(.+)$/i.exec(command);
-  const query=search?.[2].replace(/\s+(?:in|on)\s+(?:a |the )?(?:new|another|separate|same|current|this|existing) tab$/i,'').trim();
+  const search=catalogAuthority(command);
   if(discovery)entries.push({...base,capability:'summarize_page',args:{instruction:source}});
-  else if(query&&query.length<=200&&!/@|https?:|[\r\n]/i.test(query))entries.push({...base,capability:'catalog_search',args:{query,placement:requestedTab(source,'current')}});
+  else if(search)entries.push({...base,capability:'catalog_search',args:{query:search.query,placement:search.placement}});
   else if(tab&&tab.count===1&&tab.operation!=='back')entries.push({...base,capability:'tab',args:{operation:tab.operation,count:1}});
   else if(reviewed)entries.push({...base,capability:'open_link',args:{reference:reviewed[1],selector:null,placement:requestedTab(source,'current')}});
   else if(named)entries.push({...base,capability:named.action==='play'?'play_media':'open_link',args:{reference:named.title,placement:named.placement}});

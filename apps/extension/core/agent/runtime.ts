@@ -1,3 +1,4 @@
+import {correctedReadChain} from '../context/read-only-continuation';
 import {SECTION_LINK_OPERATION} from '../context/contracts';
 import {BrowserResourceOutput,type AgentContext,type AgentDecision,type VerifiedObjectiveOutput} from '@browser-assistant/shared';
 import {ObjectiveOutputStore} from './objective-output-store';
@@ -52,7 +53,8 @@ type Input={
  initialSequence?:number;
  stageObjectives?(objectives:JournalEvent['objectives']):Promise<void>;
  journal?(event:JournalEvent):Promise<void>;
- journalCorrection?(event:JournalEvent,taskStatus?:'completed'|'partial'|'uncertain'|'blocked'):Promise<void>;
+ journalCorrection?(event:JournalEvent,taskStatus?:'completed'|'partial'|'uncertain'|'blocked',readPage?:CorrectedPageOutput):Promise<void>;
+ captureCorrectedPage?(signal:AbortSignal):Promise<Extract<BrowserResourceOutput,{outputKey:'page'}>|undefined>;
  /** Read-only, document-bound post-send observation. Never dispatches or retries a browser write. */
  verifyPromptResponse?(signal:AbortSignal):Promise<OutcomeCheck>;
  reconcileSubmission?(signal:AbortSignal):Promise<OutcomeCheck & {observationId?:string}>;
@@ -92,6 +94,7 @@ type OutcomeContinuation={message:string;outcome:TaskOutcomeReport;collection?:C
 export type RecheckOutcome=(signal:AbortSignal)=>Promise<OutcomeContinuation>;
 export type CorrectOutcome=(objectiveIds:readonly string[],signal:AbortSignal)=>Promise<OutcomeContinuation>;
 type MailPageDispatch='verified'|'not_dispatched'|'uncertain';
+type CorrectedPageOutput=Extract<VerifiedObjectiveOutput,{outputKey:'page'}>;
 export type AgentRunResult=
  |{kind:'handoff';message?:never}
  |{kind:'result';message:string;private?:true;outcome?:TaskOutcomeReport;collection?:ChatNote['collection'];recheckOutcome?:RecheckOutcome;reconcileOutcome?:RecheckOutcome;correctOutcome?:CorrectOutcome}
@@ -323,10 +326,19 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
     outcomeOverrides.set(id,{revision:2});
     const receipt=state.verify('navigate',correction.observationId,actionId,candidate);
     history.push({kind:'navigate',status:'verified',summary:'Verified the selected corrected navigation.'});
+    let readPage:CorrectedPageOutput|undefined;
+    const first=correctedReadChain(input.modelObjectives??[],id)[0];
+    if(first?.input&&input.captureCorrectedPage&&!signal.aborted)try{
+     const captured=BrowserResourceOutput.safeParse(await input.captureCorrectedPage(signal));
+     if(captured.success&&captured.data.outputKey==='page'&&!signal.aborted){
+      outputs.publish({...captured.data,taskId:outputTaskId,objectiveId:id,revision:2,actionId,observationId:correction.observationId},verifiedIds());
+      readPage=outputs.rebindCorrectedRead(first.id,first.input,verifiedIds())?.receipt;
+     }
+    }catch{/* Missing proof never authorizes continuation after the verified navigation. */}
     const report=currentReport();
     const saved=await Promise.all([
      input.checkpoint({history,inFlight:false,receipt:{actionId,kind:'navigate',objectiveId:receipt.objectiveId}}),
-     input.journalCorrection?.({...event,phase:'verified',objectiveVerified:true},report.status==='completed'?'completed':'partial'),
+     input.journalCorrection?.({...event,phase:'verified',objectiveVerified:true},report.status==='completed'?'completed':'partial',readPage),
     ]).then(()=>true,()=>false);
     emit({action:'navigate',stage:'verification',objectiveId:id,requirementId:'destination_matches',verification:'verified',sideEffect:'confirmed'});
     return {message:correction.message+(!saved?' The confirmed result could not be recorded for later use.':'')+
@@ -624,7 +636,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
      try{await input.journal({...event,phase})}
      catch(error){uncertainPage=phase!=='not_dispatched';throw error}
      await input.checkpoint({history,inFlight:uncertainPage});
-     emit({action:'mail_applications',stage:'execution',dispatchState:phase,
+     emit({action:'mail_applications',stage:'execution',dispatchState:phase,sideEffect:phase==='verified'?'confirmed':phase==='uncertain'?'possible':'none',
       verification:phase==='verified'?'verified':phase==='uncertain'?'uncertain':'stopped'});
     }
     return phase;
@@ -705,7 +717,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
     return result(partial!+summary,'OUTCOME_UNVERIFIED');
    }
    if(partial){
-    const referenceFailure=input.contextualAction||itemAuthority?.kind==='named_item'?input.contextualFailure?.():undefined;
+    const referenceFailure=input.contextualAction||itemAuthority?.kind==='named_item'||itemAuthority?.kind==='item'?input.contextualFailure?.():undefined;
     if(referenceFailure)return result(referenceFailure.message,referenceFailure.code);
     if(decision.status==='partial')return result(partial,'PREMATURE_FINISH');
     if(!recover('finish','validation','PREMATURE_FINISH',partial+' Continue the unfinished objective, or report a partial result.'))return result(partial,'PREMATURE_FINISH');
@@ -780,7 +792,9 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   const journalPhase=async(phase:JournalEvent['phase'],objectiveVerified?:true)=>{
    if(journalScope)await input.journal?.({...journalScope,phase,objectiveVerified});
    if(phase==='verified'||phase==='not_dispatched'||phase==='uncertain')emit({action:kind,stage:'execution',objectiveId,dispatchState:phase,verification:phase==='verified'?'verified':phase==='not_dispatched'?'stopped':'uncertain',
-    ...(dispatchStarted===undefined?{}:{durationMs:elapsed(dispatchStarted)})});
+    ...(dispatchStarted===undefined?{}:{durationMs:elapsed(dispatchStarted)}),
+    sideEffect:phase==='uncertain'?'possible':phase==='not_dispatched'?'none':
+     ['resolve_item','mail_find','mail_preview','wait'].includes(kind)?'none':undefined});
   };
   input.signal.throwIfAborted();
   await journalPhase('dispatching');
