@@ -196,6 +196,12 @@ The additional changes need exact-head CI. No live provider or account acceptanc
 - **Native search (5):** GET result verification rejects conflicting explicit totals or totals below the distinct rendered destination count. Repeated links to the same destination do not inflate that count; paginated totals may exceed it.
 - Added regression coverage for each scoped item. Broader capabilities and exact-head CI remain outstanding.
 
+### Research dispatch exclusion and primary acceptance evidence
+
+- **Execution ledger (8):** The research and application discovery lanes use one non-waiting window-scoped Web Lock spanning tab allocation, navigation and receipt persistence. Competing panels in either lane cannot replace an active reservation. The existing exact owner/operation reservation is also rechecked after preflight, before dispatch. Regression fixtures exercise concurrent tasks and reservation removal.
+- **Acceptance (10):** The controlled original-command benchmark separately retains all valid primary attachments from single-attempt, expected passing fixtures; duplicate primary attachments remain ambiguous even when another fixture contains a clean primary. Flaky and unexpected results do not qualify as original primary acceptance. The general instrumented sample display remains unchanged. Node regression coverage added.
+- These changes close the specified concurrency and scoring gaps, not the complete effect inventory or live acceptance. Exact-head CI remains required.
+
 ## Historical implementation notes
 
 ## First implementation batch

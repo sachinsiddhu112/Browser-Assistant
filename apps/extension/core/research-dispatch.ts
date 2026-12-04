@@ -9,6 +9,11 @@ export class ResearchEffectUncertain extends Error {
 export type PublicLanding={tabId:number;documentId:string;url:string;active:boolean};
 type ResearchSlot={url:string;active:boolean;slot:number};
 type Storage=Pick<typeof browser.storage.session,'get'|'set'>;
+type EffectLock=<T>(key:string,run:()=>Promise<T>)=>Promise<T>;
+const lockEffects:EffectLock=async(key,run)=>navigator.locks.request(key,{ifAvailable:true},async lock=>{
+ if(!lock)throw Error('Another research or application browser operation is active in this window. No new action ran.');
+ return run();
+});
 export class ResearchDispatch {
  private readonly id=crypto.randomUUID();
  private readonly ledger=new SessionAttempts({taskId:this.id,conversationId:this.id,turnId:this.id});
@@ -18,7 +23,7 @@ export class ResearchDispatch {
  private claimed=false;
  private readonly search?:ResearchSlot;
  private sources?:ResearchSlot[];
- constructor(private readonly windowId:number, query?:string,private readonly storage:Storage=browser.storage.session,private readonly lane:'research'|'application'='research'){
+ constructor(private readonly windowId:number, query?:string,private readonly storage:Storage=browser.storage.session,private readonly lane:'research'|'application'='research',private readonly lock:EffectLock=lockEffects){
   if(query)this.search={url:'https://www.google.com/search?q='+encodeURIComponent(query),active:true,slot:0};
  }
  approveSources(urls:readonly string[]){
@@ -74,7 +79,14 @@ export class ResearchDispatch {
   const actionId=this.graph.length+1;
   this.graph.push({id:'o'+actionId,requirement:operation,dependsOn});
   await this.record(actionId,operation,'dispatching');
-  try{await preflight()}catch(error){await this.record(actionId,operation,'not_dispatched');throw error}
+  try{
+   await preflight();
+   const key=(this.lane==='application'?applicationDispatchKey:researchDispatchKey)(this.windowId);
+   const owner=(await this.storage.get(key))[key] as ReturnType<SessionAttempts['snapshot']>|undefined;
+   const last=owner?.attempts?.at(-1);
+   if(owner?.taskId!==this.id||last?.actionId!==actionId||last.operation!==operation||last.phase!=='dispatching')
+    throw Error('The reserved browser operation was cleared or replaced.');
+  }catch(error){await this.record(actionId,operation,'not_dispatched');throw error}
   let outcome:T;
   try{outcome=await dispatch()}catch{
    // Once a Chrome API may have been called, never classify an opaque failure as safe to retry.
@@ -84,7 +96,15 @@ export class ResearchDispatch {
   try{await this.record(actionId,operation,'verified')}catch{throw new ResearchEffectUncertain(this.lane)}
   return {outcome,objectiveId:'o'+actionId};
  }
- private async open({url,active,slot}:ResearchSlot,signal:AbortSignal,before:()=>Promise<void>){
+ private open(slot:ResearchSlot,signal:AbortSignal,before:()=>Promise<void>){
+  // The lock spans both physical effects and their terminal receipts, not
+  // just the storage write. A concurrent panel cannot replace a live owner.
+  return this.lock('browser-assistant-research-effects-'+this.windowId,()=>{
+   signal.throwIfAborted();
+   return this.openLocked(slot,signal,before);
+  });
+ }
+ private async openLocked({url,active,slot}:ResearchSlot,signal:AbortSignal,before:()=>Promise<void>){
   if(this.used.has(slot))throw Error('This '+this.lane+' tab has already been attempted.');
   this.used.add(slot);
   const stage=browser.runtime.getURL('/research-staging.html')+'#'+crypto.randomUUID();

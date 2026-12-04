@@ -16,4 +16,6 @@ Scope: actual browser effects across the Run task and reviewed standalone paths.
 
 The shared session ledger additionally rejects re-dispatch of verified standalone router, guided, address lookup, research and application effects for the same objective, even at a later revision. Separate explicit objective identities remain eligible; action IDs must increase for each new reservation. This is defense in depth for the listed lanes, not proof of coverage for all extension UI effects.
 
+Public research and application effects additionally share a window-scoped exclusive lock for the complete allocation/navigation transaction. Reservation ownership is revalidated after preflight; a cleared reservation cannot authorize a new browser call. This does not make Chrome mutations atomic with arbitrary manual browser actions.
+
 Regression anchors: `reviewed-form-accounting.spec.ts`, `guided-link-accounting.spec.ts`, `named-navigation.spec.ts`, the reviewed YouTube playback case in `extension.spec.ts`, `site-lookup-dispatch.test.ts` and `session-attempts.test.ts`. A successful production build or fixture is not evidence that every source or target supports these actions.

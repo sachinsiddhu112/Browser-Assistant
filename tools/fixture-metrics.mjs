@@ -16,6 +16,18 @@ const scopedCounts=['verifiedObjectives','tabsCreated','navigationsObserved','pl
 const validCount=value=>Number.isSafeInteger(value)&&value>=0;
 const originalIds=Array.from({length:10},(_,i)=>'BA-'+String(i+1).padStart(2,'0'));
 
+function scopedCommandSample(entry){
+ if(entry?.name!==scopedAttachmentName)return;
+ const parsed=attachmentObject(entry);
+ if(typeof parsed?.id!=='string'||!benchmarkId.test(parsed.id)||!commandOutcomes.includes(parsed.outcome)||
+   !validCount(parsed.taskResultMs)||!scopedCounts.every(key=>parsed[key]===undefined||validCount(parsed[key])))return;
+ if(parsed.variant!==undefined&&parsed.variant!=='primary'&&
+   !(parsed.variant==='delayed_gmail_pagination'&&parsed.id==='BA-06'))return;
+ return [parsed.id,{outcome:parsed.outcome,taskResultMs:parsed.taskResultMs,
+  ...(parsed.variant===undefined?{}:{variant:parsed.variant}),
+  ...Object.fromEntries(scopedCounts.map(key=>[key,parsed[key]??null]))}];
+}
+
 function commandSamples(run,legacyId){
  if(run?.status!=='passed'||!Array.isArray(run.attachments))return [];
  const samples=new Map(),duplicates=new Set();
@@ -24,16 +36,11 @@ function commandSamples(run,legacyId){
   if(legacy)samples.set(legacyId,legacy);
  }
  for(const entry of run.attachments){
-  if(entry?.name!==scopedAttachmentName)continue;
-  const parsed=attachmentObject(entry);
-  if(typeof parsed?.id!=='string'||!benchmarkId.test(parsed.id)||!commandOutcomes.includes(parsed.outcome)||
-    !validCount(parsed.taskResultMs)||!scopedCounts.every(key=>parsed[key]===undefined||validCount(parsed[key])))continue;
-  if(parsed.variant!==undefined&&parsed.variant!=='primary'&&
-    !(parsed.variant==='delayed_gmail_pagination'&&parsed.id==='BA-06'))continue;
-  if(samples.has(parsed.id)){duplicates.add(parsed.id);continue}
-  samples.set(parsed.id,{outcome:parsed.outcome,taskResultMs:parsed.taskResultMs,
-   ...(parsed.variant===undefined?{}:{variant:parsed.variant}),
-   ...Object.fromEntries(scopedCounts.map(key=>[key,parsed[key]??null]))});
+  const parsed=scopedCommandSample(entry);
+  if(!parsed)continue;
+  const [id,sample]=parsed;
+  if(samples.has(id)){duplicates.add(id);continue}
+  samples.set(id,sample);
  }
  return [...samples].filter(([id])=>!duplicates.has(id));
 }
@@ -117,7 +124,7 @@ export function fixtureMetrics(report,commit){
  if(!/^[a-f0-9]{40}$/i.test(commit??'')||!Array.isArray(report?.suites))
   throw Error('Provide a Playwright JSON report and the exact 40-character tested commit.');
  const overall=Object.fromEntries(outcomes.map(status=>[status,0]));
- const cases=new Map(),durations=[],measuredCommands=new Map(),measuredSafetyPaths=new Map(),measuredNovel=new Map();
+ const cases=new Map(),durations=[],measuredCommands=new Map(),measuredSafetyPaths=new Map(),measuredNovel=new Map(),primaryEvidence=new Map();
  let unknown=0,attempts=0;
  function walk(suite){
   for(const spec of suite.specs??[]){
@@ -132,6 +139,18 @@ export function fixtureMetrics(report,commit){
     if(id){
      const row=cases.get(id)??{expected:0,unexpected:0,flaky:0,skipped:0,unknown:0,fixtureAttempts:0};
      row[status??'unknown']++;row.fixtureAttempts+=runs.length;cases.set(id,row);
+    }
+    // Score primary evidence independently of the display collector: a
+    // duplicate inside one run must remain ambiguous even if another run
+    // has one clean attachment. A retry/flaky result is not acceptance.
+    if(status==='expected'&&runs.length===1&&runs[0]?.status==='passed'){
+     for(const entry of runs[0].attachments??[]){
+      const parsed=scopedCommandSample(entry);
+      if(!parsed||parsed[1].variant!=='primary')continue;
+      const [sampleId,sample]=parsed;
+      const samples=primaryEvidence.get(sampleId)??[];
+      samples.push(sample);primaryEvidence.set(sampleId,samples);
+     }
     }
     for(const run of runs)for(const [sampleId,sample] of commandSamples(run,id)){
      const samples=measuredCommands.get(sampleId)??[];
@@ -164,7 +183,7 @@ export function fixtureMetrics(report,commit){
    scope:'explicitly_instrumented_passed_fault_injection_attempts_only',
    scenarios:Object.fromEntries([...measuredSafetyPaths].sort(([a],[b])=>a.localeCompare(b))),
   },
-  originalBenchmark:originalBenchmark(measuredCommands),
+  originalBenchmark:originalBenchmark(primaryEvidence),
   novelCompounds:{
    scope:'exactly_one_successfully_asserted_controlled_fixture_per_composition',
    cases:Object.fromEntries(novelIds.map(id=>[id,measuredNovel.get(id)?.length===1?measuredNovel.get(id)[0]:null])),

@@ -144,3 +144,24 @@ test('measures novel controlled composition separately and refuses false complet
  assert.equal(report.originalBenchmark.measuredCases,0);
  assert.doesNotMatch(JSON.stringify(report),/NOT-FOR-EXPORT/);
 });
+
+test('preserves duplicate primary evidence across runs and excludes flaky or unexpected primary outcomes',()=>{
+ const attach=id=>({name:'verified-browser-command-metrics-v2',contentType:'application/json',
+  body:Buffer.from(JSON.stringify({id,outcome:'completed',variant:'primary',taskResultMs:40})).toString('base64')});
+ const row=(status,results)=>({title:'command',tests:[{status,results}]});
+ const pass=(...ids)=>({status:'passed',attachments:ids.map(attach)});
+ const report={suites:[{specs:[
+  row('expected',[pass('BA-01','BA-01')]),
+  row('expected',[pass('BA-01')]),
+  row('flaky',[{status:'failed'},pass('BA-02')]),
+  row('unexpected',[pass('BA-03')]),
+  row('expected',[pass('BA-04')]),
+ ]}]};
+ const result=fixtureMetrics(report,'a'.repeat(40)).originalBenchmark;
+ assert.deepEqual(result.ambiguous,['BA-01']);
+ assert.ok(result.missing.includes('BA-02'));
+ assert.ok(result.missing.includes('BA-03'));
+ assert.equal(result.cases['BA-04'].outcome,'completed');
+ assert.equal(result.measuredCases,1);
+ assert.equal(result.fullyVerifiedRate,null);
+});

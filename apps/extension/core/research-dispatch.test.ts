@@ -34,8 +34,13 @@ function setup(lane:'research'|'application'='research'){
  const storage={set:vi.fn(async (x:Record<string,unknown>)=>{stored={...stored,...x}}),get:vi.fn(async()=>stored)};
  vi.stubGlobal('browser',{tabs:{create,update,get},permissions:{contains:async()=>true},windows:{get:async()=>({type:'normal'})},
   runtime:{getURL:(path:string)=>'chrome-extension://fixture'+path,sendMessage},storage:{session:storage}});
- const task=new ResearchDispatch(4,'query not persisted',undefined,lane);
- return {task,tabs,create,update,get,sendMessage,phases,storage,read:()=>stored};
+ const held=new Set<string>();
+ const lock=async<T>(key:string,run:()=>Promise<T>):Promise<T>=>{
+  if(held.has(key))throw Error('Another research or application browser operation is active');
+  held.add(key);try{return await run()}finally{held.delete(key)}
+ };
+ const task=new ResearchDispatch(4,'query not persisted',undefined,lane,lock);
+ return {task,tabs,create,update,get,sendMessage,phases,storage,lock,read:()=>stored};
 }
 
 it('records dependent, individually verified research effects and reconciles a lost navigation without replay',async()=>{
@@ -106,4 +111,33 @@ it('keeps application receipts separately scoped and consumes one selected addre
  expect(read()).not.toHaveProperty(researchDispatchKey(4));
  expect(phases()).toEqual([['application_tab_create','verified'],['application_navigate','verified'],['application_tab_create','uncertain']]);
  expect(JSON.stringify(read())).not.toMatch(/query|example\.|witness/);
+});
+
+it('prevents a concurrent panel in either lane from replacing an active reservation',async()=>{
+ const {task,create,update,lock,storage,phases}=setup();
+ const sameLane=new ResearchDispatch(4,'other query',storage,'research',lock);
+ const otherLane=new ResearchDispatch(4,'job query',storage,'application',lock);
+ let entered!:()=>void,release!:()=>void;
+ const ready=new Promise<void>(resolve=>{entered=resolve});
+ const gate=new Promise<void>(resolve=>{release=resolve});
+ const running=task.openSearch(signal,async()=>{entered();await gate});
+ try{
+  await ready;
+  await expect(sameLane.openSearch(signal,async()=>{})).rejects.toThrow(/operation is active/);
+  await expect(otherLane.openSearch(signal,async()=>{})).rejects.toThrow(/operation is active/);
+  expect(create).not.toHaveBeenCalled();
+  expect(phases()).toEqual([['research_tab_create','dispatching']]);
+ }finally{release();await running}
+ expect(create).toHaveBeenCalledOnce();
+ expect(update).toHaveBeenCalledOnce();
+ expect(phases()).toEqual([['research_tab_create','verified'],['research_navigate','verified']]);
+});
+
+it('does not invoke Chrome if the reservation is cleared during preflight',async()=>{
+ const {task,storage,create,update}=setup();
+ await expect(task.openSearch(signal,async()=>{
+  await storage.set({[researchDispatchKey(4)]:undefined});
+ })).rejects.toThrow(/cleared or replaced/);
+ expect(create).not.toHaveBeenCalled();
+ expect(update).not.toHaveBeenCalled();
 });
