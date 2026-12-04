@@ -8,16 +8,27 @@ type Event=Pick<Diagnostic,'taskId'|'actionId'|'stage'|'dispatchState'|'terminal
 export function diagnosticMetrics(events:readonly Event[]){
  const attempts=new Map<string,Event>();
  const conflictingAttempts=new Set<string>();
+ const started=new Set<string>(),identities=new Map<string,Set<string>>();
  let unboundDispatchEvents=0;
  for(const event of events){
   if(!event.dispatchState||event.stage!=='execution')continue;
   if(!event.taskId||event.actionId===undefined){unboundDispatchEvents++;continue}
   const key=[event.taskId,event.actionId,event.objectiveId??'-',event.objectiveRevision??'-',event.action].join(':');
+  const actionKey=[event.taskId,event.actionId].join(':');
+  const keys=identities.get(actionKey)??new Set<string>();keys.add(key);identities.set(actionKey,keys);
+  if(event.dispatchState==='dispatching')started.add(key);
   const prior=attempts.get(key);
   if(!prior||prior.dispatchState==='dispatching')attempts.set(key,event);
   else if(event.dispatchState!=='dispatching'&&event.dispatchState!==prior.dispatchState)conflictingAttempts.add(key);
  }
+ // A single attempt identity cannot change its objective, revision or capability.
+ // Retained logs may be truncated; missing reservation evidence is not proof
+ // that dispatch lacked authorization.
+ const identityConflicts=[...identities.values()].filter(keys=>keys.size>1);
+ for(const keys of identityConflicts)for(const key of keys)conflictingAttempts.add(key);
  const terminalAttempts=[...attempts].flatMap(([key,event])=>conflictingAttempts.has(key)?[]:[event]);
+ const terminalWithoutReservation=[...attempts].filter(([key,event])=>
+  !conflictingAttempts.has(key)&&event.dispatchState!=='dispatching'&&!started.has(key)).length;
  const counts={verified:0,uncertain:0,not_dispatched:0,dispatching:0};
  for(const {dispatchState:phase} of terminalAttempts)if(phase)counts[phase]++;
  const durations=(samples:readonly Event[])=>{
@@ -50,6 +61,7 @@ export function diagnosticMetrics(events:readonly Event[]){
  return {
   scope:'retained_events' as const,eventCount:events.length,terminal:last?.terminalReason??null,durationMs:last?.durationMs??null,
   dispatchAttempts:counts,unboundDispatchEvents,conflictingDispatchAttempts:conflictingAttempts.size,
+  conflictingActionIdentities:identityConflicts.length,terminalWithoutRetainedReservation:terminalWithoutReservation,
   timingMs:{
    observation:durations(events.filter(e=>e.stage==='observation')),
    deterministicPlanning:durations(events.filter(e=>e.stage==='planning'&&e.provider==='deterministic')),
