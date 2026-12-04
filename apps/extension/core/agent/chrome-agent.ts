@@ -1653,7 +1653,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    let discoveryObjective:string|undefined;
    let pendingDiscovery:{scope:{tabId:number;documentId:string;url:string;position:number;kind:'video'|'search_result'|'content_link'};observationId:string}|undefined;
    let sectionNavigation:{candidate:string;url:string;sourceUrl:string;documentId:string;tabId:number;heading:string}|undefined;
-   let sectionNavigationAttempted=false;
+   let sectionJourney:{objectiveId:string;visited:Set<string>;hops:number;dependency?:VerifiedResource;page?:PageProof}|undefined;
+   let activeReadResource:VerifiedResource|undefined;
    const sectionSearchRequested=()=>focus?.authority.kind==='summary'&&!!focus.authority.heading&&!focus.authority.paragraphsOnly&&/^\s*(?:please\s+)?(?:find|locate)\s/i.test(focus.source);
    let verifiedPlaybackPage:{tabId:number;url:string;documentId:string}|undefined;
    type VerifiedResource=Exclude<VerifiedObjectiveOutput,{outputKey:'collection'}>;
@@ -1685,10 +1686,21 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       return read?{outputKey:'read_page',page,read:read.read}:kind==='playback_page'?{outputKey:'playback_page',page}:{outputKey:'page',page};
      }catch{signal.throwIfAborted();return undefined}
     },
-    validateResourceOutput:resourceOutputIsCurrent,
+    validateResourceOutput:async(output,consumerId)=>{
+     if(await resourceOutputIsCurrent(output))return true;
+     const journey=sectionJourney,original=journey?.dependency;
+     if(!journey?.page||journey.objectiveId!==consumerId||!original||
+      original.taskId!==output.taskId||original.objectiveId!==output.objectiveId||original.revision!==output.revision||
+      original.actionId!==output.actionId||original.observationId!==output.observationId||original.outputKey!==output.outputKey)return false;
+     // A reviewed within-objective transition may advance this one section
+     // read, never substitute a new document for another consumer's input.
+     return !!await bindLanding(journey.page.tabId,journey.page);
+    },
     focus:async(o,activeObjective,dependencyOutput)=>{
      if(discoveryObjective!==activeObjective?.id){discovery=new OrdinalDiscovery();discoveryObjective=activeObjective?.id;pendingDiscovery=undefined;}
      focus=o;
+     if(sectionJourney&&sectionJourney.objectiveId!==o?.id){sectionJourney=undefined;sectionNavigation=undefined}
+     activeReadResource=o?.authority.kind==='summary'&&dependencyOutput&&dependencyOutput.outputKey!=='collection'?dependencyOutput:undefined;
      tabDependency=o?.authority.kind==='tab'&&dependencyOutput&&dependencyOutput.outputKey!=='collection'?dependencyOutput:undefined;
      dependencyCollection=dependencyOutput?.outputKey==='collection'?dependencyOutput.collection:undefined;
      if(!journal||!durableScope||resumed||!bound||protectsInference||
@@ -1699,7 +1711,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      const tab=await same();
      if(!tab.url||privateInferenceSurface(tab.url)||privateMailbox(tab.url))return;
      // Bind continuation to the final section document, not its starting index.
-     if(sectionSearchRequested()&&!sectionNavigationAttempted&&focus?.authority.kind==='summary'){
+     if(sectionSearchRequested()&&focus?.authority.kind==='summary'){
       const [section]=await adapter.executeScript({target:observedDocument,func:captureSectionEvidence,args:[tab.url,focus.authority.heading!]});
       await same();
       if(section?.documentId!==observedDocument.documentIds[0]||section.result?.status!=='verified')return;
@@ -2064,7 +2076,9 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      focus?.authority.kind==='summary'&&focus.authority.paragraphsOnly?
       'I couldn’t verify the requested paragraphs under one heading. No page text was sent to the cloud.':undefined),
     prepareSectionNavigation:async(observation,checkSignal)=>{
-     if(resumed||sectionNavigationAttempted||!sectionSearchRequested()||focus?.authority.kind!=='summary'||!bound||protectsInference||privateSurface()||observation.id!==observed.id)return;
+     if(sectionJourney?.page&&!await bindLanding(sectionJourney.page.tabId,sectionJourney.page))
+      throw new BrowserPreflightFailure('BROWSER_CONTEXT_CHANGED','The reviewed section document changed. No further page was opened.');
+     if(resumed||(sectionJourney?.hops??0)>=2||!sectionSearchRequested()||focus?.authority.kind!=='summary'||!bound||protectsInference||privateSurface()||observation.id!==observed.id)return;
      const tab=await same(),doc=await adapter.bindDocument(bound),heading=focus.authority.heading!;
      if(!tab.url||publicResearchUrl(tab.url)!==tab.url)return;
      const [section]=await adapter.executeScript({target:doc,func:captureSectionEvidence,args:[tab.url,heading]});
@@ -2073,7 +2087,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      const [link]=await adapter.executeScript({target:doc,func:captureSectionLink,args:[tab.url,heading]});
      await same();checkSignal.throwIfAborted();
      const site=link?.documentId===doc.documentIds[0]&&link.result?checkedSite(link.result,'current'):null;
-     if(!site||site.origin!==new URL(tab.url).origin||publicResearchUrl(site.url)!==site.url)return;
+     if(!site||site.origin!==new URL(tab.url).origin||publicResearchUrl(site.url)!==site.url||sectionJourney?.visited.has(site.url))return;
+     sectionJourney??={objectiveId:focus.id,visited:new Set([tab.url]),hops:0,dependency:activeReadResource};
      await assertSiteAccess(site.url);await same();
      const candidate=add(site,'Exact section link on the current page',false);
      sectionNavigation={candidate,url:site.url,sourceUrl:tab.url,documentId:doc.documentIds[0],tabId:tab.id,heading};
@@ -2162,7 +2177,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       if(!candidate)return status('Website candidate is unavailable.','blocked');
       if(focus?.authority.kind==='summary'){
        const section=sectionNavigation;
-       if(sectionNavigationAttempted||!section||d.candidate!==section.candidate||!sectionSearchRequested()||!bound||protectsInference||privateSurface())return status('No verified section navigation is authorized.','blocked');
+       const journey=sectionJourney;
+       if(!journey||journey.objectiveId!==focus.id||journey.hops>=2||!section||journey.visited.has(section.url)||d.candidate!==section.candidate||!sectionSearchRequested()||!bound||protectsInference||privateSurface())return status('No verified section navigation is authorized.','blocked');
        const fresh=async()=>{
         const tab=await same();
         if(tab.id!==section.tabId||tab.url!==section.sourceUrl||bound?.documentIds[0]!==section.documentId)return false;
@@ -2178,8 +2194,14 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        const permission=await browser.permissions.contains({origins:[site.origin+'/*']});
        await options.reviewSite(site,!permission);
        if(!await fresh())return status('The reviewed section link changed. Nothing opened.','blocked');
-       sectionNavigationAttempted=true;
+       journey.hops++;journey.visited.add(site.url);
        const outcome=await navigate(site,true);
+       if(outcome.status==='verified'){
+        const page=landing.proof;
+        if(!page||page.tabId!==section.tabId||new URL(page.url).origin!==site.origin)
+         return status('The linked page may have opened, but I couldn’t verify its document. It was not retried.','uncertain');
+        journey.page=page;journey.visited.add(page.url);
+       }
        // The existing summary read must still verify the heading and evidence.
        // Do not offer a detached navigation correction for this substep.
        return outcome.status==='verified'?outcome:{status:outcome.status,summary:outcome.summary};

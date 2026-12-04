@@ -65,7 +65,7 @@ type Input={
  standaloneNavigation?:boolean;
  modelObjectives?:readonly BoundObjective[];
  captureResourceOutput?(kind:BrowserResourceOutput['outputKey'],browserTabId?:number,readObservationId?:string):Promise<BrowserResourceOutput|undefined>;
- validateResourceOutput?(output:Exclude<VerifiedObjectiveOutput,{outputKey:'collection'}>):Promise<boolean>;
+ validateResourceOutput?(output:Exclude<VerifiedObjectiveOutput,{outputKey:'collection'}>,consumerId:string):Promise<boolean>;
  focus?(objective:BoundObjective|undefined,active?:{id:string;requirement:string},dependencyOutput?:VerifiedObjectiveOutput):void|Promise<void>;
  actualProvider?():PlannerProvider;
  authorizedSearch?:PublicSearchAuthority;
@@ -492,7 +492,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   for(const ref of references){
    const output=outputs.resolve(activeBound!.id,ref,verifiedIds());
    if(!output)return result('The required verified objective output is missing or stale. No dependent action ran.','OUTCOME_UNVERIFIED');
-   if(output.outputKey!=='collection'&&!await input.validateResourceOutput?.(output))return result('The verified tab or page changed. No dependent action ran.','BROWSER_CONTEXT_CHANGED');
+   if(output.outputKey!=='collection'&&!await input.validateResourceOutput?.(output,activeBound!.id))return result('The verified tab or page changed. No dependent action ran.','BROWSER_CONTEXT_CHANGED');
    dependencyOutputs.push(output);
   }
   const dependencyOutput=dependencyOutputs[0];

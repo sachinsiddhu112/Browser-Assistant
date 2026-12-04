@@ -838,7 +838,7 @@ it.each(['verified','replaced','uncertain'] as const)('binds the later read to %
  expect(play).toHaveBeenCalledTimes(1);
  if(mode!=='uncertain'){
   expect(capture).toHaveBeenCalledWith('playback_page',9);
-  expect(validate).toHaveBeenCalledWith(expect.objectContaining({outputKey:'playback_page',page:player,objectiveId:'o1',actionId:1,revision:1}));
+  expect(validate).toHaveBeenCalledWith(expect.objectContaining({outputKey:'playback_page',page:player,objectiveId:'o1',actionId:1,revision:1}),'o2');
  }else expect(capture).not.toHaveBeenCalled();
  if(mode==='verified'){
   expect(summarizePage).toHaveBeenCalledTimes(1);
@@ -864,7 +864,7 @@ it.each(['verified','replaced','unbound','not_found'] as const)('requires a veri
   ],captureResourceOutput:capture,validateResourceOutput:validate,summarizePage});
  if(mode==='not_found')expect(capture).not.toHaveBeenCalled();
  else expect(capture).toHaveBeenCalledWith('read_page',undefined,'o');
- if(mode==='verified'||mode==='replaced')expect(validate).toHaveBeenCalledWith(expect.objectContaining({page,read,objectiveId:'o1',observationId:'o'}));
+ if(mode==='verified'||mode==='replaced')expect(validate).toHaveBeenCalledWith(expect.objectContaining({page,read,objectiveId:'o1',observationId:'o'}),'o2');
  else expect(validate).not.toHaveBeenCalled();
  if(mode==='verified'){
   expect(input.tools.tab).toHaveBeenCalledOnce();

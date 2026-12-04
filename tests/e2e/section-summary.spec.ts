@@ -310,3 +310,49 @@ test('resumes the exact summary after reloading the side panel, not a changed to
   expect(JSON.stringify(rows)).not.toMatch(/example\.com|React Effects|Close the connection/);
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
+
+test('a verified section read follows at most two exact same-origin links with a separate review for each',async()=>{
+ const dir=await mkdtemp(resolve(tmpdir(),'assistant-section-journey-'));
+ const extension=resolve('apps/extension/.output/chrome-mv3-test');
+ const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
+  args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ try{
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  const visits:string[]=[];
+  const routes:Record<string,string>={
+   '/journey-start':'<main><h1>Unrelated source</h1></main>',
+   '/journey-index':'<main><h1>Documentation index</h1><a href="/journey-browse">Testing notes</a></main>',
+   '/journey-browse':'<main><h1>Topic navigation</h1><a href="/journey-section">Testing notes</a></main>',
+   '/journey-section':'<main><h1>Testing notes</h1><p>Use isolated fixtures.</p><p>Verify observed behavior.</p><a href="/journey-unneeded">Testing notes</a></main>',
+  };
+  await context.route('https://example.com/**',r=>{
+   const path=new URL(r.request().url()).pathname;visits.push(path);
+   return r.fulfill({contentType:'text/html',body:routes[path]??'<main>Unexpected route</main>'});
+  });
+  const page=await context.newPage();await page.goto('https://example.com/journey-start');
+  const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  await panel.evaluate(()=>{
+   globalThis.fetch=async()=>{throw Error('Section navigation and excerpts must stay local')};
+   Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{availability:async()=> 'available',
+    create:async()=>({destroy(){},prompt:async(raw:string)=>{
+     const input=JSON.parse(raw);
+     if(input.instruction!=='Summarize the visible document'||JSON.stringify(input.excerpts)!==JSON.stringify(['Use isolated fixtures.','Verify observed behavior.']))
+      throw Error('Wrong section evidence');
+     return JSON.stringify({points:input.excerpts});
+    }})}});
+  });
+  await panel.getByRole('textbox',{name:'Command'}).fill('Open https://example.com/journey-index in this tab; then find the section about Testing notes and summarize it in two points');
+  await page.bringToFront();await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  const review=panel.getByRole('region',{name:'Website access review'});
+  const paths=['/journey-start','/journey-index','/journey-browse','/journey-section'];
+  for(let index=1;index<paths.length;index++){
+   await expect(review).toContainText('https://example.com'+paths[index]);
+   await expect(page).toHaveURL('https://example.com'+paths[index-1]);
+   await review.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
+  }
+  await expect(panel.locator('.result-message')).toContainText('2. Verify observed behavior.');
+  await expect(panel.locator('.task-outcome summary')).toContainText('completed (2/2 verified)');
+  expect(visits.filter(path=>path.startsWith('/journey-'))).toEqual(paths);
+  await expect(review).toHaveCount(0);
+ }finally{await context.close();await rm(dir,{recursive:true,force:true})}
+});
