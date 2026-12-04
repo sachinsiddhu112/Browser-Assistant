@@ -180,6 +180,14 @@ The additional changes need exact-head CI. No live provider or account acceptanc
 - **Resource graph (7):** In-memory historical tombstones now reject observations older than the last known document even after closure. Session persistence rejects a second live resource ID for the same route from concurrent panels and retains the existing unknown privacy classification rather than downgrading it to public.
 - Added regression tests for private/substituted pins, invalid graphs, missing ancestors, stale tombstones and competing live IDs. Exact-head CI is required; live acceptance and generalized recovery remain open.
 
+### Four-item verification and interpretation batch
+
+- **Semantic intent (1):** The existing reviewed current-document interpretation lane accepts valid explicit numeric ordinal suffixes without a redundant rank word and additional exact current-document scope phrases. Cardinal quantities, altered model evidence, invalid suffixes and historical scope remain outside the lane.
+- **Gmail evidence (6):** The isolated mailbox evidence script independently re-derives the authorized padded calendar day when reviewing date-filtered results or opened bodies. A different date query cannot grant access merely by matching the route. Added Chromium assertions for wrong-day list and body reads.
+- **Resource graph (7):** Same-tab catalog restoration receipts with typed selection evidence must match the exact selected rank and item digest in the verified prefix, both on persistence and parsing. Older receipt-less witnesses retain their bounded prefix-only checks.
+- **Diagnostics (9):** Retained diagnostic metrics separately count repeated dispatch reservations and reservations following terminal evidence, excluding both from credited dispatch outcomes. Duplicate terminal records remain deduplicated. These counters describe contradictory retained evidence, not measured physical duplicate effects.
+- Regression coverage is added for all four items; exact-head CI remains required. These bounded items do not close their entire architectural phases.
+
 ## Historical implementation notes
 
 ## First implementation batch

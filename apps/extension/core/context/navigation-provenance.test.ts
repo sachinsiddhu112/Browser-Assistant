@@ -133,3 +133,18 @@ it('binds the typed selecting action to the exact source/destination pair withou
  await expect(rememberNavigation(storage,1,identity,source,destination,undefined,{...receipt,placement:'current'})).rejects.toThrow();
  await expect(rememberNavigation(storage,1,identity,source,destination,undefined,{...receipt,operation:'play_media'})).rejects.toThrow();
 });
+
+it('rejects a same-tab catalog restoration receipt whose selected rank was not witnessed',async()=>{
+ const chatId=crypto.randomUUID(),identity={chatId,taskId:crypto.randomUUID(),objectiveId:'o2',actionId:2};
+ const data:Record<string,unknown>={[chatKey(1)]:{id:chatId}};
+ const storage={get:async(keys:string[])=>Object.fromEntries(keys.map(k=>[k,data[k]])),set:async(items:Record<string,unknown>)=>{Object.assign(data,structuredClone(items))}};
+ const source={tabId:3,url:'https://example.com/catalog',documentId:'source'};
+ const destination={tabId:3,url:'https://example.com/second',documentId:'destination'};
+ const rankKeys=await witnessedCatalog(catalog());
+ const receipt={operation:'open_link' as const,placement:'current' as const,rank:2,itemKey:rankKeys[1],objectiveRevision:1};
+ await expect(rememberNavigation(storage,1,identity,source,destination,rankKeys,{...receipt,itemKey:rankKeys[0]})).rejects.toThrow();
+ await expect(rememberNavigation(storage,1,identity,source,destination,rankKeys,{...receipt,rank:4})).rejects.toThrow();
+ expect(await resolveNavigationSource(storage,1,chatId,destination)).toBeUndefined();
+ await rememberNavigation(storage,1,identity,source,destination,rankKeys,receipt);
+ expect(await resolveNavigationSource(storage,1,chatId,destination)).toMatchObject({engine:'public_catalog',receipt,rankKeys});
+});

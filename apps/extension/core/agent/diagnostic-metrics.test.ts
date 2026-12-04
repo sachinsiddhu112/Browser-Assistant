@@ -100,3 +100,18 @@ it('does not count one action ID as two successes when its objective or revision
  expect(report.metrics).toMatchObject({conflictingActionIdentities:1,conflictingDispatchAttempts:2,
   terminalWithoutRetainedReservation:1,dispatchAttempts:{verified:1,uncertain:0,not_dispatched:0,dispatching:1}});
 });
+
+it('does not credit duplicate reservations or a reservation after the terminal phase as verified effects',()=>{
+ const report=diagnosticBuildReport('1.0','a'.repeat(40),[
+  {...base,actionId:1,dispatchState:'dispatching'},
+  {...base,actionId:1,dispatchState:'dispatching'},
+  {...base,actionId:1,dispatchState:'verified'},
+  {...base,actionId:2,dispatchState:'verified'},
+  {...base,actionId:2,dispatchState:'dispatching'},
+  {...base,actionId:3,dispatchState:'dispatching'},
+  {...base,actionId:3,dispatchState:'verified'},
+  {...base,actionId:3,dispatchState:'verified'},
+ ]);
+ expect(report.metrics).toMatchObject({repeatedReservationIdentities:1,reservationAfterTerminal:1,
+  conflictingDispatchAttempts:2,dispatchAttempts:{verified:1,uncertain:0,not_dispatched:0,dispatching:0}});
+});

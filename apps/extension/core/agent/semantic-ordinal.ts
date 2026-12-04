@@ -5,7 +5,7 @@ const ordinals=['first','second','third','fourth','fifth','sixth','seventh','eig
 const actions={play:'play_media',watch:'play_media',open:'open_link',visit:'open_link',view:'open_link'} as const;
 const targets={play_media:new Set(['clip','video']),open_link:new Set(['item','link'])} as const;
 const scopes=new Set(['on this page','from this page','in this page','on the current page','from the current page',
- 'in this tab','from this tab','in the current tab','on this tab','on the current tab','on this document','in this document']);
+ 'in this tab','from this tab','in the current tab','from the current tab','on this tab','on the current tab','on this document','in this document','from this document','on the current document','in the current document','from the current document']);
 const glue=new Set(['please','can','could','would','you','for','me','the','at','in','position','number','numbered','rank','listed']);
 type Token={value:string;start:number;end:number};
 function tokens(source:string):Token[]{
@@ -14,10 +14,12 @@ function tokens(source:string):Token[]{
 function position(token:string,rankMarker:boolean){
  const ordinal=ordinals.indexOf(token)+1;
  if(ordinal)return ordinal;
- if(!rankMarker)return;
+ const m=/^([1-9]|1[012])(st|nd|rd|th)?$/.exec(token);
+ // A correctly suffixed ordinal is explicit even without a rank marker.
+ // Bare digits and cardinal words still require an authored rank marker.
+ if(!rankMarker&&!m?.[2])return;
  const cardinal=cardinals.indexOf(token)+1;
  if(cardinal)return cardinal;
- const m=/^([1-9]|1[012])(st|nd|rd|th)?$/.exec(token);
  if(!m)return;
  const rank=Number(m[1]);
  if(!m[2]||m[2]=== (rank===1?'st':rank===2?'nd':rank===3?'rd':'th'))return rank;

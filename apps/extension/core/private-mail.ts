@@ -249,6 +249,16 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
    // and date scope, including when the approval is resumed from the UI.
    if(openedMessage&&(!reviewedSubject||openedMessage!==true)||
       !/^(?:in:inbox )?after:\d{4}\/\d{2}\/\d{2} before:\d{4}\/\d{2}\/\d{2}$/.test(verifiedDateQuery??''))return null;
+   // Re-derive the exact padded local day here, in the isolated world.
+   // A syntactically valid date query from another day grants no body access.
+   const requestedDay=new Date(today+'T00:00:00.000Z');
+   if(!Number.isFinite(requestedDay.getTime())||requestedDay.toISOString().slice(0,10)!==today)return null;
+   const stamp=()=>requestedDay.toISOString().slice(0,10).replaceAll('-','/');
+   requestedDay.setUTCDate(requestedDay.getUTCDate()-1);
+   const after=stamp();
+   requestedDay.setUTCDate(requestedDay.getUTCDate()+3);
+   const derived=(verifiedDateQuery?.startsWith('in:inbox ')?'in:inbox ':'')+'after:'+after+' before:'+stamp();
+   if(verifiedDateQuery!==derived)return null;
    try{if(decodeURIComponent(match[1].replaceAll('+',' '))!==verifiedDateQuery)return null}catch{return null}
   }
  }

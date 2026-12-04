@@ -9,6 +9,7 @@ export function diagnosticMetrics(events:readonly Event[]){
  const attempts=new Map<string,Event>();
  const conflictingAttempts=new Set<string>();
  const started=new Set<string>(),identities=new Map<string,Set<string>>();
+ const repeatedReservations=new Set<string>(),reservationAfterTerminal=new Set<string>();
  let unboundDispatchEvents=0;
  for(const event of events){
   if(!event.dispatchState||event.stage!=='execution')continue;
@@ -16,14 +17,22 @@ export function diagnosticMetrics(events:readonly Event[]){
   const key=[event.taskId,event.actionId,event.objectiveId??'-',event.objectiveRevision??'-',event.action].join(':');
   const actionKey=[event.taskId,event.actionId].join(':');
   const keys=identities.get(actionKey)??new Set<string>();keys.add(key);identities.set(actionKey,keys);
-  if(event.dispatchState==='dispatching')started.add(key);
   const prior=attempts.get(key);
+  if(event.dispatchState==='dispatching'){
+   if(started.has(key))repeatedReservations.add(key);
+   if(prior&&prior.dispatchState!=='dispatching')reservationAfterTerminal.add(key);
+   started.add(key);
+  }
   if(!prior||prior.dispatchState==='dispatching')attempts.set(key,event);
   else if(event.dispatchState!=='dispatching'&&event.dispatchState!==prior.dispatchState)conflictingAttempts.add(key);
  }
  // A single attempt identity cannot change its objective, revision or capability.
  // Retained logs may be truncated; missing reservation evidence is not proof
  // that dispatch lacked authorization.
+ // A second reservation is contradictory even when its later terminal
+ // phase repeats. Count these as retained evidence conflicts, not proof
+ // that a second physical browser effect occurred.
+ for(const key of [...repeatedReservations,...reservationAfterTerminal])conflictingAttempts.add(key);
  const identityConflicts=[...identities.values()].filter(keys=>keys.size>1);
  for(const keys of identityConflicts)for(const key of keys)conflictingAttempts.add(key);
  const terminalAttempts=[...attempts].flatMap(([key,event])=>conflictingAttempts.has(key)?[]:[event]);
@@ -62,6 +71,7 @@ export function diagnosticMetrics(events:readonly Event[]){
   scope:'retained_events' as const,eventCount:events.length,terminal:last?.terminalReason??null,durationMs:last?.durationMs??null,
   dispatchAttempts:counts,unboundDispatchEvents,conflictingDispatchAttempts:conflictingAttempts.size,
   conflictingActionIdentities:identityConflicts.length,terminalWithoutRetainedReservation:terminalWithoutReservation,
+  repeatedReservationIdentities:repeatedReservations.size,reservationAfterTerminal:reservationAfterTerminal.size,
   timingMs:{
    observation:durations(events.filter(e=>e.stage==='observation')),
    deterministicPlanning:durations(events.filter(e=>e.stage==='planning'&&e.provider==='deterministic')),

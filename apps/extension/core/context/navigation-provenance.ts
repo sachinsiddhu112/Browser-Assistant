@@ -51,7 +51,10 @@ const schema=z.object({chatId:z.string().uuid(),taskId:z.string().uuid(),objecti
   row.sourceUrl!==undefined?row.sourceKey===undefined&&(row.rankKeys===undefined||row.sourceTabId===undefined):
    row.rankKeys===undefined&&row.sourceKey!==undefined&&row.sourceTabId!==undefined&&row.sourceTabId!==row.tabId)
  .refine(row=>!row.receipt||(row.receipt.placement===(row.sourceTabId===undefined?'current':'new')&&
-  (row.receipt.operation==='open_link'||row.receipt.placement==='current')));
+  (row.receipt.operation==='open_link'||row.receipt.placement==='current')))
+ .refine(row=>!row.rankKeys||!row.receipt||
+  (row.receipt.operation==='open_link'&&row.rankKeys[row.receipt.rank-1]===row.receipt.itemKey),
+  {message:'Catalog selection must match the verified ordinal prefix'});
 type Row=z.infer<typeof schema>;
 type Storage={get(key:string[]):Promise<Record<string,unknown>>;set(values:Record<string,unknown>):Promise<void>};
 function matchesChat(raw:unknown,id:string){return !!raw&&typeof raw==='object'&&'id' in raw&&raw.id===id}

@@ -81,6 +81,9 @@ test('verified date-filtered Gmail results bind a local receipt shortlist and re
    return entry(...args);
   },{script:captureApplicationEvidence.toString(),args});
   expect(await observe([listUrl,date,null,false,null,{limit:1}])).toBeNull();
+  const nextDay=new Date(date+'T00:00:00.000Z');nextDay.setUTCDate(nextDay.getUTCDate()+1);
+  const wrongDate=nextDay.toISOString().slice(0,10);
+  expect(await observe([listUrl,wrongDate,null,false,null,{limit:1},null,query])).toBeNull();
   const scan=await observe([listUrl,date,null,false,null,{limit:1},null,query]);
   expect(scan).toMatchObject({companies:['Verified Preview Labs'],scanned:2,ambiguous:1});
   expect(scan?.review?.kind).toBe('shortlist');
@@ -92,6 +95,7 @@ test('verified date-filtered Gmail results bind a local receipt shortlist and re
   await expect(page.locator('.a3s')).toContainText('Verified Body Studio');
   expect(await invoke('account')).toBe('verified');
   expect(await observe([page.url(),date,null,true,approval.subject])).toBeNull();
+  expect(await observe([page.url(),wrongDate,null,true,approval.subject,null,null,query])).toBeNull();
   expect(await observe([page.url(),date,null,true,approval.subject,null,null,query])).toMatchObject({companies:['Verified Body Studio']});
   expect(await page.evaluate(()=>Reflect.get(window,'opens'))).toBe(1);
   await page.goto(listUrl);

@@ -51,3 +51,18 @@ describe('source-grounded semantic ordinal fallback',()=>{
   'Open the link listed at position 4st from this tab',
  ])('refuses unsupported or ambiguous wording: %s',goal=>expect(semanticOrdinalAnchor(goal)).toBeUndefined());
 });
+
+it.each([
+ ['Could you open the 4th link from the current document?','open_link','open','4th','link','from the current document',4],
+ ['Please watch the 12th clip on the current document','play_media','watch','12th','clip','on the current document',12],
+ ['From the current tab, could you view the item at position 3rd?','open_link','view','3rd','item','From the current tab',3],
+] as const)('binds explicit ordinal suffixes and document scope: %s',(goal,capability,action,rank,target,scope,position)=>{
+ const anchor=semanticOrdinalAnchor(goal)!;
+ expect(anchor).toBeDefined();
+ expect(bindSemanticOrdinal(JSON.stringify({...proposal,capability,reference:{kind:'ordinal',position},
+  evidence:{action,rank,target,scope}}),anchor)).toEqual({action:capability==='play_media'?'play':'open',scope:'current',position});
+});
+it.each(['Open the 4 link from the current document','Open four links from the current document',
+ 'Open the 4st link from the current document','Open the 13th link from the current document',
+ 'Open the 4th link from the previous document','Open the 4th link from the current document and send it'])
+ ('does not infer missing or conflicting ordinal authority: %s',goal=>expect(semanticOrdinalAnchor(goal)).toBeUndefined());
