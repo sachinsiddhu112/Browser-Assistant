@@ -541,7 +541,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
     row.read.kind==='section_summary'&&!!row.read.topicKey))
    return result('The verified public section is unavailable. No related search was sent.','OUTCOME_UNVERIFIED');
   const collectionInput=dependencyOutputs.find(row=>row.outputKey==='collection');
-  const pageInput=dependencyOutputs.find(row=>row.outputKey==='page');
+  const pageInput=dependencyOutputs.find(row=>row.outputKey==='page'||row.outputKey==='read_page'||row.outputKey==='playback_page');
   if(collectionInput&&pageInput&&(collectionInput.collection.tabId!==pageInput.page.tabId||
    collectionInput.collection.documentId!==pageInput.page.documentId||collectionInput.collection.sourceKey!==pageInput.page.sourceKey))
    return result('The list does not belong to the verified source page. No item was opened.','BROWSER_CONTEXT_CHANGED');
@@ -605,8 +605,8 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
     return result('The requested list has no verified collection identity for the next objective. No item was opened.','OUTCOME_UNVERIFIED');
    if(match&&requiredOutput&&read.collection){
     const collection=read.collection;
-    const source=dependencyOutputs.find(row=>row.outputKey==='page'||row.outputKey==='playback_page');
-    if(source&&(source.outputKey==='page'||source.outputKey==='playback_page')&&
+    const source=dependencyOutputs.find(row=>row.outputKey==='page'||row.outputKey==='playback_page'||row.outputKey==='read_page');
+    if(source&&
      (source.page.tabId!==collection.tabId||source.page.documentId!==collection.documentId||
       source.page.sourceKey!==collection.sourceKey))
      return result('The list evidence did not match the verified source document. No item was opened.','BROWSER_CONTEXT_CHANGED');
@@ -663,6 +663,11 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    const typedRead=captured.success&&captured.data.outputKey==='read_page'?captured.data:undefined;
    if(readCandidate!==undefined&&(!typedRead||!activeBound||!matchesReadOutputCriteria(activeBound,typedRead.read)))
     return result('The read evidence did not match the requested kind or quantity. No dependent action ran.','OUTCOME_UNVERIFIED');
+   if(typedRead&&activeBound?.authority.kind==='page_discovery'&&dependencyOutputs.some(source=>
+    source.outputKey!=='tab'&&source.outputKey!=='collection'&&
+    (source.page.tabId!==typedRead.page.tabId||source.page.windowId!==typedRead.page.windowId||
+     source.page.documentId!==typedRead.page.documentId||source.page.sourceKey!==typedRead.page.sourceKey)))
+    return result('The read evidence did not match its verified source document. No dependent action ran.','BROWSER_CONTEXT_CHANGED');
    if(sequence!==readSequence)sequence++;
    await journalRead('page_summary',objective.id);
    const receipt=state.verify('page_summary',observation.id,sequence,undefined,false,true);
