@@ -774,16 +774,15 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     return resource.id;
    }catch{/* Optional metadata cannot erase a verified browser effect. */}
   }
-  async function rememberItemNavigation(source:{tabId:number;url:string;documentId:string}){
+  async function rememberItemNavigation(source:PageProof,verifiedDestination:PageProof|undefined){
    const action=lastSessionDispatch;
-   if(!options.chatId||options.incognito||protectsInference||!action?.objectiveId||
+   if(!verifiedDestination||!options.chatId||options.incognito||protectsInference||!action?.objectiveId||
       !['open_link','play_media'].includes(action.operation)||!restorableSearch(source.url)&&!restorablePublicPage(source.url))return;
    try{
-    const destination=await same();
-    if(!destination.url||privateInferenceSurface(destination.url)||privateMailbox(destination.url))return;
-    const doc=await adapter.bindDocument({tabId:destination.id});await same();
+    const destination=await bindLanding(verifiedDestination.tabId,verifiedDestination);
+    if(!destination||privateInferenceSurface(destination.url)||privateMailbox(destination.url))return;
     await rememberNavigation(browser.storage.session,windowId,{chatId:options.chatId,taskId,objectiveId:action.objectiveId,actionId:action.actionId},
-     source,{tabId:destination.id,url:destination.url,documentId:doc.documentIds[0]});
+     source,destination);
    }catch{/* Optional metadata cannot erase an independently verified effect. */}
   }
   async function checkedReturnSite(source:NavigationSource|undefined){
@@ -1500,7 +1499,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     const candidate=add(site,'Previously verified source page',false);
     inferred=[{id:'o1',requirement:'navigate',dependsOn:[],target:candidate,source:goal,authority:{kind:'restore_search'}},
      {id:'o2',requirement:restoreSelection.action==='play'?'play_media':'open_link',dependsOn:['o1'],source:restoreSelection.source,
-      authority:{kind:'item',action:restoreSelection.action,position:restoreSelection.position,placement:restoreSelection.placement}}];
+      authority:{kind:'item',action:restoreSelection.action,position:restoreSelection.position,placement:restoreSelection.placement},
+      input:{type:'objective_output',objectiveId:'o1',revision:1,outputKey:'page'}}];
     searchScope=undefined;
    }else if(repositoryScope&&directCandidate&&!resumeMail&&!resumed&&!protectsInference&&!privateSurface()&&
       candidates.get(directCandidate)?.site.origin==='https://github.com'){
@@ -2237,7 +2237,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       const source={tabId:tab.id,url:tab.url,documentId:bound.documentIds[0]};
       const outcome=await navigate(site,true);
       if(outcome.status!=='verified')return outcome;
-      await rememberItemNavigation(source);
+      await rememberItemNavigation(source,landing.proof);
       const message='Opened '+(item.kind==='search_result'?'Visible search result '+item.position+': ':'')+item.title+' '+(place==='new'?'in a new tab.':'in this tab.');
       return /\b(?:then|after that|and)\b/i.test(goal)&&!searchScope?.result&&!focus&&!liveOrdinal?{...outcome,summary:message}:{...outcome,summary:message,finalResult:message,contextualTargetVerified:contextualItem===item.id?true:undefined};
      },
@@ -2269,7 +2269,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        verifiedPlaybackPage={tabId:tab.id,url:playerTab.url,documentId:player.documentIds[0]};
        if(reached.id!==verifiedPlaybackPage.tabId||reached.url!==verifiedPlaybackPage.url)
         return status('The selected video page changed before playback could be verified.','uncertain');
-       await rememberItemNavigation(source);
+       await rememberItemNavigation(source,verifiedPlaybackPage);
        const message=playback==='muted'?'The video is playing muted. Unmute it on YouTube to listen.':'Selected video is playing.';
        return {...status(message),finalResult:message,browserTabId:tab.id,contextualTargetVerified:contextualItem===item.id?true:undefined};
       }catch{

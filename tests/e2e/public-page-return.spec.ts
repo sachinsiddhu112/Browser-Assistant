@@ -41,5 +41,18 @@ test('returns to the retained ordinary public source tab and selects the request
   // Count committed document navigations on the original tab, not requests:
   // asset requests and a popup's first request do not belong to this check.
   expect(sourceNavigations).toEqual(['https://example.com/catalog','https://example.com/second']);
+  await source.goto('https://example.com/catalog');
+  const another=context.waitForEvent('page');
+  await run(source,'Open the first item on this page in a new tab');
+  const laterItem=await another;
+  await expect(laterItem).toHaveURL('https://example.com/first');
+  await expect(panel.locator('.result-message')).toContainText('Opened First article');
+  await source.reload();
+  const openedCount=context.pages().length;
+  await run(laterItem,'Return to the previous page and open the third item');
+  await expect(panel.locator('.result-message')).toContainText('previous search results');
+  await expect(source).toHaveURL('https://example.com/catalog');
+  await expect(laterItem).toHaveURL('https://example.com/first');
+  expect(context.pages()).toHaveLength(openedCount);
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });

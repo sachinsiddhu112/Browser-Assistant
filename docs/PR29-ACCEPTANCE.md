@@ -244,3 +244,6 @@ Tab settings now revalidate a typed document dependency immediately before the b
 Exact CI on `148bb7e` exposed two failures. A legacy “describe the page” command depended on an unverified planner completion; the phrase now binds to the existing verified summary capability. Its fixture exercises the same reviewed navigation and local evidence read starting on two unrelated sites. The fourth-video fixture now proves its initial scroll range on a standards-mode page and loads the fourth card upon movement; the no-play-before-approval and exact destination assertions remain.
 
 Runtime diagnostics now separate planner requests and deterministic decisions, time observation and dispatch, emit requested versus observed list counts, and fill terminal states for interruptions and handoffs. The added test checks that structural diagnostics do not contain page text or the original request. This does not yet cover every early adapter exit.
+
+
+Return-and-select now consumes the same typed page proof as other dependent actions. The recorded item-navigation destination must be the actual pinned landing or verified playback document, never a later replacement at the same URL. The public catalog fixture also rejects returning to a retained tab that was reloaded at the same URL.
