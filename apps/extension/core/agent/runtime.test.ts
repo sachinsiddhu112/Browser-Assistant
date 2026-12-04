@@ -1133,3 +1133,24 @@ it.each(['document','rank'] as const)('does not credit a mismatched typed list %
  expect(input.tools.open_link).not.toHaveBeenCalled();
  expect(result).toMatchObject({outcome:{status:'partially_completed',verified:1,required:3}});
 });
+
+
+it('rejects a substituted page discovery receipt before its dependent list runs',async()=>{
+ const {input}=fixture([]);
+ const page={tabId:1,windowId:1,documentId:'original',sourceKey:'a'.repeat(64)};
+ const verifyList=vi.fn(async()=>undefined);
+ const result=await runBrowserAgent({...input,goal:'Search Google for React; then find React on this page; then list the first two results',
+  modelObjectives:[
+   {id:'o1',requirement:'catalog_search',dependsOn:[],source:'Search Google for React',authority:{kind:'search',engine:'google',query:'React',placement:'current'}},
+   {id:'o2',requirement:'summarize_page',dependsOn:['o1'],source:'find React on this page',authority:{kind:'page_discovery',query:'React'},
+    input:{type:'objective_output',objectiveId:'o1',revision:1,outputKey:'page'}},
+   {id:'o3',requirement:'list_items',dependsOn:['o2'],source:'list the first two results',authority:{kind:'list',count:2},
+    input:{type:'objective_output',objectiveId:'o2',revision:1,outputKey:'read_page'}},
+  ],captureResourceOutput:async kind=>kind==='read_page'?
+   {outputKey:'read_page',page:{...page,documentId:'replacement'},read:{kind:'page_match',count:1}}:{outputKey:'page',page},
+  validateResourceOutput:async()=>true,summarizePage:async()=> 'React found.',
+  listOutcome:{expectedCount:2,requiresSearch:true,verify:verifyList}});
+ expect(input.tools.search).toHaveBeenCalledTimes(1);
+ expect(verifyList).not.toHaveBeenCalled();
+ expect(result).toMatchObject({outcome:{status:'partially_completed',verified:1,required:3}});
+});
