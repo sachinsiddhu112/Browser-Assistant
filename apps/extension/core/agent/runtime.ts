@@ -572,6 +572,15 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    if(uncertainScroll===objective.id)return result('The page may have scrolled, but the movement could not be verified. It was not repeated.','RECONCILIATION_REQUIRED');
    if(!summary){
     const message=input.summaryFailureMessage?.()??'I couldn’t summarize the verified page with an available private model. No page text was sent to the cloud.';
+    const independent=input.modelObjectives?.find(step=>step.independentReadAfter===objective.id);
+    if(independent&&activeBound&&references.length===1&&independent.input?.objectiveId===references[0].objectiveId&&
+       independent.input.outputKey==='page'&&references[0].outputKey==='page'&&sequence===readSequence&&
+       !history.some(step=>step.kind==='navigate'&&step.status==='verified'&&state.receipts.some(r=>r.kind==='navigate'&&r.objectiveId===objective.id))&&
+       state.deferReadForIndependentWork(objective.id,independent.id)){
+     outcomeOverrides.set(objective.id,{status:'failed',code:'OUTCOME_UNVERIFIED'});
+     displayList={message:displayList?displayList.message+'\n\n'+message:message,collection:displayList?.collection};
+     continue;
+    }
     return objective.requirement==='summarize_page'?offerSummaryCorrection(objective.id,observation.id,message):result(message,'OUTCOME_UNVERIFIED');
    }
    if(sequence!==readSequence)sequence++;

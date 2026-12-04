@@ -25,7 +25,7 @@ type SourceAuthority=
  | {kind:'list';count:number}
  | {kind:'send'}
  | {kind:'unsupported'};
-export type BoundObjective=ObjectiveSpec & {source:string;authority:SourceAuthority;input?:ObjectiveOutputReference;additionalInputs?:readonly ObjectiveOutputReference[]};
+export type BoundObjective=ObjectiveSpec & {source:string;authority:SourceAuthority;input?:ObjectiveOutputReference;additionalInputs?:readonly ObjectiveOutputReference[];independentReadAfter?:string};
 export function objectiveInputs(o:BoundObjective):readonly ObjectiveOutputReference[]{return [...(o.input?[o.input]:[]),...(o.additionalInputs??[])];}
 export function resourceOutputKind(o:BoundObjective):BrowserResourceOutput['outputKey']|undefined{
  const a=o.authority;
@@ -77,7 +77,8 @@ const sideEffects=/\b(?:click|send|delete|purchase|submit|pay|change|upload|down
 // These phrases select an observed search result, never a website name.
 const reviewedResultClause=/^(?:please\s+)?(?:open|visit|go to)\s+((?:the\s+)?(?:official (?:website|site|documentation)|(?:most )?relevant (?:result|link)))(?:\s+(?:in|on)\s+(?:a |the )?(?:new|another|separate|same|current|this|existing) tab)?$/i;
 const reviewedResultReference=/^(?:the\s+)?(?:official (?:website|site|documentation)|(?:most )?relevant (?:result|link))$/i;
-const stripPoliteness=(source:string)=>source.replace(/^(?:(?:please|could you|can you|would you|I'd like you to|I would like you to)\s+)+/i,'').replace(/\s+please$/i,'').trim();
+const independentMarker=/^separately(?:,\s*|\s+)/i;
+const stripPoliteness=(source:string)=>source.replace(independentMarker,'').replace(/^(?:(?:please|could you|can you|would you|I'd like you to|I would like you to)\s+)+/i,'').replace(/\s+please$/i,'').trim();
 export function namedItemAuthority(source:string):Extract<SourceAuthority,{kind:'named_item'}>|undefined{
  const phrase=stripPoliteness(trim(source));
  if(forbidden.test(phrase))return;
@@ -184,7 +185,7 @@ export function bindObjectiveAuthority(entries:readonly WireObjective[],goal:str
     return done({...base,requirement:capability,authority:named});
    }
    const ordinal=contextualOrdinal(clause),placement=requestedTab(clause,'current');
-   if(ordinal&&typeof ordinal.position==='number'&&typeof args.reference==='string'&&goalContains(clause,args.reference)&&
+   if(ordinal&&typeof ordinal.position==='number'&&typeof args.reference==='string'&&goalContains(rawClause,args.reference)&&
       args.placement===placement&&ordinal.action===(capability==='open_link'?'open':'play')&&
       (placement==='current'||capability==='open_link'&&newTabs<3)){
     if(placement==='new')newTabs++;
@@ -202,7 +203,7 @@ export function bindObjectiveAuthority(entries:readonly WireObjective[],goal:str
   if(capability==='list_items'&&presentedCount(clause)===args.count&&typeof args.count==='number'&&
     !entries.slice(0,entries.indexOf(entry)).some(v=>v.capability==='list_items'))
    return done({...base,requirement:'list_items',authority:{kind:'list',count:args.count}});
-  if(capability==='summarize_page'&&typeof args.instruction==='string'&&goalContains(clause,args.instruction)){
+  if(capability==='summarize_page'&&typeof args.instruction==='string'&&goalContains(rawClause,args.instruction)){
    const discovery=pageDiscoveryAuthority(clause);
    if(discovery)return done({...base,requirement:'summarize_page',authority:{kind:'page_discovery',query:discovery.query}});
    const authority=summaryAuthority(clause);
@@ -225,9 +226,21 @@ export function bindObjectiveAuthority(entries:readonly WireObjective[],goal:str
   if(!next)throw Error('The plan omitted part of this request. Narrow the task before continuing.');
   return [fallback(omitted[0],next,[])];
  }
- // Preserve user order when the model forgot a dependency across physical
- // effects. Unrelated read-only decomposition can evolve separately.
+ // Preserve written order and dependencies around physical effects. The
+ // sole exception is an explicitly separate read of the same verified page.
+ const pureRead=(o:BoundObjective|undefined)=>o?.requirement==='summarize_page'&&
+  (o.authority.kind==='page_discovery'||o.authority.kind==='summary'&&(o.authority.paragraphsOnly||!/^\s*(?:please\s+)?(?:find|locate)\b/i.test(stripPoliteness(o.source))));
  return bindings.map((item,index)=>{
+  if(index>1&&independentMarker.test(item.source)&&pureRead(item)&&pureRead(bindings[index-1])){
+   let parentIndex=index-1;
+   while(parentIndex>=0&&pureRead(bindings[parentIndex]))parentIndex--;
+   const parent=bindings[parentIndex],key=parent&&resourceOutputKind(parent),previous=bindings[index-1];
+   if(parent&&key==='page'&&(item.dependsOn.every(id=>id===parent.id||id===previous.id))&&
+      acceptsResourceOutput(item,key)){
+    return {...item,dependsOn:[parent.id],independentReadAfter:previous.id,
+     input:{type:'objective_output' as const,objectiveId:parent.id,revision:1,outputKey:key}};
+   }
+  }
   const dependsOn=[...new Set([...item.dependsOn,...(index?[bindings[index-1].id]:[])])];
   // Carry a verified resource across intervening tab settings only. These
   // operations preserve the document and active tab; navigation, reads that

@@ -119,3 +119,30 @@ test('current-page useEffect search does not issue a public or native search',as
   expect(await panel.evaluate(()=>(globalThis as any).currentPageSearchCalls)).toBe(0);
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
+
+test('a separately requested same-document read can finish after an independent miss',async()=>{
+ const dir=await mkdtemp(resolve(tmpdir(),'assistant-independent-read-'));
+ const extension=resolve('apps/extension/.output/chrome-mv3-test');
+ const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
+  args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ try{
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  const visits:string[]=[];
+  await context.route(/^https:\/\//,r=>{
+   if(r.request().isNavigationRequest())visits.push(r.request().url());
+   if(!r.request().url().startsWith('https://example.com/'))return r.abort();
+   return r.fulfill({contentType:'text/html',body:'<main><h1>Cache rules</h1><p>Use the documented cache policy.</p></main>'});
+  });
+  const site=await context.newPage();await site.goto('https://example.com/start');
+  const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  await panel.evaluate(()=>{globalThis.fetch=async()=>{throw Error('Independent local reads must not use a planner')}});
+  const command=panel.getByRole('textbox',{name:'Command'});
+  await command.fill('Open https://example.com/notes in this tab; then find missing section on this page; separately find Cache rules on this page');
+  await site.bringToFront();await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  await panel.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
+  await expect(panel.locator('.result-message')).toContainText('couldn’t verify matching content');
+  await expect(panel.locator('.result-message')).toContainText('Cache rules');
+  await expect(panel.locator('.task-outcome summary')).toContainText('partially completed (2/3 verified)');
+  expect(visits).toEqual(['https://example.com/start','https://example.com/notes']);
+ }finally{await context.close();await rm(dir,{recursive:true,force:true})}
+});

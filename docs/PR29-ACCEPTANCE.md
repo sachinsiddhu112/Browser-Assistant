@@ -272,3 +272,5 @@ Explicit descriptions now use the same local discovery lane, but a unique phrase
 Competing historical page resources now surface explicit local choices, like competing result lists. Closed, private, disallowed or stale documents cannot be selected. Selection does not grant a URL replay; the eventual tab activation still rechecks the exact route and document.
 
 CI identified an overly broad duplicate-action guard for the second section hop, and an overly strict UI assertion for the first resumed read in a chain. Section hops now reserve a distinct bounded operation that cannot credit summary completion. The continuation fixture asserts the remaining saved step instead of reporting the whole task complete early.
+
+An explicitly separate same-document read may run after an earlier independent read misses, provided both consume the original verified page and no physical action may have happened in the failed read. The original miss stays failed, the two reads retain their written attempt order, and dependencies around browser effects are unchanged.

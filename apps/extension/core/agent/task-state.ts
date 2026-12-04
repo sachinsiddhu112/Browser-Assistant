@@ -45,6 +45,7 @@ export class TaskState {
  readonly objectives:Objective[];
  status:Status='running';
  private verifiedCandidates=new Set<string>();
+ private deferredReads=new Set<string>();
  private modelDriven=false;
  private ordinalDiscovery=false;
  constructor(goal:string,targets:readonly string[]=[],scope:TaskScope={}){
@@ -82,7 +83,17 @@ export class TaskState {
    this.has('resolve_site')||this.has('resolve')?'resolved':'start';
  }
  has(kind:EvidenceAction){return this.receipts.some(receipt=>receipt.kind===kind)}
- get current(){return this.objectives.find(o=>o.status!=='verified'&&o.dependsOn.every(id=>this.objectives.some(dep=>dep.id===id&&dep.status==='verified')))}
+ get current(){return this.objectives.find(o=>o.status!=='verified'&&!this.deferredReads.has(o.id)&&o.dependsOn.every(id=>this.objectives.some(dep=>dep.id===id&&dep.status==='verified')))}
+ deferReadForIndependentWork(id:string,nextId:string){
+  const current=this.current,next=this.objectives.find(o=>o.id===nextId);
+  if(current?.id!==id||current.requirement!=='summarize_page'||next?.requirement!=='summarize_page'||next.status!=='pending'||
+     !next.dependsOn.every(dep=>this.objectives.some(row=>row.id===dep&&row.status==='verified')))return false;
+  const following=this.objectives.find(o=>o.id!==id&&o.status!=='verified'&&!this.deferredReads.has(o.id)&&
+   o.dependsOn.every(dep=>this.objectives.some(row=>row.id===dep&&row.status==='verified')));
+  if(following?.id!==next.id)return false;
+  this.deferredReads.add(id);current.status='partial';next.status='in_progress';
+  return true;
+ }
  get active(){return this.current?.requirement}
  get objective():AgentTaskState['objective']{
   return this.required.includes('send_prompt')?'ai_prompt':this.active==='navigate'?'navigation':this.required.includes('draft')?'draft':'page_task';

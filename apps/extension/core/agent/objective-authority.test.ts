@@ -244,3 +244,9 @@ it('normalizes conversational wrappers while binding exact titles to a verified 
 it('binds an explicit description without inventing a target',()=>{
  expect(namedItemAuthority('Open the article about server rendering on this page')).toEqual({kind:'named_item',title:'server rendering',action:'open',placement:'current',match:'description'});
 });
+
+it('binds an explicitly separate read to the same exact producer without relaxing effect order',()=>{
+ const command='Open GitHub in this tab; then find first topic on this page; separately find second topic on this page';
+ const proposal=localObjectiveProposal(command)!;
+ expect(bindObjectiveAuthority(proposal,command,()=> 'site-1')[2]).toMatchObject({independentReadAfter:'o2',dependsOn:['o1'],input:{objectiveId:'o1',outputKey:'page'}});
+});
