@@ -21,6 +21,24 @@ describe('typed public section and separate destination allocation',()=>{
   expect(()=>new ObjectiveOutputStore(crypto.randomUUID(),[graph[0],{...graph[1],dependsOn:[]},graph[2]])).toThrow();
   expect(localObjectiveProposal(command.replace('Storage limits','my Gmail'))).toBeUndefined();
  });
+ it('retains the prior verified section and tab across bounded non-adjacent steps',()=>{
+  const bridged=command.replace('; then open', '; then find slots on this page; then open')
+   .replace('; then search','; then mute this tab; then search');
+  const proposal=localObjectiveProposal(bridged);
+  expect(proposal?.map(row=>row.capability)).toEqual(['summarize_page','summarize_page','tab','tab','catalog_search']);
+  const graph=bindObjectiveAuthority(proposal!,bridged,()=>undefined);
+  expect(graph[4]).toMatchObject({dependsOn:['o4','o1','o3'],authority:{query:'Storage limits tutorials',
+   section:{producer:'o1',heading:'Storage limits',targetTabProducer:'o3'}},
+   input:{objectiveId:'o1',outputKey:'read_page',revision:1},
+   additionalInputs:[{objectiveId:'o3',outputKey:'tab',revision:1}]});
+  expect(()=>new ObjectiveOutputStore(crypto.randomUUID(),graph)).not.toThrow();
+  expect(()=>new ObjectiveOutputStore(crypto.randomUUID(),graph.map(row=>row.id==='o3'?{...row,dependsOn:['o1']}:row))).toThrow();
+  expect(()=>new ObjectiveOutputStore(crypto.randomUUID(),graph.map(row=>row.id==='o4'?{...row,dependsOn:['o1']}:row))).toThrow();
+  expect(localObjectiveProposal(bridged.replace('mute this tab','switch to the previous tab'))).toBeUndefined();
+  expect(localObjectiveProposal(bridged.replace('find slots on this page','open GitHub in this tab'))).toBeUndefined();
+  expect(localObjectiveProposal(bridged.replace('mute this tab','open another new tab'))).toBeUndefined();
+  expect(localObjectiveProposal(bridged.replace('open a new tab; then ',''))).toBeUndefined();
+ });
  it('proves the exact inactive source route, document, content, permission and distinct target',async()=>{
   const url='https://example.com/docs';
   const expected={status:'verified' as const,heading:'Storage limits',excerpts:['Accounts have ten slots.','Expired slots are reusable.']};

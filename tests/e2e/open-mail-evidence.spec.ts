@@ -292,13 +292,15 @@ test('Run task verifies only expanded Gmail thread evidence without unfolding or
    const date=new Date();
    return [date.getFullYear(),String(date.getMonth()+1).padStart(2,'0'),String(date.getDate()).padStart(2,'0')].join('-');
   });
-  const message=(id:string,company:string,attrs='')=>
+  const message=(id:string,company:string,attrs='',definition=false)=>
    '<article data-message-id="'+id+'" '+attrs+'><time datetime="'+today+'">Today</time><div class="a3s aiL">'+
-   '<p>Thank you for applying to '+company+'.</p><p>PRIVATE-THREAD-TEXT</p></div></article>';
+   (definition?'<section><h3>Submission summary</h3><dl><dt>Hiring organization</dt><dd>'+company+
+    '</dd><dt>Submission status</dt><dd>Received</dd></dl></section>':'<p>Thank you for applying to '+company+'.</p>')+
+   '<p>PRIVATE-THREAD-TEXT</p></div></article>';
   let loads=0;
   await context.route('https://mail.google.com/**',r=>{loads++;return r.fulfill({contentType:'text/html',body:
    '<main><h2 class="hP">Receipt thread</h2>'+
-   message('rendered1','Amber Labs')+ message('rendered2','Quiet Works')+message('collapsed1','Hidden Corp','hidden')+
+   message('rendered1','Amber Labs')+ message('rendered2','Quiet Works','',true)+message('collapsed1','Hidden Corp','hidden')+
    '<button aria-expanded="false" onclick="document.querySelector(\'[data-message-id=collapsed1]\').hidden=false">Expand older messages</button></main>'});});
   const url='https://mail.google.com/mail/u/0/#all/visibleThread999';
   await mail.goto(url);

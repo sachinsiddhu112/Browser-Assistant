@@ -17,12 +17,12 @@ test('a counted on-device summary uses only the requested visible section and ve
   const page=await context.newPage();await page.goto('https://example.com/docs');
   const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
   await panel.evaluate(()=>{
-   const state={calls:[] as unknown[],cloud:0,bad:false};Object.assign(globalThis,{summaryFixture:state});
+   const state={calls:[] as unknown[],cloud:0,bad:false,ungrounded:false};Object.assign(globalThis,{summaryFixture:state});
    globalThis.fetch=async()=>{state.cloud++;throw new Error('No page evidence may use cloud')};
    Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{availability:async()=> 'available',
     create:async()=>({destroy(){},prompt:async(raw:string)=>{
      const value=JSON.parse(raw);state.calls.push(value);
-     return JSON.stringify({points:state.bad?['Only one point']:['Open a connection','Close the connection']});
+     return JSON.stringify({points:state.bad?['Only one point']:state.ungrounded?['Open a connection','Mercury supports international shipping']:['Open a connection','Close the connection']});
     }})}});
   });
   const command=panel.getByRole('textbox',{name:'Command'}),result=panel.locator('.result-message');
@@ -56,9 +56,14 @@ test('a counted on-device summary uses only the requested visible section and ve
   await expect(result).toContainText('2. Close the connection');
   await expect(panel.locator('.task-outcome summary')).toContainText('completed (1/1 verified)');
   await expect(panel.getByRole('button',{name:'Retry objective o1'})).toHaveCount(0);
+  await panel.evaluate(()=>(globalThis as any).summaryFixture.ungrounded=true);
+  await run();
+  await expect(result).toContainText('couldn’t summarize the verified page');
+  await expect(result).not.toContainText('Mercury');
+  await expect(panel.locator('.task-outcome summary')).not.toContainText('completed (1/1 verified)');
   const {calls,cloud}=await panel.evaluate(()=>(globalThis as any).summaryFixture);
   expect(cloud).toBe(0);
-  expect(calls).toEqual(Array.from({length:3},()=>({instruction:'Summarize the visible document',count:2,
+  expect(calls).toEqual(Array.from({length:4},()=>({instruction:'Summarize the visible document',count:2,
    excerpts:['Start by opening a connection.','End by closing the connection.']})));
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
@@ -412,7 +417,9 @@ test('a verified public section feeds only the user-supplied topic to YouTube',a
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
 
-test('a verified public section and separately allocated tab both gate a related search',async()=>{
+for(const bridged of [false,true])test(bridged?
+ 'a related search keeps both typed sources across a local read and a setting':
+ 'a verified public section and separately allocated tab both gate a related search',async()=>{
  const dir=await mkdtemp(resolve(tmpdir(),'assistant-related-tab-'));
  const extension=resolve('apps/extension/.output/chrome-mv3-test');
  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
@@ -454,22 +461,32 @@ test('a verified public section and separately allocated tab both gate a related
    }) as typeof chrome.tabs.create;
   },sourceTabId);
   const run=async()=>{
-   await panel.getByRole('textbox',{name:'Command'}).fill(
-    'Summarize the section about Storage limits in two points; then open a new tab; then search YouTube for tutorials about that section in this tab');
+   const goal='Summarize the section about Storage limits in two points; then '+
+    (bridged?'find slots on this page; then ':'')+'open a new tab; then '+
+    (bridged?'mute this tab; then ':'')+'search YouTube for tutorials about that section in this tab';
+   await panel.getByRole('textbox',{name:'Command'}).fill(goal);
    await source.bringToFront();await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
   };
   const first=context.waitForEvent('page');
   await run();
   const destination=await first;
   await expect(destination).toHaveURL('https://www.youtube.com/results?search_query=Storage%20limits%20tutorials');
-  await expect(panel.locator('.task-outcome summary')).toContainText('completed (3/3 verified)');
+  await expect(panel.locator('.task-outcome summary')).toContainText(bridged?'completed (5/5 verified)':'completed (3/3 verified)');
+  if(bridged){
+   const muted=await worker.evaluate(async ({source,destination})=>{
+    const [sourceTab]=await chrome.tabs.query({url:source});
+    const [destinationTab]=await chrome.tabs.query({url:destination});
+    return {source:sourceTab?.mutedInfo?.muted??false,destination:destinationTab?.mutedInfo?.muted??false};
+   },{source:docs,destination:destination.url()});
+   expect(muted).toEqual({source:false,destination:true});
+  }
   await expect(source).toHaveURL(docs);
   expect(queries).toEqual(['Storage limits tutorials']);
   await panel.evaluate(()=>(globalThis as any).relatedTabFixture.mutate=true);
   const second=context.waitForEvent('page');
   await run();
   const untouched=await second;
-  await expect(panel.locator('.task-outcome summary')).toContainText('partially completed (2/3 verified)');
+  await expect(panel.locator('.task-outcome summary')).toContainText(bridged?'partially completed (4/5 verified)':'partially completed (2/3 verified)');
   await expect(untouched).not.toHaveURL(/youtube/);
   await expect(source.getByText('The source changed in the background.')).toHaveCount(1);
   expect(queries).toEqual(['Storage limits tutorials']);

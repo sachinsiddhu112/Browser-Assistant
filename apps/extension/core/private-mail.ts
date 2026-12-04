@@ -256,7 +256,8 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
  if(!main)return null;
  const visible=(el:Element)=>{
   const box=el.getBoundingClientRect();
-  return !!box.width&&!!box.height&&getComputedStyle(el).visibility==='visible'&&!el.closest('[hidden],[inert],[aria-hidden="true"]');
+  return !!box.width&&!!box.height&&getComputedStyle(el).visibility==='visible'&&!el.closest('[hidden],[inert],[aria-hidden="true"]')&&
+   (typeof el.checkVisibility!=='function'||el.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}));
  };
  const day=(date:Date)=>[date.getFullYear(),String(date.getMonth()+1).padStart(2,'0'),String(date.getDate()).padStart(2,'0')].join('-');
  const read=(el:Element|null)=>el?.textContent?.replace(/\s+/g,' ').trim().slice(0,240)??'';
@@ -299,7 +300,7 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
  let hash=2166136261,rowHash=2166136261;
  const rowKeys:string[]=[];
  const fingerprint=(s:string)=>{for(const c of s)hash=Math.imul(hash^c.charCodeAt(0),16777619)};
- type BodySource={row:Element;node:Element;subject:string;body:string;parts:string[];structured:string[];structuredConflict:boolean};
+ type BodySource={row:Element;node:Element;subject:string;body:string;parts:string[];structured:string[];structuredConflict:boolean;structuredReceipt:boolean};
  const bodySources=new Map<Element,BodySource>();
  let visibleBodies:number|undefined;
  if(openedMessage){
@@ -341,7 +342,8 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
     if(++visited>500||parts.length>=140||chars>=2400)return null;
     const parent=next.parentElement;
     if(!parent)continue;
-    const group=parent.closest('p,li,td,th,dt,dd,div,section,h1,h2,h3,h4,[role="heading"]')??parent;
+    const definition=parent.closest('dt,dd');
+    const group=definition??parent.closest('p,li,td,th,div,section,h1,h2,h3,h4,[role="heading"]')??parent;
     const hidden=parent.closest(exclusion);
     if(hidden||!visible(parent)){
      if((hidden&&hidden!==group&&group.contains?.(hidden))||!hidden&&!visible(parent))omitted.add(group);
@@ -361,14 +363,33 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
    const renderedBlocks=[...blocks].filter(([group])=>!omitted.has(group))
     .map(([group,values])=>({group,text:values.join(' ')}));
    const structured:string[]=[];
-   let structuredConflict=false;
-   const sections=new Map<Element,{headings:string[];fields:Map<Element,string[]>}>();
+   let structuredConflict=false,structuredReceipt=false;
+   const sections=new Map<Element,{headings:string[];fields:Map<Element,string[]>;definitions:Map<Element,string[]>}>();
+   const textByGroup=new Map(renderedBlocks.map(({group,text})=>[group,text]));
+   const invalidDefinitionChild='dl,table,section,[role="region"],h1,h2,h3,h4,[role="heading"]';
    for(const {group,text} of renderedBlocks){
     const section=group.closest('section,[role="region"]');
     if(!section||section===node||!node.contains(section))continue;
-    const proof=sections.get(section)??{headings:[],fields:new Map<Element,string[]>()};
+    const proof=sections.get(section)??{headings:[],fields:new Map<Element,string[]>(),definitions:new Map<Element,string[]>()};
     if(group.matches('h1,h2,h3,h4,[role="heading"]'))proof.headings.push(text);
-    else {
+    else if(group.matches('dt')){
+     // Native definition rows are common in ATS receipts. Pair only one
+     // visible term with its own adjacent value in the same list/group;
+     // never combine separate lists, grouped terms or hidden content.
+     const list=group.closest('dl'),parent=group.parentElement,value=group.nextElementSibling;
+     const rawPair=parent===list&&group.previousElementSibling?.localName!=='dt'&&value?.nextElementSibling?.localName!=='dd';
+     const wrappedPair=parent?.localName==='div'&&parent.parentElement===list&&parent.children.length===2;
+     if(list&&section.contains(list)&&!list.parentElement?.closest('dl')&&(rawPair||wrappedPair)&&value?.localName==='dd'&&value.parentElement===parent&&
+        !group.querySelector(invalidDefinitionChild)&&!value.querySelector(invalidDefinitionChild)&&visible(group)&&visible(value)){
+      const evidence=textByGroup.get(value);
+      if(evidence){
+       const prior=proof.definitions.get(list)??[];
+       prior.push(text.replace(/:\s*$/,'')+': '+evidence);
+       proof.definitions.set(list,prior);
+      }
+     }
+    }
+    else if(!group.closest('dl')){
      const field=group.closest('tr')??group;
      if(section.contains(field)){
       const fragments=proof.fields.get(field)??[];
@@ -377,21 +398,27 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
     }
     sections.set(section,proof);
    }
-   for(const {headings,fields} of sections.values()){
-    if(headings.length!==1||!/^(?:job )?(?:application|submission) (?:confirmation|details|summary)$/i.test(headings[0]))continue;
+   const readFields=(texts:readonly string[])=>{
     const employers:string[]=[],statuses:string[]=[];
-    for(const [field,fragments] of fields){
-     const text=field.matches('tr')&&fragments.length===2?fragments[0]+': '+fragments[1]:fragments.join(' ');
+    for(const text of texts){
      const employer=/^(?:employer|company|hiring organi[sz]ation)\s*:\s*(.{2,80})$/iu.exec(text)?.[1];
      const status=/^(?:application |submission )?status\s*:\s*(.{1,80})$/i.exec(text)?.[1];
      if(employer)employers.push(employer);
      if(status)statuses.push(status);
     }
+    const confirmed=/^(?:successfully )?(?:submitted|received)[.!]?$/i;
+    if(employers.length&&statuses.some(status=>confirmed.test(status)))structuredReceipt=true;
     if(employers.length&&statuses.length&&(employers.length!==1||statuses.length!==1||
-       !/^(?:successfully )?(?:submitted|received)[.!]?$/i.test(statuses[0])))structuredConflict=true;
+       !confirmed.test(statuses[0])))structuredConflict=true;
     else if(employers.length===1&&statuses.length===1)structured.push(employers[0]);
+   };
+   for(const {headings,fields,definitions} of sections.values()){
+    if(headings.length!==1||!/^(?:job )?(?:application|submission) (?:confirmation|details|summary)$/i.test(headings[0]))continue;
+    readFields([...fields].map(([field,fragments])=>field.matches('tr')&&fragments.length===2?
+     fragments[0]+': '+fragments[1]:fragments.join(' ')));
+    for(const detail of definitions.values())readFields(detail);
    }
-   bodySources.set(row,{row,node,subject,body:parts.join(' '),parts:renderedBlocks.map(({text})=>text),structured,structuredConflict});
+   bodySources.set(row,{row,node,subject,body:parts.join(' '),parts:renderedBlocks.map(({text})=>text),structured,structuredConflict,structuredReceipt});
   }
  }
  if(progressive&&[...main.querySelectorAll('.a3s.aiL')].some(visible))return null;
@@ -471,7 +498,7 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
      /\b(?:schedule an interview|invite you to (?:an|a) (?:interview|assessment)|complete your application|your application is incomplete|are you interested in (?:this|a) (?:job|role|position))\b/i.test(snippet)){
    excluded.recruiting++;continue;
   }
-  const receiptEvidence=!!bodySource?.structured.length||/\b(?:thanks? for applying|thank you for (?:applying|your (?:job )?application)|application (?:received|submitted|confirmation)|we (?:have )?(?:successfully )?received your (?:job )?application|your (?:job )?application (?:to|at|with) .{2,80}? (?:has been|was|is) (?:successfully )?(?:received|submitted))\b/i.test(bodySource?snippet:preview)||
+  const receiptEvidence=!!bodySource?.structuredReceipt||/\b(?:thanks? for applying|thank you for (?:applying|your (?:job )?application)|application (?:received|submitted|confirmation)|we (?:have )?(?:successfully )?received your (?:job )?application|your (?:job )?application (?:to|at|with) .{2,80}? (?:has been|was|is) (?:successfully )?(?:received|submitted))\b/i.test(bodySource?snippet:preview)||
    !!bodySource&&/\byour (?:job )?application (?:has been|was|is) (?:successfully )?(?:received by|submitted to)\b/i.test(snippet);
   if(/\bjobs? alert\b/i.test(subject)||!receiptEvidence){
    excluded.other++;continue;

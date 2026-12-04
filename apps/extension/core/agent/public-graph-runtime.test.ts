@@ -122,6 +122,20 @@ describe('public objective compositions run through the Chrome agent',()=>{
   expect(f.prompts).toHaveBeenCalledTimes(1);
   expect(f.external).not.toHaveBeenCalled();
  });
+ it.each([false,true])('keeps the non-adjacent source and allocated target through independent ordered steps (drift %s)',async changeSection=>{
+  const f=fixture({changeSection});
+  const command=section.replace('; then open','; then find slots on this page; then open')
+   .replace('; then search','; then mute this tab; then search');
+  const output=await f.task(command);
+  expect(output).toMatchObject({kind:'result',outcome:{status:changeSection?'partially_completed':'completed',verified:changeSection?4:5,required:5}});
+  expect(f.createTab).toHaveBeenCalledTimes(1);
+  expect(f.setMuted).toHaveBeenCalledExactlyOnceWith(2,true);
+  expect(f.get(1).url).toBe(docs);
+  if(changeSection)expect(f.navigateTab).not.toHaveBeenCalled();
+  else expect(f.navigateTab).toHaveBeenCalledExactlyOnceWith(2,'https://www.youtube.com/results?search_query=Storage%20limits%20tutorials');
+  expect(f.prompts).toHaveBeenCalledTimes(1);
+  expect(f.external).not.toHaveBeenCalled();
+ });
  it.each(['match','missing','displaced'])('validates an exact heading before a scoped conditional setting: %s',async mode=>{
   const f=fixture({missing:mode==='missing',displace:mode==='displaced'});
   const output=await f.task(condition);

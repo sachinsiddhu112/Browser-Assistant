@@ -232,3 +232,42 @@ test('duplicate-title receipt candidates must have unique visible senders and re
  await page.locator('.a3s p').evaluate(el=>{el.textContent='Thank you for applying to Real Company.'});
  expect(await read('Acme Hiring')).toMatchObject({companies:['Real Company']});
 });
+
+test('local Gmail receipt evidence accepts exact native definition pairs without merging unrelated or hidden fields',async({page})=>{
+ const thread=url+'/definitionThread1';
+ const pair=(label:string,value:string)=>'<dt>'+label+'</dt><dd>'+value+'</dd>';
+ const employer=pair('Hiring organization','Example Research'),status=pair('Application status','Received');
+ const box=(body:string)=>'<section><h3>Application details</h3>'+body+'</section>';
+ let body=box('<dl>'+employer+status+'</dl>'),stamp=today;
+ await page.route('https://mail.google.com/**',route=>route.fulfill({contentType:'text/html; charset=utf-8',body:
+  '<main><h2 class="hP">Candidate portal receipt</h2><article data-message-id="definition-receipt"><time datetime="'+stamp+'">Date</time>'+
+  '<div class="a3s aiL">'+body+'</div></article></main>'}));
+ const capture=async()=>{
+  if(page.url()===thread)await page.reload();else await page.goto(thread);
+  await install(page);
+  return page.evaluate(({thread,today})=>(globalThis as any).verifyMail(thread,today,null,true),{thread,today});
+ };
+ expect(await capture()).toMatchObject({companies:['Example Research'],verifiedReceiptRows:1});
+ body=box('<dl><div>'+pair('Company:','<p><strong>Example</strong> Research</p>')+'</div><div>'+status+'</div></dl>');
+ expect(await capture()).toMatchObject({companies:['Example Research'],verifiedReceiptRows:1});
+ body=box('<dl>'+employer+'</dl><dl>'+status+'</dl>');
+ expect(await capture()).toMatchObject({companies:[]});
+ body=box('<dl><dt>Employer</dt><dt>Recruiting platform</dt><dd>Rival Platform</dd>'+status+'</dl>');
+ expect(await capture()).toMatchObject({companies:[]});
+ body=box('<dl>'+employer+'<dt>Application status</dt><dd>Received <span hidden>for a different application</span></dd></dl>');
+ expect(await capture()).toMatchObject({companies:[]});
+ body=box('<dl>'+employer+'<dt>Application status</dt><dd style="opacity: 0">Received</dd></dl>');
+ expect(await capture()).toMatchObject({companies:[]});
+ body=box('<dl>'+employer+pair('Application status','<a href="/private">Received</a>')+'</dl>');
+ expect(await capture()).toMatchObject({companies:[]});
+ body=box('<dl>'+pair('Employer','Workday')+status+'</dl>');
+ expect(await capture()).toMatchObject({companies:[]});
+ body=box('<dl>'+employer+status+'</dl><dl>'+pair('Employer','Rival Platform')+status+'</dl>');
+ expect(await capture()).toMatchObject({companies:[],conflictingEmployers:1});
+ body=box('<dl>'+employer+status+pair('Submission status','Incomplete')+'</dl>');
+ expect(await capture()).toMatchObject({companies:[],conflictingEmployers:1});
+ body=box('<dl>'+employer+pair('Application status','Incomplete')+'</dl>');
+ expect(await capture()).toMatchObject({companies:[],ambiguous:0,excluded:{other:1}});
+ body=box('<dl>'+employer+status+'</dl>');stamp='8:35 AM';
+ expect(await capture()).toMatchObject({companies:[],missingDate:1});
+});

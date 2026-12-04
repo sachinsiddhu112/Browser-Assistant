@@ -54,6 +54,32 @@ export function acceptsResourceOutput(o:BoundObjective,key:BrowserResourceOutput
  return key==='page'&&['item','named_item','reviewed_search_item','list','summary','page_discovery'].includes(a.kind);
 }
 
+// A setting changes only the verified active tab state. Neither it nor
+// the exact local page-discovery read can replace a document or section.
+// Any other producer is a barrier: never scan across another summary,
+// navigation, activation, item action, or tab allocation to guess a source.
+export function relatedSectionProducers(ordered:readonly BoundObjective[],placement:'new'|'current'){
+ const neutral=(step:BoundObjective|undefined)=>{
+  const a=step?.authority;
+  return a?.kind==='page_discovery'||a?.kind==='tab'&&['mute','unmute','zoom_in','zoom_out','zoom_reset','reset_zoom'].includes(a.operation);
+ };
+ let index=ordered.length-1;
+ while(neutral(ordered[index]))index--;
+ const step=ordered[index];
+ const target=step?.authority.kind==='tab'&&step.authority.operation==='new'&&placement==='current'?step:undefined;
+ if(target){
+  index--;
+  while(neutral(ordered[index]))index--;
+ }else if(index!==ordered.length-1){
+  // Non-adjacent reuse is limited to the separate two-receipt path, which
+  // freshly recaptures the inactive section content before dispatch.
+  return;
+ }
+ const source=ordered[index];
+ if(source?.authority.kind!=='summary'||source.authority.paragraphsOnly||!source.authority.heading)return;
+ return {source,target,heading:source.authority.heading,path:ordered.slice(index)};
+}
+
 const forbidden=/\b(?:do not|don['’]t|never|instead|unless|except|password|passcode|otp|secret|token|credit card|api key|cvv)\b/i;
 const clauseBoundary=/\s*(?:;|,\s*(?:and\s+)?then\b|\b(?:and\s+then|then|followed\s+by|after\s+that|afterwards)\b)\s*|,\s*(?:and\s+)?(?=(?:please\s+)?(?:open|visit|search|look up|find|locate|list|show|play|draft|send|summari[sz]e|scroll|read)\b)/gi;
 function objectiveClauses(goal:string){
@@ -344,13 +370,13 @@ function bindObjectiveEntries(entries:readonly WireObjective[],goal:string,bindS
  let newTabs=0,lastClause=-1;
  const covered=new Set<string>();
  const settingCounts=new Map<string,number>();
- const verifiedOrder:BoundObjective[]=[];
+ const orderedBindings:BoundObjective[]=[];
  const bindings=entries.map((entry):BoundObjective=>{
   const {id,capability,dependsOn}=entry,source=trim(entry.source);
   const args=entry.args as Record<string,unknown>;
   const base={id,dependsOn,source};
   const matches=clauses.filter(part=>part===source||part.startsWith(source+' ')||source.startsWith(part+' '));
-  const done=(objective:BoundObjective)=>{last=objective;verifiedOrder.push(objective);return objective};
+  const done=(objective:BoundObjective)=>{last=objective;orderedBindings.push(objective);return objective};
   // An inferred action needs one identifiable user clause. Do not import
   // surrounding text or count the same source material as independent permissions.
   if(matches.length!==1||!goal.includes(entry.source)||forbidden.test(source)||covered.has(matches[0]))
@@ -390,16 +416,13 @@ function bindObjectiveEntries(entries:readonly WireObjective[],goal:string,bindS
     if(search.placement==='new')newTabs++;
     const {query,engine,placement}=search;
     if(search.operand===query&&relativeSectionQuery(query)){
-     // A standalone allocation after the named read can be the distinct
-     // destination. Consume both typed producers, never the new tab's page
-     // or an older summary in place of the source.
-     const target=last?.authority.kind==='tab'&&last.authority.operation==='new'&&placement==='current'?last:undefined;
-     const producer=target?verifiedOrder.at(-2):last;
-     const topic=producer?.authority.kind==='summary'&&!producer.authority.paragraphsOnly?producer.authority.heading:undefined;
-     // Only the user-supplied heading is used in the public search. Never
-     // derive query text from the page, model output or summary content.
-     if(!producer||!topic||engine!=='youtube'||!dependsOn.includes((target??producer).id)||
-        !/^[\p{L}\p{N}][\p{L}\p{N} .+#-]{0,63}$/u.test(topic))return done(fallback(clause,id,dependsOn));
+     // Only ordered, document-preserving objectives may occur between
+     // the public named source, optional tab allocation and this use.
+     const provenance=relatedSectionProducers(orderedBindings,placement);
+     // Never derive a public query from page content or a model response.
+     if(!provenance||engine!=='youtube'||!last||!dependsOn.includes(last.id)||
+        !/^[\p{L}\p{N}][\p{L}\p{N} .+#-]{0,63}$/u.test(provenance.heading))return done(fallback(clause,id,dependsOn));
+     const {source:producer,target,heading:topic}=provenance;
      const resource={type:'objective_output' as const,objectiveId:producer.id,revision:1,outputKey:'read_page' as const};
      const destinationTab=target?{type:'objective_output' as const,objectiveId:target.id,revision:1,outputKey:'tab' as const}:undefined;
      return done({...base,input:resource,requirement:'catalog_search',

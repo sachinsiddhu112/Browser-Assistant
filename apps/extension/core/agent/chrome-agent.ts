@@ -46,6 +46,7 @@ import {bindObjectiveAuthority,exactExcerptFlowRequest,exactHeadingCompoundReque
 import {captureSectionEvidence,captureSectionLink} from './section-evidence';
 import {sectionContentKey,verifyInactiveSection} from './section-source-proof';
 import {prepareCloudSummary,summarizeApprovedCloud} from './cloud-summary';
+import {countedSummaryGrounded} from './summary-grounding';
 import {repositoryComparisonScope} from './repository-intent';
 import {captureRepositoryEvidence} from './repository-evidence';
 import {bindPlannerReply,decideWithCloud,proposeCloudObjectives} from './planner';
@@ -1422,7 +1423,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        const value:unknown=JSON.parse(result);
        if(!objectRecord(value)||Object.keys(value).length!==1||!Array.isArray(value.points)||value.points.length!==count||
         !value.points.every((point:unknown)=>typeof point==='string'&&point.trim().length>0&&point.length<=220&&!/[\r\n]/.test(point))||
-        new Set(value.points.map((point:string)=>point.trim().toLowerCase())).size!==count)return undefined;
+        new Set(value.points.map((point:string)=>point.trim().toLowerCase())).size!==count||
+        !countedSummaryGrounded(value.points as string[],excerpts))return undefined;
        return read(prefix+value.points.map((point:string,index:number)=>(index+1)+'. '+point.trim()).join('\n'),tab.id,url,checked,{kind,count,...sectionProof});
       }
       return result.trim()?read(prefix+result.trim().slice(0,1800),tab.id,url,checked,{kind,...sectionProof,count:excerpts.length}):undefined;

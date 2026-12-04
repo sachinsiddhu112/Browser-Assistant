@@ -1,6 +1,6 @@
 import {ObjectiveOutputReference,VerifiedObjectiveOutput,type ObjectiveOutputReference as Reference,type VerifiedObjectiveOutput as Output} from '@browser-assistant/shared';
 import {validateObjectiveSpecs} from '../context/contracts';
-import {resourceOutputKind,acceptsResourceOutput,objectiveInputs,type BoundObjective} from './objective-authority';
+import {resourceOutputKind,acceptsResourceOutput,objectiveInputs,relatedSectionProducers,type BoundObjective} from './objective-authority';
 
 type Read = Extract<Output,{outputKey:'read_page'}>['read'];
 
@@ -32,17 +32,24 @@ export class ObjectiveOutputStore{
   // The validated snapshot, not the caller’s mutable plan, owns authority.
   const graph=this.graph=structuredClone(objectives);
   validateObjectiveSpecs(graph);
-  for(const objective of graph){
+  for(const [index,objective] of graph.entries()){
    const declared=new Set<string>();
    const headingComparison=objective.authority.kind==='heading_comparison';
    const paragraphs=objective.authority.kind==='heading_paragraphs'?objective.authority:undefined;
    const extraction=objective.authority.kind==='excerpt_summary'?objective.authority:undefined;
    const section=objective.authority.kind==='search'?objective.authority.section:undefined;
    const refs=objectiveInputs(objective);
-   if(section&&(refs.length!==(section.targetTabProducer?2:1)||
-     !refs.some(ref=>ref.outputKey==='read_page'&&ref.objectiveId===section.producer)||
-     section.targetTabProducer&&!refs.some(ref=>ref.outputKey==='tab'&&ref.objectiveId===section.targetTabProducer)))
-    throw Error('A related search requires its exact section and distinct destination receipts');
+   if(section&&objective.authority.kind==='search'){
+    const expected=relatedSectionProducers(graph.slice(0,index),objective.authority.placement);
+    const path=expected&&[...expected.path,objective];
+    if(!expected||!path||expected.source.id!==section.producer||expected.heading!==section.heading||
+       expected.target?.id!==section.targetTabProducer||
+       path.some((step,at)=>at>0&&!step.dependsOn.includes(path[at-1].id))||
+       refs.length!==(section.targetTabProducer?2:1)||
+       !refs.some(ref=>ref.outputKey==='read_page'&&ref.objectiveId===section.producer)||
+       section.targetTabProducer&&!refs.some(ref=>ref.outputKey==='tab'&&ref.objectiveId===section.targetTabProducer))
+     throw Error('A related search requires its exact section and destination receipts along the ordered path');
+   }
    if((paragraphs||extraction)&&(objectiveInputs(objective).length!==1||objective.dependsOn.length!==1))
     throw Error('A dependent read requires one exact source receipt');
    if(headingComparison&&(objectiveInputs(objective).length!==2||objective.dependsOn.length!==2))
@@ -58,8 +65,7 @@ export class ObjectiveOutputStore{
     const matchesExcerpt=!extraction||ref.outputKey==='read_page'&&extraction.producer===ref.objectiveId&&
      (producer?.authority.kind==='quoted_section'||producer?.authority.kind==='heading_paragraphs')&&
      producer.authority.heading===extraction.heading&&producer.authority.count===extraction.paragraphCount;
-    if(!allowed||!matchesSectionSource||section?.targetTabProducer&&ref.outputKey==='tab'&&
-      !producer?.dependsOn.includes(section.producer)||!matchesHeading||!matchesExcerpt||headingComparison!==(producer?.authority.kind==='tab_headings')||
+    if(!allowed||!matchesSectionSource||!matchesHeading||!matchesExcerpt||headingComparison!==(producer?.authority.kind==='tab_headings')||
      !objective.dependsOn.includes(ref.objectiveId)||!this.revisions.has(ref.objectiveId)||ref.revision!==1||
      declared.has(ref.objectiveId+':'+ref.outputKey))throw Error('Invalid declared objective input');
     declared.add(ref.objectiveId+':'+ref.outputKey);
