@@ -106,9 +106,20 @@ test('the extension stops after the verified tab count and checks dated Gmail re
    'setTimeout(()=>document.querySelector("main").innerHTML='+JSON.stringify('<table>'+row('Application received: DelayedCo',dates.today)+'</table>')+',850);</script>');
   await expect(result).toContainText('Employers named in those confirmations: DelayedCo');
   await expect(result).toContainText('1 rendered email rows across 1 page');
-  await openMailbox(gmailTask,'<main aria-label="Inbox"><p role="status">Your inbox is empty.</p></main>');
+  const empty=await openMailbox('Check Gmail and tell me which companies I applied to today.',
+   '<main aria-label="Inbox"><p role="status">Your inbox is empty.</p></main>');
   await expect(result).toContainText('0 rendered email rows across 1 page');
   await expect(result).toContainText('No company could be verified from those rows');
+  const count=context.pages().length;
+  await empty.locator('main').evaluate(el=>el.innerHTML='<table><tr class="zA"><td><span class="bog">Application received: ReusedCo</span><time datetime="'+
+   [new Date().getFullYear(),String(new Date().getMonth()+1).padStart(2,'0'),String(new Date().getDate()).padStart(2,'0')].join('-')+'">date</time></td></tr>'+
+   '<tr class="zA"><td>Unavailable preview</td></tr></table>');
+  await panel.getByRole('textbox',{name:'Command'}).fill('Check my emails and tell me which companies I applied to today.');
+  await empty.bringToFront();await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  await expect(result).toContainText('Employers named in those confirmations: ReusedCo');
+  await expect(result).toContainText('1 rendered message row had no readable subject');
+  await expect(panel.locator('.task-outcome summary')).toContainText('partially completed');
+  expect(context.pages()).toHaveLength(count);
   await openMailbox(gmailTask,'<main aria-label="Inbox"></main>');
   await expect(result).toContainText('No rendered Gmail message list could be verified');
   await expect(panel.locator('.task-outcome summary')).toContainText('partially completed');

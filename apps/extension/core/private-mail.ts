@@ -87,8 +87,16 @@ export function mailboxPage(expectedUrl:string,search:MailSearch,advance=false,e
 }
 
 /** Recognize the bounded read-only capability, not a Gmail navigation command. */
+/** The named source clause authorizes a Gmail landing only, never another
+ * mailbox, a public search, or a mutating mail action. */
+export function gmailApplicationQuestion(text:string){
+ const match=/^(?:(?:please|could you|can you)\s+)*(?:check|look (?:at|in)|scan) (?:my )?gmail(?: emails?| inbox)?,?\s+and\s+((?:tell me|show me|list)\b.+)$/i.exec(text.trim());
+ return match&&requestsTodayApplications(match[1])?match[1]:undefined;
+}
+
 export function requestsTodayApplications(text:string){
- const s=text.trim().replace(/[.!?]+$/,'').replace(/[’]/g,"'");
+ const coordinated=/^(?:(?:please|could you|can you)\s+)*(?:check|scan|look (?:at|in)) (?:my )?(?:e-?mails?|inbox|mailbox),?\s+and\s+((?:tell me|show me|list)\b.+)$/i.exec(text.trim());
+ const s=(coordinated?.[1]??text).trim().replace(/[.!?]+$/,'').replace(/[’]/g,"'");
  if(/\b(?:not|don't|never|send|delete|archive|forward|mark|then)\b/i.test(s))return false;
  // "List the company names" is an output request for the read-only scan, not
  // another mailbox action. Other clauses need their own authorized capability.
@@ -104,7 +112,19 @@ export function requestsOpenApplicationMessage(raw:string){
  return /^(?:(?:please|could you|can you) )*(?:check|read|inspect) (?:this|the open|the current) gmail (?:message|email) for (?:a |an |today[’']s )?(?:job )?application (?:receipt|confirmation)[.!?]*$/i.test(raw.trim());
 }
 
-export type ApplicationEvidence={companies:string[];scanned:number;ambiguous:number;missingDate?:number;missingEmployer?:number;excluded?:{declined:number;recruiting:number;other:number};hasMore:boolean;fingerprint:string;advanced?:true};
+/** Fingerprint changes can verify pagination only within the original
+ * account and mailbox view, never a thread or another Gmail account. */
+export function sameApplicationMailbox(source:string,current:string){
+ if(!privateMailbox(source)||!privateMailbox(current))return false;
+ try{
+  const base=new URL(source),candidate=new URL(current);
+  if(base.pathname!==candidate.pathname||base.search!==candidate.search||!/^\/mail\/(?:u\/\d+\/)?$/.test(base.pathname))return false;
+  const view=(hash:string)=>hash.replace(/\/p[1-9]\d*$/,'')||'#inbox';
+  return /^#(?:inbox|all|category\/[a-z]+|label\/[^/]+|search\/[^/]+)$/i.test(view(base.hash))&&view(base.hash)===view(candidate.hash);
+ }catch{return false}
+}
+
+export type ApplicationEvidence={companies:string[];scanned:number;ambiguous:number;missingDate?:number;missingEmployer?:number;unreadable?:number;otherDateReceipts?:number;verifiedReceiptRows?:number;excluded?:{declined:number;recruiting:number;other:number};hasMore:boolean;fingerprint:string;advanced?:true};
 /** Read rendered Gmail rows or an explicitly requested already opened message. Match structured dates and conservative
  * receipt language; never guess from the sender when the employer is unclear. */
 export function captureApplicationEvidence(expectedUrl:string,today:string,advanceFrom?:string|null,openedMessage=false,reviewedSubject?:string):ApplicationEvidence|null{
@@ -120,7 +140,7 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
  const day=(date:Date)=>[date.getFullYear(),String(date.getMonth()+1).padStart(2,'0'),String(date.getDate()).padStart(2,'0')].join('-');
  const read=(el:Element|null)=>el?.textContent?.replace(/\s+/g,' ').trim().slice(0,240)??'';
  const named=new Map<string,string>();
- let scanned=0,ambiguous=0,missingDate=0,missingEmployer=0;
+ let scanned=0,ambiguous=0,missingDate=0,missingEmployer=0,unreadable=0,otherDateReceipts=0,verifiedReceiptRows=0;
  const excluded={declined:0,recruiting:0,other:0};
  let hash=2166136261;
  const fingerprint=(s:string)=>{for(const c of s)hash=Math.imul(hash^c.charCodeAt(0),16777619)};
@@ -152,7 +172,10 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
  for(const row of bodySource?[bodySource.row]:main.querySelectorAll('tr.zA,[role="row"]')){
   if(!visible(row))continue;
   const subject=bodySource?.subject??read(row.querySelector('.bog,.y6 span,[data-legacy-thread-id]'));
-  if(!subject)continue;
+  if(!subject){
+   if(row.matches?.('tr.zA')||row.querySelector('[data-legacy-thread-id],.bog,.y6')){unreadable++;fingerprint('unreadable\u001e')}
+   continue;
+  }
   if(++scanned>150)break;
   const snippet=bodySource?.body??read(row.querySelector('.y2'));
   const thread=row.querySelector('[data-legacy-thread-id]');
@@ -190,7 +213,7 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
   // A bare clock time or conflicting dates cannot verify the requested day.
   const key=keys.size===1?[...keys][0]:undefined;
   if(!key){ambiguous++;missingDate++;continue}
-  if(key!==today)continue;
+  if(key!==today){otherDateReceipts++;continue}
   const employers=new Map<string,string>();
   for(const text of bodySource?[snippet]:[subject,snippet]){
    const explicit=text.match(/\b(?:thanks? for applying|thank you for (?:applying|your application)|we (?:have )?received your application) (?:to|at|with) (.{2,80}?)(?=[.!?](?:\s|$)|\s+for\s+(?:the|a|an)\b|$)/i)?.[1]
@@ -203,6 +226,7 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
    employers.set(company.normalize('NFKC').toLowerCase(),company);
   }
   if(employers.size!==1){ambiguous++;missingEmployer++;continue}
+  verifiedReceiptRows++;
   for(const [id,company] of employers)named.set(id,company);
  }
  const next=openedMessage?[]:[...document.querySelectorAll<HTMLElement>('[role="button"],button')].filter(el=>visible(el)&&
@@ -213,9 +237,9 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
    ![...main.querySelectorAll('[role="status"]')].some(el=>visible(el)&&/^(?:No conversations|No messages match your search|Your (?:inbox|[a-z ]+ tab) is empty)[.!]?$/i.test(read(el))))return null;
  fingerprint(read(document.querySelector('.Dj')));
  const page=String(hash>>>0);
- const result={companies:[...named.values()].slice(0,30),scanned:Math.min(150,scanned),ambiguous,missingDate,missingEmployer,excluded,hasMore:hasMore||named.size>30,fingerprint:page};
+ const result={companies:[...named.values()].slice(0,30),scanned:Math.min(150,scanned),ambiguous,missingDate,missingEmployer,unreadable,otherDateReceipts,verifiedReceiptRows,excluded,hasMore:hasMore||named.size>30,fingerprint:page};
  if(advanceFrom!=null){
-  if(advanceFrom!==page||next.length!==1||scanned>150||named.size>30)return null;
+  if(advanceFrom!==page||next.length!==1||unreadable||scanned>150||named.size>30)return null;
   next[0].click();
   return {...result,advanced:true};
  }

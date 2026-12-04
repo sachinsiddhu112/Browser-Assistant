@@ -22,7 +22,7 @@ import {matchesPublicSearch,publicSearchAuthority,type PublicSearchAuthority} fr
 import {tabObjective} from './browser-objectives';
 import {nextZoom} from '../tab-operations';
 import {assertTabOriginAllowed,BLOCKED_ORIGINS_KEY} from '../blocked-origins';
-import {approvesNextMailPage,captureMailPreviews,captureApplicationEvidence,type ApplicationEvidence,requestsTodayApplications,requestsOpenApplicationMessage,requestsUnreadApplicationReview,captureUnreadApplicationReview,mailboxPage,privateMailbox} from '../private-mail';
+import {approvesNextMailPage,captureMailPreviews,captureApplicationEvidence,type ApplicationEvidence,gmailApplicationQuestion,sameApplicationMailbox,requestsTodayApplications,requestsOpenApplicationMessage,requestsUnreadApplicationReview,captureUnreadApplicationReview,mailboxPage,privateMailbox} from '../private-mail';
 import {parseNamedSite,parseSiteIntent,type SiteIntent,type TabPlacement} from '../site-intent';
 import {captureResponseEvidence} from './response-evidence';
 import {semanticPage,verifyDraft,scrollObservedRankedList,scrollObservedDocument} from './semantic-page';
@@ -133,6 +133,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   const repositoryPair=/^(?:please )?which of these two (?:observed )?repositories has more stars[.!?]*$/i.test(goal.trim());
   const pageDiscovery=pageDiscoveryAuthority(goal);
   const nativeScope=hasNativeSearchScope(goal)&&!pageDiscovery;
+  const namedGmailScan=gmailApplicationQuestion(goal);
+  const datedMailScan=!!namedGmailScan||requestsTodayApplications(directDestination?.follow??goal);
   const openedMailEvidence=requestsOpenApplicationMessage(goal);
   const unreadMailReview=requestsUnreadApplicationReview(goal);
   const standaloneSummary=summaryAuthority(goal);
@@ -145,7 +147,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   const draftStore=draftScope?new DraftContinuations(browser.storage.session):undefined;
   let retainedDraft:DraftRecord|undefined;
   let local:Awaited<ReturnType<typeof createLocalTaskModel>>|undefined;
-  if(!unreadMailReview&&!openedMailEvidence&&!nativeScope&&!pageDiscovery&&!undo&&!draftFollowup&&!restoreSelection&&!returnResource&&!tabCapability&&!closeTab&&!repositoryPair&&!standaloneSummary?.paragraphsOnly&&!ownedGuide&&(!directDestination?.savedOnly||!!directDestination.follow)&&await checkGuidedModel()==='available'){
+  if(!datedMailScan&&!unreadMailReview&&!openedMailEvidence&&!nativeScope&&!pageDiscovery&&!undo&&!draftFollowup&&!restoreSelection&&!returnResource&&!tabCapability&&!closeTab&&!repositoryPair&&!standaloneSummary?.paragraphsOnly&&!ownedGuide&&(!directDestination?.savedOnly||!!directDestination.follow)&&await checkGuidedModel()==='available'){
    try{local=await createLocalTaskModel(agentPrompt+' '+dynamicAgentTaskPrompt,signal)}catch{signal.throwIfAborted()}
   }
   let cloudCalls=0,cloudRecoveries=0;
@@ -176,7 +178,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   const resumeMail=approvesNextMailPage(goal);
   // These restrictions apply to inference/discovery data, not to the browser
   // capability. A direct public destination or tab operation needs no model.
-  const protectiveIntent=privateInferenceIntent(goal,options.incognito,resumeMail&&!!options.pendingMail?.mail);
+  const protectiveIntent=privateInferenceIntent(goal,options.incognito,datedMailScan||resumeMail&&!!options.pendingMail?.mail);
   const protectsInference=protectiveIntent!==undefined;
   const privateSurface=(observation?:AgentContext['observation'])=>observation?.mailbox===true||
    !!expected?.url&&(privateMailbox(expected.url)||privateInferenceSurface(expected.url));
@@ -1457,10 +1459,17 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      if(site)add({...site,goal:after?.replace(/[.!?]$/,'')},source.title,false);
     }
    }
+   if(namedGmailScan&&!directCandidate&&expected?.url&&!privateMailbox(expected.url)){
+    const site=checkedSite('https://mail.google.com/','new',namedGmailScan);
+    if(!site)return {kind:'result',private:true,message:'Could not verify the Gmail destination.'};
+    await assertSiteAccess(site.url);await same();
+    directCandidate=add(site,'Gmail',false);
+   }
    searchScope=protectsInference?undefined:publicSearchAuthority(goal,directCandidate?candidates.get(directCandidate)?.site.url:undefined);
-   const mailFollow=!!directCandidate&&!!directDestination?.follow&&
-    privateMailbox(candidates.get(directCandidate)!.site.url)&&requestsTodayApplications(directDestination.follow);
-   const mailToday=mailFollow||!directCandidate&&!!expected.url&&privateMailbox(expected.url)&&requestsTodayApplications(goal);
+   const mailFollow=!!directCandidate&&datedMailScan&&privateMailbox(candidates.get(directCandidate)!.site.url);
+   const mailToday=mailFollow||!directCandidate&&!!expected.url&&privateMailbox(expected.url)&&datedMailScan;
+   if(datedMailScan&&!mailToday&&!directCandidate)return {kind:'result',private:true,
+    message:'Open Gmail or name it in the request so I can check the right mailbox. No email was read.'};
    const directRead=!restart&&directCandidate&&directDestination?.follow&&!protectsInference&&!privateSurface()&&
     !privateInferenceSurface(candidates.get(directCandidate)!.site.url)&&!privateMailbox(candidates.get(directCandidate)!.site.url)?
     (readOnlyContinuationObjective(directDestination.follow,'summarize_page')??readOnlyContinuationObjective(directDestination.follow,'list_items')):undefined;
@@ -1700,7 +1709,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     mailApplications:mailToday?async(checkSignal,advance)=>{
      const date=new Date(),today=[date.getFullYear(),String(date.getMonth()+1).padStart(2,'0'),String(date.getDate()).padStart(2,'0')].join('-');
      const companies=new Map<string,string>(),visited=new Set<string>();
-     let pages=0,scanned=0,ambiguous=0,missingDate=0,missingEmployer=0,hasMore=false;
+     let pages=0,scanned=0,ambiguous=0,missingDate=0,missingEmployer=0,unreadable=0,earlier=0,confirmedRows=0,hasMore=false;
      const excluded={declined:0,recruiting:0,other:0};
      const report=(partial:boolean)=>{
       const scope='Checked '+scanned+' rendered email rows across '+pages+(pages===1?' page':' pages')+' for confirmation emails dated '+today+' (local time).';
@@ -1708,23 +1717,29 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       const remainder=(ambiguous?' '+ambiguous+' possible confirmations lacked verified evidence ('+missingDate+' date, '+missingEmployer+' employer).':'')+
        (excluded.declined||excluded.recruiting||excluded.other?' Across these rows, excluded '+excluded.declined+
         ' rejection, '+excluded.recruiting+' recruiting or follow-up, and '+excluded.other+' other or unrecognized previews.':'')+
+       (confirmedRows?' '+confirmedRows+' preview rows confirmed receipt today; employers were deduplicated.':'')+
+       (earlier?' '+earlier+' receipt previews were dated outside today.':'')+
+       (unreadable?' '+unreadable+' rendered message '+(unreadable===1?'row had':'rows had')+' no readable subject and could not be checked.':'')+
        ' Message bodies were not inspected.'+(missingEmployer?' If one unread confirmation is visible, you can ask to review it before opening.':'')+
        (hasMore||partial?' More rows or pages may be available; they weren’t checked.':'');
       return {message:scope+found+remainder+' Email dates do not verify when you submitted an application. Applications without a receipt in these rows were not checked.',
-       complete:!ambiguous&&!hasMore&&!partial,verified:pages>0};
+       complete:!ambiguous&&!unreadable&&!hasMore&&!partial,verified:pages>0};
      };
      const first=await same();
      if(!first.url||!privateMailbox(first.url))return {message:'Sign in to Gmail to check application confirmations.',complete:false,verified:false};
+     const mailboxUrl=first.url;
+     if(!sameApplicationMailbox(mailboxUrl,mailboxUrl))return {message:'Open a Gmail message list before checking confirmations. No message was opened.',complete:false,verified:false};
      const doc=await adapter.bindDocument({tabId:first.id});
      const readNewPage=async():Promise<ApplicationEvidence|undefined>=>{
       for(let attempt=0;attempt<10;attempt++){
        checkSignal.throwIfAborted();
        const tab=await active();
-       if(tab.id!==first.id||!tab.url||!privateMailbox(tab.url))return;
+       if(tab.id!==first.id||!tab.url||!sameApplicationMailbox(mailboxUrl,tab.url))return;
        const verifiedDocument=await adapter.bindDocument(doc);
        const [capture]=await adapter.executeScript({target:verifiedDocument,func:captureApplicationEvidence,args:[tab.url,today]});
+       const stillBound=await adapter.bindDocument(doc);
        const confirmed=await active();
-       if(confirmed.id!==tab.id||confirmed.url!==tab.url)return;
+       if(confirmed.id!==tab.id||confirmed.url!==tab.url||stillBound.documentIds[0]!==doc.documentIds[0])return;
        if(capture?.documentId===doc.documentIds[0]&&capture.result&&!visited.has(capture.result.fingerprint)){
         expected=confirmed;return capture.result;
        }
@@ -1739,9 +1754,10 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        visited.add(currentPage.fingerprint);
        pages++;scanned+=currentPage.scanned;ambiguous+=currentPage.ambiguous;missingDate+=currentPage.missingDate??0;
        missingEmployer+=currentPage.missingEmployer??0;hasMore=currentPage.hasMore;
+       unreadable+=currentPage.unreadable??0;earlier+=currentPage.otherDateReceipts??0;confirmedRows+=currentPage.verifiedReceiptRows??0;
        for(const category of ['declined','recruiting','other'] as const)excluded[category]+=currentPage.excluded?.[category]??0;
        for(const company of currentPage.companies)companies.set(company.normalize('NFKC').toLowerCase(),company);
-       if(!hasMore||pages===3)return report(false);
+       if(currentPage.unreadable||!hasMore||pages===3)return report(false);
        const tab=await same(),verifiedDocument=await adapter.bindDocument(doc);
        if(!tab.url||!privateMailbox(tab.url))return report(true);
        const sourceUrl=tab.url;

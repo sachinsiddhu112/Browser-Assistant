@@ -1,5 +1,5 @@
 import {describe,expect,it,vi} from 'vitest';
-import {captureApplicationEvidence,mailboxPage,mailPreviewCount,privateMailbox,requestsTodayApplications,requestsOpenApplicationMessage,requestsUnreadApplicationReview} from './private-mail';
+import {captureApplicationEvidence,gmailApplicationQuestion,sameApplicationMailbox,mailboxPage,mailPreviewCount,privateMailbox,requestsTodayApplications,requestsOpenApplicationMessage,requestsUnreadApplicationReview} from './private-mail';
 describe('local inbox preview',()=>{
  it('recognizes common count and preview requests without interpreting mutations',()=>{
   expect(mailPreviewCount('read first five mails')).toBe(5);
@@ -42,6 +42,8 @@ it('checks local list rows below the viewport, filters applications, and binds t
 it('treats a company-name output request as part of a read-only dated scan',()=>{
  expect(requestsTodayApplications("check today's job application confirmation emails, and list the company names.")).toBe(true);
  expect(requestsTodayApplications('check in which companies I applied today for job')).toBe(true);
+ expect(requestsTodayApplications('Check my emails and tell me which companies I applied to today.')).toBe(true);
+ expect(requestsTodayApplications('Check my emails and tell me which companies I applied to today and open all of them.')).toBe(false);
  expect(requestsTodayApplications("check today's job application confirmation emails and forward them")).toBe(false);
  expect(requestsTodayApplications("check today's job application confirmation emails and list the company names and email them")).toBe(false);
 });
@@ -61,7 +63,7 @@ it('uses full date attributes and explicit preview employer evidence, without gu
  vi.stubGlobal('location',{origin:'https://mail.google.com',href:url});
  vi.stubGlobal('document',{querySelector:(q:string)=>q.startsWith('main')?main:null,querySelectorAll:()=>[]});
  vi.stubGlobal('getComputedStyle',()=>({visibility:'visible'}));
- try{expect(captureApplicationEvidence(url,'2026-12-03')).toMatchObject({companies:['Example Labs','Acme Systems'],scanned:5,ambiguous:2,missingDate:1,missingEmployer:1,hasMore:false})}
+ try{expect(captureApplicationEvidence(url,'2026-12-03')).toMatchObject({companies:['Example Labs','Acme Systems'],scanned:5,ambiguous:2,missingDate:1,missingEmployer:1,otherDateReceipts:1,verifiedReceiptRows:2,hasMore:false})}
  finally{vi.unstubAllGlobals()}
 });
 
@@ -150,4 +152,23 @@ it('binds review authority to one explicitly requested unread confirmation',()=>
  expect(requestsUnreadApplicationReview('Review unread Gmail application confirmations')).toBe(false);
  expect(requestsUnreadApplicationReview('Check an unread Gmail application receipt and forward it')).toBe(false);
  expect(requestsUnreadApplicationReview('Do not review an unread Gmail application receipt')).toBe(false);
+});
+
+
+it('grounds the named Gmail application scan without authorizing unrelated mail effects',()=>{
+ expect(gmailApplicationQuestion('Check Gmail and tell me which companies I applied to today.')).toBe('tell me which companies I applied to today.');
+ expect(gmailApplicationQuestion('Could you look in my Gmail inbox, and show me which employers I applied to today?')).toBeDefined();
+ for(const goal of ['Check Outlook and tell me which companies I applied to today','Check Gmail and forward receipts to someone',
+  'Never check Gmail and tell me which companies I applied to today','Check Gmail and tell me which companies I applied to today and open them'])
+  expect(gmailApplicationQuestion(goal)).toBeUndefined();
+});
+
+it('permits only pagination in the same Gmail account and list view',()=>{
+ const source='https://mail.google.com/mail/u/0/#inbox';
+ expect(sameApplicationMailbox(source,source)).toBe(true);
+ expect(sameApplicationMailbox(source,source+'/p2')).toBe(true);
+ expect(sameApplicationMailbox('https://mail.google.com/mail/u/0/',source)).toBe(true);
+ for(const target of [source.replace('/0/','/1/'),source+'/a-thread-123',source.replace('#inbox','#all'),
+  'https://mail.google.com.example/mail/u/0/#inbox'])
+  expect(sameApplicationMailbox(source,target)).toBe(false);
 });

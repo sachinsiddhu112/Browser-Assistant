@@ -227,3 +227,6 @@ These entries point to relevant checked-in tests, not live website acceptance. A
 | 20 | Cancel after dispatch and preserve uncertainty | Exact runtime unit regression; Chromium restart/no-replay analog in `interrupted-history.spec.ts` |
 
 Ten additional compound requests in `objective-authority.test.ts` exercise exact typed producer and consumer bindings, order and source spans. They are contract tests, not ten browser executions. The four-step search/play/read/zoom path in `visible-items.spec.ts` exercises a composed chain in Chromium.
+
+### Dated Gmail scan coverage
+The coordinated request “Check Gmail and tell me which companies I applied to today” now reuses the active Gmail mailbox, or opens the exact reviewed Gmail destination in a separate tab. A generic “check my emails” request reads only an already active Gmail list; it does not guess a provider. The scan stays within the same Gmail account, list view and document, distinguishes receipt rows dated today from other dates, deduplicates employers, and reports rendered rows that had no readable subject as uninspected. It does not advance an incomplete list past such a row. Browser fixtures cover both the named and generic wording, unreadable rows, and no planner calls. Progressive review of more than one message body remains unimplemented.
