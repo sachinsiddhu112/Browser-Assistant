@@ -15,12 +15,13 @@ export function tabHeadingComparison(goal:string){
 // Serialized into the tab. Collect only main content headings from the exact
 // route, never form fields, third-party frames, links or page body text.
 export function captureTabHeadings(url:string){
- if(location.href!==url||document.querySelector('input[type="password"],input[autocomplete="one-time-code"],[contenteditable="true"][role="textbox"]'))return null;
+ if(location.href!==url||document.querySelector('input[type="password"],input[autocomplete="one-time-code"],[contenteditable="true"][role="textbox"],dialog[open],[aria-modal="true"]'))return null;
  const main=document.querySelector('main,[role="main"],article');
  if(!main)return null;
  const headings:string[]=[];
  for(const node of Array.from(main.querySelectorAll<HTMLElement>('h1,h2,h3,[role="heading"]')).slice(0,160)){
-  if(node.closest('[hidden],[inert],[aria-hidden="true"],nav,aside,form,dialog')||!node.getClientRects().length)continue;
+  if(node.closest('[hidden],[inert],[aria-hidden="true"],nav,aside,form,dialog,[data-private],[data-sensitive],[role="log"]')||
+   node.querySelector('[data-private],[data-sensitive],input,textarea,[contenteditable]')||!node.getClientRects().length)continue;
   if(!node.checkVisibility({visibilityProperty:true,opacityProperty:true}))continue;
   const text=node.innerText?.replace(/\s+/g,' ').trim();
   if(text&&text.length<=120&&!headings.includes(text))headings.push(text);

@@ -2,6 +2,28 @@ import {chromium,expect,test} from '@playwright/test';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
+import {scriptedSiteSearch} from '../../apps/extension/core/agent/scripted-site-search';
+
+test('live search cannot dispatch on a swapped control and verifies one exact fresh echo',async({page})=>{
+ const url='https://example.org/live';
+ await page.route(url,route=>route.fulfill({contentType:'text/html',body:
+  '<main><search><label>Search <input id="term" type="search" name="q" aria-controls="results"></label></search>'+
+  '<div id="results" role="status"><h2>Ready</h2></div></main>'+
+  '<script>window.sent=0;document.addEventListener("input",e=>{window.sent++;'+
+  'document.querySelector("h2").textContent="Search results for "+e.target.value;});</script>'}));
+ await page.goto(url);
+ await page.addScriptTag({content:'globalThis.fixtureSearch=('+scriptedSiteSearch.toString()+')'});
+ const run=(stage:string)=>page.evaluate(({url,stage})=>(globalThis as any).fixtureSearch(
+  url,'RAG & React','c03517ca-7bb8-4943-96d3-2e50558703c0',stage),{url,stage});
+ expect(await run('capture')).toBe('ready');
+ await page.locator('#term').evaluate(el=>el.replaceWith(el.cloneNode(true)));
+ expect(await run('dispatch')).toBe('unavailable');
+ expect(await run('capture')).toBe('ready');
+ expect(await run('dispatch')).toBe('dispatched');
+ expect(await run('dispatch')).toBe('unavailable');
+ expect(await run('verify')).toBe('verified');
+ expect(await page.evaluate(()=>(globalThis as any).sent)).toBe(1);
+});
 
 test('a dynamically rendered site search uses one exact same-site GET, no form events and no planner',async()=>{
  const dir=await mkdtemp(resolve(tmpdir(),'assistant-native-search-'));

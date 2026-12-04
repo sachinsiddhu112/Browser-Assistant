@@ -56,7 +56,7 @@ export async function discoverRenderedExactLink(expectedUrl:string,title:string,
   (!inOneContainer||!!rect&&(rect.top>=0&&rect.bottom<=innerHeight&&rect.left>=0&&rect.right<=innerWidth));
  const exact=rows.filter(row=>row.label===needle);
  const matches=exact.length||mode==='title'?exact:rows.filter(row=>(' '+row.label+' ').includes(' '+needle+' '));
- if(approved&&'prefix' in approved){
+ if(approved&&!('url' in approved)){
   if(matches.length||!canExpand||!scroller||expansionViewport!==approved.viewportKey||
      !prefix||!approved.prefix.length||!approved.prefix.every((key,i)=>prefix[i]===key))return {kind:'not_dispatched'} as const;
   const before=scroller.scrollTop;
