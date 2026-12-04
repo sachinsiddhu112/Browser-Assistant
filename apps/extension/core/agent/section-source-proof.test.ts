@@ -53,6 +53,9 @@ describe('typed public section and separate destination allocation',()=>{
   const allowed=vi.fn(async()=>true);
   const verify=(target=8)=>verifyInactiveSection(adapter,receipt,'Storage limits',5,target,allowed,new AbortController().signal);
   await expect(verify()).resolves.toBe(true);
+  bindDocument.mockResolvedValueOnce({tabId:4,documentIds:['original']})
+   .mockResolvedValueOnce({tabId:4,documentIds:['same-url-replacement']});
+  await expect(verify()).resolves.toBe(false);
   await expect(verify(4)).resolves.toBe(false);
   allowed.mockResolvedValueOnce(false);
   await expect(verify()).resolves.toBe(false);
