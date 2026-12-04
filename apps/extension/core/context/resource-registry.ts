@@ -53,7 +53,8 @@ export class BrowserResourceRegistry {
 
  record(live:LiveResource,taskId:string,classification:ResourceClass='unknown'):PageResource|undefined {
   if(!this.valid(live)||!taskId||taskId.length>100)return;
-  if([...this.pages.values()].some(p=>liveDocument(p)&&p.tabId===live.tabId&&p.windowId===live.windowId&&p.observedAt>live.observedAt))return;
+  // Historical tombstones still fence older observations of this tab.
+  if([...this.pages.values()].some(p=>p.tabId===live.tabId&&p.windowId===live.windowId&&p.observedAt>live.observedAt))return;
   this.invalidateChangedDocument(live);
   const related=[...this.pages.values()].filter(page=>sameDocument(page,live));
   const previous=related.find(page=>liveDocument(page)&&sameRoute(page,live));
@@ -182,13 +183,16 @@ export class SessionResources {
    const existing=snapshot.pages.find(p=>p.id===page.id);
    if(existing&&(!liveDocument(existing)||!sameRoute(existing,page)||existing.observedAt>page.observedAt))return;
    const tabPages=snapshot.pages.filter(p=>p.tabId===page.tabId);
+   // Two panels may independently observe the same route before either
+   // persists it. Never give that document a second live historical ID.
+   if(tabPages.some(p=>p.id!==page.id&&liveDocument(p)&&sameRoute(p,page)))return;
    // A late panel write cannot roll back a more recently observed route, or
    // resurrect a closed/navigated binding under another resource ID.
    if(tabPages.some(p=>p.observedAt>page.observedAt||
       p.observedAt===page.observedAt&&(!liveDocument(p)||!sameRoute(p,page))))return;
    const pages=snapshot.pages.filter(p=>p.id!==page.id).map(p=>liveDocument(p)&&p.tabId===page.tabId&&
     !sameRoute(p,page)?{...p,status:'navigated' as const}:p);
-   pages.push({...parsed.data,taskIds:[...new Set([...parsed.data.taskIds,...(existing?.taskIds??[])])].slice(0,MAX_TASK_LINKS)});
+   pages.push({...parsed.data,classification:existing?.classification==='unknown'?'unknown':parsed.data.classification,taskIds:[...new Set([...parsed.data.taskIds,...(existing?.taskIds??[])])].slice(0,MAX_TASK_LINKS)});
    pages.sort((a,b)=>Number(liveDocument(b))-Number(liveDocument(a))||b.observedAt-a.observedAt);
    await this.storage.set({[key]:{...snapshot,pages:pages.slice(0,MAX_RESOURCES)}});
   });

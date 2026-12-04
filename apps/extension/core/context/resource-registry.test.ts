@@ -174,3 +174,35 @@ it('rejects late or same-timestamp competing session route writes and merges con
  const closed=await store.open(1,chat);
  expect(closed.listForTask(task)).toMatchObject([{id:newer.id,status:'closed'}]);
 });
+
+
+it('does not resurrect a tombstoned tab from an observation older than the last known document',()=>{
+ let now=100;
+ const registry=new BrowserResourceRegistry('browser-a',()=>now);
+ const first=registry.record(current(),'task')!;
+ const later=registry.record(current({documentId:'newer',observedAt:++now}),'later')!;
+ registry.invalidateTab(3,'closed');
+ expect(registry.record(current(),'stale')).toBeUndefined();
+ expect(registry.get(first.id)?.status).toBe('navigated');
+ expect(registry.get(later.id)?.status).toBe('closed');
+});
+
+it('does not persist competing IDs for one live route or weaken its existing classification',async()=>{
+ const chat=crypto.randomUUID(),task=crypto.randomUUID();
+ const storageRows:Record<string,unknown>={'assistant.chat.1':{id:chat}};
+ const store=new SessionResources({
+  get:async()=>structuredClone(storageRows),set:async values=>{Object.assign(storageRows,structuredClone(values))},
+  remove:async()=>{},
+ },async fn=>fn());
+ const first=await store.open(1,chat),second=await store.open(1,chat);
+ const binding=current({browserSessionId:first.browserSessionId,observedAt:Date.now(),sourceKey:'a'.repeat(64)});
+ const original=first.record(binding,task,'unknown')!;
+ const competing=second.record(binding,task,'public')!;
+ expect(competing.id).not.toBe(original.id);
+ await store.remember(chat,original);
+ await store.remember(chat,competing);
+ await store.remember(chat,{...original,classification:'public'});
+ const reopened=await store.open(1,chat);
+ expect(reopened.listForTask(task)).toMatchObject([{id:original.id,classification:'unknown'}]);
+ expect(reopened.get(competing.id)).toBeUndefined();
+});

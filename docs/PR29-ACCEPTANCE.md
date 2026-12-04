@@ -174,6 +174,12 @@ The additional changes need exact-head CI. No live provider or account acceptanc
 
 - **Execution ledger (8):** The existing shared session ledger now independently enforces single verified dispatch per objective across revisions for router, guided, research, application and address lookup effects. It also refuses unused but out-of-order action IDs. Existing per-lane authorization, target checks and uncertain-effect fencing remain unchanged. Separate explicit objectives and safe pre-dispatch retries with new action IDs remain eligible. Regression tests exercise every newly guarded operation and the ordering check. The effect audit documents the scope; exact-head CI is required.
 
+### Saved-read and resource persistence invariants
+
+- **Selective recovery (3):** Session read pins and promoted successors reapply the original local clause/privacy gate. Successor selection validates the complete ordered objective graph, current requirement and recursively verified ancestor chain before skipping or selecting a saved read. This remains restricted to the supported read-only continuation lane.
+- **Resource graph (7):** In-memory historical tombstones now reject observations older than the last known document even after closure. Session persistence rejects a second live resource ID for the same route from concurrent panels and retains the existing unknown privacy classification rather than downgrading it to public.
+- Added regression tests for private/substituted pins, invalid graphs, missing ancestors, stale tombstones and competing live IDs. Exact-head CI is required; live acceptance and generalized recovery remain open.
+
 ## Historical implementation notes
 
 ## First implementation batch

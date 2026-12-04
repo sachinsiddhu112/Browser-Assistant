@@ -198,3 +198,33 @@ it('pins an exact local paragraph read between lookups without enabling a summar
  expect(readResumeCheckpoint({...checkpoint,next:{...next,command:'Summarize this page'}},scope,100)).toBeUndefined();
  expect(rearmEmptyRead(promoted,crypto.randomUUID(),paragraphs)).toBeUndefined();
 });
+
+
+it('reapplies the original privacy gate to saved and promoted read clauses',()=>{
+ const first=readOnlyContinuationObjective('Find cache on this page','summarize_page')!;
+ const next=readOnlyContinuationObjective('Find cleanup on this page','summarize_page')!;
+ const scope={taskId:crypto.randomUUID(),conversationId:crypto.randomUUID(),turnId:crypto.randomUUID(),savedAt:10,durable:false};
+ const pin={...eligibleReadClause(next)!,objectiveId:'o2',fingerprint:'b'.repeat(64)};
+ const row={...scope,...eligibleReadClause(first)!,objectiveId:'o1',fingerprint:'a'.repeat(64),next:pin};
+ expect(readResumeCheckpoint(row,scope,100)).toBeDefined();
+ for(const command of ['Find private application on this page','Find confidential notes on this page','Find Gmail on this page']){
+  expect(readResumeCheckpoint({...row,command},scope,100)).toBeUndefined();
+  const substituted={...row,next:{...pin,command}};
+  expect(readResumeCheckpoint(substituted,scope,100)).toBeUndefined();
+  expect(promoteReadSuccessor(substituted,crypto.randomUUID(),'o1',pin.fingerprint)).toBeUndefined();
+ }
+});
+
+it('does not promote a read from a substituted graph or skip an unverified ancestor',()=>{
+ const goal='Open https://example.com/notes in this tab; then find cache on this page; then find cleanup on this page';
+ const graph=bindObjectiveAuthority(localObjectiveProposal(goal)!,goal,()=> 'site-1');
+ const [navigation,first,next]=graph;
+ const scope={taskId:crypto.randomUUID(),conversationId:crypto.randomUUID(),turnId:crypto.randomUUID(),savedAt:10,durable:false};
+ const row={...scope,...eligibleReadClause(first)!,objectiveId:first.id,fingerprint:'a'.repeat(64),
+  next:{...eligibleReadClause(next)!,objectiveId:next.id,fingerprint:'b'.repeat(64)}};
+ expect(nextReadSuccessor(row,graph,[navigation.id])?.next).toEqual(row.next);
+ expect(nextReadSuccessor(row,graph,[])).toBeUndefined();
+ expect(nextReadSuccessor(row,[navigation,{...first,requirement:'list_items'},next],[navigation.id])).toBeUndefined();
+ expect(nextReadSuccessor(row,[navigation,first,next,next],[navigation.id])).toBeUndefined();
+ expect(nextReadSuccessor(row,[{...navigation,dependsOn:[next.id]},first,next],[navigation.id])).toBeUndefined();
+});

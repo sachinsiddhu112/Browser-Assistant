@@ -2,7 +2,7 @@ import {z} from 'zod';
 import {contextText} from '../working-chat';
 import {purePinnedRead,readOnlyContinuationObjective,type ReadOnlySelection} from './read-only-continuation';
 import {objectiveInputs,type BoundObjective} from '../agent/objective-authority';
-import type {ObjectiveSpec,ReadOnlyContinuation} from './contracts';
+import {validateObjectiveSpecs,type ObjectiveSpec,type ReadOnlyContinuation} from './contracts';
 import type {Diagnostic} from '../agent/diagnostics';
 import {outcomeReport,type TaskOutcomeReport} from '../agent/outcomes';
 
@@ -89,9 +89,15 @@ type ReadPin=z.infer<typeof readSchema>;
  * A verified sibling need not be read twice; an unverified prerequisite
  * or a substituted graph position cannot be skipped. */
 export function nextReadSuccessor(row:SessionReadCheckpoint,objectives:readonly ObjectiveSpec[],verified:readonly string[]){
+ try{validateObjectiveSpecs(objectives)}catch{return}
  const current=objectives.find(step=>step.id===row.objectiveId);
- if(!current)return;
+ if(!current||current.requirement!==row.requirement)return;
  const verifiedIds=new Set([...verified,row.objectiveId]);
+ const verifiedChain=(id:string):boolean=>{
+  const step=objectives.find(objective=>objective.id===id);
+  return !!step&&verifiedIds.has(id)&&step.dependsOn.every(verifiedChain);
+ };
+ if(!verifiedChain(current.id))return;
  let previous=current;
  const queued=row.next?[row.next,...(row.following??[])]:[];
  for(const [index,pin] of queued.entries()){
@@ -99,7 +105,7 @@ export function nextReadSuccessor(row:SessionReadCheckpoint,objectives:readonly 
   if(!next||next.id!==pin.objectiveId||next.requirement!==pin.requirement||next.dependsOn.length!==1||
     (pin.independentAfter?
      pin.independentAfter!==previous.id||previous.dependsOn.length!==1||next.dependsOn[0]!==previous.dependsOn[0]:
-     next.dependsOn[0]!==previous.id)||!next.dependsOn.every(dep=>verifiedIds.has(dep)))return;
+     next.dependsOn[0]!==previous.id)||!next.dependsOn.every(verifiedChain))return;
   if(!verifiedIds.has(pin.objectiveId))return {next:pin,following:queued.slice(index+1)};
   previous=next;
  }
@@ -120,7 +126,7 @@ export function promoteReadSuccessor(row:SessionReadCheckpoint,turnId:string,ver
  }
  if(!next||row.objectiveId!==verifiedObjectiveId||next.objectiveId===verifiedObjectiveId||
     next.independentAfter&&!selection||verifiedFingerprint!==next.fingerprint||
-    !purePinnedRead(readOnlyContinuationObjective(next.command,next.requirement)))return;
+    !validatedReadPin(next,true))return;
  const {independentAfter:_,...promoted}=next;
  return checkpointSchema.parse({...promoted,taskId:row.taskId,conversationId:row.conversationId,turnId,
   savedAt:row.savedAt,durable:row.durable,...(row.corrected?{corrected:row.corrected}:{}),
@@ -139,6 +145,13 @@ export function eligibleReadClause(objective:BoundObjective){
  return {command:source,requirement:objective.requirement};
 }
 
+// Reapply the same local clause/privacy gate used at checkpoint creation.
+// A restored pin is not independently entitled to bypass the gate.
+function validatedReadPin(pin:ReadPin,pureOnly=false){
+ const objective=readOnlyContinuationObjective(pin.command,pin.requirement);
+ return !!objective&&(!pureOnly||purePinnedRead(objective))&&eligibleReadClause(objective)?.command===pin.command;
+}
+
 export function readResumeCheckpoint(raw:unknown,scope:{conversationId?:string;turnId?:string;durable:boolean},now=Date.now()){
  const checked=checkpointSchema.safeParse(raw);
  if(!checked.success)return;
@@ -148,10 +161,8 @@ export function readResumeCheckpoint(raw:unknown,scope:{conversationId?:string;t
  if(row.independentAfter||row.journalTurnId&&(!row.durable||!row.corrected)||row.following&&!row.next||ids.size!==queue.length+1||
   queue.some((step,index)=>step.independentAfter&&step.independentAfter!==(queue[index-1]?.objectiveId??row.objectiveId)))return;
  if(scope.conversationId!==row.conversationId||scope.turnId!==row.turnId||scope.durable!==row.durable||
-   row.savedAt>now||now-row.savedAt>lifetime||contextText(row.command)!==row.command||
-   !readOnlyContinuationObjective(row.command,row.requirement)||
-   queue.some(step=>contextText(step.command)!==step.command||
-    !purePinnedRead(readOnlyContinuationObjective(step.command,step.requirement))))return;
+   row.savedAt>now||now-row.savedAt>lifetime||!validatedReadPin(row)||
+   queue.some(step=>!validatedReadPin(step,true)))return;
  const selection:ReadOnlySelection={taskId:row.taskId,requirement:row.requirement};
  return {row,selection};
 }
