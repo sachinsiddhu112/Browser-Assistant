@@ -210,7 +210,7 @@ export function verifiedApplicationReviewTargets(
 type ReviewCapture={kind:'candidate';review:UnreadReview}|{kind:'shortlist';reviews:UnreadReview[]}|{kind:'clicked'};
 type ProgressiveApplicationReview={limit:number;approved?:UnreadReview|null;inspectOnly?:boolean};
 type ApplicationPageRange={first:number;last:number;total?:number};
-export type ApplicationEvidence={companies:string[];scanned:number;ambiguous:number;missingDate?:number;missingEmployer?:number;conflictingDates?:number;conflictingEmployers?:number;unreadable?:number;otherDateReceipts?:number;verifiedReceiptRows?:number;excluded?:{declined:number;recruiting:number;other:number};hasMore:boolean;fingerprint:string;rowFingerprint?:string;visibleBodies?:number;advanced?:true;review?:ReviewCapture;coverage?:{rendered:number;uninspected:number;duplicate:number;expected?:number;range?:ApplicationPageRange}};
+export type ApplicationEvidence={companies:string[];scanned:number;ambiguous:number;missingReceipt?:number;missingDate?:number;missingEmployer?:number;conflictingDates?:number;conflictingEmployers?:number;unreadable?:number;otherDateReceipts?:number;verifiedReceiptRows?:number;excluded?:{declined:number;recruiting:number;other:number};hasMore:boolean;fingerprint:string;rowFingerprint?:string;visibleBodies?:number;advanced?:true;review?:ReviewCapture;coverage?:{rendered:number;uninspected:number;duplicate:number;expected?:number;range?:ApplicationPageRange}};
 
 /** After an Older click, a visible Gmail range must prove the exact next
  * window. Fixtures/UI states without a prior range fall back to the
@@ -293,7 +293,7 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
   if(isCalendarDay(key))return key;
  };
  const named=new Map<string,string>();
- let scanned=0,ambiguous=0,missingDate=0,missingEmployer=0,conflictingDates=0,conflictingEmployers=0,unreadable=0,otherDateReceipts=0,verifiedReceiptRows=0;
+ let scanned=0,ambiguous=0,missingReceipt=0,missingDate=0,missingEmployer=0,conflictingDates=0,conflictingEmployers=0,unreadable=0,otherDateReceipts=0,verifiedReceiptRows=0;
  let rendered=0,duplicate=0,uninspected=0;
 
  const excluded={declined:0,recruiting:0,other:0};
@@ -506,7 +506,12 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
   }
   const receiptEvidence=!!bodySource?.structuredReceipt||/\b(?:thanks? for applying|thank you for (?:applying|your (?:job )?application)|application (?:received|submitted|confirmation)|we (?:have )?(?:successfully )?received your (?:job )?application|your (?:job )?application (?:to|at|with) .{2,80}? (?:has been|was|is) (?:successfully )?(?:received|submitted))\b/i.test(bodySource?snippet:preview)||
    !!bodySource&&/\byour (?:job )?application (?:has been|was|is) (?:successfully )?(?:received by|submitted to)\b/i.test(snippet);
-  if(/\bjobs? alert\b/i.test(subject)||!receiptEvidence){
+  // A neutral application-specific subject can conceal a full receipt in
+  // its body. It is only a candidate for individually approved inspection,
+  // never evidence of successful submission or of an employer.
+  const possibleReceipt=!openedMessage&&!receiptEvidence&&
+   /^(?:your (?:job )?application|(?:job )?application (?:receipt|acknowledg(?:e)?ment)|candidate portal receipt)[.!]?$/i.test(subject.trim());
+  if(/\bjobs? alert\b/i.test(subject)||!receiptEvidence&&!possibleReceipt){
    excluded.other++;continue;
   }
   const considerReview=()=>{
@@ -525,8 +530,12 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
   };
   // A bare clock time or conflicting dates cannot verify the requested day.
   const key=keys.size===1&&!tooManyDateNodes?[...keys][0]:undefined;
+  if(key&&key!==today){if(receiptEvidence)otherDateReceipts++;else excluded.other++;continue}
+  if(possibleReceipt){
+   ambiguous++;missingReceipt++;if(!key){missingDate++;if(keys.size>1)conflictingDates++}
+   considerReview();continue;
+  }
   if(!key){ambiguous++;missingDate++;if(keys.size>1)conflictingDates++;considerReview();continue}
-  if(key!==today){otherDateReceipts++;continue}
   const employers=new Map<string,string>();
   const acceptEmployer=(name:string)=>{
    const company=name.replace(/[!.]+$/,'').trim();
@@ -572,7 +581,7 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
  fingerprint(rangeText+'|'+rendered+'|'+uninspected);
  const page=String(hash>>>0);
  for(const c of JSON.stringify(rowKeys.sort()))rowHash=Math.imul(rowHash^c.charCodeAt(0),16777619);
- const result={companies:[...named.values()].slice(0,30),scanned,ambiguous,missingDate,missingEmployer,conflictingDates,conflictingEmployers,unreadable,otherDateReceipts,verifiedReceiptRows,excluded,hasMore:hasMore||named.size>30||visibleBodies!==undefined&&visibleBodies>scanned,...visibleBodies===undefined?{}:{visibleBodies},fingerprint:page,rowFingerprint:String(rowHash>>>0),coverage:{rendered,uninspected,duplicate,...range?{range,expected}:{}}};
+ const result={companies:[...named.values()].slice(0,30),scanned,ambiguous,missingReceipt,missingDate,missingEmployer,conflictingDates,conflictingEmployers,unreadable,otherDateReceipts,verifiedReceiptRows,excluded,hasMore:hasMore||named.size>30||visibleBodies!==undefined&&visibleBodies>scanned,...visibleBodies===undefined?{}:{visibleBodies},fingerprint:page,rowFingerprint:String(rowHash>>>0),coverage:{rendered,uninspected,duplicate,...range?{range,expected}:{}}};
  if(progressive){
   if(rendered>150)return null;
   const bySubject=new Map<string,typeof candidates>();
