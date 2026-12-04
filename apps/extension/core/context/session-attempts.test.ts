@@ -175,3 +175,34 @@ it('limits the Gmail date search to one aux effect, including later revisions',(
  expect(()=>ledger.record({...first,actionId:2,objectiveRevision:2})).toThrow(/limit/);
  expect(ledger.snapshot().attempts).toHaveLength(1);
 });
+
+
+it('blocks indirect dependents until a revised upstream objective has fresh verified evidence',()=>{
+ const ledger=new SessionAttempts(scope);
+ const graph=[{id:'o1',requirement:'navigate',dependsOn:[]},
+  {id:'o2',requirement:'summarize_page',dependsOn:['o1']},
+  {id:'o3',requirement:'open_link',dependsOn:['o2']}];
+ const first=attempt({operation:'navigate',objectives:graph});
+ const read=attempt({actionId:2,operation:'page_summary',objectiveId:'o2',objectives:graph});
+ const revised={...first,actionId:3,objectiveRevision:2};
+ ledger.record(first);ledger.record({...first,phase:'verified',objectiveVerified:true});
+ ledger.record(read);ledger.record({...read,phase:'verified',objectiveVerified:true});
+ ledger.record(revised);ledger.record({...revised,phase:'not_dispatched'});
+ const dependent=attempt({actionId:4,operation:'open_link',objectiveId:'o3',objectives:graph});
+ expect(()=>ledger.record(dependent)).toThrow(/required objective/);
+ expect(()=>ledger.record({...first,actionId:4})).toThrow(/outdated objective revision/);
+ const retry={...revised,actionId:4};
+ ledger.record(retry);ledger.record({...retry,phase:'verified',objectiveVerified:true});
+ const reread={...read,actionId:5,objectiveRevision:2};
+ ledger.record(reread);ledger.record({...reread,phase:'verified',objectiveVerified:true});
+ expect(()=>ledger.record({...dependent,actionId:6,objectiveRevision:2})).not.toThrow();
+});
+
+it('does not treat an inherited receipt as current after a local revised attempt fails',()=>{
+ const ledger=new SessionAttempts(scope,['o1']);
+ const graph=[{id:'o1',requirement:'navigate',dependsOn:[]},
+  {id:'o2',requirement:'open_link',dependsOn:['o1']}];
+ const first=attempt({operation:'navigate',objectiveRevision:2,objectives:graph});
+ ledger.record(first);ledger.record({...first,phase:'not_dispatched'});
+ expect(()=>ledger.record(attempt({actionId:2,operation:'open_link',objectiveId:'o2',objectives:graph}))).toThrow(/required objective/);
+});
