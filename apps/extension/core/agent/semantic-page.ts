@@ -64,12 +64,16 @@ export function semanticPage(expectedUrl:string,request:PageRequest){
  };
  const rankedContainer='ul,ol,[role="list"],[role="grid"]';
  const rankMarkers='li[aria-posinset],li[aria-setsize],[role="listitem"][aria-posinset],[role="listitem"][aria-setsize]';
- const markedGroup=(group:Element)=>{
+ const markedGroup=(group:Element,cache?:WeakMap<Element,boolean>)=>{
   if(!group.matches(rankedContainer))return false;
+  const known=cache?.get(group);
+  if(known!==undefined)return known;
   const markers=group.querySelectorAll(rankMarkers);
-  return markers.length>500||Array.from(markers).some(marker=>marker.closest(rankedContainer)===group);
+  const found=markers.length>500||Array.from(markers).some(marker=>marker.closest(rankedContainer)===group);
+  cache?.set(group,found);
+  return found;
  };
- const classify=(node:HTMLElement):Entry|undefined=>{
+ const classify=(node:HTMLElement,cache?:WeakMap<Element,boolean>):Entry|undefined=>{
   if(!visible(node)||node.parentElement?.closest('details:not([open])')||node.matches(':disabled,[readonly],[aria-readonly="true"]'))return;
   const label=name(node);
   const container=node.closest('form,[role="form"]');
@@ -86,7 +90,7 @@ export function semanticPage(expectedUrl:string,request:PageRequest){
     const row=nav?null:node.closest('li,[role="listitem"]');
     let logicalRank:LogicalRank|null|undefined,viewport:Element|undefined;
     const direct=row&&row!==group&&row.closest(rankedContainer)===group?row:null;
-    if(!nav&&(direct?.matches(rankMarkers)||markedGroup(group))){
+    if(!nav&&(direct?.matches(rankMarkers)||markedGroup(group,cache))){
      viewport=rankedViewport(group,node);
      if(!viewport)return;
      const rank=direct?.getAttribute('aria-posinset')??'',size=direct?.getAttribute('aria-setsize')??'';
@@ -164,6 +168,9 @@ export function semanticPage(expectedUrl:string,request:PageRequest){
  }
  if(request.kind==='observe'){
   const map=new Map<string,Entry>();
+  // Share marker lookups only within this synchronous observation, never
+  // with a later target/scroll preflight that must see new DOM.
+  const markerCache=new WeakMap<Element,boolean>();
   const general=Array.from(document.querySelectorAll<HTMLElement>(editorSelector+',button,[role="button"],select,details')).slice(0,600);
   const controls=request.preferEditor?[...new Set([
    ...Array.from(document.querySelectorAll<HTMLElement>(editorSelector)).slice(0,250),
@@ -171,7 +178,7 @@ export function semanticPage(expectedUrl:string,request:PageRequest){
   ])].slice(0,600):general;
   const links=Array.from(document.querySelectorAll<HTMLElement>('a[href]')).slice(0,400);
   for(const node of [...controls,...links]){
-   const entry=classify(node);
+   const entry=classify(node,markerCache);
    if(!entry)continue;
    if(entry.purpose==='send'&&(!request.allowSend||!request.draftText||!composePair(entry,request.draftText)))continue;
    map.set('e'+(map.size+1),entry);
