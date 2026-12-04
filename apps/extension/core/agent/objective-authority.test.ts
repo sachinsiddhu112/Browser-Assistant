@@ -427,3 +427,25 @@ it.each([
 ])('does not substitute the current catalog for an older or unbound list: %s',goal=>{
  expect(localObjectiveProposal(goal)).toBeUndefined();
 });
+
+
+it('grounds an unfamiliar current-page ordinal in a model-segmented public compound',()=>{
+ const first='Search Google for React documentation';
+ const second='could you open the link listed at position four from this tab';
+ const goal=first+' and once you’re done with that, '+second+'.';
+ const entries=[
+  {id:'o1',capability:'catalog_search',dependsOn:[],source:first,args:{query:'React documentation',placement:'current'}},
+  {id:'o2',capability:'open_link',dependsOn:['o1'],source:second,args:{reference:second,placement:'current'}},
+ ];
+ const bind=(proposal:typeof entries,request=goal)=>bindObjectiveAuthority(proposal,request,()=>undefined,{allowPublicEffectReflow:true});
+ expect(bind(entries)).toMatchObject([
+  {authority:{kind:'search',engine:'google',query:'React documentation'}},
+  {authority:{kind:'item',action:'open',position:4,placement:'current'},input:{objectiveId:'o1',outputKey:'page'}},
+ ]);
+ for(const changed of [
+  {...entries[1],args:{reference:'three',placement:'current'}},
+  {...entries[1],args:{reference:second,placement:'new'}},
+  {...entries[1],capability:'play_media'},
+ ])expect(bind([entries[0],changed])).toMatchObject([{authority:{kind:'unsupported'}}]);
+ expect(bind(entries,goal.replace('position four','position four or five'))).toMatchObject([{authority:{kind:'unsupported'}}]);
+});
