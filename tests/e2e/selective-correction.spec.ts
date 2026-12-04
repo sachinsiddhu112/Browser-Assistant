@@ -101,7 +101,7 @@ for(const discovery of [false,true])test('a corrected destination saves its veri
    Object.defineProperty(g,'LanguageModel',{configurable:true,value:{availability:async()=> 'unavailable'}});
    globalThis.fetch=async()=>{throw Error('Unexpected planner call')};
   });
-  await panel.getByRole('textbox',{name:'Command'}).fill('Open https://example.com/notes in this tab and then '+(discovery?'find Documentation on this page':'summarize this page in three points'));
+  await panel.getByRole('textbox',{name:'Command'}).fill('Open https://example.com/notes in this tab and then '+(discovery?'find Documentation on this page; then find summarize on this page':'summarize this page in three points'));
   await site.bringToFront();
   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
   await panel.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>{
@@ -112,7 +112,7 @@ for(const discovery of [false,true])test('a corrected destination saves its veri
   await expect(site).toHaveURL('https://example.com/start');
   await retry.evaluate((button:HTMLButtonElement)=>button.click());
   await expect(site).toHaveURL('https://example.com/notes');
-  await expect(panel.locator('.task-outcome summary')).toContainText('partially completed (1/2 verified)');
+  await expect(panel.locator('.task-outcome summary')).toContainText('partially completed (1/'+(discovery?3:2)+' verified)');
   await expect.poll(()=>panel.evaluate(async()=>{
    const request=indexedDB.open('browser-assistant-context-v1');
    const db=await new Promise<IDBDatabase>((res,rej)=>{request.onsuccess=()=>res(request.result);request.onerror=()=>rej(request.error)});
@@ -125,7 +125,7 @@ for(const discovery of [false,true])test('a corrected destination saves its veri
     return {steps:objectives.map(({requirement,revision,status,readFingerprint})=>[requirement,revision,status,Boolean(readFingerprint)]),
      operations:receipts.map(row=>row.operation)};
    }finally{db.close()}
-  })).toEqual({steps:[['navigate',2,'verified',false],['summarize_page',2,'pending',true]],operations:['navigate']});
+  })).toEqual({steps:[['navigate',2,'verified',false],['summarize_page',2,'pending',true],...(discovery?[['summarize_page',2,'pending',true]]:[])],operations:['navigate']});
   if(discovery){
    const choose=async()=>{
     await panel.getByRole('button',{name:'More tools'}).click();
@@ -142,6 +142,9 @@ for(const discovery of [false,true])test('a corrected destination saves its veri
    await expect(panel.getByText('The page or read criteria do not match the saved objective.',{exact:false})).toBeVisible();
    await choose();await repeat('Find Documentation on this page');
    await expect(panel.locator('.result-message')).toContainText('Matching rendered content on the current page');
+   await expect(panel.locator('.task-outcome summary')).toContainText('completed (1/1 verified)');
+   await choose();await repeat('Find summarize on this page');
+   await expect(panel.locator('.result-message')).toContainText('One to verify and summarize later.');
    await expect(panel.locator('.task-outcome summary')).toContainText('completed (1/1 verified)');
   }
   expect(visits).toEqual(['/start','/notes']);

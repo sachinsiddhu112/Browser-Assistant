@@ -36,6 +36,24 @@ export function correctedReadChild(graph:readonly BoundObjective[],producer:stri
  return candidates.length===1?candidates[0]:undefined;
 }
 
+/** Prebind a short linear chain on the newly verified correction page. An
+ * effect, different resource, competing read or ambiguous chain ends it. */
+export function correctedReadChain(graph:readonly BoundObjective[],producer:string):BoundObjective[]{
+ const first=correctedReadChild(graph,producer);
+ if(!first)return [];
+ const result=[first];
+ while(result.length<3){
+  const last=result.at(-1)!;
+  const candidates=graph.filter(step=>step.dependsOn.length===1&&step.dependsOn[0]===last.id&&
+   !objectiveInputs(step).length&&!result.some(row=>row.id===step.id)&&
+   (step.requirement==='list_items'&&step.authority.kind==='list'||
+    step.requirement==='summarize_page'&&(step.authority.kind==='page_discovery'||step.authority.kind==='summary')));
+  if(candidates.length!==1)break;
+  result.push(candidates[0]);
+ }
+ return result;
+}
+
 type ReadTarget={windowId:number;tabId:number;documentId:string;url:string};
 const READ_KEY='assistant.context.readBindingKey.v1';
 const PROFILE_KEY='assistant.context.readResourceKey.v1';

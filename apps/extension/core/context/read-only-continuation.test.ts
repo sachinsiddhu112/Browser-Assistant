@@ -1,6 +1,6 @@
 import {describe,expect,it} from 'vitest';
 import type {BoundObjective} from '../agent/objective-authority';
-import {correctedReadChild,readOnlyContinuationObjective as objective} from './read-only-continuation';
+import {correctedReadChain,correctedReadChild,readOnlyContinuationObjective as objective} from './read-only-continuation';
 
 describe('saved read-only task commands',()=>{
  it('requires a fresh explicit matching command',()=>{
@@ -66,4 +66,16 @@ it('rebinds current-document discovery to its exact criteria and not to web sear
  expect(await sign('Find cache rules on this page')).toBe(await sign('Search for Cache rules within this document'));
  expect(await sign('Find cache rules on this page')).not.toBe(await sign('Find history on this page'));
  expect(await sign('Find cache rules on this page')).not.toBe(await sign('Summarize this page'));
+});
+
+
+it('prebinds only a short linear read chain and stops at browser effects or resource changes',()=>{
+ const nav:BoundObjective={id:'o1',requirement:'navigate',dependsOn:[],source:'Open React',authority:{kind:'navigate',destination:{reference:'React',key:'react',tab:'current',literal:undefined,follow:undefined,explicitSite:true}}};
+ const target={type:'objective_output' as const,objectiveId:'o1',revision:1,outputKey:'page' as const};
+ const find:BoundObjective={id:'o2',dependsOn:['o1'],source:'Find hooks on this page',requirement:'summarize_page',authority:{kind:'page_discovery',query:'hooks'},input:target};
+ const list:BoundObjective={id:'o3',dependsOn:['o2'],source:'List three results',requirement:'list_items',authority:{kind:'list',count:3}};
+ const outbound:BoundObjective={id:'o4',dependsOn:['o3'],source:'Open React',requirement:'navigate',authority:nav.authority};
+ expect(correctedReadChain([nav,find,list,outbound],'o1')).toEqual([find,list]);
+ expect(correctedReadChain([nav,find,{...list,input:target},outbound],'o1')).toEqual([find]);
+ expect(correctedReadChain([nav,find,list,{...list,id:'o4'}],'o1')).toEqual([find]);
 });

@@ -256,3 +256,5 @@ Explicit requests for two or three unread receipts freeze a bounded visible shor
 A corrected navigation can now rebind a pending current-document find as well as a list or summary. The continuation requires a fresh explicit current-document query and verifies the exact saved criteria and document; a different topic or web-search wording cannot claim it. No navigation is repeated during the read.
 
 Explicit exact-title links and videos can now be composed with navigation or catalog search through a typed, locally authorized objective. Conversational wrappers do not change the copied request span or grant effects. Only one eligible exact title can be selected; ambiguous titles ask for a position or section. This does not yet claim discovery of titles outside rendered observations.
+
+A verified correction can prebind up to three consecutive, explicit read-only objectives on the corrected document. When the user resumes, each read needs its own matching command and fresh proof, and only the next pending objective is eligible. Rebinding stops before another effect, conflicting dependency, unstable page or unverified section.

@@ -47,7 +47,7 @@ import {rememberSessionRelationship,sessionSubmissionClaim} from '../context/ses
 import {expectedAfter,readyChanges,requestsUndo,resolveUndo,reversibleHistoryKey,reversibleKey,sameValue,TabChange,ReversibleTurn} from '../context/reversible';
 import {HISTORY_KEY,readOnlyContinuationOperations,type JournalEvent,type TaskScope,type TaskStatus} from '../context/contracts';
 import {checkedSite,groundedDestination,trustedDestination,rememberSite,SAVED_DESTINATIONS,verifiedNamedLanding,verifiedMailboxLanding,verifiedSiteRecords} from './site-resolver';
-import {correctedReadChild,proveReadIntent,readOnlyContinuationObjective,type ReadOnlySelection} from '../context/read-only-continuation';
+import {correctedReadChain,proveReadIntent,readOnlyContinuationObjective,type ReadOnlySelection} from '../context/read-only-continuation';
 type NavigationOutcome={status:'verified'|'stale'|'uncertain'|'blocked';summary:string;question?:string;browserTabId?:number;
  code?:'NAVIGATION_NOT_DISPATCHED';
  correctNavigation?:(signal:AbortSignal)=>Promise<{status:'verified'|'blocked'|'uncertain';message:string;observationId?:string}>};
@@ -1742,8 +1742,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
          !privateMailbox(correctedPage.url)){
        const page=correctedPage;
        correctedPage=undefined;
-       const child=correctedReadChild(inferred??[],event.objectiveId);
-       if(child)try{
+       const chain=correctedReadChain(inferred??[],event.objectiveId);
+       for(const child of chain)try{
         page.signal.throwIfAborted();
         const tab=await same();
         if(tab.id!==page.tabId||tab.url!==page.url||!page.url.startsWith('https:'))throw Error('Changed destination');
@@ -1755,9 +1755,11 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
          if(section?.documentId!==page.documentId||section.result?.status!=='verified')throw Error('Section not verified');
         }
         const proof=await proveReadIntent(browser.storage.session,browser.storage.local,taskId,child,{...page,windowId},false);
-        await same();page.signal.throwIfAborted();
-        if(proof)await journal.bindReadOnlyIntent(correctionScope,child.id,proof);
-       }catch{/* No continuation is offered without fresh proof; the correction receipt remains valid. */}
+        if(!await bindLanding(page.tabId,page))break;
+        page.signal.throwIfAborted();
+        if(!proof)break;
+        await journal.bindReadOnlyIntent(correctionScope,child.id,proof);
+       }catch{break/* A later unverified read cannot erase an earlier proved continuation. */}
       }
       if(taskStatus)await journal.finish(correctionScope,taskStatus);
      }
