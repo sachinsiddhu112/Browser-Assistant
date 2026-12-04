@@ -1,6 +1,6 @@
 import {z} from 'zod';
 import {contextText} from '../working-chat';
-import {readOnlyContinuationObjective,type ReadOnlySelection} from './read-only-continuation';
+import {purePinnedRead,readOnlyContinuationObjective,type ReadOnlySelection} from './read-only-continuation';
 import {objectiveInputs,type BoundObjective} from '../agent/objective-authority';
 import type {ObjectiveSpec,ReadOnlyContinuation} from './contracts';
 import type {Diagnostic} from '../agent/diagnostics';
@@ -56,11 +56,11 @@ const sameVerifiedPageInput=(current:BoundObjective,next:BoundObjective)=>{
  * separate sibling can share the exact verified page, never an earlier read's
  * data, a summary that can traverse links, or a list that can scroll. */
 export function eligibleReadSuccessor(graph:readonly BoundObjective[],current:BoundObjective){
- if(current.authority.kind!=='page_discovery')return;
+ if(!purePinnedRead(current))return;
  const index=graph.findIndex(row=>row.id===current.id);
  if(index<0)return;
  const next=graph[index+1];
- if(!next||next.authority.kind!=='page_discovery')return;
+ if(!next||!purePinnedRead(next))return;
  const dependent=graph.filter(row=>row.dependsOn.includes(current.id));
  const ordered=dependent.length===1&&dependent[0]===next&&next.dependsOn.length===1&&!objectiveInputs(next).length;
  const independent=next.independentReadAfter===current.id&&sameVerifiedPageInput(current,next);
@@ -120,7 +120,7 @@ export function promoteReadSuccessor(row:SessionReadCheckpoint,turnId:string,ver
  }
  if(!next||row.objectiveId!==verifiedObjectiveId||next.objectiveId===verifiedObjectiveId||
     next.independentAfter&&!selection||verifiedFingerprint!==next.fingerprint||
-    readOnlyContinuationObjective(next.command,next.requirement)?.authority.kind!=='page_discovery')return;
+    !purePinnedRead(readOnlyContinuationObjective(next.command,next.requirement)))return;
  const {independentAfter:_,...promoted}=next;
  return checkpointSchema.parse({...promoted,taskId:row.taskId,conversationId:row.conversationId,turnId,
   savedAt:row.savedAt,durable:row.durable,...(row.corrected?{corrected:row.corrected}:{}),
@@ -151,7 +151,7 @@ export function readResumeCheckpoint(raw:unknown,scope:{conversationId?:string;t
    row.savedAt>now||now-row.savedAt>lifetime||contextText(row.command)!==row.command||
    !readOnlyContinuationObjective(row.command,row.requirement)||
    queue.some(step=>contextText(step.command)!==step.command||
-    readOnlyContinuationObjective(step.command,step.requirement)?.authority.kind!=='page_discovery'))return;
+    !purePinnedRead(readOnlyContinuationObjective(step.command,step.requirement))))return;
  const selection:ReadOnlySelection={taskId:row.taskId,requirement:row.requirement};
  return {row,selection};
 }
