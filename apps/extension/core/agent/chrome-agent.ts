@@ -1337,7 +1337,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        if(entry?.documentId===boundDocument.documentIds[0])return entry.result;
       };
       let match=selector!==undefined?await captureNamed():undefined;
-      if(match?.status==='missing'&&!retainedRead&&!resumed&&scroll&&publicResearchUrl(url)===url&&
+      if(match?.status==='missing'&&!retainedRead&&!savedRead&&!options.continueReadOnly&&scroll&&publicResearchUrl(url)===url&&
          focus&&/^\s*(?:please\s+)?(?:find|locate)\s/i.test(focus.source)){
        for(let step=0;step<2&&match?.status==='missing';step++){
         const move=await scrollBoundDiscovery(boundDocument,url,checkSignal,scroll);
