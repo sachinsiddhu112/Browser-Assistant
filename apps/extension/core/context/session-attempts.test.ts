@@ -207,3 +207,31 @@ it('does not treat an inherited receipt as current after a local revised attempt
  ledger.record(first);ledger.record({...first,phase:'not_dispatched'});
  expect(()=>ledger.record(attempt({actionId:2,operation:'open_link',objectiveId:'o2',objectives:graph}))).toThrow(/required objective/);
 });
+
+
+it.each(['router_tab_new','router_mute','router_zoom_settings','router_zoom','router_navigate','router_history',
+ 'router_switch','router_type','router_scroll','site_lookup_open','site_lookup_close','research_tab_create',
+ 'research_navigate','application_tab_create','application_navigate','guided_scroll','guided_expand','guided_fill',
+ 'guided_profile_fill','guided_open_link'])('enforces one verified standalone %s dispatch per objective across revisions',operation=>{
+ const ledger=new SessionAttempts(scope);
+ const graph=[{id:'o1',requirement:operation,dependsOn:[]},{id:'o2',requirement:operation,dependsOn:['o1']}];
+ const first=attempt({operation,objectives:graph});
+ ledger.record(first);
+ ledger.record({...first,phase:'verified',objectiveVerified:true});
+ expect(()=>ledger.record({...first,actionId:2})).toThrow(/already ran/);
+ expect(()=>ledger.record({...first,actionId:2,objectiveRevision:2})).toThrow(/already ran/);
+ const separate={...first,actionId:2,objectiveId:'o2'};
+ expect(()=>ledger.record(separate)).not.toThrow();
+});
+
+it('rejects out-of-order unused dispatch IDs but accepts the matching terminal receipt and a fresh ID',()=>{
+ const ledger=new SessionAttempts(scope);
+ const first=attempt({actionId:3});
+ ledger.record(first);
+ ledger.record({...first,phase:'not_dispatched'});
+ expect(()=>ledger.record(attempt({actionId:2}))).toThrow(/outdated action identity/);
+ const fresh=attempt({actionId:4});
+ ledger.record(fresh);
+ ledger.record({...fresh,phase:'verified'});
+ expect(ledger.snapshot().attempts.map(row=>row.actionId)).toEqual([3,4]);
+});

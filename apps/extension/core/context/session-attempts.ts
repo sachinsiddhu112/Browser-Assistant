@@ -34,6 +34,12 @@ export type ApplicationEffect=typeof applicationEffects[number];
 export type ResearchEffect=typeof researchEffects[number];
 const guidedEffects=['guided_scroll','guided_expand','guided_fill','guided_profile_fill','guided_open_link'] as const;
 export type GuidedEffect=typeof guidedEffects[number];
+// Standalone lanes allocate one objective per physical operation. Enforce
+// at-most-once here as well as in the UI/router-specific guards.
+for(const operation of [...routerEffects,...siteLookupEffects,...researchEffects,...applicationEffects,...guidedEffects]){
+ singleDispatch.add(operation);
+ neverReplayAcrossRevision.add(operation);
+}
 /** Recover only the bounded, trusted-format metadata of an interrupted guided
  * run. Never rehydrate a review, target, or executable action from storage. */
 export function interruptedGuidedAttempts(value:unknown,taskId:string,lane:'guided'|'router'|'research'|'application'|'playback'|'site_lookup'='guided'){
@@ -89,6 +95,8 @@ export class SessionAttempts {
     throw Error('An outdated objective revision cannot dispatch. No action ran.');
    if(prior||[...this.attempts.values()].some(row=>row.phase==='dispatching'||row.phase==='uncertain'))
     throw new Error('An earlier action may already have run. No action was repeated.');
+   if(rows.some(row=>row.actionId>=event.actionId))
+    throw Error('An outdated action identity cannot dispatch. No action ran.');
    if(auxiliary&&[...this.attempts.values()].filter(row=>
     row.operation===event.operation&&row.objectiveId===event.objectiveId&&
     (event.operation==='mail_native_search'||row.objectiveRevision===revision)).length>=auxiliary.limit)

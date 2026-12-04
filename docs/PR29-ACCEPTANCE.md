@@ -170,6 +170,10 @@ The additional changes need exact-head CI. No live provider or account acceptanc
 - **Website-native search (5):** The existing scripted search verifier now requires two matching observations of query-associated headings, status label and result payload. Conflicting explicit result totals and totals below the rendered item count cannot settle; larger totals remain permitted for paginated results. This is a bounded verification improvement, not support for arbitrary scripted search controls.
 - Added unit regressions; exact-head CI remains required.
 
+### Standalone dispatch ledger invariants
+
+- **Execution ledger (8):** The existing shared session ledger now independently enforces single verified dispatch per objective across revisions for router, guided, research, application and address lookup effects. It also refuses unused but out-of-order action IDs. Existing per-lane authorization, target checks and uncertain-effect fencing remain unchanged. Separate explicit objectives and safe pre-dispatch retries with new action IDs remain eligible. Regression tests exercise every newly guarded operation and the ordering check. The effect audit documents the scope; exact-head CI is required.
+
 ## Historical implementation notes
 
 ## First implementation batch
