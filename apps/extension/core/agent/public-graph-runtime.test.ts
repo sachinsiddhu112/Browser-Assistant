@@ -12,7 +12,7 @@ const reflow=search+', once you’re done with that, '+read+'; then '+mute+'.';
 const section='Summarize the section about Storage limits in two points; then open a new tab; then search YouTube for tutorials about that section in this tab';
 const condition='If this page has a rendered heading titled “Install”, mute this tab.';
 const unused=async()=>{throw Error('Unexpected browser operation');};
-function fixture({changeSection=false,displace=false,wrongPlacement=false,missing=false,displaceAfterZoom=false,readReview,derivedReview}: {changeSection?:boolean;displace?:boolean;wrongPlacement?:boolean;missing?:boolean;displaceAfterZoom?:boolean;readReview?:'approve'|'cancel'|'invalid-local';derivedReview?:'approve'|'cancel'|'changed'}={}){
+function fixture({changeSection=false,changeActiveSection=false,displace=false,wrongPlacement=false,missing=false,displaceAfterZoom=false,readReview,derivedReview}: {changeSection?:boolean;changeActiveSection?:boolean;displace?:boolean;wrongPlacement?:boolean;missing?:boolean;displaceAfterZoom?:boolean;readReview?:'approve'|'cancel'|'invalid-local';derivedReview?:'approve'|'cancel'|'changed'}={}){
  const memory:Record<string,unknown>={};
  vi.stubGlobal('navigator',{locks:{request:async (_name:unknown,_options:unknown,callback:(lock:object)=>Promise<unknown>)=>callback({})}});
  vi.stubGlobal('browser',{storage:{local:{get:async()=>({})},session:{
@@ -46,7 +46,7 @@ function fixture({changeSection=false,displace=false,wrongPlacement=false,missin
  vi.stubGlobal('LanguageModel',{availability:async()=>readReview==='approve'||readReview==='cancel'?'unavailable':'available',create:async()=>({destroy(){},prompt:prompts})});
  const tabs=new Map<number,BrowserTab>([[1,{id:1,index:0,windowId:8,active:true,url:docs,status:'complete',mutedInfo:{muted:false}}]]);
  const get=(id:number)=>tabs.get(id)!;
- let created=false,predicateReads=0,derivedChanged=false;
+ let created=false,predicateReads=0,sectionReads=0,derivedChanged=false;
  const reviewDerived=vi.fn(async()=>{
   derivedChanged=derivedReview==='changed';
   return derivedReview!=='cancel';
@@ -73,8 +73,11 @@ function fixture({changeSection=false,displace=false,wrongPlacement=false,missin
   if(func===discoverResearchSources)return [{documentId,result:[]}];
   if(func===capturePageDiscovery)return [{documentId,result:{status:'verified',matches:[{label:'Compiler Handbook',kind:'heading',terms:['handbook']}]}}];
   if(func===captureSectionEvidence){
-   if(args[1]==='Storage limits'||args[1]===2)return [{documentId,result:{status:'verified',heading:'Storage limits',
-    excerpts:derivedChanged||created&&changeSection?['Changed excerpt.']:['Ten slots.','Reset after expiry.']}}];
+   if(args[1]==='Storage limits'||args[1]===2){
+    sectionReads++;
+    return [{documentId,result:{status:'verified',heading:'Storage limits',
+     excerpts:derivedChanged||created&&changeSection||changeActiveSection&&sectionReads>2?['Changed excerpt.']:['Ten slots.','Reset after expiry.']}}];
+   }
    predicateReads++;
    return [{documentId,result:missing?{status:'missing'}:{status:'verified',heading:'Install',excerpts:[],
     headingWitness:displace&&predicateReads>2||displaceAfterZoom&&predicateReads>4?'replaced':'original'}}];
@@ -139,6 +142,15 @@ describe('public objective compositions run through the Chrome agent',()=>{
    expect(result).toMatchObject({kind:'result',outcome:{status:'partially_completed',verified:1,required:2}});
    expect(f.navigateTab).not.toHaveBeenCalled();
   }
+  expect(f.external).not.toHaveBeenCalled();
+ });
+ it.each([false,true])('uses the exact current section before sending the authored query (drift %s)',async changeActiveSection=>{
+  const f=fixture({changeActiveSection});
+  const result=await f.task('Summarize the section about Storage limits in two points; then search YouTube for tutorials about that section in this tab');
+  expect(result).toMatchObject({kind:'result',outcome:{status:changeActiveSection?'partially_completed':'completed',verified:changeActiveSection?1:2,required:2}});
+  if(changeActiveSection)expect(f.navigateTab).not.toHaveBeenCalled();
+  else expect(f.navigateTab).toHaveBeenCalledExactlyOnceWith(1,'https://www.youtube.com/results?search_query=Storage%20limits%20tutorials');
+  expect(f.createTab).not.toHaveBeenCalled();
   expect(f.external).not.toHaveBeenCalled();
  });
  it('executes one bounded mixed plan through typed observations instead of a second planner',async()=>{

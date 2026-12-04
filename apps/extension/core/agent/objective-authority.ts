@@ -2,7 +2,7 @@ import {relativeSectionQuery} from './search-authority';
 import {pageDiscoveryAuthority} from './page-discovery';
 import {hasNativeSearchScope} from './native-search';
 import {explicitSequence} from './explicit-sequence';
-import {objectiveClauseMask as clauseMask,objectiveQuoteEnds,type BrowserResourceOutput,type ObjectiveOutputReference} from '@browser-assistant/shared';
+import {objectiveClauseMask as clauseMask,objectiveQuoteEnds,type BrowserResourceOutput,type ObjectiveOutputReference,type ObjectiveEvidenceView} from '@browser-assistant/shared';
 import type {ObjectiveSpec} from './capabilities';
 
 import {groundedDestination} from './site-resolver';
@@ -44,6 +44,17 @@ export function objectiveInputs(o:BoundObjective):readonly ObjectiveOutputRefere
 export function acceptsObjectiveOutput(producer:BoundObjective,consumer:BoundObjective,key:ObjectiveOutputReference['outputKey']){
  return key==='collection'?producer.authority.kind==='list'&&producer.requirement==='list_items'&&(consumer.authority.kind==='item'||consumer.authority.kind==='named_item'&&consumer.authority.fromList===true):
   resourceOutputKind(producer)===key&&acceptsResourceOutput(consumer,key);
+}
+// Only an already-authorized edge can request a narrower view of its receipt.
+export function objectiveEvidenceView(producer:BoundObjective,consumer:BoundObjective,key:ObjectiveOutputReference['outputKey']):ObjectiveEvidenceView|undefined{
+ const a=consumer.authority;
+ if(key==='page'&&producer.authority.kind==='search'&&['list','item','named_item','reviewed_search_item'].includes(a.kind))
+  return 'search_results';
+ if(key!=='read_page')return;
+ if(a.kind==='search'&&a.section)return 'section';
+ if(a.kind==='heading_paragraphs')return 'heading';
+ if(a.kind==='excerpt_summary')return 'paragraph_evidence';
+ if(a.kind==='heading_comparison')return 'comparison_headings';
 }
 export function resourceOutputKind(o:BoundObjective):BrowserResourceOutput['outputKey']|undefined{
  const a=o.authority;
@@ -553,7 +564,7 @@ function bindObjectiveEntries(entries:readonly WireObjective[],goal:string,bindS
      const {source:producer,target,heading:topic,position}=provenance;
      const section:RelatedSectionSource={producer:producer.id,...(target?{targetTabProducer:target.id}:{}),
       ...(topic!==undefined?{heading:topic}:{position:position!})};
-     const resource={type:'objective_output' as const,objectiveId:producer.id,revision:1,outputKey:'read_page' as const};
+     const resource={type:'objective_output' as const,objectiveId:producer.id,revision:1,outputKey:'read_page' as const,evidence:'section' as const};
      const destinationTab=target?{type:'objective_output' as const,objectiveId:target.id,revision:1,outputKey:'tab' as const}:undefined;
      return done({...base,input:resource,requirement:'catalog_search',
       authority:{kind:'search',query:topic!==undefined?topic+' tutorials':query,placement,engine,section},
@@ -617,11 +628,11 @@ function bindObjectiveEntries(entries:readonly WireObjective[],goal:string,bindS
         last.authority.kind!=='quoted_section'&&last.authority.kind!=='heading_paragraphs')return done(fallback(clause,id,dependsOn));
      return done({...base,requirement:'summarize_page',authority:{kind:'excerpt_summary',heading:last.authority.heading,
       producer:last.id,paragraphCount:last.authority.count,count:extractCount},
-      input:{type:'objective_output',objectiveId:last.id,revision:1,outputKey:'read_page'}});
+      input:{type:'objective_output',objectiveId:last.id,revision:1,outputKey:'read_page',evidence:'paragraph_evidence'}});
     }
     if(last?.authority.kind!=='exact_heading'||dependsOn.length!==1||dependsOn[0]!==last.id)return done(fallback(clause,id,dependsOn));
     return done({...base,requirement:'summarize_page',authority:{kind:'heading_paragraphs',heading:last.authority.heading,producer:last.id,count:number!},
-     input:{type:'objective_output',objectiveId:last.id,revision:1,outputKey:'read_page'}});
+     input:{type:'objective_output',objectiveId:last.id,revision:1,outputKey:'read_page',evidence:'heading'}});
    }
    if(discovery)return done({...base,requirement:'summarize_page',authority:{kind:'page_discovery',query:discovery.query}});
    const authority=summaryAuthority(clause);
@@ -679,7 +690,9 @@ function bindObjectiveEntries(entries:readonly WireObjective[],goal:string,bindS
   // immediate binding rule rather than inferring a different resource.
   const producer=immediate&&resourceOutputKind(immediate)?immediate:prior;
   const key=producer&&resourceOutputKind(producer);
-  const resource=key&&!(key==='read_page'&&producer.authority.kind==='tab_headings'&&item.authority.kind!=='heading_comparison')&&acceptsResourceOutput(item,key)?{type:'objective_output' as const,objectiveId:producer.id,revision:1,outputKey:key}:undefined;
+  const evidence=key&&objectiveEvidenceView(producer,item,key);
+  const resource=key&&!(key==='read_page'&&producer.authority.kind==='tab_headings'&&item.authority.kind!=='heading_comparison')&&acceptsResourceOutput(item,key)?
+   {type:'objective_output' as const,objectiveId:producer.id,revision:1,outputKey:key,...(evidence?{evidence}:{})}:undefined;
   const input=item.input??collection??resource;
   if(input&&!dependsOn.includes(input.objectiveId))dependsOn.push(input.objectiveId);
   // A presented collection can retain the producing page as a separate

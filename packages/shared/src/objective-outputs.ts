@@ -38,11 +38,25 @@ export const ReversibleActionReceipt=z.object({
 }).strict();
 export type ReversibleActionReceipt=z.infer<typeof ReversibleActionReceipt>;
 
-export const ObjectiveOutputReference=z.object({type:z.literal('objective_output'),objectiveId,revision:z.number().int().positive(),outputKey:z.enum(['collection','tab','page','playback_page','read_page'])}).strict();
+/** A typed view of existing verified evidence, not a second receipt or a browser handle. */
+export const ObjectiveEvidenceView=z.enum(['section','heading','paragraph_evidence','comparison_headings','search_results']);
+export type ObjectiveEvidenceView=z.infer<typeof ObjectiveEvidenceView>;
+export const ObjectiveOutputReference=z.object({
+ type:z.literal('objective_output'),objectiveId,revision:z.number().int().positive(),
+ outputKey:z.enum(['collection','tab','page','playback_page','read_page']),evidence:ObjectiveEvidenceView.optional(),
+}).strict().refine(ref=>!ref.evidence||(ref.evidence==='search_results'?ref.outputKey==='page':ref.outputKey==='read_page'),
+ {message:'The evidence view does not belong to this receipt type'});
 export type ObjectiveOutputReference=z.infer<typeof ObjectiveOutputReference>;
+export const DerivedSectionQueryInput=z.object({
+ type:z.literal('derived_section_query'),
+ source:ObjectiveOutputReference.refine(ref=>ref.outputKey==='read_page'&&ref.evidence==='section'),
+ destination:z.literal('youtube'),transform:z.literal('section_heading_tutorials'),
+ disclosure:z.literal('review_exact_query'),
+}).strict();
 export const ObjectiveInput=z.discriminatedUnion('type',[
  z.object({type:z.literal('literal'),value:z.union([z.string().max(1000),z.number().finite(),z.boolean()])}).strict(),
  ObjectiveOutputReference,
+ DerivedSectionQueryInput,
  z.object({type:z.literal('context_resource'),resourceId:uuid}).strict(),
 ]);
 export type ObjectiveInput=z.infer<typeof ObjectiveInput>;

@@ -124,7 +124,7 @@ export async function compareTabHeadings({adapter,windowId,leftIndex,otherIndex,
     return stopped('An original tab document changed. No comparison was made.');
   }
   if(!await checkTabs())return stopped('A tab changed before comparison. No comparison was made.');
-  const ref=(objectiveId:string):ObjectiveOutputReference=>({type:'objective_output',objectiveId,revision:1,outputKey:'read_page'});
+  const ref=(objectiveId:string):ObjectiveOutputReference=>({type:'objective_output',objectiveId,revision:1,outputKey:'read_page',evidence:'comparison_headings'});
   const initial=[first,second] as const,refs=initial.map(receipt=>ref(receipt.producer)),taskId=crypto.randomUUID();
   const outputs=new ObjectiveOutputStore(taskId,[
    {id:'o1',requirement:'summarize_page',dependsOn:[],source:'',authority:{kind:'tab_headings'}},

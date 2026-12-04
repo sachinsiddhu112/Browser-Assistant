@@ -142,7 +142,7 @@ it('restricts a section-derived search declaration to its exact named summary pr
   authority:{kind:'summary',heading:'React hooks',count:3}};
  const consumer:BoundObjective={id:'o2',requirement:'catalog_search',dependsOn:['o1'],source:'Find tutorials about that section',
   authority:{kind:'search',engine:'youtube',placement:'new',query:'React hooks tutorials',section:{producer:'o1',heading:'React hooks'}},
-  input:{type:'objective_output',objectiveId:'o1',revision:1,outputKey:'read_page'}};
+  input:{type:'objective_output',objectiveId:'o1',revision:1,outputKey:'read_page',evidence:'section'}};
  const reads=[producer,consumer];
  const store=new ObjectiveOutputStore(taskId,reads),verified=new Set(['o1']);
  const section:VerifiedObjectiveOutput={taskId,objectiveId:'o1',actionId:1,revision:1,observationId:'doc',outputKey:'read_page',
@@ -150,7 +150,14 @@ it('restricts a section-derived search declaration to its exact named summary pr
  expect(()=>store.publish({...section,read:{kind:'page_summary',count:3}},verified)).toThrow();
  expect(()=>store.publish({...section,read:{kind:'section_summary',count:2}},verified)).toThrow();
  store.publish(section,verified);
- expect(store.resolve('o2',consumer.input!,verified)).toEqual(section);
+ expect(store.resolve('o2',consumer.input!,verified)).toBeUndefined(); // No content-bound section.
+ expect(store.resolve('o2',{...consumer.input!,evidence:undefined},verified)).toBeUndefined();
+ const withContent=new ObjectiveOutputStore(taskId,reads);
+ if(section.outputKey!=='read_page')throw Error('Expected section');
+ const exact={...section,read:{...section.read,contentKey:'c'.repeat(64)}};
+ withContent.publish(exact,verified);
+ expect(withContent.resolve('o2',consumer.input!,verified)).toEqual(exact);
+ expect(()=>new ObjectiveOutputStore(taskId,[producer,{...consumer,input:{...consumer.input!,evidence:'heading'}}])).toThrow();
  expect(()=>new ObjectiveOutputStore(taskId,[{...producer,authority:{kind:'page_discovery',query:'React hooks'}},consumer])).toThrow();
  expect(()=>new ObjectiveOutputStore(taskId,[{...producer,authority:{kind:'summary',heading:'Other topic',count:3}},consumer])).toThrow();
  expect(()=>new ObjectiveOutputStore(taskId,[{...producer,authority:{kind:'summary',heading:'React hooks',count:3,paragraphsOnly:true}},consumer])).toThrow();
@@ -278,4 +285,28 @@ it('rebuilds all eligible inputs of a corrected read while retaining independent
  expect(store.rebindReadInputs('o3',verified)).toEqual([
   {reference:{...ref('o1'),revision:2},receipt:replacement},{reference:ref('o2'),receipt:right},
  ]);
+});
+
+
+it('reissues a dependent read only against the corrected document without enabling an old link effect',()=>{
+ const ref=(objectiveId:string,outputKey:'page'|'read_page')=>({type:'objective_output' as const,objectiveId,revision:1,outputKey});
+ const objectives:BoundObjective[]=[
+  {id:'o1',requirement:'catalog_search',dependsOn:[],source:'Search Google for compiler docs',authority:{kind:'search',engine:'google',query:'compiler docs',placement:'current'}},
+  {id:'o2',requirement:'summarize_page',dependsOn:['o1'],source:'Find cache on this page',authority:{kind:'page_discovery',query:'cache'},input:ref('o1','page')},
+  {id:'o3',requirement:'open_link',dependsOn:['o2'],source:'Open the second item',authority:{kind:'item',action:'open',position:2,placement:'current'},input:ref('o2','read_page')},
+ ];
+ const store=new ObjectiveOutputStore(taskId,objectives),verified=new Set(['o1','o2']);
+ const page={tabId:1,windowId:1,documentId:'old',sourceKey:'a'.repeat(64)};
+ const source={taskId,objectiveId:'o1',revision:1,actionId:1,observationId:'before',outputKey:'page' as const,page};
+ const read={taskId,objectiveId:'o2',revision:1,actionId:2,observationId:'first-read',outputKey:'read_page' as const,page,read:{kind:'page_match' as const,count:1}};
+ store.publish(source,verified);
+ store.publish(read,verified);
+ expect(store.invalidate('o1',2)).toEqual(['o1','o2','o3']);
+ const current={...page,documentId:'corrected'};
+ store.publish({...source,revision:2,actionId:3,observationId:'corrected',page:current},verified);
+ const next={...read,revision:2,actionId:4,observationId:'new-read'};
+ expect(()=>store.publish(next,verified)).toThrow('Invalid verified read source');
+ expect(()=>store.publish({...next,page:current},verified)).not.toThrow();
+ expect(store.resolve('o3',ref('o2','read_page'),verified)).toBeUndefined();
+ expect(store.resolve('o3',{...ref('o2','read_page'),revision:2},verified)).toBeUndefined();
 });

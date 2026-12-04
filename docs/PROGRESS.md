@@ -300,3 +300,11 @@ A verified adjacent Gmail page can settle delayed pagination without replaying t
 
 
 The PR #29 cutoff-batch implementation, tests, and open architecture boundaries are tracked in the [submission-cutoff acceptance register](PR29-ACCEPTANCE.md#submission-cutoff-implementation-register). Use the exact draft head’s CI and keep controlled fixtures, measured benchmark outcomes, and live acceptance separate.
+
+
+### Phase 2 typed input composition
+
+- Locally authorized graph edges now declare evidence views over their original receipts rather than creating duplicate output records. Run task checks the declared kind and revision before invoking the consumer.
+- Related tutorial searches reobserve the exact source section on the active or independently scheduled source tab. For a page-derived heading, the shared contract restricts the transformation and destination and the user reviews the exact query before dispatch. No raw excerpts become search arguments.
+- Reissued read receipts can consume the corrected input snapshot, but original references and browser-effect consumers do not acquire the revised receipt.
+- Added shared-schema, transitive correction and same-document content-drift tests. The exact pushed commit's checks, not this entry, determine test status.

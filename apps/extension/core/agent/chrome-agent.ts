@@ -4,7 +4,7 @@ import {compareTabHeadings,tabHeadingComparison} from './tab-comparison';
 import {catalogLoadMore,type CatalogLoadMorePhase} from './catalog-load-more';
 import {inspectCatalogPage,nextCatalogPage,verifiesAdjacentCatalog,type CatalogPageEvidence} from './catalog-pagination';
 import {discoverRenderedExactLink} from './named-discovery';
-import {SubmittedTurnEvidence,SubmissionReceipt,type BrowserResourceOutput,type VerifiedObjectiveOutput} from '@browser-assistant/shared';
+import {DerivedSectionQueryInput,SubmittedTurnEvidence,SubmissionReceipt,type BrowserResourceOutput,type VerifiedObjectiveOutput} from '@browser-assistant/shared';
 import {scriptedSiteSuggestions} from './scripted-site-suggestions';
 import {scriptedSiteSearch,type ScriptedSearchOperation} from './scripted-site-search';
 import {awaitNativeSearchObservation,captureNativeSearchResult,captureNativeSearchRoute,hasNativeSearchScope,isScriptedSearchRoute,nativeSearchAuthority} from './native-search';
@@ -42,9 +42,9 @@ import {runBrowserAgent,type AgentRunResult,type DiscoveryScroll} from './runtim
 import {coversExplicitSequence} from './explicit-sequence';
 import {conditionalReadIntent,confirmConditionalRead} from './conditional-read';
 import {bindExtractiveSummary,extractiveSummaryCandidates,extractiveSummaryFormat,extractiveSummaryPrompt} from './extractive-summary';
-import {bindObjectiveAuthority,exactExcerptFlowRequest,exactHeadingCompoundRequest,namedItemIntent,compoundObjectiveIntent,publicReflowCapabilities,compoundSearchObjectives,summaryAuthority,type BoundObjective} from './objective-authority';
+import {bindObjectiveAuthority,exactExcerptFlowRequest,exactHeadingCompoundRequest,namedItemIntent,compoundObjectiveIntent,publicReflowCapabilities,compoundSearchObjectives,summaryAuthority,objectiveInputs,type BoundObjective} from './objective-authority';
 import {captureSectionEvidence,type SectionEvidence,captureSectionLink} from './section-evidence';
-import {sectionContentKey,readVerifiedInactiveSection,verifyInactiveSection} from './section-source-proof';
+import {sectionContentKey,readVerifiedSection,verifyInactiveSection} from './section-source-proof';
 import {prepareCloudSummary,summarizeApprovedCloud} from './cloud-summary';
 import {countedSummaryGrounded} from './summary-grounding';
 import {repositoryComparisonScope} from './repository-intent';
@@ -1065,12 +1065,13 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    return browser.permissions.contains({origins:[new URL(url).origin+'/*']});
   }
   async function validSearchSection(source:NonNullable<typeof verifiedSearchSection>,selector:string|number,targetTabId?:number){
-   if(targetTabId===undefined)return resourceOutputIsCurrent(source);
    if(options.incognito||protectsInference||privateSurface())return false;
    const target=await same();
-   if(target.id!==targetTabId||!await verifyInactiveSection(adapter,source,selector,windowId,targetTabId,canReadPublicSection,signal))
-    return false;
-   return (await same()).id===targetTabId;
+   if(targetTabId!==undefined&&target.id!==targetTabId)return false;
+   const found=targetTabId===undefined?
+    !!await readVerifiedSection(adapter,source,selector,windowId,{role:'active',targetTabId:target.id},canReadPublicSection,signal):
+    await verifyInactiveSection(adapter,source,selector,windowId,targetTabId,canReadPublicSection,signal);
+   return found&&(await same()).id===target.id;
   }
   async function searchDestination(text:string,engine:'google'|'youtube'){
    const planned=focus?.authority.kind==='search'?focus.authority:undefined;
@@ -1088,22 +1089,18 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     if(!derivedSection||!source||source.objectiveId!==planned?.section?.producer||source.read.sectionPosition!==derivedSection||
        !source.read.topicKey||!source.read.contentKey||options.incognito||privateSurface())return;
     const targetProducer=planned?.section?.targetTabProducer;
-    let section:Extract<SectionEvidence,{status:'verified'}>|undefined;
+    const declared=focus&&objectiveInputs(focus).find(ref=>ref.objectiveId===source.objectiveId&&ref.revision===source.revision);
+    const argument=DerivedSectionQueryInput.safeParse({type:'derived_section_query',source:declared,
+     destination:engine,transform:'section_heading_tutorials',disclosure:'review_exact_query'});
+    if(!argument.success)return;
     if(targetProducer){
      const target=verifiedSearchTab;
      if(!target||target.objectiveId!==targetProducer||target.tab.tabId!==tab.id||target.tab.windowId!==windowId||
         scope.placement!=='current')return;
-     section=await readVerifiedInactiveSection(adapter,source,derivedSection,windowId,tab.id,canReadPublicSection,signal);
-     if((await same()).id!==tab.id)return;
-    }else{
-     if(!tab.url||publicResearchUrl(tab.url)!==tab.url||!await resourceOutputIsCurrent(source))return;
-     const doc=await adapter.bindDocument({tabId:tab.id,documentIds:[source.page.documentId]});
-     const [capture]=await adapter.executeScript({target:doc,func:captureSectionEvidence,args:[tab.url,derivedSection]});
-     if(capture?.documentId!==source.page.documentId||capture.result?.status!=='verified'||
-        await referenceKey('public section:'+capture.result.heading)!==source.read.topicKey||
-        await sectionContentKey(capture.result)!==source.read.contentKey||!await resourceOutputIsCurrent(source))return;
-     section=capture.result;
     }
+    const section=await readVerifiedSection(adapter,source,derivedSection,windowId,
+     {role:targetProducer?'inactive_source':'active',targetTabId:tab.id},canReadPublicSection,signal);
+    if((await same()).id!==tab.id)return;
     if(!section||!/^[\p{L}\p{N}][\p{L}\p{N} .+#-]{0,63}$/u.test(section.heading))return;
     const result=section.heading+' tutorials';
     return privateInferenceIntent(result)?undefined:result;

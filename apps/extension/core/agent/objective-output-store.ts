@@ -1,6 +1,6 @@
-import {ObjectiveOutputReference,VerifiedObjectiveOutput,type ObjectiveOutputReference as Reference,type VerifiedObjectiveOutput as Output} from '@browser-assistant/shared';
+import {ObjectiveOutputReference,VerifiedObjectiveOutput,type ObjectiveEvidenceView,type ObjectiveOutputReference as Reference,type VerifiedObjectiveOutput as Output} from '@browser-assistant/shared';
 import {validateObjectiveSpecs} from '../context/contracts';
-import {resourceOutputKind,acceptsObjectiveOutput,objectiveInputs,relatedSectionProducers,type BoundObjective} from './objective-authority';
+import {resourceOutputKind,acceptsObjectiveOutput,objectiveEvidenceView,objectiveInputs,relatedSectionProducers,type BoundObjective} from './objective-authority';
 
 type Read = Extract<Output,{outputKey:'read_page'}>['read'];
 type Page = Extract<Output,{outputKey:'read_page'}>['page'];
@@ -42,6 +42,19 @@ export function matchesReadOutputCriteria(producer:BoundObjective,read:Read):boo
  return read.kind==='page_summary'&&!read.topicKey;
 }
 
+function matchesEvidenceView(output:Output,view:ObjectiveEvidenceView|undefined){
+ if(!view)return true;
+ if(view==='search_results')return output.outputKey==='page'; // producer authority is checked separately
+ if(output.outputKey!=='read_page')return false;
+ const read=output.read;
+ switch(view){
+  case 'section':return read.kind==='section_summary'&&!!read.topicKey&&!!read.contentKey;
+  case 'heading':return read.kind==='exact_heading'&&!!read.topicKey;
+  case 'paragraph_evidence':return read.kind==='bound_paragraphs'&&!!read.topicKey;
+  case 'comparison_headings':return read.kind==='tab_headings';
+ }
+}
+
 /** Per-run verified output store. No durable references or model-supplied
  * browser handles are accepted. Every output must match its active revision. */
 export class ObjectiveOutputStore{
@@ -77,7 +90,8 @@ export class ObjectiveOutputStore{
     throw Error('A heading comparison requires two explicit read inputs');
    for(const input of objectiveInputs(objective)){
     const ref=ObjectiveOutputReference.parse(input),producer=graph.find(item=>item.id===ref.objectiveId);
-    const allowed=!!producer&&acceptsObjectiveOutput(producer,objective,ref.outputKey);
+    const allowed=!!producer&&acceptsObjectiveOutput(producer,objective,ref.outputKey)&&
+     (!ref.evidence||ref.evidence===objectiveEvidenceView(producer,objective,ref.outputKey));
     const matchesSectionSource=!section||ref.outputKey!=='read_page'||section.producer===ref.objectiveId&&
      producer?.authority.kind==='summary'&&!producer.authority.paragraphsOnly&&producer.authority.heading===section.heading&&
      (section.position===undefined||producer.authority.sectionPosition===section.position);
@@ -120,10 +134,14 @@ export class ObjectiveOutputStore{
   if(output.taskId!==this.taskId||output.revision!==this.revisions.get(output.objectiveId)||(!producer||(output.outputKey==='collection'?producer.requirement!=='list_items':resourceOutputKind(producer)!==output.outputKey))||
    output.outputKey==='read_page'&&!matchesReadOutputCriteria(producer,output.read)||
    !this.dependenciesVerified(output.objectiveId,verified)||this.outputs.has(output.objectiveId)||this.seenActions.has(output.actionId))throw Error('Invalid verified objective output');
+  const rebound=output.revision>1&&(output.outputKey==='read_page'||output.outputKey==='collection')?
+   this.rebindReadInputs(producer.id,verified):undefined;
+  const resolveSource=(reference:Reference)=>this.resolve(producer.id,reference,verified)??rebound?.find(({reference:local})=>
+   local.objectiveId===reference.objectiveId&&local.outputKey===reference.outputKey&&local.evidence===reference.evidence)?.receipt;
   if(output.outputKey==='page'){
    for(const ref of objectiveInputs(producer)){
     if(ref.outputKey!=='tab')continue;
-    const source=this.resolve(producer.id,ref,verified);
+    const source=resolveSource(ref);
     if(!source||source.outputKey!=='tab'||!matchesAllocatedTab(output.page,[source]))
      throw Error('Invalid verified allocated tab source');
    }
@@ -131,7 +149,7 @@ export class ObjectiveOutputStore{
   if(output.outputKey==='read_page'&&requiresSameReadSource(producer)){
    for(const ref of objectiveInputs(producer)){
     if(ref.outputKey!=='page'&&ref.outputKey!=='playback_page'&&ref.outputKey!=='read_page')continue;
-    const source=this.resolve(producer.id,ref,verified);
+    const source=resolveSource(ref);
     if(!source||source.outputKey==='tab'||source.outputKey==='collection'||
      !sameReadSource(source.page,output.page))
      throw Error('Invalid verified read source');
@@ -142,7 +160,7 @@ export class ObjectiveOutputStore{
     throw Error('Invalid verified collection quantity');
    for(const ref of objectiveInputs(producer)){
     if(ref.outputKey!=='page'&&ref.outputKey!=='playback_page'&&ref.outputKey!=='read_page')continue;
-    const source=this.resolve(producer.id,ref,verified);
+    const source=resolveSource(ref);
     if(!source||source.outputKey==='tab'||source.outputKey==='collection'||
      source.page.tabId!==output.collection.tabId||source.page.documentId!==output.collection.documentId||
      source.page.sourceKey!==output.collection.sourceKey)throw Error('Invalid verified collection source');
@@ -167,7 +185,8 @@ export class ObjectiveOutputStore{
    const current=this.revision(declared.objectiveId),receipt=this.outputs.get(declared.objectiveId);
    const producer=this.graph.find(step=>step.id===declared.objectiveId);
    if(!producer||!receipt||current===undefined||receipt.revision!==current||
-      receipt.outputKey!==declared.outputKey||!acceptsObjectiveOutput(producer,consumer,receipt.outputKey))return;
+      receipt.outputKey!==declared.outputKey||!acceptsObjectiveOutput(producer,consumer,receipt.outputKey)||
+      !matchesEvidenceView(receipt,declared.evidence))return;
    if(current!==declared.revision)revised=true;
    inputs.push({reference:{...declared,revision:current},receipt:structuredClone(receipt)});
   }
@@ -178,7 +197,7 @@ export class ObjectiveOutputStore{
   if(ref.outputKey!=='page'||ref.revision!==1)return;
   const consumer=this.graph.find(step=>step.id===consumerId);
   if(!consumer||objectiveInputs(consumer).length!==1||!objectiveInputs(consumer).some(input=>
-   input.objectiveId===ref.objectiveId&&input.revision===ref.revision&&input.outputKey===ref.outputKey))return;
+   input.objectiveId===ref.objectiveId&&input.revision===ref.revision&&input.outputKey===ref.outputKey&&input.evidence===ref.evidence))return;
   const resolved=this.rebindReadInputs(consumerId,verified)?.[0];
   if(resolved?.receipt.outputKey==='page')return {reference:resolved.reference,receipt:resolved.receipt};
  }
@@ -213,6 +232,8 @@ export class ObjectiveOutputStore{
   const active=schedule.filter(row=>row.role==='active').map(({output})=>output.outputKey==='collection'?output.collection:
    output.outputKey==='tab'?output.tab:output.page);
   if(active.some(resource=>resource.tabId!==active[0].tabId))return;
+  const windows=active.flatMap(resource=>'windowId' in resource?[resource.windowId]:[]);
+  if(windows.some(window=>window!==windows[0]))return;
   const documents=active.filter(resource=>'documentId' in resource);
   if(documents.some(resource=>resource.documentId!==documents[0].documentId||resource.sourceKey!==documents[0].sourceKey))return;
   return schedule;
@@ -223,9 +244,9 @@ export class ObjectiveOutputStore{
   const producer=this.graph.find(o=>o.id===ref.objectiveId);
   const output=this.outputs.get(ref.objectiveId);
   if(!consumer||!producer||!consumer.dependsOn.includes(ref.objectiveId)||
-   !objectiveInputs(consumer).some(input=>input.objectiveId===ref.objectiveId&&input.revision===ref.revision&&input.outputKey===ref.outputKey)||
+   !objectiveInputs(consumer).some(input=>input.objectiveId===ref.objectiveId&&input.revision===ref.revision&&input.outputKey===ref.outputKey&&input.evidence===ref.evidence)||
    !acceptsObjectiveOutput(producer,consumer,ref.outputKey)||!this.dependenciesVerified(ref.objectiveId,verified)||!output||
-   output.taskId!==this.taskId||ref.revision!==this.revisions.get(ref.objectiveId)||output.revision!==ref.revision||output.outputKey!==ref.outputKey)return;
+   output.taskId!==this.taskId||ref.revision!==this.revisions.get(ref.objectiveId)||output.revision!==ref.revision||output.outputKey!==ref.outputKey||!matchesEvidenceView(output,ref.evidence))return;
   return structuredClone(output);
  }
 }

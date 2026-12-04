@@ -9,15 +9,15 @@ type ReadReceipt=Extract<VerifiedObjectiveOutput,{outputKey:'read_page'}>;
 export const sectionContentKey=(section:Extract<SectionEvidence,{status:'verified'}>)=>
  referenceKey(JSON.stringify(['verified public section',section.heading,section.excerpts.slice(0,16).map(text=>text.slice(0,450))]));
 
-/** Resolve a source receipt without activating its tab. Valid only when the
- * caller has separately bound the user-authorized destination TabRef. */
-export async function readVerifiedInactiveSection(
+/** Reobserve a verified section without activating or navigating its tab. */
+export async function readVerifiedSection(
  adapter:Pick<BrowserAdapter,'getTab'|'bindDocument'|'executeScript'>,
- source:ReadReceipt,selector:string|number,windowId:number,targetTabId:number,
+ source:ReadReceipt,selector:string|number,windowId:number,binding:{role:'active'|'inactive_source';targetTabId:number},
  allowed:(url:string)=>Promise<boolean>,signal:AbortSignal,
 ){
  const {tabId,documentId,sourceKey}=source.page;
- if(tabId===targetTabId||source.page.windowId!==windowId||source.read.kind!=='section_summary'||
+ const active=binding.role==='active';
+ if((tabId===binding.targetTabId)!==active||source.page.windowId!==windowId||source.read.kind!=='section_summary'||
     !source.read.contentKey||!source.read.topicKey||
     (typeof selector==='number'?source.read.sectionPosition!==selector:
      source.read.topicKey!==await referenceKey('public section:'+selector)))return;
@@ -26,7 +26,7 @@ export async function readVerifiedInactiveSection(
   const original=await adapter.getTab(tabId),url=original.url;
   if(!url||publicResearchUrl(url)!==url||privateInferenceSurface(url)||sourceKey!==await referenceKey(url))return;
   const matches=(tab:typeof original)=>tab.id===tabId&&tab.windowId===windowId&&tab.url===url&&
-   !tab.active&&!tab.pendingUrl&&tab.status==='complete';
+   tab.active===active&&!tab.pendingUrl&&tab.status==='complete';
   if(!matches(original)||!await allowed(url))return;
   const target=await adapter.bindDocument({tabId,documentIds:[documentId]});
   if(target.tabId!==tabId||target.documentIds.length!==1||target.documentIds[0]!==documentId)return;
@@ -42,6 +42,13 @@ export async function readVerifiedInactiveSection(
   if(current.tabId===tabId&&current.documentIds.length===1&&current.documentIds[0]===documentId&&
      matches(await adapter.getTab(tabId)))return capture.result;
  }catch{signal.throwIfAborted()}
+}
+
+export function readVerifiedInactiveSection(
+ adapter:Parameters<typeof readVerifiedSection>[0],source:ReadReceipt,selector:string|number,windowId:number,targetTabId:number,
+ allowed:Parameters<typeof readVerifiedSection>[5],signal:AbortSignal,
+){
+ return readVerifiedSection(adapter,source,selector,windowId,{role:'inactive_source',targetTabId},allowed,signal);
 }
 
 export async function verifyInactiveSection(...args:Parameters<typeof readVerifiedInactiveSection>){
