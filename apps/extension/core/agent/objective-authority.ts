@@ -7,6 +7,7 @@ import type {ObjectiveSpec} from './capabilities';
 
 import {groundedDestination} from './site-resolver';
 import {contextualOrdinal,goalContains,presentedCount} from './item-catalog';
+import {semanticOrdinalAnchor} from './semantic-ordinal';
 import {tabObjective,type TabObjective} from './browser-objectives';
 import {requestedTab} from '../navigation-intent';
 
@@ -354,7 +355,7 @@ export function bindObjectiveAuthority(entries:readonly WireObjective[],goal:str
   return bindObjectiveEntries(entries,goal,bindSite,objectiveClauses(goal));
  const clauses=modelObjectiveClauses(entries,goal,effects);
  if(clauses){
-  const rebuilt=bindObjectiveEntries(entries,goal,effects?bindSite:()=>undefined,clauses);
+  const rebuilt=bindObjectiveEntries(entries,goal,effects?bindSite:()=>undefined,clauses,effects);
   if(rebuilt.length>=entries.length&&rebuilt.every(({authority})=>authority.kind!=='unsupported'&&
      (!effects||authority.kind!=='tab'||['new','mute','unmute','zoom_in','zoom_out','zoom_reset','reset_zoom'].includes(authority.operation))))
    return rebuilt;
@@ -363,7 +364,7 @@ export function bindObjectiveAuthority(entries:readonly WireObjective[],goal:str
  return [{id:'o1',dependsOn:[],source:goal,requirement:'unverified_follow_up',authority:{kind:'unsupported'}}];
 }
 
-function bindObjectiveEntries(entries:readonly WireObjective[],goal:string,bindSite:(destination:NonNullable<ReturnType<typeof groundedDestination>>)=>string|undefined,clauses:string[]):BoundObjective[]{
+function bindObjectiveEntries(entries:readonly WireObjective[],goal:string,bindSite:(destination:NonNullable<ReturnType<typeof groundedDestination>>)=>string|undefined,clauses:string[],semanticEffects=false):BoundObjective[]{
  const fallback=(source:string,id:string,dependsOn:readonly string[]):BoundObjective=>({id,dependsOn,source,requirement:'unverified_follow_up',authority:{kind:'unsupported'}});
  if(!clauses.length)return entries.map(entry=>fallback(entry.source,entry.id,entry.dependsOn));
  let last:BoundObjective|undefined;
@@ -440,7 +441,14 @@ function bindObjectiveEntries(entries:readonly WireObjective[],goal:string,bindS
     if(named.placement==='new')newTabs++;
     return done({...base,requirement:capability,authority:named});
    }
-   const ordinal=contextualOrdinal(clause),placement=requestedTab(clause,'current');
+   const exactOrdinal=contextualOrdinal(clause);
+   // The semantic model may segment an unfamiliar current-page instruction,
+   // but the same local closed-vocabulary anchor independently fixes its
+   // action, singular target, rank and scope. No model-supplied rank is used.
+   const anchor=!exactOrdinal&&semanticEffects&&source===rawClause?semanticOrdinalAnchor(clause):undefined;
+   const ordinal=exactOrdinal??(anchor?{action:anchor.capability==='play_media'?'play' as const:'open' as const,
+    scope:'current' as const,position:anchor.position}:undefined);
+   const placement=requestedTab(clause,'current');
    const historical=ordinal?.scope==='user_presented'||ordinal?.scope==='presented'&&/\b(?:earlier|previous)\b/i.test(clause);
    const freshList=ordinal?.scope==='presented'&&!historical&&last?.authority.kind==='list'&&dependsOn.includes(last.id);
    // A displayed reference is not a generic ordinal. Only the explicit
