@@ -58,7 +58,7 @@ it('pins and promotes a bounded ordered chain without carrying a retry or extend
  });
  const first=find('one','o1',[]),second=find('two','o2',['o1']),third=find('three','o3',['o2']),fourth=find('four','o4',['o3']);
  const chain=eligibleReadSuccessors([first,second,third,fourth],first);
- expect(chain.map(r=>r.objective.id)).toEqual(['o2','o3']);
+ expect(chain.map(r=>r.objective.id)).toEqual(['o2','o3','o4']);
  expect(eligibleReadSuccessors([first,second,fourth,third],first).map(r=>r.objective.id)).toEqual(['o2']);
  expect(eligibleReadSuccessors([first,second,third,{...fourth,dependsOn:['o2']}],first).map(r=>r.objective.id)).toEqual(['o2']);
  const session={taskId:crypto.randomUUID(),conversationId:crypto.randomUUID(),turnId:crypto.randomUUID(),savedAt:1,durable:true};
@@ -227,4 +227,30 @@ it('does not promote a read from a substituted graph or skip an unverified ances
  expect(nextReadSuccessor(row,[navigation,{...first,requirement:'list_items'},next],[navigation.id])).toBeUndefined();
  expect(nextReadSuccessor(row,[navigation,first,next,next],[navigation.id])).toBeUndefined();
  expect(nextReadSuccessor(row,[{...navigation,dependsOn:[next.id]},first,next],[navigation.id])).toBeUndefined();
+});
+
+it('pins the entire supported ten-objective read graph and promotes exact receipts without extending expiry',()=>{
+ const graph=Array.from({length:10},(_,i)=>({
+  ...readOnlyContinuationObjective('Find topic '+(i+1)+' on this page','summarize_page')!,
+  id:'o'+(i+1),dependsOn:i?['o'+i]:[],
+  ...(i?{input:{type:'objective_output' as const,objectiveId:'o'+i,revision:1,outputKey:'read_page' as const}}:{}),
+ }));
+ const scope={taskId:crypto.randomUUID(),conversationId:crypto.randomUUID(),turnId:crypto.randomUUID(),savedAt:10,durable:false};
+ const successors=eligibleReadSuccessors(graph,graph[0]);
+ expect(successors).toHaveLength(9);
+ const pins=successors.map(({objective,isolated},i)=>({...isolated,objectiveId:objective.id,objectiveRevision:1,fingerprint:String(i+1).repeat(64)}));
+ let row:import('./session-read-resume').SessionReadCheckpoint={...scope,...eligibleReadClause(graph[0])!,objectiveId:'o1',fingerprint:'a'.repeat(64),next:pins[0],following:pins.slice(1)};
+ expect(readResumeCheckpoint(row,scope,100)?.row).toEqual(row);
+ const verified:string[]=[];
+ for(let i=0;i<9;i++){
+  const selection=nextReadSuccessor(row,graph,verified)!;
+  expect(selection.next.objectiveId).toBe('o'+(i+2));
+  verified.push(row.objectiveId);
+  row=promoteReadSuccessor(row,crypto.randomUUID(),row.objectiveId,selection.next.fingerprint,selection)!;
+  expect(row.savedAt).toBe(scope.savedAt);
+  expect(readResumeCheckpoint(row,row,100)?.row).toEqual(row);
+ }
+ expect(row.objectiveId).toBe('o10');
+ expect(row.next).toBeUndefined();
+ expect(nextReadSuccessor(row,graph,verified)).toBeUndefined();
 });

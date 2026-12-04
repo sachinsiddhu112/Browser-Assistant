@@ -4,10 +4,11 @@ import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
 import {HISTORY_KEY} from '../../apps/extension/core/context/contracts';
 
-for(const mode of ['reload','replace','retry','dependent','durable-dependent','chain','durable-chain','paragraph-chain'] as const)test('session read continuation: '+mode,async()=>{
+for(const mode of ['reload','replace','retry','dependent','durable-dependent','chain','durable-chain','paragraph-chain','long-chain','durable-long-chain'] as const)test('session read continuation: '+mode,async()=>{
  const replaceDocument=mode==='replace';
  const paragraphs=mode==='paragraph-chain';
- const chain=mode==='chain'||mode==='durable-chain'||paragraphs;
+ const longChain=mode==='long-chain'||mode==='durable-long-chain';
+ const chain=mode==='chain'||mode==='durable-chain'||paragraphs||longChain;
  const dependent=chain||mode==='dependent'||mode==='durable-dependent';
  const dir=await mkdtemp(resolve(tmpdir(),'assistant-read-resume-'));
  const extension=resolve('apps/extension/.output/chrome-mv3-test');
@@ -28,13 +29,13 @@ for(const mode of ['reload','replace','retry','dependent','durable-dependent','c
    globalThis.fetch=async()=>{throw Error('Unexpected planner call')};
   });
   await isolate();
-  if(mode==='durable-dependent'||mode==='durable-chain')await panel.evaluate(key=>chrome.storage.local.set({[key]:true}),HISTORY_KEY);
+  if(mode==='durable-dependent'||mode==='durable-chain'||mode==='durable-long-chain')await panel.evaluate(key=>chrome.storage.local.set({[key]:true}),HISTORY_KEY);
   const run=async(command:string)=>{
    await panel.getByRole('textbox',{name:'Command'}).fill(command);
    await site.bringToFront();
    await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
   };
-  await run(dependent?'1. Open https://example.com/notes in this tab; 2. Find useEffect on this page; 3. '+(paragraphs?'Find the Cleanup heading and show the next two paragraphs':'Find cleanup guidance on this page')+(chain?'; 4. Find subscription teardown on this page':''):
+  await run(dependent?'1. Open https://example.com/notes in this tab; 2. Find useEffect on this page; 3. '+(paragraphs?'Find the Cleanup heading and show the next two paragraphs':'Find cleanup guidance on this page')+(chain?'; 4. Find subscription teardown on this page':'')+(longChain?'; 5. Find resource cleanup on this page; 6. Find final verification on this page':''):
    'Open https://example.com/notes in this tab and then find useEffect on this page');
   await panel.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
   await expect(site).toHaveURL('https://example.com/notes');
@@ -73,6 +74,13 @@ for(const mode of ['reload','replace','retry','dependent','durable-dependent','c
      await panel.reload();await isolate();
      await run('Continue the unfinished task.');
      await expect(panel.locator('.result-message').last()).toContainText('Subscription teardown releases resources.');
+     if(longChain)for(const sentence of ['Resource cleanup releases memory.','Final verification checks the result.']){
+      await expect(panel.locator('.result-message').last()).toContainText('The next read is pinned to this document.');
+      await site.evaluate(text=>{document.querySelector('main')!.textContent=text},sentence);
+      await panel.reload();await isolate();
+      await run('Continue the unfinished task.');
+      await expect(panel.locator('.result-message').last()).toContainText(sentence);
+     }
      await expect(panel.locator('.task-outcome summary').last()).toContainText('Outcome: completed');
      expect(visits).toEqual(['/start','/notes']);
     }

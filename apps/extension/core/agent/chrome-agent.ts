@@ -2538,11 +2538,11 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        }catch{break/* A later unverified read cannot erase an earlier proved continuation. */}
      }
      if(journal&&correctionScope&&taskStatus)await journal.finish(correctionScope,taskStatus);
-     const [first,next,following]=pins;
+     const [first,next,...following]=pins;
      if(first&&options.chatId&&options.turnId)await browser.storage.session.set({[resumeKey]:{
       ...first,taskId,conversationId:options.chatId,turnId:options.turnId,savedAt:Date.now(),durable:!!journal,
       corrected:true,...(correctionScope?{journalTurnId:correctionScope.turnId}:{}),
-      ...(next?{next}:{}),...(following?{following:[following]}:{}),
+      ...(next?{next}:{}),...(following.length?{following}:{}),
      }});
     }:undefined,
     standaloneNavigation:!!directCandidate&&(!directDestination?.follow||mailFollow),

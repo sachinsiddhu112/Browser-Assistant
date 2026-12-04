@@ -113,3 +113,26 @@ it('uses only new corrected revisions for dependent temporary-history reads and 
   objectiveRevision:2,previousActionId:3,verifiedObjectiveIds:['o1','o4'],
  });
 });
+
+it('retains receipt-backed continuation across more than three turns without replaying original navigation',async()=>{
+ const scope={conversationId:crypto.randomUUID(),turnId:crypto.randomUUID(),taskId:crypto.randomUUID()};
+ const data:Record<string,unknown>={[chatKey(1)]:{id:scope.conversationId}};
+ const storage={get:async(key:string|string[])=>Object.fromEntries((Array.isArray(key)?key:[key]).map(k=>[k,data[k]])),
+  set:async(values:Record<string,unknown>)=>{Object.assign(data,structuredClone(values))}};
+ const objectives=Array.from({length:10},(_,i)=>({id:'o'+(i+1),requirement:i?'summarize_page':'navigate',dependsOn:i?['o'+i]:[]}));
+ const base:JournalEvent={taskId:scope.taskId,actionId:1,objectiveId:'o1',operation:'navigate',phase:'verified',objectiveVerified:true,objectives};
+ await rememberSessionRelationship(storage,1,scope,base);
+ let previous=scope;
+ for(let i=2;i<=10;i++){
+  const next={...scope,turnId:crypto.randomUUID()};
+  const claim=await sessionReadClaim(storage,1,next,previous.turnId,'o'+i,'summarize_page',1);
+  expect(claim).toMatchObject({previousActionId:i-1,verifiedObjectiveIds:objectives.slice(0,i-1).map(o=>o.id)});
+  const read:JournalEvent={...base,actionId:i,objectiveId:'o'+i,operation:'page_summary'};
+  await rememberSessionRelationship(storage,1,next,{...read,phase:'dispatching',objectiveVerified:undefined},previous.turnId);
+  await rememberSessionRelationship(storage,1,next,read,previous.turnId);
+  previous=next;
+ }
+ const reader=await sessionRelationshipReader(storage,1,scope.conversationId);
+ expect((await reader.listObjectives(previous)).every(o=>o.status==='verified')).toBe(true);
+ expect((await reader.receipts(scope.taskId)).filter(r=>r.operation==='navigate')).toHaveLength(1);
+});

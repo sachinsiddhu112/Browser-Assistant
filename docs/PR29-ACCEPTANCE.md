@@ -202,6 +202,12 @@ The additional changes need exact-head CI. No live provider or account acceptanc
 - **Acceptance (10):** The controlled original-command benchmark separately retains all valid primary attachments from single-attempt, expected passing fixtures; duplicate primary attachments remain ambiguous even when another fixture contains a clean primary. Flaky and unexpected results do not qualify as original primary acceptance. The general instrumented sample display remains unchanged. Node regression coverage added.
 - These changes close the specified concurrency and scoring gaps, not the complete effect inventory or live acceptance. Exact-head CI remains required.
 
+### Expanded same-document composition and continuation
+
+- **Typed composition (2):** Consecutive current-document discovery objectives now consume the preceding verified read-page receipt as a document witness. The existing runtime and output store enforce exact tab, window, document and route identity before a subsequent result can authorize another objective. No prior excerpt becomes a new query or action argument.
+- **Selective recovery (3):** Eligible same-document read chains now span the full ten-objective graph limit, rather than stopping after three reads. The checkpoint, correction pin creation and temporary relationship claim paths support the longer chain. Each successor still needs the original dependency receipt and fresh exact-document fingerprint; the 15-minute expiry is not extended by promotion. Added ten-objective unit coverage and five-read reload fixtures for both temporary and durable history.
+- This extends actual supported multi-step behavior. General cross-resource composition, arbitrary graph recovery and uncertain/write replay are not certified. Exact-head CI is required.
+
 ## Historical implementation notes
 
 ## First implementation batch

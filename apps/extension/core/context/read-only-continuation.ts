@@ -31,6 +31,14 @@ export function purePinnedRead(objective:BoundObjective|undefined):boolean{
   !!objective.authority.heading&&!!objective.authority.count);
 }
 
+/** A pure discovery consumes the previous read only as a page identity,
+ * never as permission to reuse or transmit its content. */
+export function followsPinnedRead(previous:BoundObjective,next:BoundObjective){
+ const refs=objectiveInputs(next);
+ return !refs.length||purePinnedRead(previous)&&next.authority.kind==='page_discovery'&&
+  refs.length===1&&refs[0].objectiveId===previous.id&&refs[0].revision===1&&refs[0].outputKey==='read_page';
+}
+
 /** A corrected page can prepare one directly dependent read for explicit
  * continuation. Do not reconstruct an effect or choose among ambiguous reads. */
 export function correctedReadChild(graph:readonly BoundObjective[],producer:string):BoundObjective|undefined{
@@ -53,10 +61,10 @@ export function correctedReadChain(graph:readonly BoundObjective[],producer:stri
  const first=correctedReadChild(graph,producer);
  if(!first)return [];
  const result=[first];
- while(result.length<3){
+ while(result.length<10){
   const last=result.at(-1)!;
   const candidates=graph.filter(step=>step.dependsOn.length===1&&step.dependsOn[0]===last.id&&
-   !objectiveInputs(step).length&&!result.some(row=>row.id===step.id)&&
+   followsPinnedRead(last,step)&&!result.some(row=>row.id===step.id)&&
    (step.requirement==='list_items'&&step.authority.kind==='list'||
     step.requirement==='summarize_page'&&(step.authority.kind==='page_discovery'||step.authority.kind==='summary')));
   if(candidates.length!==1||graph[graph.indexOf(last)+1]!==candidates[0])break;

@@ -48,7 +48,7 @@ export function resourceOutputKind(o:BoundObjective):BrowserResourceOutput['outp
 export function acceptsResourceOutput(o:BoundObjective,key:BrowserResourceOutput['outputKey']){
  const a=o.authority;
  if(key==='read_page'&&a.kind!=='tab')return a.kind==='heading_comparison'||a.kind==='heading_paragraphs'||a.kind==='excerpt_summary'||a.kind==='search'&&!!a.section||
-  a.kind==='list'||a.kind==='item'||a.kind==='named_item';
+  a.kind==='list'||a.kind==='item'||a.kind==='named_item'||a.kind==='page_discovery';
  if(key==='playback_page'&&a.kind!=='tab')return ['list','summary','page_discovery'].includes(a.kind);
  if(a.kind==='navigate')return key==='tab'&&a.destination.tab==='current';
  if(a.kind==='tab')return ['mute','unmute','zoom_in','zoom_out','zoom_reset','reset_zoom'].includes(a.operation);

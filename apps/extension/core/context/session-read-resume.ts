@@ -1,6 +1,6 @@
 import {z} from 'zod';
 import {contextText} from '../working-chat';
-import {purePinnedRead,readOnlyContinuationObjective,type ReadOnlySelection} from './read-only-continuation';
+import {followsPinnedRead,purePinnedRead,readOnlyContinuationObjective,type ReadOnlySelection} from './read-only-continuation';
 import {objectiveInputs,type BoundObjective} from '../agent/objective-authority';
 import {validateObjectiveSpecs,type ObjectiveSpec,type ReadOnlyContinuation} from './contracts';
 import type {Diagnostic} from '../agent/diagnostics';
@@ -20,7 +20,7 @@ const checkpointSchema=readSchema.extend({
  corrected:z.literal(true).optional(),journalTurnId:z.string().uuid().optional(),
  receiptTurnId:z.string().uuid().optional(),
  next:readSchema.optional(),
- following:z.array(readSchema).min(1).max(1).optional(),
+ following:z.array(readSchema).min(1).max(8).optional(),
 }).strict();
 export type SessionReadCheckpoint=z.infer<typeof checkpointSchema>;
 
@@ -62,19 +62,19 @@ export function eligibleReadSuccessor(graph:readonly BoundObjective[],current:Bo
  const next=graph[index+1];
  if(!next||!purePinnedRead(next))return;
  const dependent=graph.filter(row=>row.dependsOn.includes(current.id));
- const ordered=dependent.length===1&&dependent[0]===next&&next.dependsOn.length===1&&!objectiveInputs(next).length;
+ const ordered=dependent.length===1&&dependent[0]===next&&next.dependsOn.length===1&&followsPinnedRead(current,next);
  const independent=next.independentReadAfter===current.id&&sameVerifiedPageInput(current,next);
  if(!ordered&&!independent)return;
  const isolated=eligibleReadClause(next);
  return isolated?{objective:next,isolated,...(independent?{independentAfter:current.id}:{})}:undefined;
 }
 
-/** Freeze at most two adjacent read successors, in graph order. Each
+/** Freeze at most nine adjacent read successors (the ten-objective graph limit). Each
  * later step remains unusable until its own predecessor has been verified. */
 export function eligibleReadSuccessors(graph:readonly BoundObjective[],current:BoundObjective){
  const successors:NonNullable<ReturnType<typeof eligibleReadSuccessor>>[]=[];
  const seen=new Set([current.id]);
- for(let i=0;i<2;i++){
+ for(let i=0;i<9;i++){
   const next=eligibleReadSuccessor(graph,current);
   if(!next||seen.has(next.objective.id))break;
   seen.add(next.objective.id);

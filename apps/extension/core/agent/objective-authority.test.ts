@@ -463,3 +463,14 @@ it('carries a verified read document into a list and its subsequent item selecti
    additionalInputs:[{objectiveId:'o1',outputKey:'read_page'}]},
  ]);
 });
+
+it('carries an explicit typed document witness through consecutive local lookups',()=>{
+ const goal='Open https://example.com/notes in this tab; then find cache on this page; then find retry on this page; then find teardown on this page';
+ const graph=bindObjectiveAuthority(localObjectiveProposal(goal)!,goal,()=> 'site-1');
+ expect(graph.map(o=>o.authority.kind)).toEqual(['navigate','page_discovery','page_discovery','page_discovery']);
+ expect(graph.slice(1).map(o=>o.input)).toEqual([
+  {type:'objective_output',objectiveId:'o1',revision:1,outputKey:'page'},
+  {type:'objective_output',objectiveId:'o2',revision:1,outputKey:'read_page'},
+  {type:'objective_output',objectiveId:'o3',revision:1,outputKey:'read_page'},
+ ]);
+});

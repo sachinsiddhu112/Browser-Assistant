@@ -229,3 +229,24 @@ it('binds a search landing to the exact allocated tab before it can authorize a 
  expect(()=>store.publish(page,verified)).not.toThrow();
  expect(store.resolve('o3',pageRef,verified)).toEqual(page);
 });
+
+it('requires exact document identity through consecutive typed page discoveries',()=>{
+ const ref={type:'objective_output' as const,objectiveId:'o1',revision:1,outputKey:'read_page' as const};
+ const nextRef={...ref,objectiveId:'o2'};
+ const chain:BoundObjective[]=[
+  {id:'o1',requirement:'summarize_page',dependsOn:[],source:'Find cache on this page',authority:{kind:'page_discovery',query:'cache'}},
+  {id:'o2',requirement:'summarize_page',dependsOn:['o1'],source:'Find retry on this page',authority:{kind:'page_discovery',query:'retry'},input:ref},
+  {id:'o3',requirement:'list_items',dependsOn:['o2'],source:'List two items',authority:{kind:'list',count:2},input:nextRef},
+ ];
+ const store=new ObjectiveOutputStore(taskId,chain),verified=new Set(['o1','o2']);
+ const first={taskId,objectiveId:'o1',revision:1,actionId:1,observationId:'first',outputKey:'read_page' as const,
+  page:{tabId:1,windowId:1,documentId:'original',sourceKey:'a'.repeat(64)},read:{kind:'page_match' as const,count:1}};
+ const second={...first,objectiveId:'o2',actionId:2,observationId:'second'};
+ store.publish(first,verified);
+ for(const mutation of [{tabId:2},{windowId:2},{documentId:'replacement'},{sourceKey:'b'.repeat(64)}]){
+  expect(()=>store.publish({...second,page:{...second.page,...mutation}},verified)).toThrow('Invalid verified read source');
+  expect(store.resolve('o3',nextRef,verified)).toBeUndefined();
+ }
+ store.publish(second,verified);
+ expect(store.resolve('o3',nextRef,verified)).toEqual(second);
+});

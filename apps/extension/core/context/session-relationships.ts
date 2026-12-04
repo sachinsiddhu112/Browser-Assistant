@@ -128,7 +128,7 @@ export async function sessionReadClaim(storage:Storage,windowId:number,scope:Tas
  const task=rows(stored[key],scope.conversationId).filter(r=>r.taskId===scope.taskId);
  const prior=task.at(-1);
  if(!prior?.lastActionId||prior.turnId!==originalTurnId||task.some(r=>r.turnId===scope.turnId)||
-    task.length>3||prior.lastActionId>=48||prior.objectives.some(o=>o.status==='needs_review'))return;
+    task.length>=20||prior.lastActionId>=48||prior.objectives.some(o=>o.status==='needs_review'))return;
  const verified=new Set(prior.objectives.filter(o=>o.status==='verified'&&task.some(turn=>turn.receipts.some(r=>
   r.objectiveId===o.id&&r.revision===o.revision))).map(o=>o.id));
  const proven=(id:string,seen=new Set<string>()):boolean=>{
