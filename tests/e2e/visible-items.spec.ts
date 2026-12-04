@@ -284,3 +284,42 @@ test('BA-38: identical visible titles require a choice without opening either gu
   await expect(page).toHaveURL(url);
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
+
+test('exact-title discovery reveals a rendered offscreen link and refuses offscreen duplicates',async()=>{
+ const dir=await mkdtemp(resolve(tmpdir(),'assistant-named-offscreen-'));
+ const extension=resolve('apps/extension/.output/chrome-mv3-test');
+ const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
+  args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ try{
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  const navigations:string[]=[];
+  await context.route('https://example.com/**',r=>{
+   const path=new URL(r.request().url()).pathname;
+   if(path==='/target'||path==='/other'){navigations.push(path);return r.fulfill({contentType:'text/html',body:'<main>Reached item</main>'})}
+   return r.fulfill({contentType:'text/html',body:'<!doctype html><main><h1>Catalog</h1><a href="/ordinary">Ordinary item</a>'+
+    (path==='/duplicate'?'<a href="/other">Advanced installation</a>':'')+
+    '<div style="height:1600px"></div><a href="/target">Advanced installation</a><div style="height:1000px"></div></main>'});
+  });
+  const site=await context.newPage();await site.goto('https://example.com/catalog');
+  const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  await panel.evaluate(()=>{globalThis.fetch=async()=>{throw Error('Exact title discovery must stay local')}});
+  const run=async()=>{
+   await panel.getByRole('textbox',{name:'Command'}).fill('Open the link titled Advanced installation on this page');
+   await site.bringToFront();await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  };
+  expect(await site.getByText('Advanced installation').evaluate(el=>el.getBoundingClientRect().top>innerHeight)).toBe(true);
+  await run();
+  await expect(site).toHaveURL('https://example.com/target');
+  await expect(panel.locator('.task-outcome summary')).toContainText('completed (1/1 verified)');
+  const events=await panel.evaluate(async()=>{
+   const key='assistant.dispatch.attempts.'+(await chrome.windows.getCurrent()).id;
+   return (await chrome.storage.session.get(key))[key]?.attempts?.map((row:{operation:string;phase:string})=>[row.operation,row.phase]);
+  });
+  expect(events).toEqual(expect.arrayContaining([['scroll','verified'],['open_link','verified']]));
+  await site.goto('https://example.com/duplicate');
+  await run();
+  await expect(panel.locator('.result-message')).toContainText('More than one item has that exact title');
+  await expect(site).toHaveURL('https://example.com/duplicate');
+  expect(navigations).toEqual(['/target']);
+ }finally{await context.close();await rm(dir,{recursive:true,force:true})}
+});

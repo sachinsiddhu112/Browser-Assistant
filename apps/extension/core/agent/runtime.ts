@@ -72,7 +72,7 @@ type Input={
  requiredNavigation?:boolean;
  mailApplications?(signal:AbortSignal,advance:(dispatch:()=>Promise<MailPageDispatch>)=>Promise<MailPageDispatch>):Promise<{message:string;complete:boolean;verified:boolean}>;
  navigationPlacement?:'new'|'current';
- deterministicPlan?(context:AgentContext):AgentDecision|undefined;
+ deterministicPlan?(context:AgentContext):AgentDecision|undefined|Promise<AgentDecision|undefined>;
  ordinalDiscovery?:boolean;
  contextualAction?:'open_link'|'play_media';
  contextualFailure?():{message:string;code:Diagnostic['code']}|undefined;
@@ -652,7 +652,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    const search=authority?.kind==='search'?authority:!input.modelObjectives?.length?input.authorizedSearch:undefined;
    const trusted:AgentDecision|undefined=sectionCandidate?{kind:'navigate',candidate:sectionCandidate}:state.active==='tab'&&nextTab?{kind:'tab',operation:nextTab}:
     state.active==='catalog_search'&&search?{kind:search.engine==='youtube'?'youtube_search':'search',text:search.query,placement:search.placement}:
-    input.deterministicPlan?.(context);
+    await input.deterministicPlan?.(context);
    deterministic=!!trusted;
    if(trusted)deterministicDecisions++;else providerDecisions++;
    decision=trusted??await input.decide(context,input.signal);

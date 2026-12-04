@@ -1,3 +1,4 @@
+import {discoverRenderedExactLink} from './named-discovery';
 import type {BrowserResourceOutput,VerifiedObjectiveOutput} from '@browser-assistant/shared';
 import {captureNativeSearchResult,captureNativeSearchRoute,hasNativeSearchScope,nativeSearchAuthority} from './native-search';
 import {AgentDecisionError,agentDecisionSchema,agentPrompt,dynamicAgentDecisionSchema,dynamicAgentTaskPrompt,objectRecord,objectivePlanFormat,objectivePlanPrompt,parseObjectivePlanInput,parseObjectivePlanReply,projectPublicSearchCandidates,type ObjectivePlan,type AgentContext,type AgentContinuity,type AgentDecision} from '@browser-assistant/shared';
@@ -1652,6 +1653,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    let discovery=new OrdinalDiscovery();
    let discoveryObjective:string|undefined;
    let pendingDiscovery:{scope:{tabId:number;documentId:string;url:string;position:number;kind:'video'|'search_result'|'content_link'};observationId:string}|undefined;
+   let namedScroll:{objectiveId:string;observationId:string;tabId:number;documentId:string;sourceUrl:string;destination:string;title:string;direction:'up'|'down'}|undefined;
+   const namedScrolled=new Set<string>();
    let sectionNavigation:{candidate:string;url:string;sourceUrl:string;documentId:string;tabId:number;heading:string}|undefined;
    let sectionJourney:{objectiveId:string;visited:Set<string>;hops:number;dependency?:VerifiedResource;page?:PageProof}|undefined;
    let activeReadResource:VerifiedResource|undefined;
@@ -1855,14 +1858,28 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      return report(true);
     }:undefined,
     navigationPlacement:directDestination?.tab,
-    ordinalDiscovery:!!(restoreSelection||liveOrdinal||searchScope?.result||inferred?.some(o=>o.authority.kind==='item')),
-    deterministicPlan:context=>{
-     pendingDiscovery=undefined;
+    ordinalDiscovery:!!(restoreSelection||liveOrdinal||searchScope?.result||inferred?.some(o=>o.authority.kind==='item'||o.authority.kind==='named_item')),
+    deterministicPlan:async context=>{
+     pendingDiscovery=undefined;namedScroll=undefined;
      const named=focus?.authority.kind==='named_item'?focus.authority:undefined;
      if(named){
       if(!bound||protectsInference||privateSurface(context.observation))return {kind:'finish',status:'partial',message:'The intended document could not be verified.'};
       const exact=resolveItem(items.filter(i=>i.collection==='content'&&(named.action==='play'?i.kind==='video':i.kind!=='video')&&
        context.observation.elements.some(e=>e.id===i.id)),'title',named.title);
+      const tab=await same(),doc=bound;
+      if(named.action==='open'&&tab.url&&!googleResultsPage(tab.url)&&publicResearchUrl(tab.url)===tab.url){
+       const [census]=await adapter.executeScript({target:doc,func:discoverRenderedExactLink,args:[tab.url,named.title]});
+       await same();signal.throwIfAborted();
+       if(census?.documentId!==doc.documentIds[0])return {kind:'finish',status:'partial',message:'The intended document could not be verified.'};
+       const row=census.result;
+       if(row?.kind==='ambiguous')return {kind:'ask',message:'More than one item has that exact title. Can you specify its position or section?'};
+       if(!exact.length&&row?.kind==='offscreen'&&!namedScrolled.has(focus!.id)&&
+         publicResearchUrl(row.url)===row.url){
+        namedScroll={objectiveId:focus!.id,observationId:context.observation.id,tabId:tab.id,documentId:doc.documentIds[0],
+         sourceUrl:tab.url,destination:row.url,title:named.title,direction:row.direction};
+        return {kind:'scroll',direction:row.direction};
+       }
+      }
       if(exact.length!==1){
        if(exact.length>1)return {kind:'ask',message:'More than one item has that exact title. Can you specify its position or section?'};
        contextFailure={message:'No visible item had that exact title. Nothing was opened or played.',code:'INVALID_TARGET'};
@@ -2319,6 +2336,12 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       const permission=await browser.permissions.contains({origins:[site.origin+'/*']});
       if(!permission||!selected.reviewed&&contextualItem!==item.id&&!explicitItemOpen(goal,item,items))await options.reviewSite(site,!permission);
       if(!await recheckItem(item,tab,d.observation))return status('The approved result changed. No link opened.','blocked');
+      if(focus?.authority.kind==='named_item'&&!googleResultsPage(tab.url)&&publicResearchUrl(tab.url)===tab.url){
+       const [fresh]=await adapter.executeScript({target:bound,func:discoverRenderedExactLink,args:[tab.url,focus.authority.title]});
+       await same();signal.throwIfAborted();
+       if(fresh?.documentId!==bound.documentIds[0]||fresh.result?.kind!=='rendered'||fresh.result.url!==item.url)
+        return status('The approved exact-title match changed or became ambiguous. No link opened.','blocked');
+      }
       const source={tabId:tab.id,url:tab.url,documentId:bound.documentIds[0]};
       const outcome=await navigate(site,true);
       if(outcome.status!=='verified')return outcome;
@@ -2379,6 +2402,24 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      },
      scroll:async d=>{
       const tab=await same();
+      const named=namedScroll;namedScroll=undefined;
+      if(named){
+       if(!bound||focus?.id!==named.objectiveId||namedScrolled.has(named.objectiveId)||tab.id!==named.tabId||
+          tab.url!==named.sourceUrl||bound.documentIds[0]!==named.documentId||observed.id!==named.observationId||d.direction!==named.direction)
+        return status('The exact-title discovery scope changed. Nothing was scrolled.','blocked');
+       const doc=await adapter.bindDocument(bound);await same();signal.throwIfAborted();
+       namedScrolled.add(named.objectiveId);
+       try{
+        const [move]=await adapter.executeScript({target:doc,func:discoverRenderedExactLink,
+         args:[named.sourceUrl,named.title,{url:named.destination,direction:named.direction}]});
+        if(move?.documentId===named.documentId&&move.result?.kind==='not_dispatched')
+         return status('The exact link changed before discovery. Nothing was scrolled.','blocked');
+        if(move?.documentId===named.documentId&&move.result?.kind==='verified'){
+         await adapter.bindDocument(doc);await same();return status('The exact-title link was revealed on the verified page.');
+        }
+       }catch{/* Do not repeat a scroll that may already have occurred. */}
+       return status('The link may have moved into view, but it could not be verified. The scroll was not repeated.','uncertain');
+      }
       const scoped=pendingDiscovery;pendingDiscovery=undefined;
       if(scoped&&(d.direction!=='down'||tab.id!==scoped.scope.tabId||tab.url!==scoped.scope.url||
         bound?.documentIds[0]!==scoped.scope.documentId||observed.id!==scoped.observationId||!discovery.reserve(scoped.scope,items)))
