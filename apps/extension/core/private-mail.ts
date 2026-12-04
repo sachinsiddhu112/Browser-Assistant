@@ -103,7 +103,7 @@ export function applicationEvidenceCriteria(text:string):LocalApplicationCriteri
  if(/\b(?:not|don’t|don't|never|send|delete|archive|forward|mark|then|click|open|reply|download|upload|move|apply now)\b/i.test(s))return;
  // "List the company names" is an output request for the read-only scan, not
  // another mailbox action. Other clauses need their own authorized capability.
- const output=/(?:,\s*)?\band\s+(?:list|show|give me|tell me)\s+(?:the\s+)?(?:company|employer) names$/i.exec(s);
+ const output=/(?:,\s*)?\band\s+(?:(?:list|show|give me|tell me)\s+(?:the\s+)?(?:company|employer) names|(?:tell|show) me which (?:companies|employers) i (?:have )?applied to)$/i.exec(s);
  const read=output?s.slice(0,output.index).trim():s;
  return /^(?:(?:please|could you|can you)\s+)*(?:check|find|show|list|tell me|look up)\b/i.test(read)&&
   /\b(?:today|today's)\b/i.test(read)&&!!(output||/\b(?:companies|employers)\b/i.test(read))&&
@@ -140,6 +140,11 @@ export function applicationMailboxAdvance(source:string,current:string,page:numb
  return sameApplicationMailbox(source,current)?'same_document' as const:undefined;
 }
 
+/** Ephemeral UI handoff, never serialized to chat, diagnostics, or a planner. */
+export type VisibleApplicationReview={
+ windowId:number;tabId:number;documentId:string;url:string;date:string;fingerprint:string;
+ limit:1|2|3;previewEmployers:readonly string[];
+};
 export type UnreadReview={url:string;subject:string;binding?:string};
 type ReviewCapture={kind:'candidate';review:UnreadReview}|{kind:'shortlist';reviews:UnreadReview[]}|{kind:'clicked'};
 type ProgressiveApplicationReview={limit:number;approved?:UnreadReview|null;inspectOnly?:boolean};

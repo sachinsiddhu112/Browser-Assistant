@@ -23,7 +23,7 @@ import {matchesPublicSearch,publicSearchAuthority,type PublicSearchAuthority} fr
 import {tabObjective} from './browser-objectives';
 import {nextZoom} from '../tab-operations';
 import {assertTabOriginAllowed,BLOCKED_ORIGINS_KEY} from '../blocked-origins';
-import {approvesNextMailPage,captureMailPreviews,captureApplicationEvidence,type ApplicationEvidence,applicationEvidenceCriteria,gmailApplicationQuestion,nextApplicationEvidencePage,applicationMailboxAdvance,sameApplicationMailbox,requestsOpenApplicationMessage,requestsUnreadApplicationReview,requestsAmbiguousApplicationReview,captureUnreadApplicationReview,mailboxPage,privateMailbox} from '../private-mail';
+import {approvesNextMailPage,captureMailPreviews,captureApplicationEvidence,type ApplicationEvidence,type VisibleApplicationReview,applicationEvidenceCriteria,gmailApplicationQuestion,nextApplicationEvidencePage,applicationMailboxAdvance,sameApplicationMailbox,requestsOpenApplicationMessage,requestsUnreadApplicationReview,requestsAmbiguousApplicationReview,captureUnreadApplicationReview,mailboxPage,privateMailbox} from '../private-mail';
 import {parseNamedSite,parseSiteIntent,type SiteIntent,type TabPlacement} from '../site-intent';
 import {captureResponseEvidence} from './response-evidence';
 import {semanticPage,verifyDraft,scrollObservedRankedList,scrollObservedDocument} from './semantic-page';
@@ -57,6 +57,7 @@ type Options={
  adapter?:BrowserAdapter;
  windowId:number;goal:string;signal:AbortSignal;previous?:string;incognito?:boolean;chatId?:string;turnId?:string;previousTurnId?:string;targetResource?:string;
  continueReadOnly?:ReadOnlySelection;
+ visibleMailReview?:VisibleApplicationReview;
  selectSite(name:string,placement:TabPlacement,onLookupDispatched:()=>void):Promise<SiteIntent>;
  selectItem(items:{id:string;title:string;url:string;position:number;groupId:string}[]):Promise<string|undefined>;
  reviewSite(site:SiteIntent,needsPermission:boolean,rememberEligible?:boolean,canDiscover?:boolean):Promise<boolean|'search'|void>;
@@ -150,7 +151,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   const mailCriteria=applicationEvidenceCriteria(namedGmailScan??directDestination?.follow??goal);
   const datedMailScan=!!mailCriteria;
   const openedMailEvidence=requestsOpenApplicationMessage(goal);
-  const ambiguousMailReview=requestsAmbiguousApplicationReview(goal);
+  const ambiguousMailReview=options.visibleMailReview?.limit??requestsAmbiguousApplicationReview(goal);
   const unreadMailReview=requestsUnreadApplicationReview(goal);
   const localCompound=possibleCompound(goal)?localObjectiveProposal(goal):undefined;
   const standaloneSummary=localCompound?undefined:summaryAuthority(goal);
@@ -203,6 +204,10 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    provider:'cloud',action:'plan',stage:'planning',verification:'not_attempted',recovery:0,
    taskId,objectiveId:focus?.id,...metadata,
   });
+  const notePlannerRequest=(plannerRequest:NonNullable<Diagnostic['plannerRequest']>,contextBytes?:number)=>{
+   options.diagnostic?.({provider:plannerRequest.startsWith('cloud')?'cloud':'on-device',action:'plan',stage:'planning',
+    verification:'not_attempted',recovery:0,taskId,objectiveId:focus?.id,plannerRequest,...(contextBytes?{contextBytes}:{})});
+  };
   async function decide(context:AgentContext,signal:AbortSignal){
    const routed=(provenPublicLane?:'navigation'|'search_selection')=>objectiveInferenceRoute({
     wholeGoal:context.goal,source:focus?.source,incognito:options.incognito,mailContinuation:resumeMail&&!!options.pendingMail?.mail,
@@ -211,6 +216,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    if(local){
     try{
      planningProvider='on-device';
+     if(!privateSurface(context.observation)&&!protectsInference&&!options.incognito)notePlannerRequest('on_device_step');
      const raw=await local.prompt(JSON.stringify({...context,goal:route.goal,...(focus?{previous:undefined}:{})}),{signal,
       responseConstraint:context.taskState?dynamicAgentDecisionSchema(context.taskState,{snapshot:context}):agentDecisionSchema});
      try{return bindPlannerReply(JSON.parse(raw),context)}
@@ -229,7 +235,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    correlationId=undefined;
    planningProvider='cloud';
    const scoped=objectiveCloudContext({...context,publicSearch},route.goal,route.cloud,focus?.target);
-   const planned=await decideWithCloud(scoped,signal,notePlannerResponse);
+   const planned=await decideWithCloud(scoped,signal,notePlannerResponse,bytes=>notePlannerRequest('cloud_step',bytes));
    correlationId=planned.correlationId;
    return planned.decision;
   }
@@ -1411,6 +1417,14 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      const inbox=tab.url,doc=await adapter.bindDocument({tabId:tab.id});await same();
      const limit=(ambiguousMailReview??unreadMailReview)!;
      const day=new Date(),today=[day.getFullYear(),String(day.getMonth()+1).padStart(2,'0'),String(day.getDate()).padStart(2,'0')].join('-');
+     const offer=options.visibleMailReview;
+     if(offer){
+      const stale={...localOnly,message:'The scanned inbox page changed. Run the application summary again; no message was opened.'};
+      if(offer.date!==today||offer.windowId!==windowId||offer.tabId!==tab.id||offer.url!==tab.url||offer.documentId!==doc.documentIds[0])return stale;
+      const [current]=await adapter.executeScript({target:doc,func:captureApplicationEvidence,args:[inbox,today]});
+      await same();signal.throwIfAborted();
+      if(current?.documentId!==offer.documentId||current.result?.fingerprint!==offer.fingerprint)return stale;
+     }
      const captureReview=async(document:typeof doc,approved?:import('../private-mail').UnreadReview,inspectOnly=false)=>{
       const [row]=ambiguousMailReview?
        await adapter.executeScript({target:document,func:captureApplicationEvidence,args:[inbox,today,null,false,null,{limit,approved:approved??null,inspectOnly}]}):
@@ -1502,6 +1516,14 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      options.diagnostic?.({provider:'deterministic',action:'mail_applications',stage:'completion',
       verification:uncertain?'uncertain':opened?'verified':'stopped',terminalReason:uncertain?'uncertain':opened===limit&&!unverified&&!completionNote?'verified':'partial',
       recovery:0,taskId,sideEffect:uncertain?'possible':opened?'confirmed':'none',requestedCount:limit,verifiedCount:opened});
+     if(offer){
+      const combined=new Map(offer.previewEmployers.map(company=>[company.normalize('NFKC').toLowerCase(),company]));
+      for(const [key,value] of companies)combined.set(key,value);
+      return {...localOnly,message:'Checked '+opened+' approved Gmail '+(opened===1?'message body':'message bodies')+' from the previously scanned page. '+
+       (combined.size?'Employers confirmed by the preview or body evidence: '+[...combined.values()].join(', ')+'. ':'No employer could be verified. ')+
+       (unverified?unverified+' reviewed message(s) still lacked verified employer or date evidence. ':'')+
+       (completionNote?completionNote+' ':'')+'Scope: receipts dated '+today+' (local time). This does not establish submission dates or complete mailbox coverage.'};
+     }
      if(limit===1){
       if(completionNote)return {...localOnly,message:completionNote};
       return {...localOnly,message:companies.size?'The approved Gmail message confirms receipt by '+[...companies.values()][0]+' on '+today+' (local time). That is the email date, not necessarily the submission date.':
@@ -1712,12 +1734,13 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       let session:Awaited<ReturnType<typeof createLocalTaskModel>>|undefined;
       try{
        session=await createLocalTaskModel(objectivePlanPrompt,signal);
+       notePlannerRequest('on_device_objectives');
        const raw=await session.prompt(JSON.stringify(input),{signal:AbortSignal.any([signal,AbortSignal.timeout(8_000)]),
         responseConstraint:objectivePlanFormat(input).schema});
        proposal=parseObjectivePlanReply(JSON.parse(raw),input);
       }catch{signal.throwIfAborted()}finally{session?.destroy()}
      }
-     if(!localProposal&&!proposal)proposal=await proposeCloudObjectives(input,signal,notePlannerResponse);
+     if(!localProposal&&!proposal)proposal=await proposeCloudObjectives(input,signal,notePlannerResponse,bytes=>notePlannerRequest('cloud_objectives',bytes));
      const candidatesToCheck:string[]=[];
      inferred=bindObjectiveAuthority(localProposal??proposal!.objectives,goal,destination=>{
       const trusted=trustedDestination(destination,localSaved,verifiedInChat);
@@ -1940,7 +1963,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      const companies=new Map<string,string>(),visited=new Set<string>();
      let pages=0,scanned=0,ambiguous=0,missingDate=0,missingEmployer=0,unreadable=0,uninspected=0,rendered=0,duplicates=0,earlier=0,confirmedRows=0,hasMore=false,earlierRowsUnchecked=false;
      const excluded={declined:0,recruiting:0,other:0};
-     const report=(partial:boolean)=>{
+     const report=(partial:boolean,visibleReview?:VisibleApplicationReview)=>{
       const scope='Checked '+scanned+' rendered email rows across '+pages+(pages===1?' page':' pages')+' for confirmation emails dated '+today+' (local time).';
       const found=companies.size?' Employers named in those confirmations: '+[...companies.values()].join(', ')+'.':' No company could be verified from those rows.';
       const remainder=(ambiguous?' '+ambiguous+' possible confirmations lacked verified evidence ('+missingDate+' date, '+missingEmployer+' employer).':'')+
@@ -1951,11 +1974,11 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        (unreadable?' '+unreadable+' rendered message '+(unreadable===1?'row had':'rows had')+' no readable subject and could not be checked.':'')+
        (uninspected>unreadable?' In total, '+uninspected+' rows could not be fully inspected or verified ('+rendered+
         ' rendered; '+duplicates+' duplicate or conflicting rows).':'')+
-        ' Message bodies were not inspected.'+(ambiguous?' To check the visible shortlist, say “Review one ambiguous Gmail application confirmation.” Each opening requires approval.':'')+
+        ' Message bodies were not inspected.'+(visibleReview?' You can review the ambiguous confirmations on the currently verified page. Each opening requires approval.':'')+
        (earlierRowsUnchecked?' Earlier inbox rows were not inspected.':'')+
        (hasMore||partial?' More rows or pages may be available; they weren’t checked.':'');
       return {message:scope+found+remainder+' Email dates do not verify when you submitted an application. Applications without a receipt in these rows were not checked.',
-       complete:!ambiguous&&!uninspected&&!earlierRowsUnchecked&&!hasMore&&!partial,verified:pages>0};
+       complete:!ambiguous&&!uninspected&&!earlierRowsUnchecked&&!hasMore&&!partial,verified:pages>0,visibleReview};
      };
      const first=await same();
      if(!first.url||!privateMailbox(first.url))return {message:'Sign in to Gmail to check application confirmations.',complete:false,verified:false};
@@ -1993,7 +2016,17 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        earlier+=currentPage.otherDateReceipts??0;confirmedRows+=currentPage.verifiedReceiptRows??0;
        for(const category of ['declined','recruiting','other'] as const)excluded[category]+=currentPage.excluded?.[category]??0;
        for(const company of currentPage.companies)companies.set(company.normalize('NFKC').toLowerCase(),company);
-       if((currentPage.coverage?.uninspected??currentPage.unreadable)||!hasMore||pages===3)return report(false);
+       if((currentPage.coverage?.uninspected??currentPage.unreadable)||!hasMore||pages===3){
+        const source=await same(),url=source.url;
+        if(!url||!currentPage.ambiguous)return report(false);
+        const limit:1|2|3=currentPage.ambiguous>=3?3:currentPage.ambiguous===2?2:1;
+        const [probe]=await adapter.executeScript({target:doc,func:captureApplicationEvidence,args:[url,today,null,false,null,{limit}]});
+        await same();checkSignal.throwIfAborted();
+        const candidates=probe?.documentId===doc.documentIds[0]&&probe.result?.fingerprint===currentPage.fingerprint?probe.result.review:undefined;
+        const count=candidates?.kind==='candidate'?1:candidates?.kind==='shortlist'?candidates.reviews.length:0;
+        return report(false,count?{limit:count>=3?3:count===2?2:1,windowId,tabId:source.id,documentId:doc.documentIds[0],url,date:today,
+         fingerprint:currentPage.fingerprint,previewEmployers:[...companies.values()]}:undefined);
+       }
        const tab=await same(),verifiedDocument=await adapter.bindDocument(doc);
        if(!tab.url||!privateMailbox(tab.url))return report(true);
        const sourceUrl=tab.url;

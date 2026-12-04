@@ -8,16 +8,25 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: pnpm install --no-frozen-lockfile
+      - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm test
+      - run: node --test tools/fixture-metrics.test.mjs
       - name: Staging smoke contract fixtures (no external provider)
         run: pnpm --filter @browser-assistant/backend exec node --import tsx --test ../../tools/staging-provider-smoke.test.ts
       - run: pnpm build
+      - name: Verify exact build identity
+        run: |
+          tested_commit="$(git rev-parse HEAD)"
+          test "$tested_commit" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          grep -Fq "$tested_commit" apps/extension/.output/chrome-mv3/chunks/sidepanel-*.js
+          printf '%s\n' "$tested_commit" > tested-commit.txt
       - run: pnpm exec playwright install --with-deps chromium
       - run: node tests/e2e/prepare-extension.mjs
         id: prepare
@@ -32,7 +41,12 @@ jobs:
         run: xvfb-run -a pnpm exec playwright test tests/e2e/named-navigation.spec.ts tests/e2e/visible-items.spec.ts
       - name: Full browser suite
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
-        run: xvfb-run -a pnpm exec playwright test
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_FILE: test-results/fixture-report.json
+        run: xvfb-run -a pnpm exec playwright test --reporter=line,html,json
+      - name: Summarize fixture evidence
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: node tools/fixture-metrics.mjs test-results/fixture-report.json "$(git rev-parse HEAD)" > fixture-metrics.json
       - run: pnpm audit --audit-level high
         if: always()
       - uses: actions/upload-artifact@v4
@@ -42,4 +56,6 @@ jobs:
           path: |
             playwright-report/
             test-results/
+            fixture-metrics.json
+            tested-commit.txt
             pnpm-lock.yaml

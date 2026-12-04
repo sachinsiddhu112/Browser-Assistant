@@ -11,7 +11,7 @@ import {HISTORY_KEY} from '../../core/context/contracts';
 import {contextualOrdinal,referenceKey} from '../../core/agent/item-catalog';
 import {runChromeAgent} from '../../core/agent/chrome-agent';
 import {readOnlyContinuationObjective,type ReadOnlySelection} from '../../core/context/read-only-continuation';
-import {approvesNextMailPage,privateMailbox} from '../../core/private-mail';
+import {approvesNextMailPage,privateMailbox,type VisibleApplicationReview} from '../../core/private-mail';
 import {chatKey,chatSources,modelContext,pendingQuestion,taskKey,WorkingChat,type ChatNote} from '../../core/working-chat';
 import React,{useEffect,useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
@@ -229,7 +229,8 @@ function App(){
   });
  }
  const [intentQuestion,setIntentQuestion]=useState('');
- const [mailAnswer,setMailAnswer]=useState<{id:string;text:string}|null>(null);
+ const [mailAnswer,setMailAnswer]=useState<{id:string;text:string;visibleReview?:VisibleApplicationReview}|null>(null);
+ const mailReviewGate=useRef<VisibleApplicationReview|undefined>(undefined);
  const [chat,setChat]=useState<WorkingChat|null>(null);
  const [continueReadOnly,setContinueReadOnly]=useState<ReadOnlySelection>();
  const [resetting,setResetting]=useState(false);
@@ -348,9 +349,11 @@ function App(){
   setPending(true);setError('');
   try{const r=await rawMessage(type,extra);setSession(r.session??null)}catch(e){setError(e instanceof Error?e.message:'Request failed')}finally{setPending(false)}
  }
- async function run(){
-  const goal=command.trim();
+ async function run(visibleReview?:VisibleApplicationReview){
+  const goal=visibleReview?'Review ambiguous Gmail application confirmations':command.trim();
   if(startingChat.current||resetting||!goal||guidedAbort.current||research.busy||research.review||application.busy||application.review||pending||preparing||listening||session&&!terminal(session))return;
+  if(visibleReview&&(continueReadOnly||mailReviewGate.current!==visibleReview))return;
+  mailReviewGate.current=undefined;
   if(!continueReadOnly&&/^(?:please\s+)?(?:try|retry) the failed step(?: again)?[.!?]*$/i.test(goal)){
    const retryable=taskOutcome?.objectives.filter(row=>row.retryEligible&&row.status!=='verified')??[];
    if(taskOutcome?.status==='uncertain'){
@@ -523,9 +526,9 @@ function App(){
     setIntentQuestion('I can’t verify which earlier list you mean. Name the search or open the result list again.');
     return;
    }
-   const result=await runChromeAgent({windowId:window.id,goal,signal,incognito:window.incognito,continueReadOnly,
+   const result=await runChromeAgent({windowId:window.id,goal,signal,incognito:window.incognito,continueReadOnly,visibleMailReview:visibleReview,
     chatId:past?.id,turnId:chatTurn.current,targetResource,previousTurnId:past?.turns.at(-1)?.id,previous:scope?.local,progress:setAgentProgress,
-    diagnostic:event=>setExecutionLog(items=>[...items.slice(-79),{...event,referenceScope:interpreted?.reference.scope,clientContractVersion:1}]),
+    diagnostic:event=>setExecutionLog(items=>[...items.slice(-79),{...event,referenceScope:interpreted?.reference.scope,taskRelationship:referenceIntent,clientContractVersion:1}]),
     selectSite:(name,placement,onLookupDispatched)=>withApproval(()=>chooseSiteForPlan(name,placement,signal,onLookupDispatched)),
     selectItem:items=>withApproval(()=>pickItem(items,signal)),
     reviewSite:(site,permission,remember,discover)=>withApproval(()=>reviewPlanSite(site,permission,signal,remember,discover)),
@@ -552,7 +555,7 @@ function App(){
    });
    if(result.kind==='handoff')return;
    if(result.kind==='question')setIntentQuestion(result.message);
-   else {setMailAnswer({id:crypto.randomUUID(),text:result.message});setTaskOutcome(result.outcome??null);responseRecheck.current=result.recheckOutcome;submissionRecheck.current=result.reconcileOutcome;
+   else {mailReviewGate.current=result.visibleReview;setMailAnswer({id:crypto.randomUUID(),text:result.message,visibleReview:result.visibleReview});setTaskOutcome(result.outcome??null);responseRecheck.current=result.recheckOutcome;submissionRecheck.current=result.reconcileOutcome;
     objectiveCorrection.current=result.correctOutcome}
    const pending=past?pendingQuestion(past):undefined;
    const mailQuestion=result.kind==='question'&&result.mail&&result.page?{mail:result.mail,page:result.page}:undefined;
@@ -671,7 +674,7 @@ function App(){
   modelAbort.current?.abort();dictationAbort.current?.abort();chatTurn.current=undefined;
   try{
    const r=await rawMessage('CHAT_RESET',{},false);
-   setChat(WorkingChat.parse(r.chat));setSession(null);research.clear();application.clear();
+   setChat(WorkingChat.parse(r.chat));setSession(null);research.clear();application.clear();mailReviewGate.current=undefined;
    setCommand('');setContinueReadOnly(undefined);setMailAnswer(null);setIntentQuestion('');setSiteReview(null);setSiteChoices(null);setError('');setDraftNotice('');setExecutionLog([]);setTaskOutcome(null);clearOutcomeActions();setDiagnosticCopy('');
   }catch(e){setError(e instanceof Error?e.message:'Could not clear the current chat.')}
   finally{setResetting(false)}
@@ -699,7 +702,7 @@ function App(){
  },[research.result?.id]);
  const running=!!session&&!terminal(session);
  const busy=resetting||pending||running||guiding||preparing||listening||research.busy||!!research.review||application.busy||!!application.review;
- const changeCommand=(value:string)=>{setMailAnswer(null);setIntentQuestion('');setCommand(value);research.clear();application.clear();setSiteReview(null);setSiteChoices(null);setDraftNotice('');setError('')};
+ const changeCommand=(value:string)=>{mailReviewGate.current=undefined;setMailAnswer(null);setIntentQuestion('');setCommand(value);research.clear();application.clear();setSiteReview(null);setSiteChoices(null);setDraftNotice('');setError('')};
  const savedQuestion=chat?.turns.at(-1)?.note;
  const question=intentQuestion||(!session&&savedQuestion?.kind==='question'?savedQuestion.result:'');
  const phase=(siteReview||siteChoices||itemChoices||referenceChoices||composerReview)?'waiting-confirmation':guiding&&!running?'thinking':question?'needs-input':mailAnswer?'answered':session?.phase??'idle';
@@ -798,6 +801,8 @@ function App(){
     <button type="button" className="quiet" disabled={listening} onClick={previewVoice}>Preview</button>
    </div>
    <div className="result-status" role="status"><span className="phase" data-phase={phase}>{phase}</span><p className="result-message" key={phase}>{result}</p></div>
+   {mailAnswer?.visibleReview&&<button type="button" className="secondary full" disabled={busy}
+    onClick={()=>void run(mailAnswer.visibleReview)}>Review ambiguous confirmations on this Gmail page</button>}
    {taskOutcome&&<details className="task-outcome" open={taskOutcome.status!=='completed'}>
     <summary>Outcome: {taskOutcome.status.replaceAll('_',' ')} ({taskOutcome.verified}/{taskOutcome.required} verified)</summary>
     <ol>{taskOutcome.objectives.map(row=><li key={row.id}>

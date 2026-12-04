@@ -116,6 +116,7 @@ export function projectCloudAgent(context:AgentContext){
 }
 function missing(code:'INVALID_ELEMENT_REFERENCE'|'INVALID_TARGET'|'OBJECTIVE_ALREADY_COMPLETE'):never{throw new AgentDecisionError('target_validation',code)}
 
+type ObservePlannerRequest=(contextBytes:number)=>void;
 type ObservePlannerResponse=(metadata:PlannerResponseMetadata)=>void;
 function reportPlannerResponse(response:Response,observe?:ObservePlannerResponse){
  if(!observe||response.headers.get('X-Planner-Contract')!=='1')return;
@@ -124,14 +125,18 @@ function reportPlannerResponse(response:Response,observe?:ObservePlannerResponse
  observe({backendContractVersion:1,...(backendBuildCommit?{backendBuildCommit}:{}),...(correlationId?{correlationId}:{})});
 }
 
-export async function decideWithCloud(context:AgentContext,signal:AbortSignal,observe?:ObservePlannerResponse){
+export async function decideWithCloud(context:AgentContext,signal:AbortSignal,observe?:ObservePlannerResponse,requestStarted?:ObservePlannerRequest){
  await assertOriginAllowed(PLANNER_ORIGIN);
  signal.throwIfAborted();
  // The wire owns invocation-scoped aliases, never browser/persisted identities.
  const {payload,bind}=projectCloudAgent(context);
  const timeout=AbortSignal.timeout(16_000);
- const request=(input:unknown)=>fetch(PLANNER_ORIGIN+'/planner/next',{method:'POST',headers:{'Content-Type':'application/json'},
-  cache:'no-store',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',signal:AbortSignal.any([signal,timeout]),body:JSON.stringify(input)});
+ const request=(input:unknown)=>{
+  const body=JSON.stringify(input);
+  requestStarted?.(new TextEncoder().encode(body).byteLength);
+  return fetch(PLANNER_ORIGIN+'/planner/next',{method:'POST',headers:{'Content-Type':'application/json'},
+   cache:'no-store',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',signal:AbortSignal.any([signal,timeout]),body});
+ };
  let response:Response;
  try{
   response=await request(payload);
@@ -167,14 +172,16 @@ export async function decideWithCloud(context:AgentContext,signal:AbortSignal,ob
 }
 
 /** The versioned graph call has no page text, URLs, history, or persisted ids. */
-export async function proposeCloudObjectives(input:import('@browser-assistant/shared').ObjectivePlanInput,signal:AbortSignal,observe?:ObservePlannerResponse){
+export async function proposeCloudObjectives(input:import('@browser-assistant/shared').ObjectivePlanInput,signal:AbortSignal,observe?:ObservePlannerResponse,requestStarted?:ObservePlannerRequest){
  const {parseObjectivePlanInput,parseObjectivePlanReply}=await import('@browser-assistant/shared');
  await assertOriginAllowed(PLANNER_ORIGIN);
  signal.throwIfAborted();
+ const payload=JSON.stringify(parseObjectivePlanInput(input));
+ requestStarted?.(new TextEncoder().encode(payload).byteLength);
  const response=await fetch(PLANNER_ORIGIN+'/planner/next',{
   method:'POST',headers:{'Content-Type':'application/json'},cache:'no-store',
   credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',
-  body:JSON.stringify(parseObjectivePlanInput(input)),signal:AbortSignal.any([signal,AbortSignal.timeout(12_000)]),
+  body:payload,signal:AbortSignal.any([signal,AbortSignal.timeout(12_000)]),
  });
  signal.throwIfAborted();
  reportPlannerResponse(response,observe);

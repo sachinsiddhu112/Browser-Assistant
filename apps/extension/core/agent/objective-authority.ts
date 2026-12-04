@@ -302,7 +302,7 @@ function bindObjectiveEntries(entries:readonly WireObjective[],goal:string,bindS
     (search.placement==='current'||newTabs<3)&&args.placement===search.placement){
     if(search.placement==='new')newTabs++;
     const {query,engine,placement}=search;
-    if(relativeSectionQuery(query)){
+    if(search.operand===query&&relativeSectionQuery(query)){
      const topic=last?.authority.kind==='summary'&&!last.authority.paragraphsOnly?last.authority.heading:undefined;
      // Only the user-supplied heading is used in the public search. Never
      // derive query text from the page, model output or summary content.

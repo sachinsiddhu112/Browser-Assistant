@@ -33,7 +33,7 @@ for(const replaceDocument of [false,true])test('session read continuation '+(rep
   await expect(site).toHaveURL('https://example.com/notes');
   await expect(panel.locator('.task-outcome summary')).toContainText('partially completed');
   if(replaceDocument)await site.reload();
-  await site.evaluate(()=>{document.querySelector('main')!.textContent='useEffect cleans up the prior subscription.'});
+  await site.evaluate(()=>{const p=document.createElement('p');p.textContent='useEffect cleans up the prior subscription.';document.querySelector('main')!.replaceChildren(p)});
   await panel.reload();await isolate();
   await run('Continue the unfinished task without opening another tab.');
   if(replaceDocument){

@@ -124,3 +124,18 @@ it('preserves valid logical ranks and omits ranks outside the server contract wi
  expect(payload.observation.items?.map(({position})=>position)).toEqual([12]);
  expect(payload.observation).not.toHaveProperty('resolvedItem');
 });
+
+it('reports only the actual UTF-8 request length and no payload contents',async()=>{
+ vi.stubGlobal('browser',{storage:{local:{get:async()=>({})}}});
+ const measured=vi.fn();
+ const send=vi.fn(async (_url:string,init:RequestInit)=>{
+  const body=String(init.body);
+  expect(body).not.toContain('Never transmit fixture');
+  expect(measured).toHaveBeenCalledExactlyOnceWith(new TextEncoder().encode(body).byteLength);
+  return new Response(null,{status:503});
+ });
+ vi.stubGlobal('fetch',send);
+ await expect(decideWithCloud({...context,goal:'Open café documentation'},AbortSignal.timeout(3000),undefined,measured)).rejects.toBeDefined();
+ expect(send).toHaveBeenCalledOnce();
+ expect(measured.mock.calls[0]).toEqual([expect.any(Number)]);
+});

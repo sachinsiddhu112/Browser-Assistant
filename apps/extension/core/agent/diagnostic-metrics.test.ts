@@ -35,3 +35,17 @@ describe('bounded diagnostic metrics',()=>{
   expect(JSON.stringify(report)).not.toMatch(/PRIVATE-DOCUMENT|NEVER-EXPORT/);
  });
 });
+
+it('counts only instrumented payload sizes and keeps request classes separate',()=>{
+ const report=diagnosticBuildReport('1.0','a'.repeat(40),[
+  {...base,provider:'cloud',action:'plan',stage:'planning',plannerRequest:'cloud_step',contextBytes:35,taskRelationship:'new_task'},
+  {...base,provider:'cloud',action:'plan',stage:'planning',plannerRequest:'cloud_objectives',contextBytes:60},
+  {...base,provider:'cloud',action:'plan',stage:'planning',plannerRequest:'cloud_step',contextBytes:129_000},
+  {...base,provider:'on-device',action:'plan',stage:'planning',plannerRequest:'on_device_step'},
+  {...base,provider:'deterministic',stage:'verification',contextBytes:400},
+ ]);
+ expect(report.metrics.retainedPlannerRequestEvents).toEqual({cloud:3,onDevice:1});
+ expect(report.metrics.publicPlannerBodyBytes).toEqual({samples:2,total:95,max:60});
+ expect(report.events[0]).toMatchObject({taskRelationship:'new_task'});
+ expect(report.events[2].contextBytes).toBeUndefined();
+});

@@ -1,3 +1,4 @@
+import type {TurnIntentKind} from '@browser-assistant/shared';
 import type {AgentDecision,PlannerErrorCode,PlannerErrorStage,PlannerValidationRule,PlannerRecoveryCode} from '@browser-assistant/shared';
 
 export type PlannerProvider='on-device'|'cloud'|'deterministic';
@@ -31,6 +32,9 @@ export type Diagnostic={
  referenceScope?:'none'|'current_page'|'historical_collection'|'previous_resource'|'task_output'|'user_presented'|'unresolved';
  requestedPosition?:number;
  observedItemCount?:number;
+ taskRelationship?:TurnIntentKind;
+ plannerRequest?:'cloud_step'|'cloud_objectives'|'on_device_step'|'on_device_objectives';
+ contextBytes?:number;
  providerDecisions?:number;
  deterministicDecisions?:number;
  dispatchState?:'dispatching'|'not_dispatched'|'verified'|'uncertain';

@@ -12,6 +12,7 @@ import {authorizedTabPlan,type TabObjective} from './browser-objectives';
 import {TaskState} from './task-state';
 import {BrowserPreflightFailure,classifyBrowserPreflight,RecoveryBudget} from './recovery';
 import {PlannerFailure,type Diagnostic,type PlannerProvider} from './diagnostics';
+import type {VisibleApplicationReview} from '../private-mail';
 import type {ChatNote} from '../working-chat';
 import {evaluateOutcomes,outcomeReport,type OutcomeCheck,type OutcomeDefinition,type ObjectiveRequirement,
  type TaskOutcomeReport,type ObjectiveOutcome} from './outcomes';
@@ -73,7 +74,7 @@ type Input={
  actualProvider?():PlannerProvider;
  authorizedSearch?:PublicSearchAuthority;
  requiredNavigation?:boolean;
- mailApplications?(signal:AbortSignal,advance:(dispatch:()=>Promise<MailPageDispatch>)=>Promise<MailPageDispatch>):Promise<{message:string;complete:boolean;verified:boolean}>;
+ mailApplications?(signal:AbortSignal,advance:(dispatch:()=>Promise<MailPageDispatch>)=>Promise<MailPageDispatch>):Promise<{message:string;complete:boolean;verified:boolean;visibleReview?:VisibleApplicationReview}>;
  navigationPlacement?:'new'|'current';
  deterministicPlan?(context:AgentContext):AgentDecision|undefined|Promise<AgentDecision|undefined>;
  ordinalDiscovery?:boolean;
@@ -97,7 +98,7 @@ type MailPageDispatch='verified'|'not_dispatched'|'uncertain';
 type CorrectedPageOutput=Extract<VerifiedObjectiveOutput,{outputKey:'page'}>;
 export type AgentRunResult=
  |{kind:'handoff';message?:never}
- |{kind:'result';message:string;private?:true;outcome?:TaskOutcomeReport;collection?:ChatNote['collection'];recheckOutcome?:RecheckOutcome;reconcileOutcome?:RecheckOutcome;correctOutcome?:CorrectOutcome}
+ |{kind:'result';message:string;private?:true;visibleReview?:VisibleApplicationReview;outcome?:TaskOutcomeReport;collection?:ChatNote['collection'];recheckOutcome?:RecheckOutcome;reconcileOutcome?:RecheckOutcome;correctOutcome?:CorrectOutcome}
  |{kind:'question';message:string;mail?:NonNullable<ChatNote['mail']>;page?:NonNullable<ChatNote['page']>};
 export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
  const tools=new ExecutableToolRegistry(input.tools);
@@ -670,7 +671,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    }else outcomeOverrides.set(objectiveId,{status:mail.verified?'partial':'failed',code:'OUTCOME_UNVERIFIED'});
    emit({action:'mail_applications',stage:'verification',verification:mail.complete?'verified':'stopped',sideEffect:'none',
     code:mail.complete?undefined:'OUTCOME_UNVERIFIED'});
-   return {...result((state.has('navigate')?'Gmail opened. ':'')+mail.message,mail.complete?undefined:'OUTCOME_UNVERIFIED'),private:true};
+   return {...result((state.has('navigate')?'Gmail opened. ':'')+mail.message,mail.complete?undefined:'OUTCOME_UNVERIFIED'),private:true,visibleReview:mail.visibleReview};
   }
   let decision:AgentDecision;
   const plannerStarted=performance.now();

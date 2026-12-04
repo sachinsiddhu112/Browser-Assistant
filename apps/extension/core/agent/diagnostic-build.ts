@@ -1,4 +1,4 @@
-import {agentActionKinds,plannerErrorCodes,plannerErrorStages,plannerValidationRules} from '@browser-assistant/shared';
+import {TurnIntentKind,agentActionKinds,plannerErrorCodes,plannerErrorStages,plannerValidationRules} from '@browser-assistant/shared';
 import {z} from 'zod';
 import {capabilityRegistry} from './capabilities';
 import {diagnosticMetrics} from './diagnostic-metrics';
@@ -38,6 +38,9 @@ const diagnosticEvent=z.object({
  referenceScope:optional(z.enum(['none','current_page','historical_collection','previous_resource','task_output','user_presented','unresolved'])),
  requestedPosition:optional(count),
  observedItemCount:optional(count),
+ taskRelationship:optional(TurnIntentKind),
+ plannerRequest:optional(z.enum(['cloud_step','cloud_objectives','on_device_step','on_device_objectives'])),
+ contextBytes:optional(z.number().int().min(1).max(128_000)),
  providerDecisions:optional(count),
  deterministicDecisions:optional(count),
  dispatchState:optional(z.enum(['dispatching','not_dispatched','verified','uncertain'])),
