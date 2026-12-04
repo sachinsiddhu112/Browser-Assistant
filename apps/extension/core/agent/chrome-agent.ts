@@ -29,7 +29,7 @@ import {matchesPublicSearch,publicSearchAuthority,type PublicSearchAuthority} fr
 import {tabObjective} from './browser-objectives';
 import {nextZoom} from '../tab-operations';
 import {assertTabOriginAllowed,BLOCKED_ORIGINS_KEY} from '../blocked-origins';
-import {approvesNextMailPage,captureMailPreviews,captureApplicationEvidence,type ApplicationEvidence,type UnreadReview,type VisibleApplicationReview,verifiedApplicationReviewTargets,applicationEvidenceCriteria,gmailApplicationQuestion,nextApplicationEvidencePage,reconcilesApplicationPage,applicationMailboxAdvance,sameApplicationMailbox,requestsOpenApplicationMessage,requestsUnreadApplicationReview,requestsAmbiguousApplicationReview,captureUnreadApplicationReview,mailboxPage,privateMailbox} from '../private-mail';
+import {approvesNextMailPage,captureMailPreviews,captureApplicationEvidence,type ApplicationEvidence,type UnreadReview,type VisibleApplicationReview,verifiedApplicationReviewTargets,applicationEvidenceCriteria,gmailApplicationQuestion,nextApplicationEvidencePage,reconcilesApplicationPage,applicationMailboxAdvance,sameApplicationMailbox,requestsOpenApplicationMessage,requestsVisibleApplicationThread,requestsUnreadApplicationReview,requestsAmbiguousApplicationReview,captureUnreadApplicationReview,mailboxPage,privateMailbox} from '../private-mail';
 import {parseNamedSite,parseSiteIntent,type SiteIntent,type TabPlacement} from '../site-intent';
 import {captureResponseEvidence} from './response-evidence';
 import {captureStableResponseMetrics,evaluateResponseCriteria,responseCriteria} from './response-criteria';
@@ -38,7 +38,7 @@ import {explicitDestinationSequence,TaskState} from './task-state';
 import {runBrowserAgent,type AgentRunResult,type DiscoveryScroll} from './runtime';
 import {explicitSequence} from './explicit-sequence';
 import {conditionalReadIntent,confirmConditionalRead} from './conditional-read';
-import {bindObjectiveAuthority,localObjectiveProposal,namedItemAuthority,possibleCompound,possibleModelObjectiveCompound,compoundSearchObjectives,summaryAuthority,type BoundObjective} from './objective-authority';
+import {bindObjectiveAuthority,exactHeadingCompoundRequest,localObjectiveProposal,namedItemAuthority,possibleCompound,possibleModelObjectiveCompound,compoundSearchObjectives,summaryAuthority,type BoundObjective} from './objective-authority';
 import {captureSectionEvidence,captureSectionLink} from './section-evidence';
 import {prepareCloudSummary,summarizeApprovedCloud} from './cloud-summary';
 import {repositoryComparisonScope} from './repository-intent';
@@ -70,7 +70,7 @@ type Options={
  selectSite(name:string,placement:TabPlacement,onLookupDispatched:()=>void):Promise<SiteIntent>;
  selectItem(items:{id:string;title:string;url:string;position:number;groupId:string}[]):Promise<string|undefined>;
  reviewSite(site:SiteIntent,needsPermission:boolean,rememberEligible?:boolean,canDiscover?:boolean):Promise<boolean|'search'|void>;
- reviewDraft(draft:{origin:string;label:string;text:string;operation:'draft'|'send'|'select'|'expand'|'play'|'close_tab'|'open_unread_mail'|'open_mail'}):Promise<boolean|string>;
+ reviewDraft(draft:{origin:string;label:string;text:string;operation:'draft'|'send'|'select'|'expand'|'play'|'close_tab'|'open_unread_mail'|'open_mail'|'site_search'}):Promise<boolean|string>;
  reviewCloudSummary?(preview:{origin:string;text:string},signal:AbortSignal):Promise<boolean>;
  pendingMail?:ReturnType<typeof pendingQuestion>;
  previousSources?:ResearchSource[];
@@ -197,12 +197,14 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   const directDestination=nameReference||ownedGuide||reference||standaloneNamed?null:groundedDestination(goal);
   const repositoryScope=repositoryComparisonScope(goal);
   const repositoryPair=/^(?:please )?which of these two (?:observed )?repositories has more stars[.!?]*$/i.test(goal.trim());
-  const pageDiscovery=pageDiscoveryAuthority(goal);
-  const nativeScope=hasNativeSearchScope(goal)&&!pageDiscovery;
+  const headingCompound=exactHeadingCompoundRequest(goal);
+  const pageDiscovery=headingCompound?undefined:pageDiscoveryAuthority(goal);
+  const nativeScope=!headingCompound&&hasNativeSearchScope(goal)&&!pageDiscovery;
   const namedGmailScan=gmailApplicationQuestion(goal);
   const mailCriteria=applicationEvidenceCriteria(namedGmailScan??directDestination?.follow??goal);
   const datedMailScan=!!mailCriteria;
-  const openedMailEvidence=requestsOpenApplicationMessage(goal);
+  const visibleMailThread=requestsVisibleApplicationThread(goal);
+  const openedMailEvidence=visibleMailThread||requestsOpenApplicationMessage(goal);
   const ambiguousMailReview=options.visibleMailReview?.limit??requestsAmbiguousApplicationReview(goal);
   const unreadMailReview=requestsUnreadApplicationReview(goal);
   const resumeMail=approvesNextMailPage(goal);
@@ -216,7 +218,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   const localCompound=!protectsInference&&possibleCompound(goal)?localObjectiveProposal(goal):undefined;
   if(orderedSequence&&!localCompound)return {kind:'result',
    message:'I couldn’t verify the full ordered request. Number the steps in order and use explicit actions. No step ran.'};
-  const standaloneSummary=localCompound?undefined:summaryAuthority(goal);
+  const standaloneSummary=localCompound||headingCompound?undefined:summaryAuthority(goal);
   const undo=requestsUndo(goal),draftFollowup=classifyDraftFollowup(goal);
   // An exact browser Back command is not a request to switch to a saved resource.
   const returnResource=!restoreSelection&&tabCapability?.operation!=='back'&&
@@ -1188,6 +1190,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   }
   type ReadEvidence=Extract<BrowserResourceOutput,{outputKey:'read_page'}>['read'];
   let lastRead:{observationId:string;proof:PageProof;read:ReadEvidence}|undefined;
+  let headingReadResource:Extract<VerifiedObjectiveOutput,{outputKey:'read_page'}>|undefined;
+  let headingPlanPage:PageProof|undefined;
   const summarizeObserved=async(observation:AgentContext['observation'],checkSignal:AbortSignal,scroll?:DiscoveryScroll)=>{
      cloudSummaryNotice=undefined;
      lastRead=undefined;
@@ -1198,6 +1202,33 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       lastRead={observationId:observation.id,proof,read:evidence};
       return message;
      };
+     const heading=focus?.authority.kind==='exact_heading'||focus?.authority.kind==='heading_paragraphs'?focus.authority:undefined;
+     if(heading){
+      cloudSummaryNotice=heading.kind==='exact_heading'?'I couldn’t verify one exact rendered heading on this page. No paragraphs were quoted.':
+       'I couldn’t verify the requested paragraphs under the same heading. No page text was sent to a provider.';
+      if(!bound||protectsInference||privateSurface()||!headingPlanPage)return;
+      const tab=await same(),url=tab.url;
+      if(!url||!await bindLanding(tab.id,headingPlanPage))return;
+      const doc=await adapter.bindDocument(bound);
+      if(doc.documentIds[0]!==headingPlanPage.documentId)return;
+      const count=heading.kind==='heading_paragraphs'?heading.count:0;
+      const capture=async()=>{
+       const [entry]=await adapter.executeScript({target:doc,func:captureSectionEvidence,args:[url,heading.heading,true,true,count,true]});
+       await same();checkSignal.throwIfAborted();
+       if(entry?.documentId===doc.documentIds[0]&&entry.result?.status==='verified'&&entry.result.headingWitness)return entry.result;
+      };
+      const first=await capture(),second=await capture();
+      if(!first||!second||first.headingWitness!==second.headingWitness||first.heading!==second.heading||
+         JSON.stringify(first.excerpts)!==JSON.stringify(second.excerpts)||second.excerpts.length!==count)return;
+      const topicKey=await referenceKey('exact heading:'+second.headingWitness+':'+second.heading);
+      if(heading.kind==='exact_heading')
+       return read('Found the exact rendered heading “'+second.heading+'” on this page.',tab.id,url,doc,{kind:'exact_heading',count:1,topicKey});
+      const input=headingReadResource;
+      if(input?.outputKey!=='read_page'||input.objectiveId!==heading.producer||input.read.kind!=='exact_heading'||
+         input.read.topicKey!==topicKey||input.page.tabId!==tab.id||input.page.documentId!==doc.documentIds[0]||
+         input.page.sourceKey!==await referenceKey(url))return;
+      return read('Visible paragraphs under “'+second.heading+'”:\n\n'+second.excerpts.join('\n\n'),tab.id,url,doc,{kind:'paragraphs',count});
+     }
      if(focus?.authority.kind==='page_discovery'){
       cloudSummaryNotice='I couldn’t verify matching content in the current document. No web search was sent.';
       if(!bound||protectsInference||privateSurface())return;
@@ -1470,13 +1501,25 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       await same();signal.throwIfAborted();
       return observation?.documentId===doc.documentIds[0]?observation.result:undefined;
      };
-     if(await liveSearch('capture')!=='ready')return await incomplete();
+     const captured=await liveSearch('capture');
+     const reviewedButton=captured==='review_button'&&!authority.suggestions;
+     if(captured!=='ready'&&!reviewedButton)return await incomplete();
+     if(reviewedButton){
+      const approved=await options.reviewDraft({origin:new URL(from).origin,label:'Search button',text:authority.query,operation:'site_search'});
+      signal.throwIfAborted();
+      if(approved!==true){
+       await finish(navVerified?'partial':'blocked');
+       return {kind:'result',message:'Website search canceled. No search was sent.'};
+      }
+      await same();
+      await assertSiteAccess(from);
+     }
      await stage();reserved=true;await record(searchId,'dispatching');
      if((!authority.suggestions&&await capture()!==undefined)||(await adapter.bindDocument({tabId:tab.id})).documentIds[0]!==doc.documentIds[0])
       throw Error('Scripted search control changed');
      await same();signal.throwIfAborted();
      dispatched=true;
-     const launched=await liveSearch('dispatch');
+     const launched=await liveSearch(reviewedButton?'dispatch_approved_button':'dispatch');
      // Only an explicit same-document refusal proves the effect did not fire.
      if(launched==='unavailable'){dispatched=false;throw Error('Scripted search preflight refused')}
      if(launched!=='dispatched')throw Error('Scripted search outcome unknown');
@@ -1730,10 +1773,27 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      if(!tab.url||!privateMailbox(tab.url))return {...localOnly,message:'Open a Gmail message before running this check. No message was opened.'};
      const doc=await adapter.bindDocument({tabId:tab.id});await same();
      const day=new Date(),today=[day.getFullYear(),String(day.getMonth()+1).padStart(2,'0'),String(day.getDate()).padStart(2,'0')].join('-');
-     const [captured]=await adapter.executeScript({target:doc,func:captureApplicationEvidence,args:[tab.url,today,null,true]});
+     const [captured]=await adapter.executeScript({target:doc,func:captureApplicationEvidence,args:[tab.url,today,null,visibleMailThread?'visible-thread':true]});
+     await same();signal.throwIfAborted();
+     const [repeat]=visibleMailThread&&captured?.result?
+      await adapter.executeScript({target:doc,func:captureApplicationEvidence,args:[tab.url,today,null,'visible-thread']}):[];
      await same();signal.throwIfAborted();
      const checked=await adapter.bindDocument(doc);await same();
      const data=checked.documentIds[0]===doc.documentIds[0]&&captured?.documentId===doc.documentIds[0]?captured.result:undefined;
+     if(visibleMailThread){
+      if(!data?.scanned||repeat?.documentId!==doc.documentIds[0]||JSON.stringify(repeat.result)!==JSON.stringify(data))
+       return {...localOnly,message:'Could not verify stable visible messages in this Gmail thread. No message was opened or changed.'};
+      options.diagnostic?.({provider:'deterministic',action:'mail_applications',stage:'completion',verification:'verified',
+       terminalReason:data.hasMore||data.ambiguous?'partial':'verified',recovery:0,taskId,sideEffect:'none',verifiedCount:data.scanned});
+      const unchecked=Math.max(0,(data.visibleBodies??0)-data.scanned);
+      return {...localOnly,message:'Checked '+data.scanned+' already expanded Gmail '+(data.scanned===1?'message body. ':'message bodies. ')+
+       (data.companies.length?'Verified employers for receipts dated '+today+' (local time): '+data.companies.join(', ')+'. ':
+        'No employer confirmation dated '+today+' (local time) could be verified. ')+
+       (data.ambiguous?data.ambiguous+' possible receipts lacked verified date or employer evidence. ':'')+
+       (data.conflictingDates||data.conflictingEmployers?'Conflicting body evidence: '+(data.conflictingDates??0)+' date, '+(data.conflictingEmployers??0)+' employer. ':'')+
+       (unchecked?unchecked+' additional visible '+(unchecked===1?'body was':'bodies were')+' beyond the review limit. ':'')+
+       'Collapsed or unloaded messages were not inspected. No message was opened or changed. Receipt dates do not establish submission dates.'};
+     }
      if(!data)return {...localOnly,message:'Could not verify one already open Gmail message. No message was opened or changed.'};
      options.diagnostic?.({provider:'deterministic',action:'mail_applications',stage:'completion',verification:'verified',
       terminalReason:'verified',recovery:0,taskId,sideEffect:'none',verifiedCount:data.scanned});
@@ -1888,6 +1948,12 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     return {tabId:tab.id,url,documentId:doc.documentIds[0],index};
    };
    const knownScope=new TaskState(goal,navigationTargets,{requiredNavigation:!!directCandidate||!!directDestination?.explicitSite,authorizedSearch:searchScope});
+   if(headingCompound){
+    const {id,url}=expected;
+    if(!protectsInference&&!privateSurface()&&url&&publicResearchUrl(url)===url)headingPlanPage=await bindLanding(id);
+    if(!headingPlanPage)
+     return {kind:'result',message:'That heading and paragraph request needs an eligible current page. No step ran.'};
+   }
    if(orderedSequence&&privateSurface())return {kind:'result',private:true,
     message:'Ordered actions aren’t available on this protected page. No step ran.'};
    if(numberedTabRead&&!restart){
@@ -1953,19 +2019,25 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      if(!localProposal){
       const input=parseObjectivePlanInput({mode:'objectives',version:1,goal:maskCloudText(goal),
        snapshot:{surface:expected.url?.startsWith('https:')?'public':'blank',
-        capabilities:['navigate','catalog_search','list_items','open_link','play_media','tab','draft','send_prompt','summarize_page','unsupported'],selectors:[]}});
+        capabilities:headingCompound?['summarize_page','unsupported']:
+         ['navigate','catalog_search','list_items','open_link','play_media','tab','draft','send_prompt','summarize_page','unsupported'],selectors:[]}});
       if(local){
        let session:Awaited<ReturnType<typeof createLocalTaskModel>>|undefined;
        try{
-        session=await createLocalTaskModel(objectivePlanPrompt,signal);
-        notePlannerRequest('on_device_objectives');
-        const raw=await session.prompt(JSON.stringify(input),{signal:AbortSignal.any([signal,AbortSignal.timeout(8_000)]),
-         responseConstraint:objectivePlanFormat(input).schema});
+        const check=AbortSignal.any([signal,AbortSignal.timeout(8_000)]);
+        session=await createLocalTaskModel(objectivePlanPrompt+(headingCompound?
+         ' For an exact heading followed by a request concerning that heading, propose two ordered summarize_page reads; depend on the heading objective and copy each complete instruction verbatim.':''),
+         check);
+        const payload=JSON.stringify(input);
+        notePlannerRequest('on_device_objectives',new TextEncoder().encode(payload).byteLength);
+        const raw=await session.prompt(payload,{signal:check,responseConstraint:objectivePlanFormat(input).schema});
+        check.throwIfAborted();
         proposal=parseObjectivePlanReply(JSON.parse(raw),input);
        }catch{signal.throwIfAborted()}finally{session?.destroy()}
       }
-      if(!proposal)proposal=await proposeCloudObjectives(input,signal,notePlannerResponse,bytes=>notePlannerRequest('cloud_objectives',bytes));
+      if(!proposal&&!headingCompound)proposal=await proposeCloudObjectives(input,signal,notePlannerResponse,bytes=>notePlannerRequest('cloud_objectives',bytes));
      }
+     if(!localProposal&&!proposal)throw Error('No verified read plan');
      const candidatesToCheck:string[]=[];
      inferred=bindObjectiveAuthority(localProposal??proposal!.objectives,goal,destination=>{
       const trusted=trustedDestination(destination,localSaved,verifiedInChat);
@@ -1978,6 +2050,9 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      if(searchScope&&inferred.every(objective=>objective.authority.kind!=='unsupported'))searchScope=undefined;
     }catch{signal.throwIfAborted();inferred=undefined}
    }
+   if(headingCompound&&(!inferred||inferred.length!==2||inferred[0].authority.kind!=='exact_heading'||
+      inferred[1].authority.kind!=='heading_paragraphs'))
+    return {kind:'result',message:'I couldn’t verify the heading and paragraph instructions. No step ran.'};
    // Counted local zoom expands a single written step into separate
    // verified objective nodes without adding an extra written clause.
    const orderedSources=inferred?.filter((objective,index)=>index===0||objective.source!==inferred![index-1].source).map(objective=>objective.source);
@@ -2108,6 +2183,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     focus:async(o,activeObjective,dependencyOutput,dependencyOutputs)=>{
      if(discoveryObjective!==activeObjective?.id){discovery=new OrdinalDiscovery();discoveryObjective=activeObjective?.id;pendingDiscovery=undefined;}
      focus=o;
+     headingReadResource=o?.authority.kind==='heading_paragraphs'&&dependencyOutput?.outputKey==='read_page'?dependencyOutput:undefined;
      verifiedSearchSection=o?.authority.kind==='search'&&o.authority.section?
       dependencyOutputs?.find((row):row is Extract<VerifiedObjectiveOutput,{outputKey:'read_page'}>=>row.outputKey==='read_page'):undefined;
      if(sectionJourney&&sectionJourney.objectiveId!==o?.id){sectionJourney=undefined;sectionNavigation=undefined}

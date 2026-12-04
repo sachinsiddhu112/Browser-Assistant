@@ -276,3 +276,44 @@ test('Run task can approve frozen receipt candidates across exact Gmail page rou
   expect(JSON.stringify(privateState.session)).not.toMatch(/PRIVATE-PREVIEW|First Labs|Second Labs|threadPage001|First portal receipt/);
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
+
+test('Run task verifies only expanded Gmail thread evidence without unfolding or opening anything',async()=>{
+ const dir=await mkdtemp(resolve(tmpdir(),'assistant-visible-thread-mail-'));
+ const extension=resolve('apps/extension/.output/chrome-mv3-test');
+ const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
+  args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ try{
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  const mail=await context.newPage(),panel=await context.newPage();
+  await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  const today=await panel.evaluate(()=>{
+   Object.assign(globalThis,{mailRequests:0});
+   globalThis.fetch=async()=>{(globalThis as any).mailRequests++;throw Error('Private messages must stay local')};
+   const date=new Date();
+   return [date.getFullYear(),String(date.getMonth()+1).padStart(2,'0'),String(date.getDate()).padStart(2,'0')].join('-');
+  });
+  const message=(id:string,company:string,attrs='')=>
+   '<article data-message-id="'+id+'" '+attrs+'><time datetime="'+today+'">Today</time><div class="a3s aiL">'+
+   '<p>Thank you for applying to '+company+'.</p><p>PRIVATE-THREAD-TEXT</p></div></article>';
+  let loads=0;
+  await context.route('https://mail.google.com/**',r=>{loads++;return r.fulfill({contentType:'text/html',body:
+   '<main><h2 class="hP">Receipt thread</h2>'+
+   message('rendered1','Amber Labs')+ message('rendered2','Quiet Works')+message('collapsed1','Hidden Corp','hidden')+
+   '<button aria-expanded="false" onclick="document.querySelector(\'[data-message-id=collapsed1]\').hidden=false">Expand older messages</button></main>'});});
+  const url='https://mail.google.com/mail/u/0/#all/visibleThread999';
+  await mail.goto(url);
+  await panel.getByRole('textbox',{name:'Command'}).fill("Check visible messages in this Gmail thread for today's application confirmations");
+  await mail.bringToFront();await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  const result=panel.locator('.result-message');
+  await expect(result).toContainText('Checked 2 already expanded Gmail message bodies');
+  await expect(result).toContainText('Amber Labs, Quiet Works');
+  await expect(result).toContainText('Collapsed or unloaded messages were not inspected');
+  await expect(result).not.toContainText(/Hidden Corp|PRIVATE-THREAD-TEXT/);
+  await expect(mail.locator('[data-message-id="collapsed1"]')).toBeHidden();
+  await expect(mail).toHaveURL(url);
+  expect(loads).toBe(1);
+  const state=await panel.evaluate(async()=>({calls:(globalThis as any).mailRequests,session:await chrome.storage.session.get(null)}));
+  expect(state.calls).toBe(0);
+  expect(JSON.stringify(state.session)).not.toMatch(/Amber Labs|Quiet Works|visibleThread999|PRIVATE-THREAD-TEXT/);
+ }finally{await context.close();await rm(dir,{recursive:true,force:true})}
+});

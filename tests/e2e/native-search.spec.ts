@@ -330,3 +330,70 @@ test('Run task verifies headingless site results only after the labeled result l
   expect(visits).toEqual([url,url,url]);
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
+
+test('Run task reviews one exact native Search button and never clicks on cancellation or replacement',async()=>{
+ const dir=await mkdtemp(resolve(tmpdir(),'assistant-reviewed-site-search-'));
+ const extension=resolve('apps/extension/.output/chrome-mv3-test');
+ const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
+  args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ try{
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  const url='https://example.org/explicit-search',visits:string[]=[];
+  await context.route(/^https:/,route=>{
+   if(route.request().isNavigationRequest())visits.push(route.request().url());
+   if(route.request().url()!==url)return route.abort();
+   return route.fulfill({contentType:'text/html',body:
+    '<main><search><label>Query <input id="query" type="search" name="q" aria-controls="results"></label>'+
+    '<button id="native-search" type="button" aria-controls="results">Search</button></search>'+
+    '<div id="results" role="status" aria-label="Search results"><ul><li>Old results</li></ul></div></main>'+
+    '<script>window.effects=[];const box=document.getElementById("query"),results=document.getElementById("results");'+
+    'for(const kind of ["input","submit","keydown","click"]) document.addEventListener(kind,event=>{'+
+    'window.effects.push(kind+":"+box.value);if(kind!=="click"||event.target.id!=="native-search")return;const query=box.value;'+
+    'results.setAttribute("aria-label","Search results for "+query);'+
+    'setTimeout(()=>results.querySelector("li").textContent="React cleanup guide",250);'+
+    '})</script>'});
+  });
+  const site=await context.newPage();await site.goto(url);
+  const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  await panel.evaluate(()=>{globalThis.fetch=async()=>{throw Error('Approved site search may not use a planner')}});
+  const effectLog=()=>site.evaluate(()=>(window as any).effects);
+  const review=panel.getByRole('region',{name:'Website search review'});
+  const submit=review.getByRole('button',{name:'Search this website once'});
+  const run=async()=>{
+   await panel.getByRole('textbox',{name:'Command'}).fill('Search this site for C++ & React');
+   await site.bringToFront();
+   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+   await expect(review).toBeVisible();
+   await expect(review).toContainText('C++ & React');
+   await expect(review).toContainText('https://example.org');
+   await expect(site.locator('#query')).toHaveValue('');
+   expect(await effectLog()).toEqual([]);
+  };
+  const ledger=()=>panel.evaluate(async()=>{
+   const key='assistant.dispatch.attempts.'+(await chrome.windows.getCurrent()).id;
+   return (await chrome.storage.session.get(key))[key];
+  });
+
+  await run();
+  await review.getByRole('button',{name:'Cancel'}).evaluate((button:HTMLButtonElement)=>button.click());
+  await expect(panel.locator('.result-message')).toContainText('Website search canceled. No search was sent.');
+  expect(await effectLog()).toEqual([]);
+
+  await run();
+  await site.locator('#native-search').evaluate(node=>node.replaceWith(node.cloneNode(true)));
+  await submit.evaluate((button:HTMLButtonElement)=>button.click());
+  await expect(panel.locator('.result-message')).toContainText('No unambiguous site search was available');
+  expect(await effectLog()).toEqual([]);
+  expect((await ledger()).attempts).toMatchObject([{operation:'search',phase:'not_dispatched'}]);
+
+  await run();
+  await submit.evaluate((button:HTMLButtonElement)=>{button.click();button.click()});
+  await expect(site.getByText('React cleanup guide')).toBeVisible();
+  await expect(panel.locator('.result-message')).toContainText('Verified the live search results on this website.');
+  await expect(site.locator('#query')).toHaveValue('C++ & React');
+  expect(await effectLog()).toEqual(['click:C++ & React']);
+  expect((await ledger()).attempts).toMatchObject([{operation:'search',phase:'verified',objectiveVerified:true}]);
+  expect(JSON.stringify(await ledger())).not.toContain('C++');
+  expect(visits).toEqual([url]);
+ }finally{await context.close();await rm(dir,{recursive:true,force:true})}
+});

@@ -1,10 +1,11 @@
-export type ScriptedSearchOperation='capture'|'dispatch'|'verify';
-export type ScriptedSearchStatus='ready'|'dispatched'|'verified'|'pending'|'unavailable';
+export type ScriptedSearchOperation='capture'|'dispatch'|'dispatch_approved_button'|'verify';
+export type ScriptedSearchStatus='ready'|'review_button'|'dispatched'|'verified'|'pending'|'unavailable';
 
 /** Self-contained isolated-world entry point. Only a unique native search box
  * connected to its own rendered status region is supported. A labeled region
  * must show a fresh list or explicit empty result, not just an updated label.
- * No form, click, keyboard activation, arbitrary selector, page code, or navigation. */
+ * A narrowly bound native Search button requires a separate explicit review.
+ * No form submit, keyboard activation, arbitrary selector, page code, or navigation. */
 export function scriptedSiteSearch(expectedUrl:string,query:string,nonce:string,operation:ScriptedSearchOperation):ScriptedSearchStatus{
  if(location.href!==expectedUrl||location.protocol!=='https:'||document.visibilityState!=='visible'||
   !query.trim()||query.length>120||/[@<>;\u0000-\u001f]|https?:/i.test(query)||!/^[a-f\d-]{36}$/i.test(nonce))return 'unavailable';
@@ -21,8 +22,9 @@ export function scriptedSiteSearch(expectedUrl:string,query:string,nonce:string,
  if(rendered.length!==1)return 'unavailable';
  const input=rendered[0];
  const regionId=input.getAttribute('aria-controls')??'';
+ const landmark=input.closest('search,[role="search"]');
  if(!visible(input)||input.matches('[role="combobox"]')||input.form||input.disabled||input.readOnly||input.matches(':disabled')||
-  !input.closest('search,[role="search"]')||!['q','query','search','keyword','term'].includes(input.name)||
+  !landmark||!['q','query','search','keyword','term'].includes(input.name)||
   !/^[A-Za-z][\w-]{0,63}$/.test(regionId)||!input.id||
   !Array.from(input.attributes).every(({name})=>!name.startsWith('on'))||
   (input.maxLength>=0&&query.length>input.maxLength))return 'unavailable';
@@ -43,6 +45,29 @@ export function scriptedSiteSearch(expectedUrl:string,query:string,nonce:string,
  if(rawLabel!==null&&rawLabel.length>230)return 'unavailable';
  const label=rawLabel?.normalize('NFKC').trim().replace(/\s+/gu,' ')??null;
  const labeled=label!==null;
+ // A native button must have an explicit same-result binding and ordinary
+ // visible Search text; do not infer a control from position, icons or labels
+ // alone. Separate its approval from the existing live-input-only action.
+ let button:HTMLButtonElement|null=null;
+ if(operation!=='verify'){
+  const controls=landmark.querySelectorAll<HTMLElement>('button,[role="button"],input[type="button"],input[type="submit"]');
+  if(controls.length>24)return 'unavailable';
+  const candidates=Array.from(controls).filter(node=>visible(node)&&
+   (node.getAttribute('aria-controls')===regionId||/^(?:search|find)$/i.test(
+    (node.getAttribute('aria-label')??node.innerText??'').trim())));
+  const bound=candidates.filter(node=>node.getAttribute('aria-controls')===regionId);
+  if(bound.length>0){
+   const candidate=bound[0];
+   if(candidates.length!==1||bound.length!==1||!/^search$/i.test(candidate.innerText?.trim()??'')||!labeled||!(candidate instanceof HTMLButtonElement)||candidate.getAttribute('type')!=='button'||
+     candidate.closest('search,[role="search"]')!==landmark||candidate.form||candidate.matches(':disabled')||
+     candidate.hasAttribute('title')||candidate.hasAttribute('aria-labelledby')||
+     (candidate.hasAttribute('aria-label')&&candidate.getAttribute('aria-label')?.trim()!==candidate.innerText.trim())||
+     Array.from(candidate.attributes).some(({name})=>name.startsWith('on')||name.startsWith('form')||
+      ['popovertarget','command','commandfor','aria-haspopup','aria-expanded','aria-pressed','aria-disabled'].includes(name))||
+     candidate.querySelector('a,input,button,[contenteditable],[role],'+privateOrInteractive))return 'unavailable';
+   button=candidate;
+  }
+ }
  const resultPayload=():string|null|undefined=>{
   const lists=region.querySelectorAll<HTMLElement>('ul,ol,[role="list"]');
   const messages=region.querySelectorAll<HTMLElement>('p,[role="status"]');
@@ -68,7 +93,7 @@ export function scriptedSiteSearch(expectedUrl:string,query:string,nonce:string,
  const headline=JSON.stringify(headings);
  // The isolated-world binding stores native object identity rather than
  // accepting a site-controlled ID as proof that another node is the same.
- type Proof={nonce:string;input:HTMLInputElement;region:HTMLElement;headline:string;label:string|null;
+ type Proof={nonce:string;query:string;input:HTMLInputElement;region:HTMLElement;button:HTMLButtonElement|null;headline:string;label:string|null;
   payload:string|null;lastCandidate:string|null;sent:boolean};
  const state=globalThis as typeof globalThis&{__browserAssistantScriptedSearch?:Proof};
  if(operation==='capture'){
@@ -76,19 +101,22 @@ export function scriptedSiteSearch(expectedUrl:string,query:string,nonce:string,
    (queryEcho(label)===wanted||region.getAttribute('aria-busy')==='true'))return 'unavailable';
   const payload=labeled?resultPayload():null;
   if(payload===undefined)return 'unavailable';
-  state.__browserAssistantScriptedSearch={nonce,input,region,headline,label,payload,lastCandidate:null,sent:false};
-  return 'ready';
+  state.__browserAssistantScriptedSearch={nonce,query,input,region,button,headline,label,payload,lastCandidate:null,sent:false};
+  return button?'review_button':'ready';
  }
  const proof=state.__browserAssistantScriptedSearch;
- if(!proof||proof.nonce!==nonce||proof.input!==input||proof.region!==region)return 'unavailable';
- if(operation==='dispatch'){
-  if(proof.sent||input.value!==''||proof.headline!==headline||proof.label!==label||echoed.includes(wanted)||
+ if(!proof||proof.nonce!==nonce||proof.query!==query||proof.input!==input||proof.region!==region)return 'unavailable';
+ if(operation==='dispatch'||operation==='dispatch_approved_button'){
+  if(proof.button!==button||!!button!==(operation==='dispatch_approved_button')||proof.sent||input.value!==''||proof.headline!==headline||proof.label!==label||echoed.includes(wanted)||
    labeled&&(region.getAttribute('aria-busy')==='true'||proof.payload!==resultPayload()))return 'unavailable';
   const set=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')?.set;
   if(!set)return 'unavailable';
   proof.sent=true;
   set.call(input,query);
-  input.dispatchEvent(new Event('input',{bubbles:true,composed:true}));
+  // Do not also send input or Enter to a button-based site: either can fire
+  // an independent search. DOM setter + exactly one native activation.
+  if(button)HTMLElement.prototype.click.call(button);
+  else input.dispatchEvent(new Event('input',{bubbles:true,composed:true}));
   return 'dispatched';
  }
  if(!proof.sent||input.value!==query)return 'unavailable';

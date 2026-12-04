@@ -110,3 +110,32 @@ test('scores exactly ten explicit primary cases without promoting successful var
  assert.equal(incomplete.fullyVerifiedRate,null);
  assert.equal(incomplete.complete,false);
 });
+
+test('measures novel controlled composition separately and refuses false completion and duplicate evidence',()=>{
+ const attach=(id,outcome,verifiedObjectives,requiredObjectives)=>({
+  name:'verified-novel-compound-v1',contentType:'application/json',
+  body:Buffer.from(JSON.stringify({id,outcome,verifiedObjectives,requiredObjectives,taskResultMs:55,
+   linkedEvidence:'NOT-FOR-EXPORT'})).toString('base64'),
+ });
+ const row=(status,...attachments)=>({
+  title:'any fixture name',tests:[{status:'expected',results:[{status,attachments}]}],
+ });
+ const tests=[
+  row('passed',attach('NC-01','completed',2,2)),
+  row('passed',attach('NC-02','partial',2,3)),
+  row('passed',attach('NC-03','completed',1,3)),
+  row('failed',attach('NC-04','completed',2,2)),
+  row('passed',attach('NC-05','completed',2,2)),
+  row('passed',attach('NC-05','partial',2,3)),
+ ];
+ const report=fixtureMetrics({suites:[{specs:tests}]},'f'.repeat(40));
+ const novel=report.novelCompounds;
+ assert.deepEqual(novel.cases['NC-01'],{outcome:'completed',verifiedObjectives:2,requiredObjectives:2,taskResultMs:55});
+ assert.equal(novel.cases['NC-02'].outcome,'partial');
+ assert.equal(novel.cases['NC-03'],null);
+ assert.equal(novel.cases['NC-05'],null);
+ assert.deepEqual(novel.ambiguous,['NC-05']);
+ assert.ok(novel.missing.includes('NC-04'));
+ assert.equal(report.originalBenchmark.measuredCases,0);
+ assert.doesNotMatch(JSON.stringify(report),/NOT-FOR-EXPORT/);
+});

@@ -19,7 +19,7 @@ export const sessionAttemptsKey=(windowId:number)=>'assistant.dispatch.attempts.
 export const guidedSessionAttemptsKey=(windowId:number)=>'assistant.dispatch.attempts.guided.'+windowId;
 
 export const routerSessionAttemptsKey=(windowId:number)=>'assistant.dispatch.attempts.router.'+windowId;
-export const routerEffects=['router_tab_new','router_mute','router_zoom','router_navigate','router_history','router_switch','router_type','router_scroll'] as const;
+export const routerEffects=['router_tab_new','router_mute','router_zoom_settings','router_zoom','router_navigate','router_history','router_switch','router_type','router_scroll'] as const;
 export type RouterEffect=typeof routerEffects[number];
 const guidedEffects=['guided_scroll','guided_expand','guided_fill','guided_profile_fill','guided_open_link'] as const;
 export type GuidedEffect=typeof guidedEffects[number];

@@ -172,3 +172,25 @@ test('Gmail only accepts explicit relative dates from visible message timestamp 
  await page.clock.setFixedTime(new Date(2026,11,4,0,1));
  expect(await capture()).toMatchObject({companies:[],otherDateReceipts:1});
 });
+
+test('already visible Gmail thread bodies bind distinct identities and their own header dates',async({page})=>{
+ const thread=url+'/threadFixture392';
+ const message=(id:string,header:string,body:string,attrs='')=>
+  '<article data-message-id="'+id+'" '+attrs+'><time datetime="'+header+'">Date</time><div class="a3s aiL">'+body+'</div></article>';
+ await page.route('https://mail.google.com/**',route=>route.fulfill({contentType:'text/html; charset=utf-8',body:
+  '<main><h2 class="hP">Receipts</h2>'+
+  message('receipt-one',today,'<p>Thank you for applying to Amber Labs.</p>')+
+  message('receipt-two','2026-12-02','<p>Thank you for applying to Earlier Corp.</p>')+
+  message('receipt-three','9:00 AM','<p>Thank you for applying to Clock Corp.</p><time datetime="'+today+'">Dec 3</time>')+
+  message('receipt-four',today,'<p>Thank you for applying to Beyond Cap Corp.</p>')+
+  message('hidden-receipt',today,'<p>Thank you for applying to Hidden Corp.</p>','hidden')+
+  '</main>'}));
+ await page.goto(thread);await install(page);
+ const capture=(mode:boolean|'visible-thread')=>page.evaluate(({thread,today,mode})=>(globalThis as any).verifyMail(thread,today,null,mode),{thread,today,mode});
+ expect(await capture(true)).toBeNull();
+ const evidence=await capture('visible-thread');
+ expect(evidence).toMatchObject({companies:['Amber Labs'],scanned:3,visibleBodies:4,hasMore:true,otherDateReceipts:1,missingDate:1});
+ expect(JSON.stringify(evidence)).not.toMatch(/Earlier Corp|Clock Corp|Hidden Corp|Beyond Cap Corp|receipt-one/);
+ await page.locator('[data-message-id="receipt-four"]').evaluate(el=>el.setAttribute('data-message-id','receipt-one'));
+ expect(await capture('visible-thread')).toBeNull();
+});

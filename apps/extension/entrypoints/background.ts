@@ -74,34 +74,40 @@ export default defineBackground(()=>{
  const routerAttempts=new Map<number,{id:string;ledger:SessionAttempts}>();
  const routerUncertain='The browser action may have run, but I couldn’t verify it. Nothing was replayed. Check Chrome before trying again.';
  function routeAccount(s:Session,source:{url?:string;windowId:number}){
-  let operation:RouterEffect|undefined;
-  let issued=false,settled=false,reserved=false;
+  type RouterAttempt={kind:RouterEffect;issued:boolean;verified:boolean;settled:boolean};
+  const attempts:RouterAttempt[]=[];
   const windowId=s.windowId!;
   const ledger=new SessionAttempts({taskId:s.id,conversationId:s.id,turnId:s.turnId??s.id});
-  const event=()=>({taskId:s.id,actionId:1,objectiveId:'o1',operation:operation!,
-   objectives:[{id:'o1',requirement:operation!,dependsOn:[]}]});
   const scope=async(phase:JournalEvent['phase'])=>{
-   ledger.record({...event(),phase});
+   const actionId=attempts.length,objectiveId='o'+actionId;
+   ledger.record({taskId:s.id,actionId,objectiveId,operation:attempts[actionId-1].kind,phase,
+    objectives:attempts.map(({kind},index)=>({id:'o'+(index+1),requirement:kind,dependsOn:index?['o'+index]:[]})),
+    ...(phase==='verified'?{objectiveVerified:true as const}:{})});
    await browser.storage.session.set({[routerSessionAttemptsKey(windowId)]:ledger.snapshot()});
   };
   return {
    async issue(kind:RouterEffect,before:()=>Promise<void>,finalCheck?:()=>Promise<void>){
-    if(operation)throw new Error('This browser operation was already attempted.');
-    operation=kind;
+    const previous=attempts.at(-1);
+    if(previous&&!(attempts.length===1&&previous.kind==='router_zoom_settings'&&previous.verified&&kind==='router_zoom'))
+     throw new Error('This browser operation was already attempted.');
+    const current:RouterAttempt={kind,issued:false,verified:false,settled:false};
+    attempts.push(current);
     routerAttempts.set(windowId,{id:s.id,ledger});
-    reserved=true;
     await scope('dispatching');
     await before();
     await exactRouterSource(s,source);
     if(finalCheck)await finalCheck();
-    issued=true;
+    current.issued=true;
    },
    async settle(verified:boolean,noEffect=false){
-    if(!reserved||settled)return;
-    settled=true;
-    await scope(noEffect?'not_dispatched':verified&&issued?'verified':issued?'uncertain':'not_dispatched');
+    const current=attempts.at(-1);
+    if(!current||current.settled)return;
+    current.settled=true;
+    const phase=noEffect?'not_dispatched':verified&&current.issued?'verified':current.issued?'uncertain':'not_dispatched';
+    await scope(phase);
+    current.verified=phase==='verified';
    },
-   possible(){return issued&&!settled},
+   possible(){const current=attempts.at(-1);return !!current?.issued&&!current.settled},
   };
  }
  const routerDocumentPins=new WeakMap<object,string>();
@@ -184,22 +190,42 @@ export default defineBackground(()=>{
      return operation.muted?'Tab muted':'Tab unmuted';
     }
     if(!/^https?:/.test(source.url??''))throw new Error('Select a regular website before zooming.');
-    const current=await browser.tabs.getZoom(s.tabId);
-    const target=nextZoom(current,operation.direction);
-    const active=await browser.tabs.get(s.tabId);
-    await assertTabOriginAllowed(active,true);
-    if(!active.active||active.url!==source.url)throw new Error('The active page changed before zooming.');
-    if(Math.abs(target-current)>0.001){
-     await exactRouterSource(s,source,true);
-     await account.issue('router_zoom',async()=>{await exactRouterSource(s,source,true)});
-
-     await browser.tabs.setZoomSettings(s.tabId,{mode:'automatic',scope:'per-tab'});
-     await exactRouterSource(s,source,true);
-     await browser.tabs.setZoom(s.tabId,target);
+    const pin=async()=>{await exactRouterSource(s,source,true)};
+    await pin();
+    const current=await browser.tabs.getZoom(s.tabId),target=nextZoom(current,operation.direction);
+    const expectedSetting={mode:'automatic',scope:'per-tab'} as const;
+    const perTabZoom=async()=>{
+     const settings=await browser.tabs.getZoomSettings(s.tabId);
+     return settings.mode===expectedSetting.mode&&settings.scope===expectedSetting.scope;
+    };
+    const sameFactor=(a:number,b:number)=>Math.abs(a-b)<0.001;
+    const verifyPrerequisite=async(shouldBePerTab:boolean)=>{
+     if(await perTabZoom()!==shouldBePerTab||!sameFactor(await browser.tabs.getZoom(s.tabId),current))
+      throw new Error('The zoom setting or level changed. No zoom was sent.');
+     await pin();
+    };
+    if(!sameFactor(target,current)){
+     let settingsChanged=false;
+     if(!await perTabZoom()){
+      await account.issue('router_zoom_settings',pin,()=>verifyPrerequisite(false));
+      try{await browser.tabs.setZoomSettings(s.tabId,expectedSetting)}catch{/* Verify independently; never replay an opaque failure. */}
+      if(!await perTabZoom())throw new Error('Could not verify tab-scoped zoom settings.');
+      await pin();
+      await account.settle(true);
+      settingsChanged=true;
+     }
+     try{
+      await account.issue('router_zoom',pin,()=>verifyPrerequisite(true));
+     }catch(e){
+      if(settingsChanged)throw new Error('Tab-scoped zoom settings were applied, but the zoom level was not changed by the assistant.');
+      throw e;
+     }
+     try{await browser.tabs.setZoom(s.tabId,target)}catch{/* Verify independently; never replay an opaque failure. */}
     }
     const actual=await browser.tabs.getZoom(s.tabId);
-    if(Math.abs(target-current)>0.001)await exactRouterSource(s,source,true);
-    if(Math.abs(actual-target)>0.01)throw new Error('Could not verify the page zoom.');
+    if(!sameFactor(target,current)&&!await perTabZoom())throw new Error('Could not verify the scope of the zoom change.');
+    await pin();
+    if(!sameFactor(actual,target))throw new Error('Could not verify the page zoom.');
     return 'Page zoom is '+Math.round(actual*100)+'%';
    });
    await done('success',message);return;

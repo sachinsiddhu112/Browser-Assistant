@@ -27,6 +27,8 @@ type SourceAuthority=
  | {kind:'draft'}
  | {kind:'summary';count?:number;heading?:string;sectionPosition?:number;paragraphsOnly?:true}
  | {kind:'page_discovery';query:string}
+ | {kind:'exact_heading';heading:string}
+ | {kind:'heading_paragraphs';heading:string;producer:string;count:number}
  | {kind:'list';count:number}
  | {kind:'send'}
  | {kind:'unsupported'};
@@ -36,12 +38,12 @@ export function resourceOutputKind(o:BoundObjective):BrowserResourceOutput['outp
  const a=o.authority;
  return a.kind==='tab'&&a.operation==='new'?'tab':
   (a.kind==='item'||a.kind==='named_item')&&a.action==='play'&&o.requirement==='play_media'?'playback_page':
-  (a.kind==='summary'||a.kind==='page_discovery'||a.kind==='tab_headings')&&o.requirement==='summarize_page'?'read_page':
+  (a.kind==='summary'||a.kind==='page_discovery'||a.kind==='tab_headings'||a.kind==='exact_heading'||a.kind==='heading_paragraphs')&&o.requirement==='summarize_page'?'read_page':
   a.kind==='navigate'||a.kind==='restore_search'||a.kind==='activate_numbered_tab'||a.kind==='search'||a.kind==='reviewed_search_item'||(a.kind==='item'||a.kind==='named_item')&&a.action==='open'?'page':undefined;
 }
 export function acceptsResourceOutput(o:BoundObjective,key:BrowserResourceOutput['outputKey']){
  const a=o.authority;
- if(key==='read_page'&&a.kind!=='tab')return a.kind==='heading_comparison'||a.kind==='search'&&!!a.section;
+ if(key==='read_page'&&a.kind!=='tab')return a.kind==='heading_comparison'||a.kind==='heading_paragraphs'||a.kind==='search'&&!!a.section;
  if(key==='playback_page'&&a.kind!=='tab')return ['list','summary','page_discovery'].includes(a.kind);
  if(a.kind==='navigate')return key==='tab'&&a.destination.tab==='current';
  if(a.kind==='tab')return ['mute','unmute','zoom_in','zoom_out','zoom_reset','reset_zoom'].includes(a.operation);
@@ -101,7 +103,7 @@ export function compoundSearchObjectives(goal:string){
 
 const trim=(t:string)=>t.trim().replace(/[.!?]+$/,'').trim();
 const normalize=(t:string)=>t.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
-const operations=/\b(?:look(?:ing)? up|give me|give|tell|describe|what does|locate|navigate|visit|view|open|search|find|list|play|watch|draft|write|type|fill|enter|send|submit|prompt|ask|scroll|summarize|compare|show|read|summarizing|mute|unmute|zoom|reset|switch|create)\b/i;
+const operations=/\b(?:look(?:ing)? up|give me|give|tell|describe|what does|locate|navigate|visit|view|open|search|find|list|play|watch|draft|write|type|fill|enter|send|submit|prompt|ask|scroll|summarize|compare|show|quote|read|summarizing|mute|unmute|zoom|reset|switch|create)\b/i;
 const leadingOperation=/^(?:open|visit|view|search|look(?:ing)? up|find|locate|list|show|describe|summari[sz]e|summarizing|give|play|watch|draft|mute|unmute|zoom|reset|switch)\b/i;
 const sideEffects=/\b(?:click|send|delete|purchase|submit|pay|change|upload|download|sign in|log in|archive|unsubscribe)\b/i;
 // These phrases select an observed search result, never a website name.
@@ -151,6 +153,27 @@ export function summaryAuthority(clause:string):Extract<SourceAuthority,{kind:'s
  )?.trim().replace(/^["“']|["”']$/g,'').replace(/,$/,'').trim();
  if(!heading||forbidden.test(heading)||/[@<>\r\n]|https?:|(?:^|\s)(?:my|our)\s/is.test(heading))return;
  return {...base,heading};
+}
+
+/** Authorizes only a uniquely matching rendered heading in the current
+ * document. Quoted title stays authored data, never another objective. */
+function exactHeadingAuthority(source:string):Extract<SourceAuthority,{kind:'exact_heading'}>|undefined{
+ const match=/^(?:find|locate) (?:the )?(?:exact )?heading (?:titled|called) (["“])([^"“”]{1,88})(["”]) (?:on|in|within) (?:this|the current) (?:page|document|tab)$/i.exec(source);
+ if(!match||objectiveQuoteEnds[match[1]]!==match[3])return;
+ const heading=match[2].trim();
+ if(!heading||/[<>@\u0000-\u001f\u007f]/u.test(heading)||forbidden.test(heading)||/https?:|(?:^|\s)(?:my|our)\s/i.test(heading))return;
+ return {kind:'exact_heading',heading};
+}
+function boundParagraphCount(source:string){
+ const match=/^(?:quote|show(?: me)?) the next (one|two|three|four|[1-4]) paragraphs? (?:under|beneath) that heading(?: (?:on|in) (?:this|the current) page)?$/i.exec(source);
+ return match?['one','two','three','four'].indexOf(match[1].toLowerCase())+1||Number(match[1]):undefined;
+}
+
+/** A heading-and-quote lane must not degrade into another planner. */
+export function exactHeadingCompoundRequest(goal:string){
+ const source=clauseMask(goal);
+ return !!source&&/^(?:find|locate) (?:the )?(?:exact )?heading (?:titled|called) /i.test(stripPoliteness(source.trim()))&&
+  /\b(?:quote|show)\b.{0,100}\bthat heading\b/i.test(source);
 }
 
 function catalogQuery(clause:string){
@@ -213,14 +236,14 @@ function hasClosedOperand(source:string):boolean{
 // Reflow is opt-in for provider proposals. The provider can identify where
 // readable instructions begin and end, but cannot grant an extra effect,
 // omit a user constraint, mutate any operand or supply rewritten commands.
-const connector=/(?:^|[\s,;.!?])(?:and[, ]+)?(?:once (?:you(?:'|’)re done(?: with that)?|that(?:'|’)s done)|after you(?:'|’)ve done that|when you(?:'|’)re done(?: with that)?|with that (?:done|complete)|as a (?:next|final) step)(?=$|[\s,;.!?])/i;
+const connector=/(?:^|[\s,;.!?])(?:and[, ]+)?(?:once (?:you(?:'|’)re done(?: with that)?|that(?:'|’)s done)|after you(?:'|’)ve done that|after you (?:finish|complete) (?:that|the first read|the previous step)|when you(?:'|’)re done(?: with that)?|with that (?:done|complete)|as a (?:next|final) step)(?=$|[\s,;.!?])/i;
 const punctuation=/^[\s,;.!?]*$/u;
 const readCapabilities=new Set(['summarize_page','list_items']);
 
 export function possibleModelObjectiveCompound(goal:string){
  const masked=clauseMask(goal);
  return !!masked&&connector.test(masked)&&!forbidden.test(goal)&&!sideEffects.test(goal)&&
-  Array.from(masked.matchAll(/\b(?:describe|summari[sz]e|find|locate|list|show|overview|summary|what does)\b/gi)).length>=2;
+  Array.from(masked.matchAll(/\b(?:describe|summari[sz]e|find|locate|list|show|quote|overview|summary|what does)\b/gi)).length>=2;
 }
 
 function modelObjectiveClauses(entries:readonly WireObjective[],goal:string):string[]|undefined{
@@ -354,6 +377,15 @@ function bindObjectiveEntries(entries:readonly WireObjective[],goal:string,bindS
     !entries.slice(0,entries.indexOf(entry)).some(v=>v.capability==='list_items'))
    return done({...base,requirement:'list_items',authority:{kind:'list',count:args.count}});
   if(capability==='summarize_page'&&typeof args.instruction==='string'&&goalContains(rawClause,args.instruction)){
+   const headingFlow=exactHeadingCompoundRequest(goal);
+   const exact=headingFlow?exactHeadingAuthority(clause):undefined,number=headingFlow?boundParagraphCount(clause):undefined;
+   if(exact||number){
+    if(args.instruction!==entry.source||source!==rawClause)return done(fallback(clause,id,dependsOn));
+    if(exact)return done({...base,requirement:'summarize_page',authority:exact});
+    if(last?.authority.kind!=='exact_heading'||dependsOn.length!==1||dependsOn[0]!==last.id)return done(fallback(clause,id,dependsOn));
+    return done({...base,requirement:'summarize_page',authority:{kind:'heading_paragraphs',heading:last.authority.heading,producer:last.id,count:number!},
+     input:{type:'objective_output',objectiveId:last.id,revision:1,outputKey:'read_page'}});
+   }
    const discovery=pageDiscoveryAuthority(clause);
    if(discovery)return done({...base,requirement:'summarize_page',authority:{kind:'page_discovery',query:discovery.query}});
    const authority=summaryAuthority(clause);
@@ -474,7 +506,7 @@ export function localObjectiveProposal(goal:string):WireObjective[]|undefined{
   const summary=summaryAuthority(source);
   const discovery=pageDiscoveryAuthority(command);
   const search=catalogAuthority(command);
-  if(discovery)entries.push({...base,capability:'summarize_page',args:{instruction:source}});
+  if(exactHeadingCompoundRequest(goal)&&(exactHeadingAuthority(command)||boundParagraphCount(command))||discovery)entries.push({...base,capability:'summarize_page',args:{instruction:source}});
   else if(search)entries.push({...base,capability:'catalog_search',args:{query:search.query,placement:search.placement}});
   else if(tab&&compoundTabCount(tab)&&tab.operation!=='back')entries.push({...base,capability:'tab',args:{operation:tab.operation,count:tab.count}});
   else if(reviewed)entries.push({...base,capability:'open_link',args:{reference:reviewed[1],selector:null,placement:requestedTab(source,'current')}});

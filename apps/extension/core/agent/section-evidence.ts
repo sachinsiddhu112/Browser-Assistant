@@ -1,10 +1,10 @@
 export type SectionEvidence=
- | {status:'verified';heading:string;excerpts:string[]}
+ | {status:'verified';heading:string;excerpts:string[];headingWitness?:string}
  | {status:'missing'|'ambiguous'|'unavailable'};
 
 /** Isolated-world read-only capture. Keep this function self-contained for executeScript.
  * An authorized call site must still enforce origin, document and provider policy. */
-export function captureSectionEvidence(expectedUrl:string,heading:string|number,paragraphsOnly=false,exactHeading=false,exactParagraphLimit=4):SectionEvidence{
+export function captureSectionEvidence(expectedUrl:string,heading:string|number,paragraphsOnly=false,exactHeading=false,exactParagraphLimit=4,witnessHeading=false):SectionEvidence{
  let url:URL;
  try{url=new URL(expectedUrl)}catch{return {status:'unavailable'}}
  if(url.protocol!=='https:'||url.username||url.password||location.href!==expectedUrl||
@@ -32,7 +32,7 @@ export function captureSectionEvidence(expectedUrl:string,heading:string|number,
   // A definite miss is only about eligible rendered headings in the current
   // primary document. Incomplete or inaccessible page state is not a miss.
   const roots=Array.from(document.querySelectorAll<HTMLElement>(mains));
-  if(typeof heading!=='string'||!paragraphsOnly||!Number.isInteger(exactParagraphLimit)||exactParagraphLimit<1||exactParagraphLimit>4||document.readyState!=='complete'||document.visibilityState!=='visible'||
+  if(typeof heading!=='string'||!paragraphsOnly||!Number.isInteger(exactParagraphLimit)||exactParagraphLimit<(witnessHeading?0:1)||exactParagraphLimit>4||document.readyState!=='complete'||document.visibilityState!=='visible'||
      roots.length>80||!roots.some(rendered)||document.querySelector('dialog[open],[aria-modal="true"]')||
      roots.some(root=>rendered(root)&&(root.matches('[aria-busy="true"]')||
       root.querySelector('[aria-busy="true"],[data-loading="true"],[role="progressbar"],iframe'))))return {status:'unavailable'};
@@ -96,6 +96,17 @@ export function captureSectionEvidence(expectedUrl:string,heading:string|number,
  }
  if(!selected)return {status:'missing'};
  const {node:anchor,isRegion}=selected;
+ let headingWitness:string|undefined;
+ if(witnessHeading){
+  if(!exactHeading||isRegion)return {status:'unavailable'};
+  // The extension's isolated world owns this identity; a same-label node
+  // inserted later does not inherit the replaced heading's receipt.
+  const isolated=globalThis as typeof globalThis & {baHeadingWitness?:WeakMap<HTMLElement,string>};
+  const witnesses=isolated.baHeadingWitness??=new WeakMap();
+  headingWitness=witnesses.get(anchor)??crypto.randomUUID();
+  witnesses.set(anchor,headingWitness);
+  if(exactParagraphLimit===0)return {status:'verified',heading:selected.label.slice(0,200),excerpts:[],headingWitness};
+ }
  const main=anchor.closest<HTMLElement>(mains);
  if(!main)return {status:'unavailable'};
  const region=anchor.closest<HTMLElement>(regions);
@@ -132,7 +143,7 @@ export function captureSectionEvidence(expectedUrl:string,heading:string|number,
   excerpts.push(excerpt);total+=excerpt.length;
   if(excerpts.length>=(exactHeading?exactParagraphLimit:8)||total>=1800)break;
  }
- return excerpts.length||exactHeading?{status:'verified',heading:selected.label.slice(0,200),excerpts}:{status:'unavailable'};
+ return excerpts.length||exactHeading?{status:'verified',heading:selected.label.slice(0,200),excerpts,...(headingWitness?{headingWitness}:{})}:{status:'unavailable'};
 }
 
 /** Read only: an exact, uniquely identified same-origin documentation link.

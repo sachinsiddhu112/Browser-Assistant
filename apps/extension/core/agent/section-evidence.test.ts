@@ -180,3 +180,18 @@ describe('exact current-document predicate captures',()=>{
   expect(captureSectionEvidence(url,'Install',true,true,2)).toEqual({status:'unavailable'});
  });
 });
+
+it('issues a stable exact heading witness without reading paragraphs, but never transfers it to a same-label node',()=>{
+ vi.stubGlobal('baHeadingWitness',new WeakMap());
+ mock([heading('Install'),para('First authored paragraph.'),para('Second authored paragraph.'),para('Do not include a third.')]);
+ const a=captureSectionEvidence(url,'Install',true,true,0,true);
+ expect(a).toMatchObject({status:'verified',heading:'Install',excerpts:[]});
+ if(a.status!=='verified'||!a.headingWitness)throw Error('Missing heading witness');
+ expect(captureSectionEvidence(url,'Install',true,true,2,true)).toEqual({
+  status:'verified',heading:'Install',excerpts:['First authored paragraph.','Second authored paragraph.'],headingWitness:a.headingWitness,
+ });
+ mock([heading('Install'),para('Replacement content.'),para('More replacement content.')]);
+ const replacement=captureSectionEvidence(url,'Install',true,true,2,true);
+ expect(replacement).toMatchObject({status:'verified',heading:'Install'});
+ expect(replacement).not.toMatchObject({headingWitness:a.headingWitness});
+});

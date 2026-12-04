@@ -18,10 +18,10 @@ const sections='<main>'+headings.map((title,index)=>'<h2>'+title+'</h2>'+
 type Fixture={
  context:BrowserContext;worker:Worker;page:Page;panel:Page;visits:string[];tabId:number;
  route:(url:string|RegExp,body:string)=>Promise<void>;
- run:(command:string)=>Promise<void>; verified:(count:number)=>Promise<void>;approve:(url:string)=>Promise<void>;
+ run:(command:string)=>Promise<void>; verified:(count:number)=>Promise<void>;partial:(count:number,required:number)=>Promise<void>;approve:(url:string)=>Promise<void>;
 };
 const test=base.extend<{browserFixture:Fixture}>({
- browserFixture:async({},use)=>{
+ browserFixture:async({},use,info)=>{
   const directory=await mkdtemp(resolve(tmpdir(),'assistant-novel-compounds-'));
   const extension=resolve('apps/extension/.output/chrome-mv3-test');
   let context:BrowserContext|undefined;
@@ -53,20 +53,34 @@ const test=base.extend<{browserFixture:Fixture}>({
       return JSON.stringify({points:input.excerpts.slice(0,input.count)});
      }})}});
    });
+   let started=0;
+   let sample:{outcome:'completed'|'partial';verifiedObjectives:number;requiredObjectives:number;taskResultMs:number}|undefined;
+   const record=(outcome:'completed'|'partial',verifiedObjectives:number,requiredObjectives:number)=>{
+    if(!started||sample)throw Error('Expected exactly one instrumented compound execution');
+    sample={outcome,verifiedObjectives,requiredObjectives,taskResultMs:Math.round(performance.now()-started)};
+   };
    const run=async(command:string)=>{
     await panel.getByRole('textbox',{name:'Command'}).fill(command);
-    await page.bringToFront();await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+    await page.bringToFront();started=performance.now();await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
    };
    const verified=async(count:number)=>{
     await expect(panel.locator('.task-outcome summary')).toHaveText('Outcome: completed ('+count+'/'+count+' verified)',{timeout:15000});
     expect(await panel.evaluate(()=>(globalThis as any).novelFixture.cloud)).toBe(0);
+    record('completed',count,count);
+   };
+   const partial=async(count:number,required:number)=>{
+    await expect(panel.locator('.task-outcome summary')).toHaveText('Outcome: partially completed ('+count+'/'+required+' verified)');
+    record('partial',count,required);
    };
    const approve=async(url:string)=>{
     const review=panel.getByRole('region',{name:'Website access review'});
     await expect(review).toContainText(url);
     await review.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
    };
-   await use({context:browser,worker,page,panel,visits,tabId,route,run,verified,approve});
+   await use({context:browser,worker,page,panel,visits,tabId,route,run,verified,partial,approve});
+   const tags=info.tags.filter(tag=>/^@NC-(?:0[1-9]|1[01])$/.test(tag));
+   if(tags.length===1&&sample)
+    await info.attach('verified-novel-compound-v1',{contentType:'application/json',body:JSON.stringify({id:tags[0].slice(1),...sample})});
   }finally{await context?.close();await rm(directory,{recursive:true,force:true})}
  },
 });
@@ -79,9 +93,9 @@ async function tabState(worker:Worker,tabId:number){
 }
 
 for(const row of [
- {command:'Find eviction policies within this document; then zoom in on this tab', count:2, evidence:'Eviction policies', muted:false, zoom:1.1},
- {command:'Find retry budget on this page; then mute this tab; then zoom out on this page', count:3, evidence:'Retry budget', muted:true, zoom:0.9},
-] as const)test(row.command,async({browserFixture:f})=>{
+ {tag:'@NC-01',command:'Find eviction policies within this document; then zoom in on this tab', count:2, evidence:'Eviction policies', muted:false, zoom:1.1},
+ {tag:'@NC-02',command:'Find retry budget on this page; then mute this tab; then zoom out on this page', count:3, evidence:'Retry budget', muted:true, zoom:0.9},
+] as const)test(row.command,{tag:row.tag},async({browserFixture:f})=>{
  const tabs=f.context.pages().length;
  await f.run(row.command);
  await f.verified(row.count);
@@ -93,7 +107,7 @@ for(const row of [
  expect(f.context.pages()).toHaveLength(tabs);
 });
 
-test('Find the Storage limits heading and show the next two paragraphs; then reset the tab zoom',async({browserFixture:f})=>{
+test('Find the Storage limits heading and show the next two paragraphs; then reset the tab zoom',{tag:'@NC-03'},async({browserFixture:f})=>{
  await f.route(sourceUrl,sections);
  await f.page.reload();
  await f.worker.evaluate(async id=>{await chrome.tabs.setZoomSettings(id,{mode:'automatic',scope:'per-tab'});await chrome.tabs.setZoom(id,1.25)},f.tabId);
@@ -108,7 +122,7 @@ test('Find the Storage limits heading and show the next two paragraphs; then res
  expect(f.visits).toEqual([sourceUrl,sourceUrl]);
 });
 
-test('Summarize the third section in four points; then unmute this tab',async({browserFixture:f})=>{
+test('Summarize the third section in four points; then unmute this tab',{tag:'@NC-04'},async({browserFixture:f})=>{
  await f.route(sourceUrl,sections);
  await f.page.reload();
  await f.worker.evaluate(id=>chrome.tabs.update(id,{muted:true}),f.tabId);
@@ -122,7 +136,7 @@ test('Summarize the third section in four points; then unmute this tab',async({b
  expect(f.visits).toEqual([sourceUrl,sourceUrl]);
 });
 
-test('Search Google for Rust lifetime elision; then find Handbook on this page',async({browserFixture:f})=>{
+test('Search Google for Rust lifetime elision; then find Handbook on this page',{tag:'@NC-05'},async({browserFixture:f})=>{
  const search=google+'?q=Rust%20lifetime%20elision';
  await f.route(search,'<main><div id="search"><a href="https://example.org/handbook"><h3>Rust Handbook</h3></a></div><p>Handbook notes on lifetime elision.</p></main>');
  const tabs=f.context.pages().length;
@@ -134,7 +148,7 @@ test('Search Google for Rust lifetime elision; then find Handbook on this page',
  expect(f.context.pages()).toHaveLength(tabs);
 });
 
-test('Search Google for CSS anchor positioning; then list the first three results; then open the second result',async({browserFixture:f})=>{
+test('Search Google for CSS anchor positioning; then list the first three results; then open the second result',{tag:'@NC-06'},async({browserFixture:f})=>{
  const search=google+'?q=CSS%20anchor%20positioning';
  const chosen='https://example.org/second';
  await f.route(search,'<main><div id="search">'+['first','second','third','fourth'].map(label=>
@@ -152,7 +166,7 @@ test('Search Google for CSS anchor positioning; then list the first three result
  expect(f.context.pages()).toHaveLength(tabs);
 });
 
-test('Open GitHub in this tab; then find Changelog in this document; then zoom in',async({browserFixture:f})=>{
+test('Open GitHub in this tab; then find Changelog in this document; then zoom in',{tag:'@NC-07'},async({browserFixture:f})=>{
  const destination='https://github.com/';
  await f.route(destination,'<main><h1>Release Changelog</h1><p>Versioned notes for browser users.</p></main>');
  const tabs=f.context.pages().length;
@@ -170,7 +184,7 @@ test('Open GitHub in this tab; then find Changelog in this document; then zoom i
  expect(f.context.pages()).toHaveLength(tabs);
 });
 
-test('Open a blank tab; then mute this tab; then zoom out',async({browserFixture:f})=>{
+test('Open a blank tab; then mute this tab; then zoom out',{tag:'@NC-08'},async({browserFixture:f})=>{
  const tabs=f.context.pages().length;
  await f.panel.evaluate(()=>{
   const state={zoomWrites:0};Object.assign(globalThis,{blankFixture:state});
@@ -180,7 +194,7 @@ test('Open a blank tab; then mute this tab; then zoom out',async({browserFixture
  const newPage=f.context.waitForEvent('page');
  await f.run('Open a blank tab; then mute this tab; then zoom out');
  const opened=await newPage;
- await expect(f.panel.locator('.task-outcome summary')).toHaveText('Outcome: partially completed (2/3 verified)');
+ await f.partial(2,3);
  await expect(f.panel.locator('.result-message')).toContainText('Select a regular HTTPS page before zooming.');
  expect(await f.panel.evaluate(()=>(globalThis as any).novelFixture.cloud)).toBe(0);
  expect(f.context.pages()).toHaveLength(tabs+1);
@@ -193,7 +207,7 @@ test('Open a blank tab; then mute this tab; then zoom out',async({browserFixture
  expect(await f.panel.evaluate(()=>(globalThis as any).blankFixture.zoomWrites)).toBe(0);
 });
 
-test('Search YouTube for Berlin tram sounds; then play the second video; then find Credits on this page',async({browserFixture:f})=>{
+test('Search YouTube for Berlin tram sounds; then play the second video; then find Credits on this page',{tag:'@NC-09'},async({browserFixture:f})=>{
  const origin='https://www.youtube.com';
  const search=origin+'/results?search_query=Berlin%20tram%20sounds';
  const target=origin+'/watch?v=lmnopqrstuv';
@@ -224,7 +238,7 @@ test('Search YouTube for Berlin tram sounds; then play the second video; then fi
  expect(f.context.pages()).toHaveLength(tabs);
 });
 
-test('Search Google for SQLite covering indexes; then open the third result in a new tab; then summarize the second section in three points',async({browserFixture:f})=>{
+test('Search Google for SQLite covering indexes; then open the third result in a new tab; then summarize the second section in three points',{tag:'@NC-10'},async({browserFixture:f})=>{
  const search=google+'?q=SQLite%20covering%20indexes';
  const selected='https://example.org/index-guide';
  await f.route(search,'<main><div id="search"><a href="https://example.org/getting-started"><h3>First SQLite guide</h3></a>'+
@@ -264,7 +278,7 @@ test('Search Google for SQLite covering indexes; then open the third result in a
  expect(f.context.pages()).toHaveLength(tabs+1);
 });
 
-test('Run task opens one reviewed tab, verifies two zoom increments on that tab, then mutes it',async({browserFixture:f})=>{
+test('Run task opens one reviewed tab, verifies two zoom increments on that tab, then mutes it',{tag:'@NC-11'},async({browserFixture:f})=>{
  const target='https://example.org/counted-setting';
  await f.route(target,'<main><h1>Counted settings destination</h1></main>');
  await f.worker.evaluate(()=>{

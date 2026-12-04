@@ -131,3 +131,16 @@ it('recovers an interrupted simple router receipt only from its own lane',()=>{
   taskId:scope.taskId,attempts:[{taskId:scope.taskId,actionId:1,objectiveId:'o1',objectiveRevision:1,operation:'router_navigate',phase:'uncertain'}],
  });
 });
+
+it('requires verified tab-scoped preparation and preserves it when an attempted zoom is interrupted',()=>{
+ const ledger=new SessionAttempts(scope);
+ const graph=[{id:'o1',requirement:'router_zoom_settings',dependsOn:[]},{id:'o2',requirement:'router_zoom',dependsOn:['o1']}];
+ const preparation=attempt({operation:'router_zoom_settings',objectives:graph});
+ const zoom=attempt({actionId:2,objectiveId:'o2',operation:'router_zoom',objectives:graph});
+ ledger.record(preparation);
+ expect(()=>ledger.record(zoom)).toThrow(/required objective/);
+ ledger.record({...preparation,phase:'verified',objectiveVerified:true});
+ ledger.record(zoom);
+ expect(interruptedGuidedAttempts(ledger.snapshot(),scope.taskId,'router')?.attempts.map(row=>[row.operation,row.phase]))
+  .toEqual([['router_zoom_settings','verified'],['router_zoom','uncertain']]);
+});

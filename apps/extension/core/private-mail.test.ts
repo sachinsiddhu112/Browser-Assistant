@@ -1,5 +1,5 @@
 import {describe,expect,it,vi} from 'vitest';
-import {applicationEvidenceCriteria,captureApplicationEvidence,gmailApplicationQuestion,applicationMailboxAdvance,sameApplicationMailbox,mailboxPage,mailPreviewCount,nextApplicationEvidencePage,reconcilesApplicationPage,privateMailbox,requestsTodayApplications,requestsOpenApplicationMessage,requestsUnreadApplicationReview,requestsAmbiguousApplicationReview,verifiedApplicationReviewTargets} from './private-mail';
+import {applicationEvidenceCriteria,captureApplicationEvidence,gmailApplicationQuestion,applicationMailboxAdvance,sameApplicationMailbox,mailboxPage,mailPreviewCount,nextApplicationEvidencePage,reconcilesApplicationPage,privateMailbox,requestsTodayApplications,requestsOpenApplicationMessage,requestsVisibleApplicationThread,requestsUnreadApplicationReview,requestsAmbiguousApplicationReview,verifiedApplicationReviewTargets} from './private-mail';
 describe('local inbox preview',()=>{
  it('recognizes common count and preview requests without interpreting mutations',()=>{
   expect(mailPreviewCount('read first five mails')).toBe(5);
@@ -106,6 +106,17 @@ it('requires an explicit open Gmail confirmation request without unrelated effec
  for(const request of ['Check Gmail for confirmations','Check this Gmail email for a job application receipt and forward it',
   'Read the open email for a job application receipt','Do not check this Gmail message for a job application confirmation']){
   expect(requestsOpenApplicationMessage(request)).toBe(false);
+ }
+});
+
+it('requires explicit visible-thread scope and does not authorize opening unread bodies',()=>{
+ expect(requestsVisibleApplicationThread("Check visible messages in this Gmail thread for today's application confirmations")).toBe(true);
+ expect(requestsVisibleApplicationThread("Please inspect the already expanded message bodies in the open Gmail thread for job application receipts")).toBe(true);
+ for(const request of ["Read all messages in this Gmail thread for application confirmations",
+  "Check visible messages in this Gmail thread for application confirmations and mark them unread",
+  "Check this Gmail message for an application receipt",
+  "Open visible messages in this Gmail thread for application confirmations"]){
+  expect(requestsVisibleApplicationThread(request)).toBe(false);
  }
 });
 

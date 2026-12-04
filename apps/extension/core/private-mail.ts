@@ -117,6 +117,12 @@ export function requestsTodayApplications(text:string){return !!applicationEvide
 export function requestsOpenApplicationMessage(raw:string){
  return /^(?:(?:please|could you|can you) )*(?:check|read|inspect) (?:this|the open|the current) gmail (?:message|email) for (?:a |an |today[’']s )?(?:job )?application (?:receipt|confirmation)[.!?]*$/i.test(raw.trim());
 }
+/** Explicitly opts into reading only the already-rendered distinct bodies in an open thread.
+ * Opening a supposedly read list row can still mark a newly delivered child message as read. */
+export function requestsVisibleApplicationThread(raw:string){
+ return /^(?:(?:please|could you|can you)\s+)*(?:check|read|inspect) (?:the )?(?:already expanded|visible) (?:messages|message bodies) in (?:this|the open|the current) gmail thread for (?:today[’']s )?(?:job )?application (?:receipts|confirmations)[.!?]*$/i.test(raw.trim());
+}
+
 
 /** Fingerprint changes can verify pagination only within the original
  * account and mailbox view, never a thread or another Gmail account. */
@@ -181,7 +187,7 @@ export function verifiedApplicationReviewTargets(
 type ReviewCapture={kind:'candidate';review:UnreadReview}|{kind:'shortlist';reviews:UnreadReview[]}|{kind:'clicked'};
 type ProgressiveApplicationReview={limit:number;approved?:UnreadReview|null;inspectOnly?:boolean};
 type ApplicationPageRange={first:number;last:number;total?:number};
-export type ApplicationEvidence={companies:string[];scanned:number;ambiguous:number;missingDate?:number;missingEmployer?:number;conflictingDates?:number;conflictingEmployers?:number;unreadable?:number;otherDateReceipts?:number;verifiedReceiptRows?:number;excluded?:{declined:number;recruiting:number;other:number};hasMore:boolean;fingerprint:string;rowFingerprint?:string;advanced?:true;review?:ReviewCapture;coverage?:{rendered:number;uninspected:number;duplicate:number;expected?:number;range?:ApplicationPageRange}};
+export type ApplicationEvidence={companies:string[];scanned:number;ambiguous:number;missingDate?:number;missingEmployer?:number;conflictingDates?:number;conflictingEmployers?:number;unreadable?:number;otherDateReceipts?:number;verifiedReceiptRows?:number;excluded?:{declined:number;recruiting:number;other:number};hasMore:boolean;fingerprint:string;rowFingerprint?:string;visibleBodies?:number;advanced?:true;review?:ReviewCapture;coverage?:{rendered:number;uninspected:number;duplicate:number;expected?:number;range?:ApplicationPageRange}};
 
 /** After an Older click, a visible Gmail range must prove the exact next
  * window. Fixtures/UI states without a prior range fall back to the
@@ -201,9 +207,10 @@ export function reconcilesApplicationPage(previous:ApplicationEvidence,current:A
 }
 /** Read rendered Gmail rows or an explicitly requested already opened message. Match structured dates and conservative
  * receipt language; never guess from the sender when the employer is unclear. */
-export function captureApplicationEvidence(expectedUrl:string,today:string,advanceFrom?:string|null,openedMessage=false,reviewedSubject?:string|null,progressive?:ProgressiveApplicationReview):ApplicationEvidence|null{
+export function captureApplicationEvidence(expectedUrl:string,today:string,advanceFrom?:string|null,openedMessage:boolean|'visible-thread'=false,reviewedSubject?:string|null,progressive?:ProgressiveApplicationReview):ApplicationEvidence|null{
  if(location.origin!=='https://mail.google.com'||location.href!==expectedUrl||!/^\d{4}-\d{2}-\d{2}$/.test(today))return null;
- if(reviewedSubject!=null&&(!openedMessage||!reviewedSubject||reviewedSubject.length>160))return null;
+ const visibleThread=openedMessage==='visible-thread';
+ if(reviewedSubject!=null&&(openedMessage!==true||!reviewedSubject||reviewedSubject.length>160))return null;
  if(openedMessage&&(advanceFrom!=null||!/^https:\/\/mail\.google\.com\/mail\/u\/\d+\/#(?:inbox|all)\/[a-z0-9_-]{8,120}$/i.test(expectedUrl)))return null;
  if(progressive&&(openedMessage||advanceFrom!=null||!Number.isInteger(progressive.limit)||progressive.limit<1||progressive.limit>3||
     !/^https:\/\/mail\.google\.com\/mail\/u\/\d+\/#(?:inbox|all)(?:\/p[1-9]\d*)?$/i.test(expectedUrl)))return null;
@@ -254,83 +261,102 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
  let hash=2166136261,rowHash=2166136261;
  const rowKeys:string[]=[];
  const fingerprint=(s:string)=>{for(const c of s)hash=Math.imul(hash^c.charCodeAt(0),16777619)};
- let bodySource:{row:Element;node:Element;subject:string;body:string;parts:string[];structured:string[];structuredConflict:boolean}|undefined;
+ type BodySource={row:Element;node:Element;subject:string;body:string;parts:string[];structured:string[];structuredConflict:boolean};
+ const bodySources=new Map<Element,BodySource>();
+ let visibleBodies:number|undefined;
  if(openedMessage){
   const headings=[...main.querySelectorAll('h2.hP,.hP[role="heading"]')].filter(visible);
   const bodies=[...main.querySelectorAll('.a3s.aiL')].filter(node=>visible(node)&&!node.closest('blockquote,.gmail_quote,[data-private],[data-sensitive]'));
-  if(headings.length!==1||bodies.length!==1)return null;
-  const node=bodies[0],row=node.closest('[data-message-id]');
+  if(headings.length!==1||!bodies.length||(!visibleThread&&bodies.length!==1)||bodies.length>12)return null;
   const subject=read(headings[0]);
-  if(!row||!main.contains(row)||!subject||reviewedSubject!=null&&subject!==reviewedSubject)return null;
-  // Read only the already expanded message. Exclude quoted history, hidden
-  // sections, links, attachments and interactive controls before looking for evidence.
-  const exclusion='blockquote,.gmail_quote,.gmail_signature,[hidden],[aria-hidden="true"],[data-private],[data-sensitive],a[href],form,input,textarea,script,style,iframe';
-  const walker=document.createTreeWalker(node,NodeFilter.SHOW_TEXT);
-  const parts:string[]=[],blocks=new Map<Element,string[]>(),omitted=new Set<Element>();
-  let chars=0,visited=0,next:Node|null;
-  while((next=walker.nextNode())){
-   if(++visited>500||parts.length>=140||chars>=2400)return null;
-   const parent=next.parentElement;
-   if(!parent)continue;
-   const group=parent.closest('p,li,td,th,dt,dd,div,section,h1,h2,h3,h4,[role="heading"]')??parent;
-   const hidden=parent.closest(exclusion);
-   if(hidden||!visible(parent)){
-    if((hidden&&hidden!==group&&group.contains?.(hidden))||!hidden&&!visible(parent))omitted.add(group);
-    continue;
-   }
-   const text=(next.textContent??'').replace(/\s+/g,' ').trim();
-   if(text.length+chars>2400)return null;
-   if(text){
-    const values=blocks.get(group)??[];values.push(text);blocks.set(group,values);
-    parts.push(text);chars+=text.length+1;
+  if(!subject||reviewedSubject!=null&&subject!==reviewedSubject)return null;
+  if(visibleThread)visibleBodies=bodies.length;
+  const byId=new Set<string>();
+  // Verify the whole bounded candidate set before reading any body. A reused
+  // identity or nested message containers make the source scope ambiguous.
+  const messages=bodies.map(node=>({node,row:node.closest('[data-message-id]')}));
+  for(const {node,row} of messages){
+   if(!row||!main.contains(row))return null;
+   if(visibleThread){
+    const id=row.getAttribute('data-message-id');
+    if(!id||id.length>160||byId.has(id)||messages.some(other=>other.node!==node&&other.row&&
+       (row.contains(other.row)||other.row.contains(row))))return null;
+    byId.add(id);fingerprint(JSON.stringify(['message',id]));
    }
   }
-  if(!parts.length)return null;
-  // A structured receipt supplies an explicit employer *and* status from
-  // the same rendered details section. Join only visible text within that
-  // section and original field/row, never adjacent headings, footers or quotes.
-  const renderedBlocks=[...blocks].filter(([group])=>!omitted.has(group))
-   .map(([group,values])=>({group,text:values.join(' ')}));
-  const structured:string[]=[];
-  let structuredConflict=false;
-  const sections=new Map<Element,{headings:string[];fields:Map<Element,string[]>}>();
-  for(const {group,text} of renderedBlocks){
-   const section=group.closest('section,[role="region"]');
-   if(!section||section===node||!node.contains(section))continue;
-   const proof=sections.get(section)??{headings:[],fields:new Map<Element,string[]>()};
-   if(group.matches('h1,h2,h3,h4,[role="heading"]'))proof.headings.push(text);
-   else {
-    const field=group.closest('tr')??group;
-    if(section.contains(field)){
-     const fragments=proof.fields.get(field)??[];
-     fragments.push(text);proof.fields.set(field,fragments);
+  for(const {node,row} of messages.slice(0,3)){
+   if(!row)return null;
+   // Read only the already expanded message. Exclude quoted history, hidden
+   // sections, links, attachments and interactive controls before looking for evidence.
+   const exclusion='blockquote,.gmail_quote,.gmail_signature,[hidden],[aria-hidden="true"],[data-private],[data-sensitive],a[href],form,input,textarea,script,style,iframe';
+   const walker=document.createTreeWalker(node,NodeFilter.SHOW_TEXT);
+   const parts:string[]=[],blocks=new Map<Element,string[]>(),omitted=new Set<Element>();
+   let chars=0,visited=0,next:Node|null;
+   while((next=walker.nextNode())){
+    if(++visited>500||parts.length>=140||chars>=2400)return null;
+    const parent=next.parentElement;
+    if(!parent)continue;
+    const group=parent.closest('p,li,td,th,dt,dd,div,section,h1,h2,h3,h4,[role="heading"]')??parent;
+    const hidden=parent.closest(exclusion);
+    if(hidden||!visible(parent)){
+     if((hidden&&hidden!==group&&group.contains?.(hidden))||!hidden&&!visible(parent))omitted.add(group);
+     continue;
+    }
+    const text=(next.textContent??'').replace(/\s+/g,' ').trim();
+    if(text.length+chars>2400)return null;
+    if(text){
+     const values=blocks.get(group)??[];values.push(text);blocks.set(group,values);
+     parts.push(text);chars+=text.length+1;
     }
    }
-   sections.set(section,proof);
-  }
-  for(const {headings,fields} of sections.values()){
-   if(headings.length!==1||!/^(?:job )?(?:application|submission) (?:confirmation|details|summary)$/i.test(headings[0]))continue;
-   const employers:string[]=[],statuses:string[]=[];
-   for(const [field,fragments] of fields){
-    const text=field.matches('tr')&&fragments.length===2?fragments[0]+': '+fragments[1]:fragments.join(' ');
-    const employer=/^(?:employer|company|hiring organi[sz]ation)\s*:\s*(.{2,80})$/iu.exec(text)?.[1];
-    const status=/^(?:application |submission )?status\s*:\s*(.{1,80})$/i.exec(text)?.[1];
-    if(employer)employers.push(employer);
-    if(status)statuses.push(status);
+   if(!parts.length)return null;
+   // A structured receipt supplies an explicit employer *and* status from
+   // the same rendered details section. Join only visible text within that
+   // section and original field/row, never adjacent headings, footers or quotes.
+   const renderedBlocks=[...blocks].filter(([group])=>!omitted.has(group))
+    .map(([group,values])=>({group,text:values.join(' ')}));
+   const structured:string[]=[];
+   let structuredConflict=false;
+   const sections=new Map<Element,{headings:string[];fields:Map<Element,string[]>}>();
+   for(const {group,text} of renderedBlocks){
+    const section=group.closest('section,[role="region"]');
+    if(!section||section===node||!node.contains(section))continue;
+    const proof=sections.get(section)??{headings:[],fields:new Map<Element,string[]>()};
+    if(group.matches('h1,h2,h3,h4,[role="heading"]'))proof.headings.push(text);
+    else {
+     const field=group.closest('tr')??group;
+     if(section.contains(field)){
+      const fragments=proof.fields.get(field)??[];
+      fragments.push(text);proof.fields.set(field,fragments);
+     }
+    }
+    sections.set(section,proof);
    }
-   if(employers.length&&statuses.length&&(employers.length!==1||statuses.length!==1||
-      !/^(?:successfully )?(?:submitted|received)[.!]?$/i.test(statuses[0])))structuredConflict=true;
-   else if(employers.length===1&&statuses.length===1)structured.push(employers[0]);
+   for(const {headings,fields} of sections.values()){
+    if(headings.length!==1||!/^(?:job )?(?:application|submission) (?:confirmation|details|summary)$/i.test(headings[0]))continue;
+    const employers:string[]=[],statuses:string[]=[];
+    for(const [field,fragments] of fields){
+     const text=field.matches('tr')&&fragments.length===2?fragments[0]+': '+fragments[1]:fragments.join(' ');
+     const employer=/^(?:employer|company|hiring organi[sz]ation)\s*:\s*(.{2,80})$/iu.exec(text)?.[1];
+     const status=/^(?:application |submission )?status\s*:\s*(.{1,80})$/i.exec(text)?.[1];
+     if(employer)employers.push(employer);
+     if(status)statuses.push(status);
+    }
+    if(employers.length&&statuses.length&&(employers.length!==1||statuses.length!==1||
+       !/^(?:successfully )?(?:submitted|received)[.!]?$/i.test(statuses[0])))structuredConflict=true;
+    else if(employers.length===1&&statuses.length===1)structured.push(employers[0]);
+   }
+   bodySources.set(row,{row,node,subject,body:parts.join(' '),parts:renderedBlocks.map(({text})=>text),structured,structuredConflict});
   }
-  bodySource={row,node,subject,body:parts.join(' '),parts:renderedBlocks.map(({text})=>text),structured,structuredConflict};
  }
  if(progressive&&[...main.querySelectorAll('.a3s.aiL')].some(visible))return null;
  const candidates:{node:HTMLAnchorElement;review:UnreadReview}[]=[];
  const rowUrls=new Map<string,number>();
  const rows:{row:Element;subject:string;snippet:string;threadId:string}[]=[];
  const rowCounts=new Map<string,number>();
- for(const row of bodySource?[bodySource.row]:main.querySelectorAll('tr.zA,[role="row"]')){
+ for(const row of openedMessage?bodySources.keys():main.querySelectorAll('tr.zA,[role="row"]')){
   if(!visible(row))continue;
+  const bodySource=bodySources.get(row);
   // Gmail roles can include headers and grid layout. Count a real thread row
   // even when its subject did not render, but don't count unrelated grid rows.
   const subjectNode=row.querySelector('.bog,.y6 span,[data-thread-subject]');
@@ -354,6 +380,7 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
   rows.push({row,subject,snippet,threadId});
  }
  for(const {row,subject,snippet,threadId} of rows){
+  const bodySource=bodySources.get(row);
   // Stale or duplicate DOM copies can disagree. Neither copy may establish
   // employer evidence, and no stable thread ID leaves this isolated capture.
   fingerprint(threadId+'\u001f'+subject+'\u001f'+snippet+'\u001e');
@@ -457,7 +484,7 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
  fingerprint(rangeText+'|'+rendered+'|'+uninspected);
  const page=String(hash>>>0);
  for(const c of JSON.stringify(rowKeys.sort()))rowHash=Math.imul(rowHash^c.charCodeAt(0),16777619);
- const result={companies:[...named.values()].slice(0,30),scanned,ambiguous,missingDate,missingEmployer,conflictingDates,conflictingEmployers,unreadable,otherDateReceipts,verifiedReceiptRows,excluded,hasMore:hasMore||named.size>30,fingerprint:page,rowFingerprint:String(rowHash>>>0),coverage:{rendered,uninspected,duplicate,...range?{range,expected}:{}}};
+ const result={companies:[...named.values()].slice(0,30),scanned,ambiguous,missingDate,missingEmployer,conflictingDates,conflictingEmployers,unreadable,otherDateReceipts,verifiedReceiptRows,excluded,hasMore:hasMore||named.size>30||visibleBodies!==undefined&&visibleBodies>scanned,...visibleBodies===undefined?{}:{visibleBodies},fingerprint:page,rowFingerprint:String(rowHash>>>0),coverage:{rendered,uninspected,duplicate,...range?{range,expected}:{}}};
  if(progressive){
   if(rendered>150)return null;
   const unique=candidates.filter(({review})=>rowUrls.get(review.url)===1&&

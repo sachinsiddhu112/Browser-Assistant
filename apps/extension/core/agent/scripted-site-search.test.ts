@@ -4,6 +4,7 @@ import {scriptedSiteSearch} from './scripted-site-search';
 const url='https://example.org/search',nonce='12345678-1234-1234-1234-123456789012',query='C++ & React';
 function fixtures(){
  const dispatch=vi.fn();
+ const landmark={querySelectorAll:(_selector:string)=>[] as unknown[]};
  const visible={checkVisibility:()=>true,getBoundingClientRect:()=>({width:80,height:20})};
  class Input {
   id='live-search';name='q';maxLength=-1;disabled=false;readOnly=false;form=null;attributes=[];
@@ -12,7 +13,7 @@ function fixtures(){
   set value(value:string){this.#value=value}
   checkVisibility=visible.checkVisibility;getBoundingClientRect=visible.getBoundingClientRect;
   getAttribute=(name:string)=>name==='aria-controls'?'results':null;
-  closest=(selector:string)=>selector==='search,[role="search"]'?{}:null;
+  closest=(selector:string)=>selector==='search,[role="search"]'?landmark:null;
   matches=()=>false;
   dispatchEvent=dispatch;
  }
@@ -24,7 +25,7 @@ function fixtures(){
  vi.stubGlobal('HTMLInputElement',Input);
  vi.stubGlobal('document',{visibilityState:'visible',querySelector:()=>null,
   querySelectorAll:(selector:string)=>selector==='input[type="search"]'?nodes.inputs:nodes.regions});
- return {dispatch,heading,nodes,Input};
+ return {dispatch,heading,nodes,Input,landmark};
 }
 afterEach(()=>{
  delete (globalThis as {__browserAssistantScriptedSearch?:unknown}).__browserAssistantScriptedSearch;
@@ -58,25 +59,25 @@ it.each(['replaced','disabled','readOnly','ambiguous','changed heading','user in
  expect(dispatch).not.toHaveBeenCalled();
 });
 it('refuses a pre-existing exact result or a protected input',()=>{
- const {dispatch,heading,nodes}=fixtures();
+ const {dispatch,heading,nodes,landmark}=fixtures();
  heading.innerText='Search results for C++ & React';
  expect(probe('capture')).toBe('unavailable');
  heading.innerText='Search documentation';
  const original=nodes.inputs[0].closest;
- nodes.inputs[0].closest=(selector:string)=>selector.includes('[data-private]')?{}:original(selector);
+ nodes.inputs[0].closest=(selector:string)=>selector.includes('[data-private]')?landmark:original(selector);
  expect(probe('capture')).toBe('unavailable');
  expect(dispatch).not.toHaveBeenCalled();
 });
 
 function labeledFixtures(){
- const {dispatch,nodes,heading}=fixtures();
+ const {dispatch,nodes,heading,landmark}=fixtures();
  const attributes:Record<string,string>={'aria-label':'Search results'};
  class Element{
   constructor(public innerText:string,public children:Element[]=[]){}
   matches=(selector:string)=>selector==='li,[role="listitem"]';
   checkVisibility=()=>true;
   getBoundingClientRect=()=>({width:80,height:20});
-  closest=()=>null;
+  closest=(_selector:string):object|null=>null;
   querySelector=()=>null;
  }
  vi.stubGlobal('HTMLElement',Element);
@@ -88,7 +89,7 @@ function labeledFixtures(){
  // The script runs in the isolated browser world; cast only this fake DOM API.
  region.querySelectorAll=((selector:string)=>selector==='ul,ol,[role="list"]'?visibleLists:
   selector==='p,[role="status"]'?messages:[]) as typeof region.querySelectorAll;
- return {attributes,item,dispatch,setLists:(count:number)=>{visibleLists=count===1?[list]:count===0?[]:[list,list]},
+ return {attributes,item,dispatch,landmark,Element,setLists:(count:number)=>{visibleLists=count===1?[list]:count===0?[]:[list,list]},
   showEmpty:()=>{visibleLists=[];messages=[{...heading,innerText:'No results'}]}};
 }
 it('requires a stable changed rendered list, not a fresh aria-label alone',()=>{
@@ -132,3 +133,55 @@ it('refuses competing lists at capture and changed payload before dispatch',()=>
  expect(probe('dispatch')).toBe('unavailable');
  expect(dispatch).not.toHaveBeenCalled();
 });
+
+function buttonFixtures(){
+ const f=labeledFixtures();
+ const clicked=vi.fn();
+ Object.assign(f.Element.prototype,{click(){clicked()}});
+ class Button extends f.Element{
+  constructor(){super('Search')}
+  attrs:Record<string,string>={type:'button','aria-controls':'results'};
+  form=null;
+  get attributes(){return Object.keys(this.attrs).map(name=>({name}))}
+  getAttribute=(name:string)=>this.attrs[name]??null;
+  hasAttribute=(name:string)=>name in this.attrs;
+  closest=(selector:string)=>selector==='search,[role="search"]'?f.landmark:null;
+ }
+ vi.stubGlobal('HTMLButtonElement',Button);
+ const button=new Button();
+ f.landmark.querySelectorAll=()=>[button];
+ return {...f,Button,button,clicked};
+}
+
+it('binds an explicitly approved exact query and activates its native Search button only once',()=>{
+ const {clicked,dispatch,button,attributes,item}=buttonFixtures();
+ expect(probe('capture')).toBe('review_button');
+ expect(probe('dispatch')).toBe('unavailable');
+ expect(scriptedSiteSearch(url,'Other query',nonce,'dispatch_approved_button')).toBe('unavailable');
+ expect(clicked).not.toHaveBeenCalled();
+ expect(probe('dispatch_approved_button')).toBe('dispatched');
+ expect(probe('dispatch_approved_button')).toBe('unavailable');
+ expect(clicked).toHaveBeenCalledOnce();
+ expect(dispatch).not.toHaveBeenCalled();
+ attributes['aria-label']='Search results for '+query;
+ expect(probe('verify')).toBe('pending');
+ item.innerText='React documentation';
+ // After dispatch a site may disable the button while results refresh.
+ button.attrs['aria-disabled']='true';
+ expect(probe('verify')).toBe('pending');
+ expect(probe('verify')).toBe('verified');
+});
+
+it.each(['replaced button','changed type','competing control','different label','command attribute'] as const)
+ ('does not activate a %s after review',mode=>{
+  const {clicked,dispatch,button,Button,landmark}=buttonFixtures();
+  expect(probe('capture')).toBe('review_button');
+  if(mode==='replaced button')landmark.querySelectorAll=()=>[new Button()];
+  if(mode==='changed type')button.attrs.type='submit';
+  if(mode==='competing control')landmark.querySelectorAll=()=>[button,new Button()];
+  if(mode==='different label')button.attrs['aria-label']='Upload';
+  if(mode==='command attribute')button.attrs.command='show-modal';
+  expect(probe('dispatch_approved_button')).toBe('unavailable');
+  expect(clicked).not.toHaveBeenCalled();
+  expect(dispatch).not.toHaveBeenCalled();
+ });
