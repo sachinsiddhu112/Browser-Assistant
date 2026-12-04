@@ -2,6 +2,7 @@ import {localObjectiveProposal} from '../agent/objective-authority';
 import {StructuredTurnIntent,type TurnIntentKind} from '@browser-assistant/shared';
 import {chatSources,cloudConversation,modelContext,pendingQuestion,type PresentedCollection,type WorkingChat} from '../working-chat';
 import {contextualOrdinal,contextualItemPhrase,ownedGuideReference} from '../agent/item-catalog';
+import {currentRankReference} from '../agent/structured-rank';
 import {readyChanges,type ReversibleTurn} from './reversible';
 import {groundedDestination} from '../agent/site-resolver';
 import {publicSearchAuthority} from '../agent/search-authority';
@@ -51,7 +52,7 @@ export function classifyWorkingTurn(chat:WorkingChat,input:string):TurnIntent{
  if(/\b(?:open (?:a|two|three|[0-9]+) new tabs?|search (?:google|youtube) for)\b/i.test(input)&&!previous.test(input))return 'new_task';
  // A fresh, explicitly grounded search creates its own collection. An ordinal
  // in a later clause cannot make that new collection a historical reference.
- if(isSelfContainedSearchTask(input)||selfContainedPresentation(input))return 'new_task';
+ if(currentRankReference(input)||isSelfContainedSearchTask(input)||selfContainedPresentation(input))return 'new_task';
  if(returnAndSelect(input))return 'reference_previous_page';
  if(ownedGuideReference(input))return 'reference_previous_page';
  if(contextualOrdinal(input)||contextualItemPhrase(input)||itemSelection.test(input)&&itemReference.test(input)||/\b(?:the|that) (?:result|link|video) you (?:showed|found|listed)\b/i.test(input))return 'reference_previous_item';
@@ -68,7 +69,8 @@ export function classifyWorkingTurn(chat:WorkingChat,input:string):TurnIntent{
 export function resolveStructuredTurnIntent(chat:WorkingChat,input:string):StructuredTurnIntent{
  const relationship=classifyWorkingTurn(chat,input);
  const ordinal=contextualOrdinal(input);
- const scope=relationship==='new_task'?(isSelfContainedSearchTask(input)||selfContainedPresentation(input)?'task_output':currentPage.test(input)?'current_page':'none'):
+ const scope=relationship==='new_task'?(isSelfContainedSearchTask(input)||selfContainedPresentation(input)?'task_output':
+  ordinal?.scope==='current'||currentPage.test(input)?'current_page':'none'):
   relationship==='reference_previous_page'?'previous_resource':
   relationship==='reference_previous_item'?(ordinal?.scope==='user_presented'?'user_presented':
    ordinal?.scope==='current'||currentPage.test(input)?'current_page':

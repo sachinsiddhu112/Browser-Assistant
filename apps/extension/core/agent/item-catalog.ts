@@ -1,4 +1,5 @@
 import {repairOrdinalGrammar} from './ordinal-language';
+import {currentRankReference} from './structured-rank';
 import type {AgentContext,PageItem} from '@browser-assistant/shared';
 import type {PresentedCollection} from '../working-chat';
 import {clearNavigationReference} from '../navigation-intent';
@@ -68,7 +69,7 @@ function parseContextualOrdinal(goal:string){
 }
 
 export function contextualOrdinal(goal:string){
- const exact=parseContextualOrdinal(goal);
+ const exact=currentRankReference(goal)??parseContextualOrdinal(goal);
  if(exact)return exact;
  const repaired=repairOrdinalGrammar(goal);
  if(!repaired)return;

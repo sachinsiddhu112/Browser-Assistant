@@ -281,3 +281,5 @@ The Run task path now includes explicit spoken/numbered sequencing, local typed 
 ### PR #29 bounded orchestration and recovery
 
 Run task now includes a verified, read-only heading predicate, explicit tab-number activation feeding typed reads, and checkpointed progression to one dependent current-document lookup. Guided browser effects now reserve and reconcile against exact documents. The extension supports explicitly requested search suggestions without selecting or submitting them, and local Gmail evidence can verify structured employer receipts. BA-01–10 fixtures now export individual evidence samples, preserving uncertain and partial command outcomes. The [acceptance matrix](PR29-ACCEPTANCE.md#bounded-orchestration-and-recovery-follow-through) distinguishes these tested boundaries from general orchestration and live acceptance.
+
+Conversational current-catalog rank requests now bind action, target kind, rank and scope independently; recognized requests leave prior lists and the planner out of execution. Playback still requires an exact observed rank, approval and actual media-time verification.

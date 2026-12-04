@@ -230,7 +230,14 @@ test('BA-20/25: resolves page items, searches YouTube without autoplay and verif
   await expect(panel.locator('.result-message')).toContainText('Playback details');
   expect(loads).toEqual(['zyxwvutsrqp','lmnopqrstuv','abcdefghijk','abcdefghijk','abcdefghijk']);
   expect(await panel.evaluate(()=>(globalThis as any).itemRequests.length)).toBe(plannerBefore);
-  for(const goal of ['Play the fourth video','Cjheck current thab and play 4 vidoe']){
+  const conversational=['Can you put on the fourth one from these video results?','Start playing the video in position four.','Play video number four.'];
+  for(const goal of ['Play the fourth video','Cjheck current thab and play 4 vidoe',...conversational]){
+   if(goal===conversational[0])await panel.evaluate(()=>{
+    (globalThis as any).rankModelCreates=0;
+    Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{availability:async()=> 'available',create:async()=>{
+     (globalThis as any).rankModelCreates++;throw Error('Explicit current rank should not use a model');
+    }}});
+   });
    await site.goto('https://www.youtube.com/results?search_query=late%20clips');
    await expect(site.getByText('Fourth song',{exact:true})).toHaveCount(0);
    expect(await site.evaluate(()=>(document.scrollingElement?.scrollHeight??0)-innerHeight-scrollY)).toBeGreaterThan(1000);
@@ -243,6 +250,8 @@ test('BA-20/25: resolves page items, searches YouTube without autoplay and verif
    await expect(panel.locator('.task-outcome summary')).toContainText('completed (1/1 verified)');
    expect(loads.slice(beforeWatch)).toEqual(['44444444444']);
   }
+  expect(await panel.evaluate(()=>(globalThis as any).rankModelCreates)).toBe(0);
+  await panel.evaluate(()=>Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{availability:async()=> 'unavailable'}}));
   await site.goto('https://www.youtube.com/results?search_query=unsafe%20gap');
   const beforeGap=loads.length;
   await run('Play the second video');

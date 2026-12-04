@@ -202,7 +202,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   const draftStore=draftScope?new DraftContinuations(browser.storage.session):undefined;
   let retainedDraft:DraftRecord|undefined;
   let local:Awaited<ReturnType<typeof createLocalTaskModel>>|undefined;
-  if(!conditional&&!numberedTabRead&&!savedRead&&!options.continueReadOnly&&!localCompound&&!standaloneNamed&&!datedMailScan&&!unreadMailReview&&!ambiguousMailReview&&!openedMailEvidence&&!nativeScope&&!pageDiscovery&&!undo&&!draftFollowup&&!restoreSelection&&!returnResource&&!tabCapability&&!closeTab&&!repositoryPair&&!standaloneSummary?.paragraphsOnly&&!ownedGuide&&(!directDestination?.savedOnly||!!directDestination.follow)&&await checkGuidedModel()==='available'){
+  if(!conditional&&!numberedTabRead&&reference?.scope!=='current'&&!savedRead&&!options.continueReadOnly&&!localCompound&&!standaloneNamed&&!datedMailScan&&!unreadMailReview&&!ambiguousMailReview&&!openedMailEvidence&&!nativeScope&&!pageDiscovery&&!undo&&!draftFollowup&&!restoreSelection&&!returnResource&&!tabCapability&&!closeTab&&!repositoryPair&&!standaloneSummary?.paragraphsOnly&&!ownedGuide&&(!directDestination?.savedOnly||!!directDestination.follow)&&await checkGuidedModel()==='available'){
    try{local=await createLocalTaskModel(agentPrompt+' '+dynamicAgentTaskPrompt,signal)}catch{signal.throwIfAborted()}
   }
   let cloudCalls=0,cloudRecoveries=0;
@@ -933,8 +933,9 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    return itemKey(fresh,doc.documentIds[0],tab.url)===itemKey(items,doc.documentIds[0],tab.url);
   }
   async function bindDirectItem(item:BoundItem,tab:{id:number;url?:string},action:'open'|'play',observation:string){
-   if(!tab.url||!bound||protectsInference||!/\b(?:open|visit|view|play|watch|listen)\b/i.test(goal))return false;
    const ordinal=contextualOrdinal(focus?.source??goal);
+   if(!tab.url||!bound||protectsInference||
+      ordinal?.action!==action&&!/\b(?:open|visit|view|play|watch|listen)\b/i.test(goal))return false;
    const reference=ordinal&&typeof ordinal.position==='number'?{type:'ordinal' as const,position:ordinal.position}:
     groundedTextReference(focus?.source??goal,'title',item.title);
    if(ordinal?.scope==='presented'||ordinal&&ordinal.action!==action)return false;
@@ -2730,7 +2731,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        if(!await recheckItem(picked,tab,d.observation))return status('The choices changed. Run the request again.','blocked');
        item=picked;reviewed=true;
       }else if(d.group&&d.group!==item.groupId)return status('The proposed group does not match the visible item.','blocked');
-      selected={id:item.id,key:itemKey(items,bound.documentIds[0],tab.url),reviewed,action:/\b(?:play|listen|watch)\b/i.test(goal)&&item.kind==='video'?'play':'open'};selectionInvalid=false;
+      const exactPlayback=contextualOrdinal(focus?.source??goal)?.action==='play'||/\b(?:play|listen|watch)\b/i.test(goal);
+      selected={id:item.id,key:itemKey(items,bound.documentIds[0],tab.url),reviewed,action:exactPlayback&&item.kind==='video'?'play':'open'};selectionInvalid=false;
       return status('Resolved the current visible item '+item.id+'.');
      },
      open_link:async d=>{
@@ -2804,8 +2806,9 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      },
      play_media:async d=>{
       const tab=await same(),item=items.find(x=>x.id===d.element);
-      if(tab.url&&bound&&item&&!selected&&!selectionInvalid&&/\b(?:play|watch|listen)\b/i.test(goal))await bindDirectItem(item,tab,'play',d.observation);
-      if(!tab.url||!bound||!item||item.kind!=='video'||!(/\b(?:play|watch|listen)\b/i.test(goal))||selectionInvalid||!selected||selected.id!==item.id||selected.action!=='play')
+      const exactPlayback=contextualOrdinal(focus?.source??goal)?.action==='play'||/\b(?:play|watch|listen)\b/i.test(goal);
+      if(tab.url&&bound&&item&&!selected&&!selectionInvalid&&exactPlayback)await bindDirectItem(item,tab,'play',d.observation);
+      if(!tab.url||!bound||!item||item.kind!=='video'||!exactPlayback||selectionInvalid||!selected||selected.id!==item.id||selected.action!=='play')
        return status('No eligible video matched the request. Nothing played.','blocked');
       const media=mediaDestination(item);
       if(!media||!await recheckItem(item,tab,d.observation))return status('The visible video changed. Nothing played.','blocked');
