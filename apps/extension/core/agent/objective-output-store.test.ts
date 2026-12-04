@@ -152,3 +152,21 @@ it('restricts a section-derived search declaration to its exact named summary pr
  expect(()=>new ObjectiveOutputStore(taskId,[{...producer,authority:{kind:'summary',heading:'Other topic',count:3}},consumer])).toThrow();
  expect(()=>new ObjectiveOutputStore(taskId,[{...producer,authority:{kind:'summary',heading:'React hooks',count:3,paragraphsOnly:true}},consumer])).toThrow();
 });
+
+it('refuses a collection whose quantity or source differs from its verified producer inputs',()=>{
+ const ref={type:'objective_output' as const,objectiveId:'o1',revision:1,outputKey:'page' as const};
+ const chain:BoundObjective[]=[
+  {id:'o1',requirement:'catalog_search',dependsOn:[],source:'Search Google for React',authority:{kind:'search',engine:'google',query:'React',placement:'current'}},
+  {...graph[0],id:'o2',dependsOn:['o1'],input:ref},
+ ];
+ const store=new ObjectiveOutputStore(taskId,chain),verified=new Set(['o1','o2']);
+ if(output.outputKey!=='collection')throw Error('Expected collection');
+ const list={...output,objectiveId:'o2',actionId:2};
+ expect(()=>store.publish(list,verified)).toThrow('Invalid verified collection source');
+ store.publish({taskId,objectiveId:'o1',revision:1,actionId:1,observationId:'page',outputKey:'page',
+  page:{tabId:1,windowId:1,documentId:'doc',sourceKey:'a'.repeat(64)}},verified);
+ expect(()=>store.publish({...list,collection:{...list.collection,items:list.collection.items.slice(0,1)}},verified)).toThrow('Invalid verified collection quantity');
+ for(const mutation of [{tabId:2},{documentId:'replaced'},{sourceKey:'d'.repeat(64)}])
+  expect(()=>store.publish({...list,collection:{...list.collection,...mutation}},verified)).toThrow('Invalid verified collection source');
+ expect(()=>store.publish(list,verified)).not.toThrow();
+});
