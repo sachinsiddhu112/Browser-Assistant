@@ -18,6 +18,11 @@ test('reveals a distinct descriptive match only in the trusted nested scroller',
  expect(row).toMatchObject({kind:'offscreen',url:'https://example.com/redis',direction:'down',viewportKey:expect.stringMatching(/^container:/)});
  expect(await inspect({...row,viewportKey:'document'})).toEqual({kind:'not_dispatched'});
  expect(await page.evaluate(()=>[scrollY,document.querySelector('#catalog')!.scrollTop])).toEqual([0,0]);
+ await page.locator('#catalog a').first().evaluate(el=>el.replaceWith(el.cloneNode(true)));
+ expect(await inspect(row)).toEqual({kind:'not_dispatched'});
+ expect(await page.evaluate(()=>[scrollY,document.querySelector('#catalog')!.scrollTop])).toEqual([0,0]);
+ const clonedAnchor=await inspect();
+ expect(clonedAnchor.targetKey).not.toBe(row.targetKey);
  await page.locator('#catalog').evaluate(el=>el.replaceWith(el.cloneNode(true)));
  expect(await inspect(row)).toEqual({kind:'not_dispatched'});
  expect(await page.evaluate(()=>[scrollY,document.querySelector('#catalog')!.scrollTop])).toEqual([0,0]);
