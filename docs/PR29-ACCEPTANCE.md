@@ -155,6 +155,11 @@ The additional changes need exact-head CI. No live provider or account acceptanc
 - **Objective composition (2), catalog discovery (4), resource graph (7):** A verified read-page receipt can now bind a later list or item operation to its source document. A subsequent list-to-item chain retains both the collection and read-page receipt. The output store and runtime reject substituted document, tab and source identities; page-discovery receipts also must agree with their own declared page prerequisites. The authority, output-store and runtime regressions cover the new chain, incorrect provenance and transitive invalidation. This is a document-bound extension, not arbitrary cross-resource inference or replay.
 - **Verification:** The continuation/native-search/dispatch batch at `e8fc458f1e3424a954b03e93ee8fefffa409aadc` passed [CI run 47342598472](https://github.com/sachinsiddhu112/Browser-Assistant/actions/runs/47342598472). The new batch requires separate exact-head checks. General effect continuation and live acceptance remain outstanding.
 
+### Pinned local paragraph continuation
+
+- **Selective recovery (3):** The bounded saved-read queue can now pin explicit local paragraph extraction under a named heading, as well as current-document lookups. An exact authored command, existing dependency order, document fingerprint, and original expiry remain mandatory. Resumed section extraction may not scroll or navigate to acquire missing content. The queue does not authorize arbitrary summaries, list expansion, or browser writes; an unsuccessful paragraph read is not automatically rearmed.
+- Added unit coverage for lookup → paragraph extraction → lookup and a Chromium side-panel reload fixture for the same sequence. The original navigation must not repeat. Exact-head CI is required; general effect continuation remains partial.
+
 ## Historical implementation notes
 
 ## First implementation batch
