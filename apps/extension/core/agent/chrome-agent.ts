@@ -1677,7 +1677,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    let discovery=new OrdinalDiscovery();
    let discoveryObjective:string|undefined;
    let pendingDiscovery:{scope:{tabId:number;documentId:string;url:string;position:number;kind:'video'|'search_result'|'content_link'};observationId:string}|undefined;
-   let namedScroll:{objectiveId:string;observationId:string;tabId:number;documentId:string;sourceUrl:string;destination:string;title:string;direction:'up'|'down'}|undefined;
+   let namedScroll:{objectiveId:string;observationId:string;tabId:number;documentId:string;sourceUrl:string;destination:string;title:string;mode:'title'|'description';direction:'up'|'down'}|undefined;
    const namedScrolled=new Set<string>();
    let sectionNavigation:{candidate:string;url:string;sourceUrl:string;documentId:string;tabId:number;heading:string}|undefined;
    let sectionJourney:{objectiveId:string;visited:Set<string>;hops:number;dependency?:VerifiedResource;page?:PageProof}|undefined;
@@ -1889,23 +1889,23 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      if(named){
       if(!bound||protectsInference||privateSurface(context.observation))return {kind:'finish',status:'partial',message:'The intended document could not be verified.'};
       const exact=resolveItem(items.filter(i=>i.collection==='content'&&(named.action==='play'?i.kind==='video':i.kind!=='video')&&
-       context.observation.elements.some(e=>e.id===i.id)),'title',named.title);
+       context.observation.elements.some(e=>e.id===i.id)),named.match??'title',named.title);
       const tab=await same(),doc=bound;
       if(named.action==='open'&&tab.url&&!googleResultsPage(tab.url)&&publicResearchUrl(tab.url)===tab.url){
-       const [census]=await adapter.executeScript({target:doc,func:discoverRenderedExactLink,args:[tab.url,named.title]});
+       const [census]=await adapter.executeScript({target:doc,func:discoverRenderedExactLink,args:[tab.url,named.title,null,named.match??'title']});
        await same();signal.throwIfAborted();
        if(census?.documentId!==doc.documentIds[0])return {kind:'finish',status:'partial',message:'The intended document could not be verified.'};
        const row=census.result;
-       if(row?.kind==='ambiguous')return {kind:'ask',message:'More than one item has that exact title. Can you specify its position or section?'};
+       if(row?.kind==='ambiguous')return {kind:'ask',message:named.match?'More than one item matches that description. Can you give its exact title?':'More than one item has that exact title. Can you specify its position or section?'};
        if(!exact.length&&row?.kind==='offscreen'&&!namedScrolled.has(focus!.id)&&
          publicResearchUrl(row.url)===row.url){
         namedScroll={objectiveId:focus!.id,observationId:context.observation.id,tabId:tab.id,documentId:doc.documentIds[0],
-         sourceUrl:tab.url,destination:row.url,title:named.title,direction:row.direction};
+         sourceUrl:tab.url,destination:row.url,title:named.title,mode:named.match??'title',direction:row.direction};
         return {kind:'scroll',direction:row.direction};
        }
       }
       if(exact.length!==1){
-       if(exact.length>1)return {kind:'ask',message:'More than one item has that exact title. Can you specify its position or section?'};
+       if(exact.length>1)return {kind:'ask',message:named.match?'More than one item matches that description. Can you give its exact title?':'More than one item has that exact title. Can you specify its position or section?'};
        contextFailure={message:'No visible item had that exact title. Nothing was opened or played.',code:'INVALID_TARGET'};
        return {kind:'finish',status:'partial',message:contextFailure.message};
       }
@@ -1914,7 +1914,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       if(selected?.id===item.id&&!selectionInvalid)return named.action==='play'?
        {kind:'play_media',observation:context.observation.id,element:item.id}:
        {kind:'open_link',observation:context.observation.id,element:item.id,placement:named.placement};
-      return {kind:'resolve_item',observation:context.observation.id,referenceType:'title',value:named.title,group:item.groupId};
+      return {kind:'resolve_item',observation:context.observation.id,referenceType:named.match??'title',value:named.title,group:item.groupId};
      }
      const request=focus?focus.authority.kind==='item'&&focus.input?.outputKey!=='collection'?focus.authority:undefined:
       searchScope?.result&&scopedSearchTab?searchScope.result:liveOrdinal;
@@ -2358,10 +2358,11 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       if(!site||publicResearchUrl(item.url)!==item.url)return status('The link is not a supported public destination.','blocked');
       await assertSiteAccess(site.url);
       const permission=await browser.permissions.contains({origins:[site.origin+'/*']});
-      if(!permission||!selected.reviewed&&contextualItem!==item.id&&!explicitItemOpen(goal,item,items))await options.reviewSite(site,!permission);
+      if(!permission||focus?.authority.kind==='named_item'&&focus.authority.match==='description'||
+       !selected.reviewed&&contextualItem!==item.id&&!explicitItemOpen(goal,item,items))await options.reviewSite(site,!permission);
       if(!await recheckItem(item,tab,d.observation))return status('The approved result changed. No link opened.','blocked');
       if(focus?.authority.kind==='named_item'&&!googleResultsPage(tab.url)&&publicResearchUrl(tab.url)===tab.url){
-       const [fresh]=await adapter.executeScript({target:bound,func:discoverRenderedExactLink,args:[tab.url,focus.authority.title]});
+       const [fresh]=await adapter.executeScript({target:bound,func:discoverRenderedExactLink,args:[tab.url,focus.authority.title,null,focus.authority.match??'title']});
        await same();signal.throwIfAborted();
        if(fresh?.documentId!==bound.documentIds[0]||fresh.result?.kind!=='rendered'||fresh.result.url!==item.url)
         return status('The approved exact-title match changed or became ambiguous. No link opened.','blocked');
@@ -2435,7 +2436,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        namedScrolled.add(named.objectiveId);
        try{
         const [move]=await adapter.executeScript({target:doc,func:discoverRenderedExactLink,
-         args:[named.sourceUrl,named.title,{url:named.destination,direction:named.direction}]});
+         args:[named.sourceUrl,named.title,{url:named.destination,direction:named.direction},named.mode]});
         if(move?.documentId===named.documentId&&move.result?.kind==='not_dispatched')
          return status('The exact link changed before discovery. Nothing was scrolled.','blocked');
         if(move?.documentId===named.documentId&&move.result?.kind==='verified'){

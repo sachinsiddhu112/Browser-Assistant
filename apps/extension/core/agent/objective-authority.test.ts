@@ -240,3 +240,7 @@ it('normalizes conversational wrappers while binding exact titles to a verified 
  expect(namedItemAuthority('Play the video called Intro in a new tab')).toBeUndefined();
  expect(namedItemAuthority('Open the link titled Release notes and send it')).toBeUndefined();
 });
+
+it('binds an explicit description without inventing a target',()=>{
+ expect(namedItemAuthority('Open the article about server rendering on this page')).toEqual({kind:'named_item',title:'server rendering',action:'open',placement:'current',match:'description'});
+});

@@ -266,3 +266,5 @@ Exact-title link discovery now handles an already-rendered item outside the view
 The remaining legacy explicit Gmail “next page” lane now preserves uncertainty when Chrome loses the click result, verifies the same account/list/document before accepting the page, and does not retry a possible click. The GitHub repository-search adapter similarly pins its result document at landing and retains uncertainty after a browser call.
 
 A verified submission now yields a local typed receipt for the exact rendered user turn, bound to the task, observation, tab, route and document. The response check will not adopt a replacement node with identical prompt text. A send can still be verified independently when a site's response renderer does not provide that structure. The receipt grants no new effect and contains no raw transcript.
+
+Explicit descriptions now use the same local discovery lane, but a unique phrase match still requires a separate destination review before navigation. Duplicate descriptive matches stop for clarification.

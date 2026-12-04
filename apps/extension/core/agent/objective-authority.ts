@@ -13,7 +13,7 @@ type SourceAuthority=
  | {kind:'restore_search'}
  | {kind:'search';query:string;placement:'new'|'current';engine:'google'|'youtube'}
  | {kind:'item';action:'open'|'play';position:number;placement:'new'|'current'}
- | {kind:'named_item';action:'open'|'play';title:string;placement:'new'|'current'}
+ | {kind:'named_item';action:'open'|'play';title:string;match?:'description';placement:'new'|'current'}
  | {kind:'reviewed_search_item';placement:'new'|'current'}
  | {kind:'repository_search';query:string}
  | {kind:'repository_compare'}
@@ -81,14 +81,15 @@ const stripPoliteness=(source:string)=>source.replace(/^(?:(?:please|could you|c
 export function namedItemAuthority(source:string):Extract<SourceAuthority,{kind:'named_item'}>|undefined{
  const phrase=stripPoliteness(trim(source));
  if(forbidden.test(phrase))return;
- const row=/^(open|view|play|watch) (?:the )?(link|item|result|article|video) (?:titled|named|called) (.+?)(?: on (?:this|the current) page)?(?: in (?:a |the )?(?:new|another|same|current|this) tab)?$/i.exec(phrase);
+ const row=/^(open|view|play|watch) (?:the )?(link|item|result|article|video) (titled|named|called|about) (.+?)(?: on (?:this|the current) page)?(?: in (?:a |the )?(?:new|another|same|current|this) tab)?$/i.exec(phrase);
  if(!row)return;
  const action=/^(?:play|watch)$/i.test(row[1])?'play':'open';
  if((action==='play')!==/^video$/i.test(row[2]))return;
- const title=row[3].trim().replace(/^["“']|["”']$/g,'').trim();
+ const match=/^about$/i.test(row[3])?'description':undefined;
+ const title=row[4].trim().replace(/^["“']|["”']$/g,'').trim();
  const placement=requestedTab(phrase,'current');
- if(!title||title.length>100||/[@<>;\r\n]|https?:|\b(?:then|and\s+(?:open|click|submit|play|send|search|type))\b/i.test(title)||action==='play'&&placement!=='current')return;
- return {kind:'named_item',action,title,placement};
+ if(!title||match&&title.length<3||title.length>100||/[@<>;\r\n]|https?:|\b(?:then|and\s+(?:open|click|submit|play|send|search|type))\b/i.test(title)||action==='play'&&placement!=='current')return;
+ return {kind:'named_item',action,title,placement,...(match?{match}:{})};
 }
 
 export function summaryAuthority(clause:string):Extract<SourceAuthority,{kind:'summary'}>|undefined{

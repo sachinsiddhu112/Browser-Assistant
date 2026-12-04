@@ -321,5 +321,14 @@ test('exact-title discovery reveals a rendered offscreen link and refuses offscr
   await expect(panel.locator('.result-message')).toContainText('More than one item has that exact title');
   await expect(site).toHaveURL('https://example.com/duplicate');
   expect(navigations).toEqual(['/target']);
+  await site.goto('https://example.com/catalog');
+  await panel.getByRole('textbox',{name:'Command'}).fill('Open the link about Advanced on this page');
+  await site.bringToFront();await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  const approval=panel.getByRole('region',{name:'Website access review'});
+  await expect(approval).toContainText('https://example.com/target');
+  await expect(site).toHaveURL('https://example.com/catalog');
+  await approval.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
+  await expect(site).toHaveURL('https://example.com/target');
+  expect(navigations).toEqual(['/target','/target']);
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
