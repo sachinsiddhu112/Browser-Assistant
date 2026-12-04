@@ -215,6 +215,11 @@ The additional changes need exact-head CI. No live provider or account acceptanc
 - Added unit regressions across distinct structures, altered/omitted proposals, literal operands, repeated reads, and a Run task Chromium regression with a rejected incomplete proposal followed by an accepted three-objective sequence. Exact-head CI is required.
 - This expands the generic source-validation path, not arbitrary language understanding. Unanchored meanings, private/effectful requests outside existing contracts and generalized conditional branching remain partial.
 
+### Phase 1 stabilization after CI 47354948882
+
+- The prior head passed typecheck but failed two extension unit tests (812 passed, 2 failed). Preserve the existing fail-closed policy for duplicate effect clauses; occurrence-based binding is restricted to exact pure current-page discovery reads. The public reflow classifier now excludes completely deterministic proposals before invoking the local semantic lane.
+- Existing regression assertions are preserved and duplicate effect cases added. Build and Chromium were skipped on the failed run; the replacement head requires its own CI evidence.
+
 ## Historical implementation notes
 
 ## First implementation batch

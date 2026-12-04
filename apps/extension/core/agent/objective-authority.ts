@@ -339,6 +339,7 @@ export function publicEffectReflowRequest(goal:string){
  const masked=clauseMask(goal);
  if(!masked||forbidden.test(goal)||sideEffects.test(goal)||
     /\b(?:if|otherwise|or|unless|whenever|repeat|until)\b/i.test(masked))return false;
+ if(localObjectiveProposal(goal))return false;
  return !!structuralPublicClauses(goal)||connector.test(masked)&&
   /\b(?:navigate|open|visit|view|search|look up|play|watch|mute|unmute|zoom)\b/i.test(masked)&&
   Array.from(masked.matchAll(reflowAction)).length>=2;
@@ -415,7 +416,13 @@ function bindObjectiveEntries(entries:readonly WireObjective[],goal:string,bindS
  let last:BoundObjective|undefined;
  let newTabs=0,lastClause=-1;
  const covered=new Set<number>();
- const exactOrdered=entries.length===clauses.length&&entries.every((entry,index)=>trim(entry.source)===clauses[index]);
+ // Repeated exact local page reads are independently safe to bind by
+ // occurrence, but duplicated physical effect clauses remain ambiguous.
+ const exactOrdered=entries.length===clauses.length&&entries.every((entry,index)=>{
+  const source=clauses[index];
+  return trim(entry.source)===source&&(clauses.indexOf(source)===clauses.lastIndexOf(source)||
+   entry.capability==='summarize_page'&&!!pageDiscoveryAuthority(stripPoliteness(source)));
+ });
  const settingCounts=new Map<string,number>();
  const orderedBindings:BoundObjective[]=[];
  const bindings=entries.map((entry,entryIndex):BoundObjective=>{

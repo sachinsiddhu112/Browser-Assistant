@@ -516,6 +516,8 @@ describe('source-complete semantic interpretation across explicit instruction st
    {id:'o3',authority:{kind:'tab',operation:'mute'},input:{objectiveId:'o2',outputKey:'read_page'}},
   ]);
   expect(bindObjectiveAuthority(proposal.slice(1),goal,()=>undefined)).toMatchObject([{authority:{kind:'unsupported'}}]);
+  expect(localObjectiveProposal('Mute this tab; then mute this tab')).toBeUndefined();
+  expect(localObjectiveProposal('Search Google for CSS; then Search Google for CSS')).toBeUndefined();
  });
  it('does not split an opaque search operand into an effect by dropping only whitespace',()=>{
   const goal=first+' '+third+' and once you’re done with that, '+second;
