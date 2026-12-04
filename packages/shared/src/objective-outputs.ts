@@ -9,9 +9,9 @@ export const CollectionEvidence=z.object({
  tabId:z.number().int().nonnegative(),documentId:z.string().min(1).max(100),
  sourceKey:hash,createdAt:z.number().int().nonnegative(),
  items:z.array(z.object({id:uuid,identity:hash,position:z.number().int().min(1).max(99).optional()}).strict()).min(1).max(12),
-}).strict().refine(({items})=>new Set(items.map(i=>i.id)).size===items.length&&
+}).strict().refine(({items})=>new Set(items.map(i=>i.id)).size===items.length&&new Set(items.map(i=>i.identity)).size===items.length&&
  (items.every(i=>i.position===undefined)||items.every((i,index)=>i.position!==undefined&&
-  (index===0||i.position>(items[index-1].position??Infinity)))),{message:'Collection positions must be stable and unique'});
+  (index===0||i.position>(items[index-1].position??Infinity)))),{message:'Collection IDs, identities and positions must be stable and unique'});
 export const TabEvidence=z.object({tabId:z.number().int().nonnegative(),windowId:z.number().int().nonnegative()}).strict();
 export const PageEvidence=TabEvidence.extend({documentId:z.string().min(1).max(100),sourceKey:hash}).strict();
 /** A local receipt for one observed submitted turn. Unlike a browser output,

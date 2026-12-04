@@ -164,6 +164,12 @@ The additional changes need exact-head CI. No live provider or account acceptanc
 
 - **Typed composition (2):** The existing Run task runtime and output store now share an exact-document provenance check for dependent heading-to-paragraph and paragraph-to-extractive-summary receipts, in addition to current-document discovery. A substituted tab, window, document or route fingerprint is rejected before a dependent operation can run. The reviewed cross-document section-navigation lane is unchanged. Regression coverage is added in the semantic heading flow and runtime unit suites; exact-head CI is required. General composition remains partial.
 
+### Collection identity and scripted-search result stability
+
+- **Typed composition (2) / discovery (4):** Shared collection receipt validation now rejects duplicate stable identity hashes even when item IDs and ranks differ; the existing output store cannot publish or resolve those ambiguous collections. A regression covers rejection and successful publication of a valid replacement.
+- **Website-native search (5):** The existing scripted search verifier now requires two matching observations of query-associated headings, status label and result payload. Conflicting explicit result totals and totals below the rendered item count cannot settle; larger totals remain permitted for paginated results. This is a bounded verification improvement, not support for arbitrary scripted search controls.
+- Added unit regressions; exact-head CI remains required.
+
 ## Historical implementation notes
 
 ## First implementation batch

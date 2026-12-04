@@ -251,3 +251,22 @@ it.each(['name','id','type'] as const)('rejects changed %s on the same native co
  expect(probe('dispatch_approved_keyboard')).toBe('unavailable');
  expect(dispatch).not.toHaveBeenCalled();
 });
+
+
+it('waits for the query association and visible payload to stabilize together',()=>{
+ const {attributes,item,heading,dispatch}=labeledFixtures();
+ expect(probe('capture')).toBe('ready');
+ expect(probe('dispatch')).toBe('dispatched');
+ item.innerText='Fresh result';
+ attributes['aria-label']='2 results for '+query;
+ expect(probe('verify')).toBe('pending');
+ attributes['aria-label']='3 results for '+query;
+ expect(probe('verify')).toBe('pending');
+ heading.innerText='2 results for '+query;
+ expect(probe('verify')).toBe('pending');
+ expect(probe('verify')).toBe('pending');
+ heading.innerText='3 results for '+query;
+ expect(probe('verify')).toBe('pending');
+ expect(probe('verify')).toBe('verified');
+ expect(dispatch).toHaveBeenCalledOnce();
+});

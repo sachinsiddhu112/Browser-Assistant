@@ -156,12 +156,23 @@ export function scriptedSiteSearch(expectedUrl:string,query:string,nonce:string,
   /^(?:no|0) (?:search )?results for\b/i.test(message);
  const queryAssociated=proof.label!==null?labeled&&queryEcho(label)===wanted&&!inconsistent(label):
   !labeled&&headline!==proof.headline&&echoed.length>0;
+ // Explicit result counts are comparable only within this one result
+ // region. A total may exceed the rendered list (pagination), but two
+ // contradictory totals or a total below the visible list are not proof.
+ const totals=[...headings,...(label===null?[]:[label])].flatMap(message=>{
+  const count=/^(\d+) (?:search )?results for\b/i.exec(message);
+  return count?[Number(count[1])]:[];
+ });
+ const visibleCount=payload&&payload!=='empty'?(JSON.parse(payload) as string[]).length:0;
  if(!queryAssociated||region.getAttribute('aria-busy')==='true'||echoed.some(value=>value!==wanted)||
-  headings.some(inconsistent)||payload==null||payload===proof.payload){
+  headings.some(inconsistent)||totals.some(n=>!Number.isSafeInteger(n)||n<visibleCount)||
+  new Set(totals).size>1||payload==null||payload===proof.payload){
   proof.lastCandidate=null;
   return 'pending';
  }
- const candidate=JSON.stringify([location.href,payload]);
+ // The result association must settle as well as the list. A changing
+ // query heading or status label cannot provide two matching observations.
+ const candidate=JSON.stringify([location.href,payload,headline,label]);
  if(proof.lastCandidate!==candidate){
   proof.lastCandidate=candidate;
   return 'pending';

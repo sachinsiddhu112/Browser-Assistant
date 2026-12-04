@@ -196,3 +196,14 @@ it('requires the original page evidence throughout a read, list, and item chain'
  store.invalidate('o1',2);
  expect(store.resolve('o4',ref('o3','collection'),verified)).toBeUndefined();
 });
+
+
+it('rejects duplicate collection identities even with distinct IDs and ranks',()=>{
+ if(output.outputKey!=='collection')throw Error('Expected collection');
+ const store=new ObjectiveOutputStore(taskId,graph),verified=new Set(['o1']);
+ const [first,second]=output.collection.items;
+ expect(()=>store.publish({...output,collection:{...output.collection,items:[first,{...second,identity:first.identity}]}},verified)).toThrow();
+ expect(store.resolve('o2',graph[1].input!,verified)).toBeUndefined();
+ expect(()=>store.publish(output,verified)).not.toThrow();
+ expect(store.resolve('o2',graph[1].input!,verified)).toEqual(output);
+});
