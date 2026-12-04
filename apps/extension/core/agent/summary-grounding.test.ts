@@ -21,3 +21,12 @@ describe('counted summary grounding',()=>{
   expect(countedSummaryGrounded(['Connection costs 10 credits.'],evidence)).toBe(false);
  });
 });
+
+
+it('preserves signed values instead of treating a negative source as positive evidence',()=>{
+ const source=['The minimum temperature is −10 degrees.','The maximum temperature is +20 degrees.'];
+ expect(countedSummaryGrounded(['Minimum temperature is -10 degrees.'],source)).toBe(true);
+ expect(countedSummaryGrounded(['Minimum temperature is 10 degrees.'],source)).toBe(false);
+ expect(countedSummaryGrounded(['Maximum temperature is 20 degrees.'],source)).toBe(true);
+ expect(countedSummaryGrounded(['Maximum temperature is -20 degrees.'],source)).toBe(false);
+});
