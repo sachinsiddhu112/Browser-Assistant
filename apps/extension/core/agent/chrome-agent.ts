@@ -2554,13 +2554,13 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      const reviewedPages:{url:string;fingerprint:string;routeBound?:boolean;reviews:readonly UnreadReview[]}[]=[];
      let previousPageUrl:string|undefined,narrowed=false,verifiedNativeAccount:(()=>Promise<boolean>)|undefined;
      let dateSearch:VisibleApplicationReview['dateSearch'];
-     let pages=0,scanned=0,ambiguous=0,missingDate=0,missingEmployer=0,conflictingDates=0,conflictingEmployers=0,unreadable=0,uninspected=0,rendered=0,duplicates=0,earlier=0,confirmedRows=0,hasMore=false,earlierRowsUnchecked=false;
+     let pages=0,scanned=0,ambiguous=0,missingReceipt=0,missingDate=0,missingEmployer=0,conflictingDates=0,conflictingEmployers=0,unreadable=0,uninspected=0,rendered=0,duplicates=0,earlier=0,confirmedRows=0,hasMore=false,earlierRowsUnchecked=false;
      const excluded={declined:0,recruiting:0,other:0};
      const report=(partial:boolean,visibleReview?:VisibleApplicationReview)=>{
       const scope='Checked '+scanned+' rendered email rows across '+pages+(pages===1?' page':' pages')+' for confirmation emails dated '+today+' (local time).'+
        (narrowed?' The Gmail date filter narrowed candidates; this is not a mailbox-wide scan.':'');
       const found=companies.size?' Employers named in those confirmations: '+[...companies.values()].join(', ')+'.':' No company could be verified from those rows.';
-      const remainder=(ambiguous?' '+ambiguous+' possible confirmations lacked verified evidence ('+missingDate+' date, '+missingEmployer+' employer).':'')+
+      const remainder=(ambiguous?' '+ambiguous+' possible confirmations lacked verified evidence ('+missingDate+' date, '+missingEmployer+' employer'+(missingReceipt?', '+missingReceipt+' receipt status':'')+').':'')+
        (conflictingDates||conflictingEmployers?' Conflicting preview evidence: '+conflictingDates+' date, '+conflictingEmployers+' employer.':'')+
        (excluded.declined||excluded.recruiting||excluded.other?' Across these rows, excluded '+excluded.declined+
         ' rejection, '+excluded.recruiting+' recruiting or follow-up, and '+excluded.other+' other or unrecognized previews.':'')+
@@ -2671,7 +2671,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       while(read){
        const currentPage=read;
        visited.add(currentPage.fingerprint);
-       pages++;scanned+=currentPage.scanned;ambiguous+=currentPage.ambiguous;missingDate+=currentPage.missingDate??0;
+       pages++;scanned+=currentPage.scanned;ambiguous+=currentPage.ambiguous;missingReceipt+=currentPage.missingReceipt??0;missingDate+=currentPage.missingDate??0;
        missingEmployer+=currentPage.missingEmployer??0;hasMore=currentPage.hasMore;
        conflictingDates+=currentPage.conflictingDates??0;conflictingEmployers+=currentPage.conflictingEmployers??0;
        unreadable+=currentPage.unreadable??0;
