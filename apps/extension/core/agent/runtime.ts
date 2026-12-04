@@ -603,6 +603,16 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    const requiredOutput=input.modelObjectives?.some(o=>objectiveInputs(o).some(ref=>ref.objectiveId===objective.id&&ref.outputKey==='collection'));
    if(match&&requiredOutput&&(!read.collection||read.collection.items.length!==actualCount))
     return result('The requested list has no verified collection identity for the next objective. No item was opened.','OUTCOME_UNVERIFIED');
+   if(match&&requiredOutput&&read.collection){
+    const collection=read.collection;
+    const source=dependencyOutputs.find(row=>row.outputKey==='page'||row.outputKey==='playback_page');
+    if(source&&(source.outputKey==='page'||source.outputKey==='playback_page')&&
+     (source.page.tabId!==collection.tabId||source.page.documentId!==collection.documentId||
+      source.page.sourceKey!==collection.sourceKey))
+     return result('The list evidence did not match the verified source document. No item was opened.','BROWSER_CONTEXT_CHANGED');
+    if(collection.items.some((item,index)=>item.position!==undefined&&item.position!==rankAt(read,index)))
+     return result('The list evidence did not match the observed item ranks. No item was opened.','OBSERVATION_MISMATCH');
+   }
    if(!match&&await retryListRead('The visible list is shorter than requested. Checking the current page again.'))continue;
    const code=match?undefined:'EXPECTED_COUNT_MISMATCH' as const;
    const evidence={kind:'read' as const,revision:1,attempt:listReadAttempts,observationId:observation.id};
