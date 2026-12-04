@@ -37,7 +37,8 @@ export function readResumeCommand(goal:string){
  * roll expiry forward, or re-arm lists/section traversal that can mutate a
  * viewport or navigate. Only the chat witness advances; receipts stay put. */
 export function rearmEmptyRead(row:SessionReadCheckpoint,turnId:string,request:BoundObjective){
- if(row.receiptTurnId||request.authority.kind!=='page_discovery'||row.requirement!==request.requirement)return;
+ if(row.receiptTurnId||request.authority.kind!=='page_discovery'||row.requirement!==request.requirement||
+  eligibleReadClause(request)?.command!==row.command)return;
  const {journalTurnId:_,...original}=row;
  return checkpointSchema.parse({...original,receiptTurnId:row.turnId,turnId});
 }
@@ -106,7 +107,17 @@ export function nextReadSuccessor(row:SessionReadCheckpoint,objectives:readonly 
 
 export function promoteReadSuccessor(row:SessionReadCheckpoint,turnId:string,verifiedObjectiveId:string,verifiedFingerprint:string,
  selection?:{next:ReadPin;following:ReadPin[]}){
+ const queue=[...(row.next?[row.next]:[]),...(row.following??[])];
  const {next,following=[]}=selection??row;
+ // A selected successor is a suffix of the exact stored queue, not a
+ // caller-supplied replacement instruction or fingerprint.
+ if(selection){
+  const index=queue.findIndex(pin=>pin.objectiveId===selection.next.objectiveId);
+  const samePin=(a:ReadPin,b:ReadPin)=>a.objectiveId===b.objectiveId&&a.requirement===b.requirement&&
+   a.command===b.command&&a.fingerprint===b.fingerprint&&a.objectiveRevision===b.objectiveRevision&&a.independentAfter===b.independentAfter;
+  if(index<0||!samePin(queue[index],selection.next)||following.length!==queue.length-index-1||
+    following.some((pin,i)=>!samePin(queue[index+1+i],pin)))return;
+ }
  if(!next||row.objectiveId!==verifiedObjectiveId||next.objectiveId===verifiedObjectiveId||
     next.independentAfter&&!selection||verifiedFingerprint!==next.fingerprint||
     readOnlyContinuationObjective(next.command,next.requirement)?.authority.kind!=='page_discovery')return;
