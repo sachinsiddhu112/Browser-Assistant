@@ -4,6 +4,8 @@
 
 The [current acceptance register](PR29-ACCEPTANCE.md#current-acceptance-register-expanded-review) is authoritative for expanded PR #29 requirements. It separates integrated behavior, fixture evidence and unsupported or externally blocked cases. Prior benchmark evidence remains in [the historical ledger](BROWSER-BENCHMARK-RESULTS.md).
 
+Recent follow-through adds a locally grounded structured ordinal lane, same-document read-chain recovery across reloads, two-tab comparison without activation, a bounded staged nested catalog, stronger live site-search evidence, explicit Gmail date conflicts, and verified legacy tab switching. The original benchmark report distinguishes primary and alternate fixture scenarios. See the exact-head Actions artifact for test status; this is not live acceptance.
+
 
 ## 0.11.0 — Adaptive ordered plans and local inbox lookup
 

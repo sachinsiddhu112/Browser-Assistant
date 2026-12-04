@@ -152,3 +152,10 @@ BA-07 is partial because the extension defers output-criteria review even after 
 [Exact push CI at `b47e1a2d9bd2edfb1df8cb48ba8e7b0b26c8e9b9`](https://github.com/sachinsiddhu112/Browser-Assistant/actions/runs/47262096607) passed the complete 132-fixture Chromium suite and 509 unit/contract tests. This is controlled browser evidence only. It does not promote any prior partial, stopped, uncertain, or accepted-incomplete command to fully verified. In particular, the BA-07 response-quality gate remains distinct from the verified submission and response observation.
 
 New coverage for model reflow, document-bound resume, typed related search, ambiguous Gmail evidence, nested scrolls and upgraded native search is tracked in the [current acceptance register](PR29-ACCEPTANCE.md#current-acceptance-register-expanded-review). The exact-head CI artifact records separate fixture verdicts, retries and timing. Tests without an explicit BA case tag must not be counted as unrelated BA commands, and fixture-level pass rate is not a live task completion rate.
+
+
+## Exact PR #29 snapshot: `0397bdc3378665da8ccbcee6d4b3887f6dade614`
+
+[Actions run 47287408402](https://github.com/sachinsiddhu112/Browser-Assistant/actions/runs/47287408402) passed 160 controlled Chromium fixtures. Its original ten primary samples verified BA-01 through BA-05 and BA-08 through BA-10. BA-06 remained uncertain in its original fault fixture; a separately instrumented positive delayed-pagination fixture verified a bounded two-page scan. BA-07 verified one approved submission and a new response with the supported length check but remained partial on the requested post criteria. The primary controlled tally was **8/10**. The baseline table above is historical; it uses the acceptance standards and fixture conditions recorded at that commit. No live or real-provider result is recorded for this SHA.
+
+For later commits the exact-head `fixture-metrics.json` artifact reports the original ten primary outcomes separately from alternate cases and fault-injection observations. An instrumented safety stop is counted as its actual task outcome, never as a completed command.
