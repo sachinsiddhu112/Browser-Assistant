@@ -76,7 +76,11 @@ for(const mode of ['reload','replace','retry','dependent','durable-dependent','c
      await expect(panel.locator('.result-message').last()).toContainText('Subscription teardown releases resources.');
      if(longChain)for(const sentence of ['Resource cleanup releases memory.','Final verification checks the result.']){
       await expect(panel.locator('.result-message').last()).toContainText('The next read is pinned to this document.');
-      await site.evaluate(text=>{document.querySelector('main')!.textContent=text},sentence);
+      await site.evaluate(text=>{
+       const paragraph=document.createElement('p');
+       paragraph.textContent=text;
+       document.querySelector('main')!.replaceChildren(paragraph);
+      },sentence);
       await panel.reload();await isolate();
       await run('Continue the unfinished task.');
       await expect(panel.locator('.result-message').last()).toContainText(sentence);

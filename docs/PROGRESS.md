@@ -7,6 +7,8 @@ The [current acceptance register](PR29-ACCEPTANCE.md#current-acceptance-register
 Recent follow-through adds a locally grounded structured ordinal lane, same-document read-chain recovery across reloads, two-tab comparison without activation, a bounded staged nested catalog, stronger live site-search evidence, explicit Gmail date conflicts, and verified legacy tab switching. The original benchmark report distinguishes primary and alternate fixture scenarios. See the exact-head Actions artifact for test status; this is not live acceptance.
 
 
+The Phase 0 [baseline record](PR29-ACCEPTANCE.md#phase-0--baseline-stabilization) documents the two long-chain Chromium fixture failures and the corrected markup used to exercise saved-read continuation across reloads.
+
 ## 0.11.0 — Adaptive ordered plans and local inbox lookup
 
 Initial planning receives a coarse browser-view type. Verified steps run without further model calls. The executor requests a bounded replacement plan on classified deviations (invalid plan, external tab change, or an unexpected destination), reporting completed and remaining action identifiers without URLs, text or private page contents. It does not automatically retry opaque browser failures. Literal typed/search values and verified target/permission checks are retained; descriptive page operations can be rephrased within the original goal.
