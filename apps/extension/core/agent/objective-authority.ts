@@ -413,6 +413,13 @@ export function bindObjectiveAuthority(entries:readonly WireObjective[],goal:str
 function bindObjectiveEntries(entries:readonly WireObjective[],goal:string,bindSite:(destination:NonNullable<ReturnType<typeof groundedDestination>>)=>string|undefined,clauses:string[],semanticEffects=false):BoundObjective[]{
  const fallback=(source:string,id:string,dependsOn:readonly string[]):BoundObjective=>({id,dependsOn,source,requirement:'unverified_follow_up',authority:{kind:'unsupported'}});
  if(!clauses.length)return entries.map(entry=>fallback(entry.source,entry.id,entry.dependsOn));
+ // Case or spacing changes must not create new authority for an otherwise
+ // repeated effect. Preserve exact repeated local discovery only.
+ const clauseKey=(source:string)=>source.toLowerCase().replace(/\s+/g,' ').trim();
+ const keys=clauses.map(clauseKey);
+ if(clauses.some((source,index)=>keys.indexOf(keys[index])!==keys.lastIndexOf(keys[index])&&
+    !pageDiscoveryAuthority(stripPoliteness(source))))
+  return [fallback(goal,'o1',[])];
  let last:BoundObjective|undefined;
  let newTabs=0,lastClause=-1;
  const covered=new Set<number>();

@@ -220,6 +220,11 @@ The additional changes need exact-head CI. No live provider or account acceptanc
 - The prior head passed typecheck but failed two extension unit tests (812 passed, 2 failed). Preserve the existing fail-closed policy for duplicate effect clauses; occurrence-based binding is restricted to exact pure current-page discovery reads. The public reflow classifier now excludes completely deterministic proposals before invoking the local semantic lane.
 - Existing regression assertions are preserved and duplicate effect cases added. Build and Chromium were skipped on the failed run; the replacement head requires its own CI evidence.
 
+### Phase 1 stabilization follow-up
+
+- CI 47356248338 passed typecheck and 813 of 814 extension tests. The remaining new duplicate-effect regression exposed case-variant repeated clauses. Reject repeated effect clauses using normalized case and spacing before authority binding, while retaining exact repeated local discovery reads. Earlier deterministic routing and ambiguity tests now passed on that CI run.
+- Exact replacement-head verification remains required.
+
 ## Historical implementation notes
 
 ## First implementation batch
