@@ -99,13 +99,23 @@ export class ObjectiveOutputStore{
   if(output.taskId!==this.taskId||output.revision!==this.revisions.get(output.objectiveId)||(!producer||(output.outputKey==='collection'?producer.requirement!=='list_items':resourceOutputKind(producer)!==output.outputKey))||
    output.outputKey==='read_page'&&!matchesReadOutputCriteria(producer,output.read)||
    !this.dependenciesVerified(output.objectiveId,verified)||this.outputs.has(output.objectiveId)||this.seenActions.has(output.actionId))throw Error('Invalid verified objective output');
+  if(output.outputKey==='read_page'&&producer.authority.kind==='page_discovery'){
+   for(const ref of objectiveInputs(producer)){
+    if(ref.outputKey!=='page'&&ref.outputKey!=='playback_page'&&ref.outputKey!=='read_page')continue;
+    const source=this.resolve(producer.id,ref,verified);
+    if(!source||source.outputKey==='tab'||source.outputKey==='collection'||
+     source.page.tabId!==output.page.tabId||source.page.windowId!==output.page.windowId||
+     source.page.documentId!==output.page.documentId||source.page.sourceKey!==output.page.sourceKey)
+     throw Error('Invalid verified read source');
+   }
+  }
   if(output.outputKey==='collection'){
    if(producer.authority.kind!=='list'||output.collection.items.length!==producer.authority.count)
     throw Error('Invalid verified collection quantity');
    for(const ref of objectiveInputs(producer)){
-    if(ref.outputKey!=='page'&&ref.outputKey!=='playback_page')continue;
+    if(ref.outputKey!=='page'&&ref.outputKey!=='playback_page'&&ref.outputKey!=='read_page')continue;
     const source=this.resolve(producer.id,ref,verified);
-    if(!source||(source.outputKey!=='page'&&source.outputKey!=='playback_page')||
+    if(!source||source.outputKey==='tab'||source.outputKey==='collection'||
      source.page.tabId!==output.collection.tabId||source.page.documentId!==output.collection.documentId||
      source.page.sourceKey!==output.collection.sourceKey)throw Error('Invalid verified collection source');
    }
