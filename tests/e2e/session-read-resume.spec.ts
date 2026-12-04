@@ -4,9 +4,10 @@ import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
 import {HISTORY_KEY} from '../../apps/extension/core/context/contracts';
 
-for(const mode of ['reload','replace','retry','dependent','durable-dependent','chain','durable-chain'] as const)test('session read continuation: '+mode,async()=>{
+for(const mode of ['reload','replace','retry','dependent','durable-dependent','chain','durable-chain','paragraph-chain'] as const)test('session read continuation: '+mode,async()=>{
  const replaceDocument=mode==='replace';
- const chain=mode==='chain'||mode==='durable-chain';
+ const paragraphs=mode==='paragraph-chain';
+ const chain=mode==='chain'||mode==='durable-chain'||paragraphs;
  const dependent=chain||mode==='dependent'||mode==='durable-dependent';
  const dir=await mkdtemp(resolve(tmpdir(),'assistant-read-resume-'));
  const extension=resolve('apps/extension/.output/chrome-mv3-test');
@@ -33,7 +34,7 @@ for(const mode of ['reload','replace','retry','dependent','durable-dependent','c
    await site.bringToFront();
    await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
   };
-  await run(dependent?'1. Open https://example.com/notes in this tab; 2. Find useEffect on this page; 3. Find cleanup guidance on this page'+(chain?'; 4. Find subscription teardown on this page':''):
+  await run(dependent?'1. Open https://example.com/notes in this tab; 2. Find useEffect on this page; 3. '+(paragraphs?'Find the Cleanup heading and show the next two paragraphs':'Find cleanup guidance on this page')+(chain?'; 4. Find subscription teardown on this page':''):
    'Open https://example.com/notes in this tab and then find useEffect on this page');
   await panel.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
   await expect(site).toHaveURL('https://example.com/notes');
@@ -56,10 +57,15 @@ for(const mode of ['reload','replace','retry','dependent','durable-dependent','c
    expect(visits).toEqual(['/start','/notes']);
    if(dependent){
     await expect(panel.locator('.result-message').last()).toContainText('The next read is pinned to this document.');
-    await site.evaluate(()=>{const p=document.createElement('p');p.textContent='Cleanup guidance for custom subscriptions.';document.querySelector('main')!.replaceChildren(p)});
+    await site.evaluate(paragraphs=>{const p=document.createElement('p');p.textContent='Cleanup guidance for custom subscriptions.';
+     const main=document.querySelector('main')!;
+     if(paragraphs){const h=document.createElement('h2'),second=document.createElement('p');h.textContent='Cleanup';second.textContent='Release the saved listener.';main.replaceChildren(h,p,second)}
+     else main.replaceChildren(p);
+    },paragraphs);
     await panel.reload();await isolate();
     await run('Continue the unfinished task.');
     await expect(panel.locator('.result-message').last()).toContainText('Cleanup guidance for custom subscriptions.');
+    if(paragraphs)await expect(panel.locator('.result-message').last()).toContainText('Release the saved listener.');
     expect(visits).toEqual(['/start','/notes']);
     if(chain){
      await expect(panel.locator('.result-message').last()).toContainText('The next read is pinned to this document.');
