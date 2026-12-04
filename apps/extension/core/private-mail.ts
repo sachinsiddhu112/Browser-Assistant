@@ -69,11 +69,13 @@ export function mailboxPage(expectedUrl:string,search:MailSearch,advance=false,e
  const list=!main.closest('[aria-busy="true"]')&&!Array.from(main.querySelectorAll('[aria-busy="true"]')).some(visible)&&(!!rows.length||[...main.querySelectorAll('[role="status"]')].some(n=>
   visible(n)&&/^(?:Your .+ tab is empty|No conversations|No messages match your search)[.!]?$/i.test(read(n,120))));
  // Volatile result-set fingerprint; never sent to the planner or persisted with mail data.
- let hash=2166136261;
+ let hash=2166136261,rowHash=2166136261;
+ const rowKeys:string[]=[];
  for(const char of [range,...rows.flatMap(r=>[r.sender,r.subject])].join('\u001f')){
   hash=Math.imul(hash^char.charCodeAt(0),16777619);
  }
  const page=String(hash>>>0);
+ for(const c of JSON.stringify(rowKeys.sort()))rowHash=Math.imul(rowHash^c.charCodeAt(0),16777619);
  if(advance){
   if(!next||!list||page!==expectedPage)return null;
   next.click();return {page,next:true,scanned:0,matches:[] as MailMatch[],total:0};
@@ -178,7 +180,7 @@ export function verifiedApplicationReviewTargets(
 type ReviewCapture={kind:'candidate';review:UnreadReview}|{kind:'shortlist';reviews:UnreadReview[]}|{kind:'clicked'};
 type ProgressiveApplicationReview={limit:number;approved?:UnreadReview|null;inspectOnly?:boolean};
 type ApplicationPageRange={first:number;last:number;total?:number};
-export type ApplicationEvidence={companies:string[];scanned:number;ambiguous:number;missingDate?:number;missingEmployer?:number;unreadable?:number;otherDateReceipts?:number;verifiedReceiptRows?:number;excluded?:{declined:number;recruiting:number;other:number};hasMore:boolean;fingerprint:string;advanced?:true;review?:ReviewCapture;coverage?:{rendered:number;uninspected:number;duplicate:number;expected?:number;range?:ApplicationPageRange}};
+export type ApplicationEvidence={companies:string[];scanned:number;ambiguous:number;missingDate?:number;missingEmployer?:number;unreadable?:number;otherDateReceipts?:number;verifiedReceiptRows?:number;excluded?:{declined:number;recruiting:number;other:number};hasMore:boolean;fingerprint:string;rowFingerprint?:string;advanced?:true;review?:ReviewCapture;coverage?:{rendered:number;uninspected:number;duplicate:number;expected?:number;range?:ApplicationPageRange}};
 
 /** After an Older click, a visible Gmail range must prove the exact next
  * window. Fixtures/UI states without a prior range fall back to the
@@ -187,6 +189,14 @@ export function nextApplicationEvidencePage(previous:ApplicationEvidence,current
  const from=previous.coverage?.range,to=current.coverage?.range;
  return !from||!!to&&to.first===from.last+1&&
   (from.total===undefined||to.total===undefined||from.total===to.total);
+}
+/** If the click receipt was lost or its initial observation timed out, only
+ * an independently verified adjacent window with different rendered rows can
+ * settle it. A toolbar update (or content/date-only refresh) is not enough. */
+export function reconcilesApplicationPage(previous:ApplicationEvidence,current:ApplicationEvidence){
+ return !!previous.coverage?.range&&!!current.coverage?.range&&
+  !!previous.rowFingerprint&&!!current.rowFingerprint&&previous.rowFingerprint!==current.rowFingerprint&&
+  current.scanned>0&&!current.coverage.uninspected&&nextApplicationEvidencePage(previous,current);
 }
 /** Read rendered Gmail rows or an explicitly requested already opened message. Match structured dates and conservative
  * receipt language; never guess from the sender when the employer is unclear. */
@@ -232,7 +242,8 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
  let rendered=0,duplicate=0,uninspected=0;
 
  const excluded={declined:0,recruiting:0,other:0};
- let hash=2166136261;
+ let hash=2166136261,rowHash=2166136261;
+ const rowKeys:string[]=[];
  const fingerprint=(s:string)=>{for(const c of s)hash=Math.imul(hash^c.charCodeAt(0),16777619)};
  let bodySource:{row:Element;node:Element;subject:string;body:string;parts:string[];structured:string[];structuredConflict:boolean}|undefined;
  if(openedMessage){
@@ -337,6 +348,7 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
   // Stale or duplicate DOM copies can disagree. Neither copy may establish
   // employer evidence, and no stable thread ID leaves this isolated capture.
   fingerprint(threadId+'\u001f'+subject+'\u001f'+snippet+'\u001e');
+  rowKeys.push(JSON.stringify([threadId,subject]));
   if(!subject){unreadable++;uninspected++;continue}
   if(threadId&&(rowCounts.get(threadId)??0)>1){duplicate++;uninspected++;continue}
   scanned++;
@@ -424,7 +436,8 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
    ![...main.querySelectorAll('[role="status"]')].some(el=>visible(el)&&/^(?:No conversations|No messages match your search|Your (?:inbox|[a-z ]+ tab) is empty)[.!]?$/i.test(read(el))))return null;
  fingerprint(rangeText+'|'+rendered+'|'+uninspected);
  const page=String(hash>>>0);
- const result={companies:[...named.values()].slice(0,30),scanned,ambiguous,missingDate,missingEmployer,unreadable,otherDateReceipts,verifiedReceiptRows,excluded,hasMore:hasMore||named.size>30,fingerprint:page,coverage:{rendered,uninspected,duplicate,...range?{range,expected}:{}}};
+ for(const c of JSON.stringify(rowKeys.sort()))rowHash=Math.imul(rowHash^c.charCodeAt(0),16777619);
+ const result={companies:[...named.values()].slice(0,30),scanned,ambiguous,missingDate,missingEmployer,unreadable,otherDateReceipts,verifiedReceiptRows,excluded,hasMore:hasMore||named.size>30,fingerprint:page,rowFingerprint:String(rowHash>>>0),coverage:{rendered,uninspected,duplicate,...range?{range,expected}:{}}};
  if(progressive){
   if(rendered>150)return null;
   const unique=candidates.filter(({review})=>rowUrls.get(review.url)===1&&

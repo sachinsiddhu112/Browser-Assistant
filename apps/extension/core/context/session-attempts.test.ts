@@ -121,3 +121,13 @@ it('seals a persisted guided reservation without restoring arguments or reviews'
  expect(interruptedGuidedAttempts({taskId:scope.taskId,attempts:[row]},'other')).toBeUndefined();
  expect(interruptedGuidedAttempts({taskId:scope.taskId,attempts:[{...row,operation:'play_media'}]},scope.taskId)).toBeUndefined();
 });
+
+
+it('recovers an interrupted simple router receipt only from its own lane',()=>{
+ const row={taskId:scope.taskId,actionId:1,objectiveId:'o1',objectiveRevision:1,operation:'router_navigate',phase:'dispatching',target:'private'};
+ const snapshot={taskId:scope.taskId,attempts:[row]};
+ expect(interruptedGuidedAttempts(snapshot,scope.taskId)).toBeUndefined();
+ expect(interruptedGuidedAttempts(snapshot,scope.taskId,'router')).toEqual({
+  taskId:scope.taskId,attempts:[{taskId:scope.taskId,actionId:1,objectiveId:'o1',objectiveRevision:1,operation:'router_navigate',phase:'uncertain'}],
+ });
+});

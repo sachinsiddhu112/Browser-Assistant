@@ -30,7 +30,7 @@ type SourceAuthority=
  | {kind:'list';count:number}
  | {kind:'send'}
  | {kind:'unsupported'};
-export type BoundObjective=ObjectiveSpec & {source:string;authority:SourceAuthority;input?:ObjectiveOutputReference;additionalInputs?:readonly ObjectiveOutputReference[];independentReadAfter?:string};
+export type BoundObjective=ObjectiveSpec & {source:string;authority:SourceAuthority;input?:ObjectiveOutputReference;additionalInputs?:readonly ObjectiveOutputReference[];independentReadAfter?:string;countedSetting?:{group:string;step:number}};
 export function objectiveInputs(o:BoundObjective):readonly ObjectiveOutputReference[]{return [...(o.input?[o.input]:[]),...(o.additionalInputs??[])];}
 export function resourceOutputKind(o:BoundObjective):BrowserResourceOutput['outputKey']|undefined{
  const a=o.authority;
@@ -270,6 +270,7 @@ function bindObjectiveEntries(entries:readonly WireObjective[],goal:string,bindS
  let last:BoundObjective|undefined;
  let newTabs=0,lastClause=-1;
  const covered=new Set<string>();
+ const settingCounts=new Map<string,number>();
  const bindings=entries.map((entry):BoundObjective=>{
   const {id,capability,dependsOn}=entry,source=trim(entry.source);
   const args=entry.args as Record<string,unknown>;
@@ -287,9 +288,10 @@ function bindObjectiveEntries(entries:readonly WireObjective[],goal:string,bindS
    return done(fallback(clause,id,dependsOn));
   if(capability==='tab'){
    const tab=tabObjective(clause);
-   if(tab&&tab.operation!=='back'&&tab.count===1&&args.count===1&&args.operation===tab.operation&&
+   if(tab&&tab.operation!=='back'&&compoundTabCount(tab)&&args.count===tab.count&&args.operation===tab.operation&&
     (tab.operation!=='new'||newTabs<3)){
     if(tab.operation==='new')newTabs++;
+    if(tab.count>1)settingCounts.set(id,tab.count);
     return done({...base,requirement:'tab',authority:{kind:'tab',operation:tab.operation}});
    }
   }
@@ -378,7 +380,7 @@ function bindObjectiveEntries(entries:readonly WireObjective[],goal:string,bindS
  // sole exception is an explicitly separate read of the same verified page.
  const pureRead=(o:BoundObjective|undefined)=>o?.requirement==='summarize_page'&&
   (o.authority.kind==='page_discovery'||o.authority.kind==='summary'&&(o.authority.paragraphsOnly||!/^\s*(?:please\s+)?(?:find|locate)\b/i.test(stripPoliteness(o.source))));
- return bindings.map((item,index)=>{
+ const bound=bindings.map((item,index)=>{
   if(index>1&&independentMarker.test(item.source)&&pureRead(item)&&pureRead(bindings[index-1])){
    let parentIndex=index-1;
    while(parentIndex>=0&&pureRead(bindings[parentIndex]))parentIndex--;
@@ -419,8 +421,37 @@ function bindObjectiveEntries(entries:readonly WireObjective[],goal:string,bindS
   for(const ref of additionalInputs)if(!dependsOn.includes(ref.objectiveId))dependsOn.push(ref.objectiveId);
   return {...item,dependsOn,...(input?{input}:{}),...(additionalInputs.length?{additionalInputs}:{})};
  });
+ if(!settingCounts.size)return bound;
+ const reject=(row:BoundObjective)=>[fallback(row.source,row.id,[])];
+ const first=bound.find(row=>settingCounts.has(row.id))!;
+ if(bound.some(row=>row.authority.kind==='unsupported')||
+    bound.length+[...settingCounts.values()].reduce((extra,count)=>extra+count-1,0)>10)return reject(first);
+ // One source clause authorizes one counted operation. The extra nodes are
+ // synthesized only here; there is no provider-controlled copy of its span.
+ // Dependents wait for the final operation; each zoom still consumes the
+ // original pinned page and has its own dispatch/verification receipt.
+ const used=new Set(bound.map(row=>row.id)),terminal=new Map<string,string>(),byId=new Map<string,BoundObjective[]>();
+ for(const row of bound){
+  const count=settingCounts.get(row.id)??1;
+  if(count>1&&row.input?.outputKey!=='page')return reject(row);
+  const step=count>1?{...row,countedSetting:{group:row.id,step:1}}:row;
+  const chain:BoundObjective[]=[step];
+  for(let stepNumber=1;stepNumber<count;stepNumber++){
+   const id=Array.from({length:10},(_,i)=>'o'+(i+1)).find(id=>!used.has(id));
+   if(!id||!row.input)return reject(row);
+   used.add(id);
+   chain.push({...step,id,countedSetting:{group:row.id,step:stepNumber+1},dependsOn:[...new Set([chain.at(-1)!.id,row.input.objectiveId])]});
+  }
+  byId.set(row.id,chain);
+  terminal.set(row.id,chain.at(-1)!.id);
+ }
+ return bound.flatMap(row=>byId.get(row.id)!.map((step,index)=>index?step:
+  {...step,dependsOn:step.dependsOn.map(dep=>terminal.get(dep)??dep)}));
 }
 
+function compoundTabCount(tab:TabObjective){
+ return tab.count===1||(tab.count===2&&(tab.operation==='zoom_in'||tab.operation==='zoom_out'));
+}
 
 /** Compile wholly understood clauses without a provider. This is only a
  * proposal: the same local authority binder validates every source and argument.
@@ -445,7 +476,7 @@ export function localObjectiveProposal(goal:string):WireObjective[]|undefined{
   const search=catalogAuthority(command);
   if(discovery)entries.push({...base,capability:'summarize_page',args:{instruction:source}});
   else if(search)entries.push({...base,capability:'catalog_search',args:{query:search.query,placement:search.placement}});
-  else if(tab&&tab.count===1&&tab.operation!=='back')entries.push({...base,capability:'tab',args:{operation:tab.operation,count:1}});
+  else if(tab&&compoundTabCount(tab)&&tab.operation!=='back')entries.push({...base,capability:'tab',args:{operation:tab.operation,count:tab.count}});
   else if(reviewed)entries.push({...base,capability:'open_link',args:{reference:reviewed[1],selector:null,placement:requestedTab(source,'current')}});
   else if(named)entries.push({...base,capability:named.action==='play'?'play_media':'open_link',args:{reference:named.title,placement:named.placement}});
   else if(destination&&!destination.follow)entries.push({...base,capability:'navigate',args:{destination:destination.reference,placement:destination.tab}});
@@ -455,5 +486,5 @@ export function localObjectiveProposal(goal:string):WireObjective[]|undefined{
   else return;
  }
  const bound=bindObjectiveAuthority(entries,goal,()=> 'site-1');
- return bound.length===entries.length&&bound.every(o=>o.authority.kind!=='unsupported')?entries:undefined;
+ return bound.length>=entries.length&&bound.every(o=>o.authority.kind!=='unsupported')?entries:undefined;
 }

@@ -218,6 +218,22 @@ it('verifies response generation separately from submission, but leaves content 
  expect(events).toHaveBeenCalledWith(expect.objectContaining({code:'USER_REVIEW_REQUIRED',stage:'completion'}));
 });
 
+it.each([
+ ['verified','verified','completed',5],
+ ['verified','failed','partially_completed',4],
+ ['uncertain','verified','uncertain',3],
+] as const)('requires independent terminal response evidence before applying a %s criteria check',async(status,criteria,expected,verified)=>{
+ const {input}=fixture([{kind:'navigate',candidate:'site-1'},
+  {kind:'draft',observation:'o',element:'e1',text:'Draft text'},{kind:'send_prompt',observation:'o',element:'e2'}]);
+ const result=await runBrowserAgent({...input,goal:'Open ChatGPT and ask for a summary',
+  verifyPromptResponse:async()=>({status,criteria:{status:criteria,message:'Local bounded criterion evidence.'}}),
+  observe:async()=>({...observation,elements:[{id:'e1',kind:'editable',purpose:'composer'},observation.elements[1]]})});
+ expect(result).toMatchObject({kind:'result',outcome:{status:expected,verified,required:5}});
+ expect(input.tools.send_prompt).toHaveBeenCalledTimes(1);
+ if(status==='verified')expect(result.message).toContain('Local bounded criterion evidence.');
+ else expect(result.message).not.toContain('Local bounded criterion evidence.');
+});
+
 it.each(['uncertain','failed','pending'] as const)('preserves a confirmed send when the response is %s without sending again',async(status)=>{
  const {input}=fixture([{kind:'navigate',candidate:'site-1'},
   {kind:'draft',observation:'o',element:'e1',text:'Draft text'},{kind:'send_prompt',observation:'o',element:'e2'}]);
@@ -950,5 +966,33 @@ it.each(['verified','missing-topic','stale','no-receipt'] as const)('dispatches 
  }else{
   expect(input.tools.youtube_search).not.toHaveBeenCalled();
   expect(outcome).not.toMatchObject({outcome:{status:'completed'}});
+ }
+});
+
+it.each(['verified','uncertain'] as const)('accounts for reviewed catalog expansion %s before resolving the named link',async phase=>{
+ const {input}=fixture([]);
+ const journal=vi.fn(async(_event:JournalEvent)=>{});
+ const goal='Open the link titled Advanced on this page';
+ const modelObjectives=[{id:'o1',requirement:'open_link' as const,dependsOn:[],source:goal,
+  authority:{kind:'named_item' as const,action:'open' as const,title:'Advanced',placement:'current' as const}}];
+ let expanded=false;
+ const click=vi.fn(async()=>phase);
+ const outcome=await runBrowserAgent({...input,taskId:crypto.randomUUID(),goal,modelObjectives,journal,
+  observe:async()=>({...observation,elements:[...observation.elements,{id:'e3',kind:'link' as const}]}),
+  discoverMore:async(_observation,_signal,reserve)=>{
+   if(expanded)return;
+   expanded=true;
+   return reserve(click);
+  },
+  deterministicPlan:async()=>({kind:'open_link',observation:observation.id,element:'e3',placement:'current'}),
+  tools:{...input.tools,open_link:vi.fn(async()=>({status:'verified' as const,contextualTargetVerified:true as const,summary:'Opened'}))}});
+ expect(click).toHaveBeenCalledOnce();
+ const expansion=journal.mock.calls.map(([event])=>event).filter(event=>event.operation==='expand');
+ expect(expansion.map(event=>event.phase)).toEqual(['dispatching',phase]);
+ expect(expansion.every(event=>!event.objectiveVerified)).toBe(true);
+ if(phase==='verified')expect(outcome).toMatchObject({outcome:{status:'completed'}});
+ else {
+  expect(outcome.message).toContain('nothing was opened');
+  expect(journal.mock.calls.some(([event])=>event.operation==='open_link')).toBe(false);
  }
 });

@@ -18,18 +18,21 @@ export const sessionAttemptsKey=(windowId:number)=>'assistant.dispatch.attempts.
 // Keep the latest scoped snapshot for each lane rather than racing to overwrite it.
 export const guidedSessionAttemptsKey=(windowId:number)=>'assistant.dispatch.attempts.guided.'+windowId;
 
+export const routerSessionAttemptsKey=(windowId:number)=>'assistant.dispatch.attempts.router.'+windowId;
+export const routerEffects=['router_tab_new','router_mute','router_zoom','router_navigate','router_history','router_switch','router_type','router_scroll'] as const;
+export type RouterEffect=typeof routerEffects[number];
 const guidedEffects=['guided_scroll','guided_expand','guided_fill','guided_profile_fill','guided_open_link'] as const;
 export type GuidedEffect=typeof guidedEffects[number];
 /** Recover only the bounded, trusted-format metadata of an interrupted guided
  * run. Never rehydrate a review, target, or executable action from storage. */
-export function interruptedGuidedAttempts(value:unknown,taskId:string){
+export function interruptedGuidedAttempts(value:unknown,taskId:string,lane:'guided'|'router'='guided'){
  if(!value||typeof value!=='object'||!('taskId' in value)||value.taskId!==taskId||
     !('attempts' in value)||!Array.isArray(value.attempts)||value.attempts.length>MAX_ACTIONS)return;
  const attempts:SessionAttempt[]=[];
  let interrupted=false;
  for(const row of value.attempts){
   if(!row||row.taskId!==taskId||!Number.isInteger(row.actionId)||row.actionId<1||row.actionId>MAX_ACTIONS||
-     row.objectiveId!=='o'+row.actionId||row.objectiveRevision!==1||!guidedEffects.includes(row.operation)||
+     row.objectiveId!=='o'+row.actionId||row.objectiveRevision!==1||!(lane==='guided'?guidedEffects:routerEffects as readonly string[]).includes(row.operation)||
      !['dispatching','verified','not_dispatched','uncertain'].includes(row.phase))return;
   if(row.phase==='dispatching')interrupted=true;
   attempts.push({taskId,actionId:row.actionId,objectiveId:row.objectiveId,objectiveRevision:1,

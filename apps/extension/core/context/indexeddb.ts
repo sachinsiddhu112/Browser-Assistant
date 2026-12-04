@@ -233,15 +233,17 @@ export function createIndexedJournal(factory:IDBFactory,name='browser-assistant-
    await db.put('objectives',{...row,readFingerprint:fingerprint,readRestart});
    await db.put('objectiveRevisions',{...prior,readFingerprint:fingerprint,readRestart});
   }),
-  beginReadOnlyContinuation:(taskId,newTurnId,requirement,request,expectedObjectiveId)=>transact(true,async db=>{
+  beginReadOnlyContinuation:(taskId,newTurnId,requirement,request,saved)=>transact(true,async db=>{
    const proof=validateReadIntentProof(request);
    if(!validId(taskId)||!validId(newTurnId)||!proof)throw error();
    const task=await db.get('tasks',taskId);
-   if(!task||!validId(task.conversationId))throw error();
+   if(!task||!validId(task.conversationId)||saved&&(saved.conversationId!==task.conversationId||saved.activeTurnId!==task.activeTurnId))
+    throw error();
    const rows=await db.all('objectives','taskId',taskId);
    const eligible=readOnlyEligibility(task,rows,await db.all('actionAttempts','taskId',taskId));
    const original=eligible&&rows.find(row=>row.id===taskId+':'+eligible.candidate.objectiveId);
-   if(!eligible||eligible.candidate.requirement!==requirement||expectedObjectiveId!==undefined&&eligible.candidate.objectiveId!==expectedObjectiveId||!original||!matchesReadIntent(original,proof)||
+   if(!eligible||eligible.candidate.requirement!==requirement||saved&&
+      (eligible.candidate.objectiveId!==saved.objectiveId||eligible.candidate.objectiveRevision!==saved.objectiveRevision)||!original||!matchesReadIntent(original,proof)||
       await db.get('conversationTurns',newTurnId)||(await db.all('turnTaskLinks','taskId',taskId)).length>=MAX_TASK_TURNS)
     throw new Error('The page or read criteria do not match the saved objective. Cancel continuation to run a new task.');
    const t=now();

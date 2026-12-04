@@ -1,6 +1,8 @@
+import type {ResponseCriteria,ResponseMetrics} from './response-criteria';
+
 // Runs in the Chrome isolated world. Only structural lifecycle evidence leaves
 // the document. Unsupported renderers are not treated as successful responses.
-export function captureResponseEvidence(expectedUrl:string,expectedPrompt:string){
+export function captureResponseEvidence(expectedUrl:string,expectedPrompt:string,criteria?:ResponseCriteria){
  if(location.href!==expectedUrl)return null;
  const turns=[...document.querySelectorAll('[data-message-author-role="user"],[data-message-author-role="assistant"]')];
  const user=turns.filter(node=>node.getAttribute('data-message-author-role')==='user');
@@ -8,7 +10,7 @@ export function captureResponseEvidence(expectedUrl:string,expectedPrompt:string
  const tail=turns.at(-1);
  const normalize=(text:string)=>text.replace(/\s+/g,' ').trim();
  const lastUser=user.at(-1);
- const scope=globalThis as typeof globalThis&{baObservedUserTurns?:WeakMap<Element,string>};
+ const scope=globalThis as typeof globalThis&{baObservedUserTurns?:WeakMap<Element,string>;baObservedResponseTurns?:WeakMap<Element,string>};
  const keys=scope.baObservedUserTurns??=new WeakMap<Element,string>();
  let userTurnKey=lastUser?keys.get(lastUser):undefined;
  if(lastUser&&!userTurnKey){userTurnKey=crypto.randomUUID();keys.set(lastUser,userTurnKey)}
@@ -18,7 +20,34 @@ export function captureResponseEvidence(expectedUrl:string,expectedPrompt:string
  const explicit=output?.getAttribute('data-message-status')??output?.closest('article')?.getAttribute('data-message-status');
  const terminal=explicit==='complete'||explicit==='interrupted'||explicit==='cancelled'||explicit==='error'?explicit:
   output?.querySelector('[data-testid="response-error"], [data-testid="message-error"]')?'error':null;
+ const busy=!!document.querySelector('[data-testid="stop-button"], [aria-label="Stop generating"]');
+ let metrics:ResponseMetrics|undefined,responseTurnKey:string|undefined;
+ if(criteria&&output){
+  const responses=scope.baObservedResponseTurns??=new WeakMap<Element,string>();
+  responseTurnKey=responses.get(output);
+  if(!responseTurnKey){responseTurnKey=crypto.randomUUID();responses.set(output,responseTurnKey)}
+ }
+ if(criteria&&output&&promptMatches&&followingUser&&terminal==='complete'&&!busy){
+  // Bound plain rendered content only. No raw response leaves this script.
+  const marked=[...output.querySelectorAll(':scope > [data-message-content], :scope > .markdown')];
+  const soleMarked=marked.length===1&&output.children.length===1&&
+   [...output.childNodes].every(child=>child===marked[0]||!(child.textContent??'').trim());
+  const target=soleMarked?marked[0]:!marked.length&&!output.children.length?output:null;
+  if(target instanceof HTMLElement&&target.getClientRects().length>0&&
+     !target.closest('[hidden],[inert],[aria-hidden="true"]')&&
+     !target.querySelector('a,button,form,input,textarea,select,iframe,svg,img,video,audio,[hidden],[aria-hidden="true"]')&&
+     (!target.checkVisibility||target.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}))){
+   const value=target.innerText;
+   if(value&&value.length<=20_000){
+    if(criteria.kind==='literal')metrics={literalMatches:value===criteria.expected};
+    // ASCII plain text is unambiguous across common character counts.
+    // Domains/URLs, non-ASCII, and unrecognized layout need manual review.
+    else if(/^[\x20-\x7e]+$/.test(value)&&!/[a-z0-9-]+\.[a-z]{2,}|\bhttps?:|\bwww\./i.test(value))
+     metrics={asciiLength:value.length};
+   }
+  }
+ }
  return {users:user.length,assistants:assistant.length,promptMatches,followingUser,userTurnKey,
   hasContent:!!output?.textContent?.trim(),terminal,
-  busy:!!document.querySelector('[data-testid="stop-button"], [aria-label="Stop generating"]')};
+  busy,...(metrics?{metrics,responseTurnKey}:{})};
 }

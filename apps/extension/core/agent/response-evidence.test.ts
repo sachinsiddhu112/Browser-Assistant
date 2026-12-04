@@ -26,3 +26,40 @@ it('accepts only structural submitted-turn evidence',()=>{
  expect(SubmittedTurnEvidence.safeParse({...base,prompt:'Private prompt'}).success).toBe(false);
  expect(SubmittedTurnEvidence.safeParse({...base,page:{...base.page,url:'https://example.com'}}).success).toBe(false);
 });
+
+it('exports only stable private-safe metrics on the terminal assistant turn after the exact user turn',()=>{
+ const url='https://chatgpt.com/c/criteria';
+ class PlainResponse {
+  innerText='A clear response.';
+  textContent=this.innerText;
+  children=[];
+  childNodes=[];
+  status='complete';
+  getAttribute(name:string){return name==='data-message-author-role'?'assistant':name==='data-message-status'?this.status:null}
+  querySelectorAll(){return []}
+  querySelector(){return null}
+  closest(){return null}
+  getClientRects(){return [{}]}
+  checkVisibility(){return true}
+ }
+ const response=new PlainResponse();
+ const user={getAttribute:(name:string)=>name==='data-message-author-role'?'user':null,textContent:'exact approved prompt'};
+ let busy=false;
+ vi.stubGlobal('HTMLElement',PlainResponse);
+ vi.stubGlobal('location',{href:url});
+ vi.stubGlobal('document',{querySelectorAll:()=>[user,response],querySelector:()=>busy?{}:null});
+ try{
+  const criteria={kind:'length' as const,limit:18,exclusive:true};
+  const read=(prompt='exact approved prompt')=>captureResponseEvidence(url,prompt,criteria);
+  const initial=read();
+  expect(initial?.metrics).toEqual({asciiLength:17});
+  expect(initial?.responseTurnKey).toBe(read()?.responseTurnKey);
+  expect(JSON.stringify(initial)).not.toMatch(/A clear response|exact approved prompt/);
+  expect(read('different prompt')?.metrics).toBeUndefined();
+  busy=true;expect(read()?.metrics).toBeUndefined();busy=false;
+  response.status='cancelled';expect(read()?.metrics).toBeUndefined();response.status='complete';
+  for(const value of ['https://example.com', 'example.com', 'An emoji 🎉', 'First line\nSecond line']){
+   response.innerText=value;expect(read()?.metrics).toBeUndefined();
+  }
+ }finally{vi.unstubAllGlobals()}
+});

@@ -1,5 +1,6 @@
 import {numberedTabReadGraph,numberedTabReadIntent} from './numbered-tab-read';
 import {compareTabHeadings,tabHeadingComparison} from './tab-comparison';
+import {catalogLoadMore,type CatalogLoadMorePhase} from './catalog-load-more';
 import {discoverRenderedExactLink} from './named-discovery';
 import {SubmittedTurnEvidence,type BrowserResourceOutput,type VerifiedObjectiveOutput} from '@browser-assistant/shared';
 import {scriptedSiteSuggestions} from './scripted-site-suggestions';
@@ -27,9 +28,10 @@ import {matchesPublicSearch,publicSearchAuthority,type PublicSearchAuthority} fr
 import {tabObjective} from './browser-objectives';
 import {nextZoom} from '../tab-operations';
 import {assertTabOriginAllowed,BLOCKED_ORIGINS_KEY} from '../blocked-origins';
-import {approvesNextMailPage,captureMailPreviews,captureApplicationEvidence,type ApplicationEvidence,type UnreadReview,type VisibleApplicationReview,verifiedApplicationReviewTargets,applicationEvidenceCriteria,gmailApplicationQuestion,nextApplicationEvidencePage,applicationMailboxAdvance,sameApplicationMailbox,requestsOpenApplicationMessage,requestsUnreadApplicationReview,requestsAmbiguousApplicationReview,captureUnreadApplicationReview,mailboxPage,privateMailbox} from '../private-mail';
+import {approvesNextMailPage,captureMailPreviews,captureApplicationEvidence,type ApplicationEvidence,type UnreadReview,type VisibleApplicationReview,verifiedApplicationReviewTargets,applicationEvidenceCriteria,gmailApplicationQuestion,nextApplicationEvidencePage,reconcilesApplicationPage,applicationMailboxAdvance,sameApplicationMailbox,requestsOpenApplicationMessage,requestsUnreadApplicationReview,requestsAmbiguousApplicationReview,captureUnreadApplicationReview,mailboxPage,privateMailbox} from '../private-mail';
 import {parseNamedSite,parseSiteIntent,type SiteIntent,type TabPlacement} from '../site-intent';
 import {captureResponseEvidence} from './response-evidence';
+import {evaluateResponseCriteria,responseCriteria} from './response-criteria';
 import {semanticPage,verifyDraft,scrollObservedRankedList,scrollObservedDocument} from './semantic-page';
 import {explicitDestinationSequence,TaskState} from './task-state';
 import {runBrowserAgent,type AgentRunResult,type DiscoveryScroll} from './runtime';
@@ -527,7 +529,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    }catch{/* A verified send can still lack usable evidence for the later response read. */}
    return true;
   }
-  async function verifyAssociatedResponse(checkSignal:AbortSignal):Promise<import('./outcomes').OutcomeCheck>{
+  async function verifyAssociatedResponse(checkSignal:AbortSignal):Promise<import('./outcomes').PromptResponseCheck>{
      checkSignal.throwIfAborted();
      if(!responseBaseline||!responseBinding||!expected?.url)return {status:'uncertain',message:'This page does not expose response evidence I can verify. Check the AI tab.'};
      const receipt=submittedTurn,baseline=responseBaseline,{documentId,prompt}=responseBinding,tab=await same();
@@ -535,11 +537,12 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
         receipt.page.documentId!==documentId||receipt.page.sourceKey!==await referenceKey(tab.url)||receipt.previousUserCount!==baseline.users)
       return {status:'uncertain',message:'The submitted turn could not be pinned for response verification. Check the AI tab.'};
      const doc=await adapter.bindDocument({tabId:tab.id,documentIds:[documentId]});
+     const criteria=responseCriteria(goal,prompt);
      const started=performance.now();
      let previous:ReturnType<typeof captureResponseEvidence>=null, sawBusy=false;
      while(performance.now()-started<4_400){
       checkSignal.throwIfAborted();
-      const [read]=await adapter.executeScript({target:doc,func:captureResponseEvidence,args:[tab.url,prompt]});
+      const [read]=await adapter.executeScript({target:doc,func:captureResponseEvidence,args:[tab.url,prompt,criteria]});
       await same();
       if(read?.documentId!==documentId||!read.result)return {status:'uncertain',message:'The conversation changed before its response could be verified.'};
       const current=read.result;
@@ -554,7 +557,13 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
         if(current.terminal==='cancelled')return {status:'cancelled',message:'The site reports that response generation was cancelled.'};
         if(current.terminal==='interrupted')return {status:'failed',code:'RESPONSE_GENERATION_FAILED',message:'The site reports that response generation was interrupted.'};
         if(current.terminal==='error')return {status:'failed',code:'RESPONSE_GENERATION_FAILED',message:'The site reported a response error.'};
-        if(current.terminal==='complete'&&!current.busy&&current.hasContent)return {status:'verified',message:'A new response finished in the AI tab.'};
+        if(current.terminal==='complete'&&!current.busy&&current.hasContent){
+         const stable=current.responseTurnKey&&previous?.responseTurnKey===current.responseTurnKey&&
+          previous.userTurnKey===receipt.turnKey&&previous.users===current.users&&previous.assistants===current.assistants&&
+          JSON.stringify(previous.metrics)===JSON.stringify(current.metrics);
+         if(!current.metrics||stable)return {status:'verified',message:'A new response finished in the AI tab.',
+          criteria:evaluateResponseCriteria(criteria,stable?current.metrics:undefined)};
+        }
        }
       }
       previous=current;
@@ -666,8 +675,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       await recordDispatch('verified').catch(()=>{});
       // Verify generation independently; the existing graph may still contain other pending requirements.
       const response=await verifyAssociatedResponse(signal).catch(()=>undefined);
-      if(journal&&claimed)await journal.finish(claimed.scope,response?.status==='verified'?'completed':'partial').catch(()=>{});
-      return {kind:'result',message:'The approved prompt submission was verified. '+(response?.message??'Check the AI tab for its response.')};
+      if(journal&&claimed)await journal.finish(claimed.scope,response?.status==='verified'&&response.criteria?.status==='verified'?'completed':'partial').catch(()=>{});
+      return {kind:'result',message:'The approved prompt submission was verified. '+(response?.message??'Check the AI tab for its response.')+(response?.criteria?.message?' '+response.criteria.message:'')};
      }
      await new Promise(resolve=>setTimeout(resolve,200));
     }
@@ -1748,10 +1757,13 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     if(savedRead)await browser.storage.session.remove(resumeKey);
    }
    const resumed=restart&&restartProof?(journal?
-    await journal.beginReadOnlyContinuation(restart.taskId,options.turnId!,restart.requirement,restartProof,savedRead?.row.objectiveId):
+    await journal.beginReadOnlyContinuation(restart.taskId,options.turnId!,restart.requirement,restartProof,savedRead?{
+     conversationId:savedRead.row.conversationId,activeTurnId:savedRead.row.turnId,
+     objectiveId:savedRead.row.objectiveId,objectiveRevision:savedRead.row.objectiveRevision??1,
+    }:undefined):
     savedRead&&await sessionReadClaim(browser.storage.session,windowId,
      {taskId:restart.taskId,conversationId:options.chatId!,turnId:options.turnId!},
-     savedRead.row.receiptTurnId??savedRead.row.turnId,savedRead.row.objectiveId,restart.requirement)):undefined;
+     savedRead.row.receiptTurnId??savedRead.row.turnId,savedRead.row.objectiveId,restart.requirement,savedRead.row.objectiveRevision??1)):undefined;
    if(resumed&&!journal)sessionContinuedFrom=savedRead?.row.receiptTurnId??savedRead?.row.turnId;
    if(restart&&!resumed)throw Error('The saved objective could not be verified. Nothing was continued.');
    if(resumed){journalScope=resumed.scope;taskId=resumed.scope.taskId;inheritedVerified=resumed.verifiedObjectiveIds;journalStarted=true}
@@ -1798,6 +1810,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    let currentPresented:PresentedCollection|undefined;
    let dependencyCollection:PresentedCollection|undefined;
    let numberedTabProof:(PageProof&{index:number})|undefined;
+   const countedZoom=new Map<string,{step:number;tabId:number;zoom:number}>();
    const checkNumberedTab=async(index:number,known?:PageProof,activeState=false)=>{
     const rows=(await adapter.listTabs({windowId})).filter(tab=>tab.index===index);
     const tab=rows[0],url=tab?.url;
@@ -1906,8 +1919,11 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      if(searchScope&&inferred.every(objective=>objective.authority.kind!=='unsupported'))searchScope=undefined;
     }catch{signal.throwIfAborted();inferred=undefined}
    }
-   if(orderedSequence&&(!inferred||localCompound?.length!==inferred.length||
-    inferred.some((objective,index)=>objective.authority.kind==='unsupported'||objective.source!==localCompound[index].source)))
+   // Counted local zoom expands a single written step into separate
+   // verified objective nodes without adding an extra written clause.
+   const orderedSources=inferred?.filter((objective,index)=>index===0||objective.source!==inferred![index-1].source).map(objective=>objective.source);
+   if(orderedSequence&&(!inferred||inferred.some(objective=>objective.authority.kind==='unsupported')||
+    JSON.stringify(orderedSources)!==JSON.stringify(localCompound?.map(objective=>objective.source))))
     return {kind:'result',message:'I couldn’t verify the full ordered request. No step ran.'};
    const plannedList=inferred?.find(o=>o.authority.kind==='list')?.authority;
    const listCount=plannedList?.kind==='list'?plannedList.count:requestedCount;
@@ -1961,6 +1977,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    let pendingDiscovery:{scope:{tabId:number;documentId:string;url:string;position:number;kind:'video'|'search_result'|'content_link'};observationId:string}|undefined;
    let namedScroll:{objectiveId:string;observationId:string;tabId:number;documentId:string;sourceUrl:string;destination:string;title:string;mode:'title'|'description';direction:'up'|'down';viewportKey:string}|undefined;
    const namedScrolled=new Set<string>();
+   const loadMoreAttempts=new Set<string>();
+   const loadMoreTargets=new Map<string,string>();
    type NamedExpansion={tabId:number;url:string;documentId:string;prefix:readonly string[];viewportKey:string};
    const namedExpansions=new Map<string,NamedExpansion>();
    let pendingNamedExpansion:{objectiveId:string;observationId:string;authority:{title:string;match?:'description'};scope:NamedExpansion}|undefined;
@@ -2054,8 +2072,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        if(successor&&nextProof&&journal&&durableScope)
         await journal.bindReadOnlyIntent(durableScope,successor.objective.id,nextProof);
        await browser.storage.session.set({[resumeKey]:{...isolated,taskId,conversationId:options.chatId,turnId:options.turnId,
-        objectiveId:activeObjective.id,fingerprint:proof.fingerprint,savedAt:Date.now(),durable:!!journal,
-        ...(successor&&nextProof?{next:{...successor.isolated,objectiveId:successor.objective.id,fingerprint:nextProof.fingerprint}}:{})}});
+        objectiveId:activeObjective.id,objectiveRevision:1,fingerprint:proof.fingerprint,savedAt:Date.now(),durable:!!journal,
+        ...(successor&&nextProof?{next:{...successor.isolated,objectiveId:successor.objective.id,objectiveRevision:1,fingerprint:nextProof.fingerprint}}:{})}});
       }
      }
      if(!journal||!durableScope)return;
@@ -2175,7 +2193,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      const mailboxUrl=first.url;
      if(!sameApplicationMailbox(mailboxUrl,mailboxUrl))return {message:'Open a Gmail message list before checking confirmations. No message was opened.',complete:false,verified:false};
      const doc=await adapter.bindDocument({tabId:first.id});
-     const readNewPage=async(previous?:ApplicationEvidence):Promise<ApplicationEvidence|undefined>=>{
+     const readNewPage=async(previous?:ApplicationEvidence,reconcile=false):Promise<ApplicationEvidence|undefined>=>{
       for(let attempt=0;attempt<10;attempt++){
        checkSignal.throwIfAborted();
        const tab=await active();
@@ -2185,7 +2203,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        const stillBound=await adapter.bindDocument(doc);
        const confirmed=await active();
        if(confirmed.id!==tab.id||confirmed.url!==tab.url||stillBound.documentIds[0]!==doc.documentIds[0])return;
-       if(capture?.documentId===doc.documentIds[0]&&capture.result&&!visited.has(capture.result.fingerprint)&&(!previous||nextApplicationEvidencePage(previous,capture.result))){
+       if(capture?.documentId===doc.documentIds[0]&&capture.result&&!visited.has(capture.result.fingerprint)&&
+          (!previous||(reconcile?reconcilesApplicationPage(previous,capture.result):nextApplicationEvidencePage(previous,capture.result)))){
         expected=confirmed;return capture.result;
        }
        await new Promise(resolve=>setTimeout(resolve,180));
@@ -2235,11 +2254,25 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
         if(latest.url!==sourceUrl)return 'not_dispatched';
         // The isolated script rebinds the exact rendered list fingerprint and
         // will not click a changed or ambiguous Next control.
-        const [moved]=await adapter.executeScript({target:verifiedDocument,func:captureApplicationEvidence,args:[sourceUrl,today,currentPage.fingerprint]});
-        if(moved?.documentId!==doc.documentIds[0])return 'uncertain';
-        if(moved.result===null)return 'not_dispatched';
-        if(moved.result?.advanced!==true)return 'uncertain';
-        next=await readNewPage(currentPage);
+        const pinnedAccount=/^\/mail\/u\/\d+\/$/.test(new URL(sourceUrl).pathname);
+        const reconcile=async()=>{
+         checkSignal.throwIfAborted();
+         if(!pinnedAccount||!currentPage.coverage?.range)return;
+         next=await readNewPage(currentPage,true);
+        };
+        try{
+         const [moved]=await adapter.executeScript({target:verifiedDocument,func:captureApplicationEvidence,args:[sourceUrl,today,currentPage.fingerprint]});
+         if(moved?.documentId===doc.documentIds[0]&&moved.result===null)return 'not_dispatched';
+         if(moved?.documentId===doc.documentIds[0]&&moved.result?.advanced===true){
+          // Ranges can render before the rows. Proof requires both when Gmail
+          // publishes a range; older DOM layouts retain their original path.
+          next=await readNewPage(currentPage,!!currentPage.coverage?.range);
+         }
+        }catch{
+         checkSignal.throwIfAborted();
+         // The browser may have clicked before the result was lost.
+        }
+        if(!next)await reconcile();
         return next?'verified':'uncertain';
        });
        if(phase!=='verified'||!next)return report(true);
@@ -2251,6 +2284,43 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     }:undefined,
     navigationPlacement:directDestination?.tab,
     ordinalDiscovery:!!(restoreSelection||liveOrdinal||searchScope?.result||inferred?.some(o=>o.authority.kind==='item'||o.authority.kind==='named_item')),
+    discoverMore:async(observation,checkSignal,reserve)=>{
+     const objective=focus,authority=objective?.authority,doc=bound;
+     if(!objective||authority?.kind!=='named_item'||authority.action!=='open'||authority.match||!doc||
+        protectsInference||privateSurface()||observation.id!==observed.id||loadMoreAttempts.has(objective.id))return;
+     const tab=await same();
+     if(!tab.url||publicResearchUrl(tab.url)!==tab.url)return;
+     const [census]=await adapter.executeScript({target:doc,func:discoverRenderedExactLink,args:[tab.url,authority.title]});
+     await same();checkSignal.throwIfAborted();
+     if(census?.documentId!==doc.documentIds[0]||census.result?.kind!=='missing')return;
+     const url=tab.url,nonce=crypto.randomUUID();
+     const probe=async(phase:CatalogLoadMorePhase)=>{
+      await same();checkSignal.throwIfAborted();
+      const [entry]=await adapter.executeScript({target:doc,func:catalogLoadMore,args:[url,authority.title,nonce,phase]});
+      await same();checkSignal.throwIfAborted();
+      return entry?.documentId===doc.documentIds[0]?entry.result:undefined;
+     };
+     if(await probe('capture')!=='ready')return;
+     loadMoreAttempts.add(objective.id);
+     const review=await options.reviewDraft({origin:new URL(url).origin,label:'Load more items (search for the requested link)',text:'',operation:'expand'});
+     if(review!==true)return 'not_dispatched';
+     checkSignal.throwIfAborted();await same();
+     const [fresh]=await adapter.executeScript({target:doc,func:discoverRenderedExactLink,args:[url,authority.title]});
+     await same();checkSignal.throwIfAborted();
+     if(fresh?.documentId!==doc.documentIds[0]||fresh.result?.kind!=='missing')return 'not_dispatched';
+     return reserve(async()=>{
+      const launched=await probe('dispatch');
+      if(launched==='not_dispatched')return 'not_dispatched';
+      if(launched!=='dispatched')return 'uncertain';
+      const result=await awaitNativeSearchObservation(async()=>{
+       const state=await probe('verify');
+       return typeof state==='object'&&publicResearchUrl(state.url)===state.url?state.url:state==='pending'?undefined:null;
+      },checkSignal);
+      if(!result)return 'uncertain';
+      loadMoreTargets.set(objective.id,result);
+      return 'verified';
+     });
+    },
     deterministicPlan:async context=>{
      pendingDiscovery=undefined;namedScroll=undefined;pendingNamedExpansion=undefined;
      const named=focus?.authority.kind==='named_item'?focus.authority:undefined;
@@ -2264,6 +2334,11 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        await same();signal.throwIfAborted();
        if(census?.documentId!==doc.documentIds[0])return {kind:'finish',status:'partial',message:'The intended document could not be verified.'};
        const row=census.result,expanded=namedExpansions.get(focus!.id);
+       const loaded=loadMoreTargets.get(focus!.id);
+       if(loaded&&(!row||!('url' in row)||row.url!==loaded)){
+        contextFailure={message:'The item found by Load more changed. Nothing was opened.',code:'BROWSER_CONTEXT_CHANGED'};
+        return {kind:'finish',status:'partial',message:contextFailure.message};
+       }
        const prefix=row&&'prefix' in row?row.prefix:undefined;
        if(expanded&&(tab.id!==expanded.tabId||tab.url!==expanded.url||doc.documentIds[0]!==expanded.documentId||
           !prefix||!preservesNamedPrefix(expanded.prefix,prefix)||!row||!('expansionViewport' in row)||row.expansionViewport!==expanded.viewportKey)){
@@ -3076,6 +3151,13 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
         if(!tab.url?.startsWith('https:'))return status('Select a regular HTTPS page before zooming.','blocked');
         const binding=await reversibleDocument(tab);
         const old=await adapter.getZoom(tab.id),zoom=nextZoom(old,d.operation==='zoom_reset'?'reset':d.operation==='zoom_in'?'in':'out');
+        const counted=focus?.countedSetting;
+        if(counted){
+         const prior=countedZoom.get(counted.group);
+         if(counted.step>1&&(!prior||prior.step!==counted.step-1||prior.tabId!==tab.id||Math.abs(prior.zoom-old)>.005))
+          return status('Zoom changed after the previous verified step. No further zoom change was made.','blocked');
+         if(Math.abs(zoom-old)<.005)return status('This tab reached the zoom limit. No further zoom change was made.','blocked');
+        }
         if(!await valid())return changed();
         signal.throwIfAborted();
         dispatched=true;await adapter.enablePerTabZoom(tab.id);
@@ -3084,6 +3166,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
         if(Math.abs((await adapter.getZoom(tab.id))-zoom)>.01||!await valid())return uncertain();
         const afterBinding=await reversibleDocument(tab);
         await captureChange(binding&&afterBinding?.documentId===binding.documentId?{...binding,property:'zoom',before:old,after:zoom}:null).catch(()=>{});
+        if(counted)countedZoom.set(counted.group,{step:counted.step,tabId:tab.id,zoom});
         return status('Page zoom is '+Math.round(zoom*100)+'%');
        }
       }catch(error){if(dispatched)return uncertain();throw error}

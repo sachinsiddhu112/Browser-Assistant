@@ -1,5 +1,5 @@
 import {expect,test} from '@playwright/test';
-import {captureApplicationEvidence} from '../../apps/extension/core/private-mail';
+import {captureApplicationEvidence,reconcilesApplicationPage} from '../../apps/extension/core/private-mail';
 
 const install=async(page:import('@playwright/test').Page)=>{
  await page.addScriptTag({content:'globalThis.verifyMail=('+captureApplicationEvidence.toString()+')'});
@@ -123,4 +123,24 @@ test('structured body confirmation requires co-located visible status and employ
  expect(await capture()).toMatchObject({companies:[],missingEmployer:1});
  body=solid;header='9:00 AM';
  expect(await capture()).toMatchObject({companies:[],missingDate:1});
+});
+
+test('Gmail range update and reordered source rows cannot settle an Older click',async({page})=>{
+ await page.route('https://mail.google.com/**',route=>route.fulfill({contentType:'text/html; charset=utf-8',body:
+  '<main><span class="Dj">1-2 of 4</span><table>'+row('gmailRow01','Application received: Source Labs')+
+  row('gmailRow02','Application received: Old Systems')+'</table></main>'}));
+ await page.goto(url);await install(page);
+ const capture=()=>page.evaluate(({url,today})=>(globalThis as any).verifyMail(url,today),{url,today});
+ const before=await capture();
+ await page.locator('.Dj').evaluate(node=>{node.textContent='3-4 of 4'});
+ await page.locator('tbody').evaluate(node=>{if(node.firstChild)node.append(node.firstChild)});
+ const stale=await capture();
+ expect(stale.fingerprint).not.toBe(before.fingerprint);
+ expect(stale.rowFingerprint).toBe(before.rowFingerprint);
+ expect(reconcilesApplicationPage(before,stale)).toBe(false);
+ await page.locator('tbody').evaluate((node,markup)=>{node.innerHTML=markup},
+  row('gmailRow03','Application received: New Labs')+row('gmailRow04','Application received: Next Systems'));
+ const after=await capture();
+ expect(reconcilesApplicationPage(before,after)).toBe(true);
+ expect(after.companies).toEqual(['New Labs','Next Systems']);
 });

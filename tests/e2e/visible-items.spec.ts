@@ -381,3 +381,58 @@ test('the last video shown is selected from the verified four-item output, not t
   expect(visits).toEqual(['44444444444']);
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
+
+test('Run task reviews one Load more click, preserves catalog ordering, and stops on drift',async()=>{
+ const dir=await mkdtemp(resolve(tmpdir(),'assistant-reviewed-load-more-'));
+ const extension=resolve('apps/extension/.output/chrome-mv3-test');
+ const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
+  args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ try{
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  const navigations:string[]=[];
+  await context.route('https://example.com/**',route=>{
+   const path=new URL(route.request().url()).pathname;
+   navigations.push(path);
+   if(path==='/load-target')return route.fulfill({contentType:'text/html',body:'<main><h1>Target</h1></main>'});
+   return route.fulfill({contentType:'text/html',body:
+    '<!doctype html><main><h1>Catalog</h1><ul id="catalog"><li><a href="/original">Original route</a></li></ul>'+
+    '<button type="button" aria-controls="catalog">Load more</button></main>'+
+    '<script>window.clicks=0;const catalog=document.getElementById("catalog");document.querySelector("button").addEventListener("click",()=>{'+
+    'window.clicks++;sessionStorage.setItem("load-clicks",String(window.clicks));'+
+    (path==='/load-drift'?'catalog.firstElementChild.remove();':'')+
+    'setTimeout(()=>{catalog.insertAdjacentHTML("beforeend",\'<li><a href="/load-target">Advanced installation</a></li>\')},120)})</script>'});
+  });
+  const site=await context.newPage();
+  const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  await panel.evaluate(()=>{globalThis.fetch=async()=>{throw Error('Unexpected provider')}});
+  const review=panel.getByRole('region',{name:'Disclosure review'});
+  async function run(path:string){
+   await site.goto('https://example.com'+path);
+   await panel.getByRole('textbox',{name:'Command'}).fill('Open the link titled Advanced installation on this page');
+   await site.bringToFront();await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+   await expect(review).toContainText('Load more items');
+   expect(await site.evaluate(()=>(window as any).clicks)).toBe(0);
+   await expect(site).toHaveURL('https://example.com'+path);
+  }
+  await run('/load-catalog');
+  await review.getByRole('button',{name:'Expand and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
+  await expect(site).toHaveURL('https://example.com/load-target');
+  expect(await site.evaluate(()=>sessionStorage.getItem('load-clicks'))).toBe('1');
+  await expect(panel.locator('.task-outcome summary')).toContainText('completed (1/1 verified)');
+  const ledger=()=>panel.evaluate(async()=>{
+   const key='assistant.dispatch.attempts.'+(await chrome.windows.getCurrent()).id;
+   return (await chrome.storage.session.get(key))[key]?.attempts;
+  });
+  const first=await ledger();
+  expect(first.filter((row:{operation:string})=>row.operation==='expand')).toMatchObject([{phase:'verified'}]);
+  expect(first.find((row:{operation:string})=>row.operation==='expand').objectiveVerified).toBeUndefined();
+  expect(first.find((row:{operation:string})=>row.operation==='open_link').objectiveVerified).toBe(true);
+  await run('/load-drift');
+  await review.getByRole('button',{name:'Expand and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
+  await expect(panel.locator('.result-message')).toContainText('was not repeated and nothing was opened');
+  expect(await site.evaluate(()=>(window as any).clicks)).toBe(1);
+  await expect(site).toHaveURL('https://example.com/load-drift');
+  expect((await ledger()).find((row:{operation:string})=>row.operation==='expand').phase).toBe('uncertain');
+  expect(navigations.filter(path=>path==='/load-target')).toHaveLength(1);
+ }finally{await context.close();await rm(dir,{recursive:true,force:true})}
+});

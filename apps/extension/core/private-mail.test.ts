@@ -1,5 +1,5 @@
 import {describe,expect,it,vi} from 'vitest';
-import {applicationEvidenceCriteria,captureApplicationEvidence,gmailApplicationQuestion,applicationMailboxAdvance,sameApplicationMailbox,mailboxPage,mailPreviewCount,nextApplicationEvidencePage,privateMailbox,requestsTodayApplications,requestsOpenApplicationMessage,requestsUnreadApplicationReview,requestsAmbiguousApplicationReview,verifiedApplicationReviewTargets} from './private-mail';
+import {applicationEvidenceCriteria,captureApplicationEvidence,gmailApplicationQuestion,applicationMailboxAdvance,sameApplicationMailbox,mailboxPage,mailPreviewCount,nextApplicationEvidencePage,reconcilesApplicationPage,privateMailbox,requestsTodayApplications,requestsOpenApplicationMessage,requestsUnreadApplicationReview,requestsAmbiguousApplicationReview,verifiedApplicationReviewTargets} from './private-mail';
 describe('local inbox preview',()=>{
  it('recognizes common count and preview requests without interpreting mutations',()=>{
   expect(mailPreviewCount('read first five mails')).toBe(5);
@@ -230,4 +230,15 @@ it('shortlists only exact independently revisit-able Gmail page and thread witne
  expect(verifiedApplicationReviewTargets([first,{...second,url:inbox}],{url:inbox,fingerprint:'2'}).map(t=>t.review)).toEqual(second.reviews);
  expect(verifiedApplicationReviewTargets([first,{...second,reviews:first.reviews}],current)).toEqual([]);
  expect(verifiedApplicationReviewTargets([{...first,url:inbox.replace('/0/','/1/')},second],current).map(t=>t.review)).toEqual(second.reviews);
+});
+
+it('cannot reconcile a possible Older click from toolbar metadata without different rows and exact range',()=>{
+ const evidence={companies:[],scanned:2,ambiguous:0,hasMore:true,fingerprint:'source'};
+ const source={...evidence,rowFingerprint:'rows-1',coverage:{rendered:2,duplicate:0,uninspected:0,range:{first:1,last:2,total:4}}};
+ const adjacent={...source,fingerprint:'new-toolbar',coverage:{...source.coverage,range:{first:3,last:4,total:4}}};
+ expect(reconcilesApplicationPage(source,adjacent)).toBe(false);
+ expect(reconcilesApplicationPage(source,{...adjacent,rowFingerprint:'rows-2'})).toBe(true);
+ expect(reconcilesApplicationPage(source,{...adjacent,rowFingerprint:'rows-2',coverage:{...adjacent.coverage,uninspected:1}})).toBe(false);
+ expect(reconcilesApplicationPage(source,{...source,rowFingerprint:'rows-2'})).toBe(false);
+ expect(reconcilesApplicationPage(evidence,{...adjacent,rowFingerprint:'rows-2'})).toBe(false);
 });

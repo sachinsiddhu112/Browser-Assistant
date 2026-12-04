@@ -110,7 +110,7 @@ export async function sessionSubmissionClaim(storage:Storage,windowId:number,con
 /** Use only original session receipts: a saved clause cannot grant access
  * to an unrelated task, bypass dependencies or retry an uncertain effect. */
 export async function sessionReadClaim(storage:Storage,windowId:number,scope:TaskScope,originalTurnId:string,
- originalObjectiveId:string,requirement:ReadOnlyContinuationRequirement):Promise<ReadOnlyContinuation|undefined>{
+ originalObjectiveId:string,requirement:ReadOnlyContinuationRequirement,expectedRevision?:number):Promise<ReadOnlyContinuation|undefined>{
  const key=sessionRelationshipsKey(windowId),ck=chatKey(windowId),stored=await storage.get([key,ck]);
  if(!sameChat(stored[ck],scope.conversationId))return;
  const task=rows(stored[key],scope.conversationId).filter(r=>r.taskId===scope.taskId);
@@ -124,7 +124,7 @@ export async function sessionReadClaim(storage:Storage,windowId:number,scope:Tas
   return !!row&&!seen.has(id)&&verified.has(id)&&row.dependsOn.every(p=>proven(p,new Set(seen).add(id)));
  };
  const target=prior.objectives.find(o=>o.id===originalObjectiveId&&o.requirement===requirement&&o.status==='pending');
- if(!target||!target.dependsOn.every(id=>proven(id)))return;
+ if(!target||expectedRevision!==undefined&&target.revision!==expectedRevision||!target.dependsOn.every(id=>proven(id)))return;
  const objectives=prior.objectives.map(({id,requirement,dependsOn})=>({id,requirement,dependsOn}));
  return {scope,objectiveId:target.id,objectiveRevision:target.revision,requirement,objectives,
   verifiedObjectiveIds:[...verified].filter(id=>proven(id)),previousActionId:prior.lastActionId};

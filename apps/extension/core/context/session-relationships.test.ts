@@ -81,7 +81,8 @@ it('recognizes the latest continuation and preserves all inherited verified rece
  expect(await sessionReadClaim(storage,1,second,first.turnId,'o3','summarize_page')).toBeUndefined();
  await rememberSessionRelationship(storage,1,first,resumed,original.turnId);
  expect(await sessionReadClaim(storage,1,second,original.turnId,'o3','summarize_page')).toBeUndefined();
- expect(await sessionReadClaim(storage,1,second,first.turnId,'o3','summarize_page')).toMatchObject({
+ expect(await sessionReadClaim(storage,1,second,first.turnId,'o3','summarize_page',2)).toBeUndefined();
+ expect(await sessionReadClaim(storage,1,second,first.turnId,'o3','summarize_page',1)).toMatchObject({
   objectiveId:'o3',previousActionId:2,verifiedObjectiveIds:['o1','o2'],
  });
 });

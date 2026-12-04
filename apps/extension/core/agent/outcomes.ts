@@ -9,6 +9,7 @@ export type OutcomeCheck={
  /** Only eligible for automatic retries of a read-only verifier, not browser actions. */
  retryable?:boolean;
 };
+export type PromptResponseCheck=OutcomeCheck&{criteria?:OutcomeCheck};
 type CheckStatus=OutcomeCheck['status'];
 export type ObjectiveOutcomeStatus=CheckStatus|'partial'|'blocked'|'invalidated';
 export type ObjectiveRequirement='tab_operation_verified'|'mail_application_evidence'|'destination_matches'|'text_matches'|'submission_confirmed'|'response_generation_completed'|'requested_criteria_satisfied'|'result_count_matches'|'item_identity_matches'|'search_results_opened'|'media_playback_confirmed'|'observed_page_summarized'|'repository_comparison_verified';

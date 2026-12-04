@@ -7,6 +7,7 @@ export const sessionReadResumeKey=(windowId:number)=>'assistant.context.readResu
 const lifetime=15*60*1000;
 const readSchema=z.object({
  objectiveId:z.string().regex(/^o[1-9][0-9]?$/),requirement:z.enum(['summarize_page','list_items']),
+ objectiveRevision:z.number().int().min(1).max(20).optional(),
  command:z.string().min(1).max(300),fingerprint:z.string().regex(/^[a-f0-9]{64}$/),
 }).strict();
 const checkpointSchema=readSchema.extend({

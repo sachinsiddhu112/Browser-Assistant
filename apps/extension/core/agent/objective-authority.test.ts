@@ -377,3 +377,22 @@ it('binds the last shown item to the immediately preceding verified list, not li
  expect(localObjectiveProposal('Show the first four videos and play the last video from the earlier list')).toBeUndefined();
  expect(bindObjectiveAuthority([{...entries[1],dependsOn:[]}],entries[1].source,()=>undefined)[0].requirement).toBe('unverified_follow_up');
 });
+
+it('expands only exact counted zoom on the same typed page and makes downstream settings wait for both receipts',()=>{
+ const goal='Open GitHub in a new tab; then zoom in twice; then mute this tab';
+ const proposal=localObjectiveProposal(goal)!;
+ expect(proposal).toHaveLength(3);
+ expect(proposal[1]).toMatchObject({args:{operation:'zoom_in',count:2}});
+ const graph=bindObjectiveAuthority(proposal,goal,()=> 'site-1');
+ const [page,one,two,mute]=graph;
+ expect(graph.map(row=>row.requirement)).toEqual(['navigate','tab','tab','tab']);
+ expect(new Set(graph.map(row=>row.id)).size).toBe(4);
+ const reference={type:'objective_output',objectiveId:page.id,revision:1,outputKey:'page'};
+ expect(one).toMatchObject({dependsOn:[page.id],input:reference,authority:{kind:'tab',operation:'zoom_in'}});
+ expect(two).toMatchObject({dependsOn:[one.id,page.id],input:reference,authority:{kind:'tab',operation:'zoom_in'}});
+ expect(mute).toMatchObject({dependsOn:[two.id,page.id],input:reference,authority:{kind:'tab',operation:'mute'}});
+ const altered=proposal.map((step,index)=>index===1?{...step,args:{operation:'zoom_in',count:3}}:step);
+ expect(bindObjectiveAuthority(altered,goal,()=> 'site-1').filter(row=>row.authority.kind==='tab'&&row.authority.operation==='zoom_in')).toHaveLength(0);
+ expect(localObjectiveProposal('Find users on this page; then zoom in twice')).toBeUndefined();
+ expect(localObjectiveProposal('Open GitHub in a new tab; then open two new tabs')).toBeUndefined();
+});

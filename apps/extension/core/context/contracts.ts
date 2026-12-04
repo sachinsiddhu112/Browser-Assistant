@@ -34,6 +34,9 @@ export const readOnlyContinuationOperations={summarize_page:'page_summary',list_
 export type SubmissionClaim={objectiveId:string;objectiveRevision:number;actionId:number};
 export type SubmissionContinuation={scope:TaskScope;claim:SubmissionClaim;objectives:ObjectiveSpec[]};
 export type ReadOnlyContinuationCandidate={objectiveId:string;objectiveRevision:number;requirement:ReadOnlyContinuationRequirement};
+export type SavedReadPin=Pick<ReadOnlyContinuationCandidate,'objectiveId'|'objectiveRevision'>&{
+ conversationId:string;activeTurnId:string;
+};
 export type ReadOnlyContinuation=ReadOnlyContinuationCandidate&{
  scope:TaskScope;objectives:ObjectiveSpec[];verifiedObjectiveIds:string[];previousActionId:number;
 };
@@ -53,7 +56,7 @@ export interface ContextJournal {
  /** Bind a pending read to its validated criteria and observed document, without retaining raw content. */
  bindReadOnlyIntent(scope:TaskScope,objectiveId:string,proof:ReadIntentProof|string):Promise<void>;
  /** A matching current read and fresh document are required; unbound historical rows are ineligible. */
- beginReadOnlyContinuation(taskId:string,newTurnId:string,requirement:ReadOnlyContinuationRequirement,proof:ReadIntentProof|string,expectedObjectiveId?:string):Promise<ReadOnlyContinuation>;
+ beginReadOnlyContinuation(taskId:string,newTurnId:string,requirement:ReadOnlyContinuationRequirement,proof:ReadIntentProof|string,saved?:SavedReadPin):Promise<ReadOnlyContinuation>;
  /** Claim one previously staged send after fresh local approval. Creates a new turn link on the same task. */
  beginSubmissionContinuation(scope:TaskScope,originalTurnId:string,draftObjectiveId:string):Promise<SubmissionContinuation>;
  /** Links a known conversation turn; references/reports do not move active execution authority. */

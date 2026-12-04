@@ -14,7 +14,7 @@ import {BrowserPreflightFailure,classifyBrowserPreflight,RecoveryBudget} from '.
 import {PlannerFailure,type Diagnostic,type PlannerProvider} from './diagnostics';
 import type {VisibleApplicationReview} from '../private-mail';
 import type {ChatNote} from '../working-chat';
-import {evaluateOutcomes,outcomeReport,type OutcomeCheck,type OutcomeDefinition,type ObjectiveRequirement,
+import {evaluateOutcomes,outcomeReport,type OutcomeCheck,type PromptResponseCheck,type OutcomeDefinition,type ObjectiveRequirement,
  type TaskOutcomeReport,type ObjectiveOutcome} from './outcomes';
 
 export class InvalidAgentDecision extends Error {}
@@ -57,7 +57,7 @@ type Input={
  journalCorrection?(event:JournalEvent,taskStatus?:'completed'|'partial'|'uncertain'|'blocked',readPage?:CorrectedPageOutput):Promise<void>;
  captureCorrectedPage?(signal:AbortSignal):Promise<Extract<BrowserResourceOutput,{outputKey:'page'}>|undefined>;
  /** Read-only, document-bound post-send observation. Never dispatches or retries a browser write. */
- verifyPromptResponse?(signal:AbortSignal):Promise<OutcomeCheck>;
+ verifyPromptResponse?(signal:AbortSignal):Promise<PromptResponseCheck>;
  reconcileSubmission?(signal:AbortSignal):Promise<OutcomeCheck & {observationId?:string}>;
  listOutcome?:ListVerification;
  summaryFailureMessage?():string|undefined;
@@ -69,6 +69,8 @@ type Input={
  standaloneNavigation?:boolean;
  modelObjectives?:readonly BoundObjective[];
  captureResourceOutput?(kind:BrowserResourceOutput['outputKey'],browserTabId?:number,readObservationId?:string):Promise<BrowserResourceOutput|undefined>;
+ discoverMore?(observation:AgentContext['observation'],signal:AbortSignal,
+  dispatch:DiscoveryScroll):Promise<AuxiliaryDispatch|undefined>;
  validateResourceOutput?(output:Exclude<VerifiedObjectiveOutput,{outputKey:'collection'}>,consumerId:string):Promise<boolean>;
  focus?(objective:BoundObjective|undefined,active?:{id:string;requirement:string},dependencyOutput?:VerifiedObjectiveOutput,inputs?:readonly VerifiedObjectiveOutput[]):void|Promise<void>;
  actualProvider?():PlannerProvider;
@@ -146,16 +148,17 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
  // evidence that the list or summary itself was verified.
  const scrollCounts=new Map<string,number>();
  let uncertainScroll:string|undefined;
- const discoveryScroll=(objectiveId:string):DiscoveryScroll=>async dispatch=>{
+ const discoveryScroll=(objectiveId:string,loadMore=false):DiscoveryScroll=>async dispatch=>{
   if(!input.journal||!input.taskId||uncertainScroll||state.current?.id!==objectiveId||
-    (state.active!=='list_items'&&state.active!=='summarize_page')||(scrollCounts.get(objectiveId)??0)>=2)
+    (loadMore?state.active!=='open_link':state.active!=='list_items'&&state.active!=='summarize_page')||
+    (scrollCounts.get(objectiveId)??0)>=(loadMore?1:2))
    return 'not_dispatched';
   input.signal.throwIfAborted();
   scrollCounts.set(objectiveId,(scrollCounts.get(objectiveId)??0)+1);
-  const event={taskId:input.taskId,actionId:++sequence,objectiveId,operation:'discovery_scroll',
+  const event={taskId:input.taskId,actionId:++sequence,objectiveId,operation:loadMore?'expand' as const:'discovery_scroll' as const,
    objectives:state.objectives.map(({id,requirement,dependsOn})=>({id,requirement,dependsOn}))};
   await input.journal({...event,phase:'dispatching'});
-  emit({action:'scroll',stage:'execution',dispatchState:'dispatching',verification:'not_attempted'},'deterministic');
+  emit({action:loadMore?'expand':'scroll',stage:'execution',dispatchState:'dispatching',verification:'not_attempted'},'deterministic');
   let phase:AuxiliaryDispatch='not_dispatched';
   try{
    await input.checkpoint({history,inFlight:true});
@@ -167,7 +170,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    try{await input.journal({...event,phase})}
    catch(error){if(phase!=='not_dispatched')uncertainScroll=objectiveId;throw error}
    await input.checkpoint({history,inFlight:phase==='uncertain'});
-   emit({action:'scroll',stage:'execution',dispatchState:phase,sideEffect:phase==='verified'?'confirmed':phase==='uncertain'?'possible':'none',
+   emit({action:loadMore?'expand':'scroll',stage:'execution',dispatchState:phase,sideEffect:phase==='verified'?'confirmed':phase==='uncertain'?'possible':'none',
     verification:phase==='verified'?'verified':phase==='uncertain'?'uncertain':'stopped'},'deterministic');
   }
   return phase;
@@ -217,19 +220,21 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   const sentId=actions.find(o=>o.requirement==='submission_confirmed')!.id;
   const generated='o'+(actions.length+1),review='o'+(actions.length+2);
   const responseRequirement:ObjectiveRequirement='response_generation_completed';
-  const definitions=(signal:AbortSignal):OutcomeDefinition[]=>[...actions,
+  const readResult=async(signal:AbortSignal,readBudget:RecoveryBudget)=>{
+   let criteria:OutcomeCheck|undefined;
+   const definitions:OutcomeDefinition[]=[...actions,
    {id:generated,label:'Verify that a new response finished',requirement:responseRequirement,dependsOn:[sentId],mandatory:true,
     read:async()=>{
      if(!input.verifyPromptResponse)return {status:'uncertain'};
      const observed=await input.verifyPromptResponse(signal);
+     criteria=observed.status==='verified'?observed.criteria:undefined;
      return observed.status==='cancelled'&&!signal.aborted?{...observed,code:observed.code??'RESPONSE_GENERATION_CANCELLED'}:observed;
     }},
    {id:review,label:'Check the response against your request',requirement:'requested_criteria_satisfied',
-    dependsOn:[generated],mandatory:true,read:async()=>({status:'review',message:'Review the response in the destination tab.'})},
-  ];
-  const readResult=async(signal:AbortSignal,readBudget:RecoveryBudget)=>{
+    dependsOn:[generated],mandatory:true,read:async()=>criteria??{status:'review',message:'Review the response in the destination tab.'}},
+   ];
    input.progress('Prompt submitted. Checking for a response…');
-   const evaluated=await evaluateOutcomes(definitions(signal),{signal,budget:readBudget,maxChecksPerObjective:2,checked:(objective:ObjectiveOutcome,retry)=>{
+   const evaluated=await evaluateOutcomes(definitions,{signal,budget:readBudget,maxChecksPerObjective:2,checked:(objective:ObjectiveOutcome,retry)=>{
     emit({action:'send_prompt',stage:'verification',objective:objective.requirement,objectiveId:objective.id,
      verification:objective.status==='verified'?'verified':retry?'not_attempted':objective.status==='uncertain'?'uncertain':'stopped',
      sideEffect:'none',requirementId:objective.requirement,outcomeAttempt:objective.checks,code:objective.code,correlationId});
@@ -237,7 +242,9 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    const report=receipt.read?outcomeReport(evaluated.objectives.map(row=>row.id===sentId?
     {...row,evidence:{kind:'read',observationId:receipt.observationId,revision:row.revision,attempt:1}}:row)):evaluated;
    const observation=report.objectives.find(o=>o.id===generated)!;
-   const message='Prompt submission verified. '+(observation.status==='verified'?'A new response finished. Review whether it meets your request.':
+   const criterion=report.objectives.find(o=>o.id===review);
+   const message='Prompt submission verified. '+(observation.status==='verified'?
+    'A new response finished. '+(criterion?.message??'Review whether it meets your request.'):
     observation.status==='cancelled'?(signal.aborted?'Response checking was cancelled. Nothing was sent again.':
      observation.message??'The site cancelled response generation. Nothing was sent again.'):
     observation.message??'A completed response could not be verified. Check the destination tab. Nothing was sent again.');
@@ -521,6 +528,13 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    return result('The list does not belong to the verified source page. No item was opened.','BROWSER_CONTEXT_CHANGED');
   await input.focus?.(activeBound,state.current,dependencyOutput,dependencyOutputs);
   if(input.modelObjectives&&state.active==='unverified_follow_up')return result(state.partial()!,'OUTCOME_UNVERIFIED');
+  if(state.active==='open_link'&&activeBound?.authority.kind==='named_item'&&input.discoverMore){
+   const expansion=await input.discoverMore(observation,input.signal,discoveryScroll(activeBound.id,true));
+   input.signal.throwIfAborted();
+   if(expansion==='verified')continue; // Observe and resolve the new item independently.
+   if(expansion==='not_dispatched')return result('Load more was not run. Nothing was opened.','INVALID_TARGET');
+   if(expansion==='uncertain')return result('Load more may have run, but the result order could not be verified. It was not repeated and nothing was opened.','RECONCILIATION_REQUIRED');
+  }
   const sectionCandidate=state.active==='summarize_page'?await input.prepareSectionNavigation?.(observation,input.signal):undefined;
   input.signal.throwIfAborted();
   const allCandidates=input.candidates(),candidates=state.candidatesFor(allCandidates);

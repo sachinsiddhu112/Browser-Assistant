@@ -516,15 +516,23 @@ test('a corrected navigation can save a fresh downstream read proof without gran
   await journal.bindReadOnlyIntent(fixed,'o2','2'.repeat(64));
   await journal.finish(fixed,'partial');
   const oldDenied=await journal.beginReadOnlyContinuation(start.taskId,crypto.randomUUID(),'summarize_page','1'.repeat(64)).then(()=>false,()=>true);
-  const claim=await journal.beginReadOnlyContinuation(start.taskId,crypto.randomUUID(),'summarize_page','2'.repeat(64));
+  const pin={objectiveId:'o2',objectiveRevision:2,conversationId:fixed.conversationId,activeTurnId:fixed.turnId};
+  const claimWith=(expect:typeof pin)=>journal.beginReadOnlyContinuation(start.taskId,crypto.randomUUID(),'summarize_page','2'.repeat(64),expect);
+  const staleDenied=await Promise.all([
+   {...pin,objectiveRevision:1},
+   {...pin,activeTurnId:start.turnId},
+   {...pin,conversationId:crypto.randomUUID()},
+   {...pin,objectiveId:'o3'},
+  ].map(stale=>claimWith(stale).then(()=>false,()=>true)));
+  const claim=await claimWith(pin);
   const read={taskId:start.taskId,actionId:3,objectiveId:claim.objectiveId,objectiveRevision:claim.objectiveRevision,
    objectives:graph,operation:'page_summary'};
   const draftDenied=await journal.record(claim.scope,{...read,operation:'draft',objectiveId:'o3',phase:'dispatching'}).then(()=>false,()=>true);
   await journal.record(claim.scope,{...read,phase:'dispatching'});
   await journal.record(claim.scope,{...read,phase:'verified',objectiveVerified:true});
   await journal.finish(claim.scope,'partial');
-  return {oldDenied,draftDenied,rev:claim.objectiveRevision,prior:claim.verifiedObjectiveIds,
+  return {oldDenied,staleDenied,draftDenied,rev:claim.objectiveRevision,prior:claim.verifiedObjectiveIds,
    receipts:(await journal.receipts(start.taskId)).map(({operation})=>operation)};
  },journalModule);
- expect(result).toEqual({oldDenied:true,draftDenied:true,rev:2,prior:['o1'],receipts:['navigate','page_summary']});
+ expect(result).toEqual({oldDenied:true,staleDenied:[true,true,true,true],draftDenied:true,rev:2,prior:['o1'],receipts:['navigate','page_summary']});
 });

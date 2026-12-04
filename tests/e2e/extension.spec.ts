@@ -66,9 +66,20 @@ test('extension local navigation and scrolling',async()=>{
   expect((await send('START',{command:'Open YouTube'})).ok).toBe(true);
   await expect.poll(async()=> (await send('GET_STATE')).session?.phase).toBe('success');
   await expect(site).toHaveURL('https://www.youtube.com/');
+  await worker.evaluate(()=>{
+   (globalThis as any).blindHistoryCalls=0;
+   chrome.tabs.goBack=async()=>{(globalThis as any).blindHistoryCalls++;throw Error('Unknown history must not be traversed')};
+  });
   expect((await send('START',{command:'Go back'})).ok).toBe(true);
   await expect.poll(async()=> (await send('GET_STATE')).session?.phase).toBe('success');
   await expect(site).toHaveURL('https://example.com/');
+  expect((await send('START',{command:'Open YouTube'})).ok).toBe(true);
+  await expect.poll(async()=> (await send('GET_STATE')).session?.phase).toBe('success');
+  await site.reload();
+  expect((await send('START',{command:'Go back'})).ok).toBe(true);
+  await expect.poll(async()=> (await send('GET_STATE')).session?.message).toContain('Use Chrome’s Back button instead');
+  await expect(site).toHaveURL('https://www.youtube.com/');
+  expect(await worker.evaluate(()=>(globalThis as any).blindHistoryCalls)).toBe(0);
   const started=await send('START',{command:'Play Example on YouTube'});
   expect(started.ok).toBe(true);
   await expect.poll(async()=> (await send('GET_STATE')).session?.phase).toBe('waiting-confirmation');
@@ -90,6 +101,33 @@ test('extension local navigation and scrolling',async()=>{
   await expect(site).toHaveURL('https://www.youtube.com/results?search_query=Example');
   await panel.reload();
   await expect(panel.getByRole('status')).toContainText('cancelled');
+  // The trusted background START entrypoint must not replay a tab creation
+  // when Chrome creates the tab and then loses the result message.
+  await worker.evaluate(()=>{
+   const create=chrome.tabs.create.bind(chrome.tabs);
+   (globalThis as any).lostCreateCalls=0;
+   chrome.tabs.create=(async (options:any)=>{
+    (globalThis as any).lostCreateCalls++;
+    await create(options);
+    throw new Error('fixture dropped Chrome tab creation response');
+   }) as typeof chrome.tabs.create;
+  });
+  const count=context.pages().length;
+  await site.bringToFront();
+  const lost=await send('START',{command:'Open a new tab'});
+  expect(lost.ok).toBe(true);
+  await expect.poll(async()=>(await send('GET_STATE')).session?.message).toContain('Nothing was replayed');
+  expect(context.pages()).toHaveLength(count+1);
+  const evidence=await worker.evaluate(async()=>{
+   const all=await chrome.storage.session.get(null);
+   return {calls:(globalThis as any).lostCreateCalls,
+    receipts:Object.entries(all).filter(([key])=>key.startsWith('assistant.dispatch.attempts.router.')).map(([,value])=>value)};
+  });
+  expect(evidence.calls).toBe(1);
+  expect(evidence.receipts).toContainEqual(expect.objectContaining({taskId:lost.session.id,attempts:[
+   expect.objectContaining({operation:'router_tab_new',phase:'uncertain'}),
+  ]}));
+
   await panel.evaluate(()=>{globalThis.fetch=async()=>{throw new Error('The local command must not call a planner')}});
   await panel.evaluate(()=>{
    const g=globalThis as any, create=chrome.tabs.create.bind(chrome.tabs);

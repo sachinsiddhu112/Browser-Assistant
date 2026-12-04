@@ -4,18 +4,24 @@ import {resolve} from 'node:path';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 
-for(const {provider,terminal,benchmark,followup} of [
+for(const variant of [
  {provider:'local',terminal:'no-response',benchmark:false,followup:null},{provider:'cloud',terminal:'no-response',benchmark:false,followup:null},
  {provider:'local',terminal:'complete',benchmark:true,followup:null},
  {provider:'local',terminal:'complete',benchmark:true,followup:'send'},
  {provider:'local',terminal:'complete',benchmark:true,followup:'drift'},
  {provider:'local',terminal:'late-submission',benchmark:false,followup:'reconcile'},
+ {provider:'local',terminal:'complete',benchmark:true,followup:null,constraint:'over_limit'},
+ {provider:'local',terminal:'complete',benchmark:true,followup:null,constraint:'non_ascii'},
  ...(['complete','interrupted','cancelled','error','unverifiable','late-submission'] as const)
   .map(terminal=>({provider:'local',terminal,benchmark:false,followup:null})),
 ] as const){
+const {provider,terminal,benchmark,followup}=variant;
+const constraint='constraint' in variant?variant.constraint:'normal';
 const streaming=terminal!=='no-response';
 const lateSubmission=terminal==='late-submission';
-test(followup==='send'?'BA-32: resumes and approves a verified draft once':
+test(constraint==='over_limit'?'BA-07: a finished source-bound overlong response fails the limit without resending':
+ constraint==='non_ascii'?'BA-07: a finished unsupported character count stays under user review':
+ followup==='send'?'BA-32: resumes and approves a verified draft once':
  followup==='drift'?'BA-33: a changed draft is not sent or overwritten':
  followup==='reconcile'?'BA-40/42: rechecks a possible submission without dispatching again':
  benchmark?'BA-07: benchmark ChatGPT draft, one approved send, and independently verified response':'the '+provider+' planner waits for a delayed editor and recovers on the verified destination'+(streaming?' with response evidence: '+terminal:''),async({},testInfo)=>{
@@ -23,7 +29,7 @@ test(followup==='send'?'BA-32: resumes and approves a verified draft once':
   'Open ChatGPT in new tab and ask for writing a morning post for X';
  const prompt=benchmark?'Write a morning post for X under 280 characters.':'Write a short morning greeting post for X.';
  const pageOnly='fixture page headline must not appear in execution diagnostics';
- const responseOnly=benchmark?'Good morning, builders! What will you ship today?':'fixture response must not appear in execution diagnostics';
+ const responseOnly=constraint==='over_limit'?'x'.repeat(280):constraint==='non_ascii'?'Good morning, builders! 🚀':benchmark?'Good morning, builders! What will you ship today?':'fixture response must not appear in execution diagnostics';
  const dir=await mkdtemp(resolve(tmpdir(),'assistant-destination-'));
  const extension=resolve('apps/extension/.output/chrome-mv3-test');
  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
@@ -291,17 +297,22 @@ test(followup==='send'?'BA-32: resumes and approves a verified draft once':
   }
   const outcome=panel.locator('.task-outcome');
   if(terminal==='complete'||lateSubmission){
-   await expect(outcome).toContainText('awaiting user review (4/5 verified)',{timeout:15000});
+   await expect(outcome).toContainText(constraint==='over_limit'?'partially completed (4/5 verified)':'awaiting user review (4/5 verified)',{timeout:15000});
+   if(constraint==='over_limit')await expect(panel.locator('.result-message')).toContainText('280 plain-text ASCII characters. The request required fewer than 280 characters.');
+   if(constraint==='non_ascii')await expect(panel.locator('.result-message')).toContainText('couldn’t reliably verify the requested response constraint');
    await expect(panel.locator('.result-message')).toContainText('A new response finished');
    if(lateSubmission)await expect(panel.getByRole('button',{name:'Check submission',exact:true})).toHaveCount(0);
    if(benchmark){
     const fresh=destination.locator('[data-message-id="new-user"] + [data-message-id="new-answer"]');
     await expect(fresh).toHaveText(responseOnly);
     await expect(fresh).toHaveAttribute('data-message-status','complete');
-    expect((await fresh.innerText()).length).toBeLessThan(280); // ASCII fixture, not a claim of automatic X counting.
+    if(constraint==='normal'){
+     expect((await fresh.innerText()).length).toBeLessThan(280);
+     await expect(panel.locator('.result-message')).toContainText('plain-text ASCII characters in the response and verified the length limit');
+    }
     await expect(outcome.getByText('Verify that a new response finished')).toBeVisible();
     await expect(outcome.getByText('Check the response against your request')).toBeVisible();
-    if(!followup)await sample(testInfo,'BA-07','partial',{verifiedObjectives:4,
+    if(!followup&&constraint==='normal')await sample(testInfo,'BA-07','partial',{verifiedObjectives:4,
      submissionsObserved:Number(await destination.locator('body').getAttribute('data-sends')),responsesVerified:1});
     await panel.evaluate(()=>{
      Object.defineProperty(navigator.clipboard,'writeText',{configurable:true,value:async(value:string)=>{

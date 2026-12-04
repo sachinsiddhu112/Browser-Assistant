@@ -263,3 +263,26 @@ test('Search Google for SQLite covering indexes; then open the third result in a
  expect(f.visits).toEqual([sourceUrl,search,selected]);
  expect(f.context.pages()).toHaveLength(tabs+1);
 });
+
+test('Run task opens one reviewed tab, verifies two zoom increments on that tab, then mutes it',async({browserFixture:f})=>{
+ const target='https://example.org/counted-setting';
+ await f.route(target,'<main><h1>Counted settings destination</h1></main>');
+ await f.worker.evaluate(()=>{
+  const zooms:{tabId:number;from:number;to:number}[]=[];
+  Object.assign(globalThis,{countedZoomLog:zooms});
+  chrome.tabs.onZoomChange.addListener(e=>zooms.push({tabId:e.tabId,from:Number(e.oldZoomFactor.toFixed(4)),to:Number(e.newZoomFactor.toFixed(4))}));
+ });
+ const before=f.context.pages().length;
+ await f.run('First, open '+target+' in a new tab; Next, zoom in twice; Finally, mute this tab');
+ await f.approve(target);
+ await f.verified(4);
+ const ids=await f.worker.evaluate(async url=>(await chrome.tabs.query({url})).map(tab=>tab.id!),target);
+ expect(ids).toHaveLength(1);
+ const [id]=ids;
+ expect(await tabState(f.worker,id)).toEqual({muted:true,zoom:1.25});
+ expect(await tabState(f.worker,f.tabId)).toEqual({muted:false,zoom:1});
+ await expect.poll(()=>f.worker.evaluate(id=>(globalThis as any).countedZoomLog.filter((entry:{tabId:number;to:number})=>entry.tabId===id&&entry.to>1),id))
+  .toEqual([{tabId:id,from:1,to:1.1},{tabId:id,from:1.1,to:1.25}]);
+ expect(f.visits).toEqual([sourceUrl,target]);
+ expect(f.context.pages()).toHaveLength(before+1);
+});
