@@ -65,7 +65,7 @@ import {HISTORY_KEY,MAX_SECTION_LINKS,readOnlyContinuationOperations,type Journa
 import {checkedSite,groundedDestination,trustedDestination,rememberSite,SAVED_DESTINATIONS,verifiedNamedLanding,verifiedMailboxLanding,verifiedSiteRecords} from './site-resolver';
 import {correctedResumeCommand,eligibleReadClause,eligibleReadSuccessors,nextReadSuccessor,originalReadObjective,promoteReadSuccessor,rearmEmptyRead,
  readResumeCheckpoint,readResumeCommand,resumedReadDiagnostic,resumedReadOutcome,sessionReadResumeKey,type SessionReadCheckpoint} from '../context/session-read-resume';
-import {correctedReadChain,proveReadIntent,readOnlyContinuationObjective,type ExplicitReadOnlySelection} from '../context/read-only-continuation';
+import {correctedReadChain,proveReadIntent,purePinnedRead,readOnlyContinuationObjective,type ExplicitReadOnlySelection} from '../context/read-only-continuation';
 type NavigationOutcome={status:'verified'|'stale'|'uncertain'|'blocked';summary:string;question?:string;browserTabId?:number;
  code?:'NAVIGATION_NOT_DISPATCHED';
  correctNavigation?:(signal:AbortSignal)=>Promise<{status:'verified'|'blocked'|'uncertain';message:string;observationId?:string}>};
@@ -1337,7 +1337,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        if(entry?.documentId===boundDocument.documentIds[0])return entry.result;
       };
       let match=selector!==undefined?await captureNamed():undefined;
-      if(match?.status==='missing'&&!retainedRead&&scroll&&publicResearchUrl(url)===url&&
+      if(match?.status==='missing'&&!retainedRead&&!resumed&&scroll&&publicResearchUrl(url)===url&&
          focus&&/^\s*(?:please\s+)?(?:find|locate)\s/i.test(focus.source)){
        for(let step=0;step<2&&match?.status==='missing';step++){
         const move=await scrollBoundDiscovery(boundDocument,url,checkSignal,scroll);
@@ -2533,7 +2533,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
         if(!proof)break;
         if(journal&&correctionScope)await journal.bindReadOnlyIntent(correctionScope,child.id,proof);
         const isolated=eligibleReadClause(child);
-        if(!isolated||index>0&&child.authority.kind!=='page_discovery')sessionPinOpen=false;
+        if(!isolated||index>0&&!purePinnedRead(child))sessionPinOpen=false;
         if(sessionPinOpen&&isolated)pins.push({...isolated,objectiveId:child.id,objectiveRevision:current.revision,fingerprint:proof.fingerprint});
        }catch{break/* A later unverified read cannot erase an earlier proved continuation. */}
      }
