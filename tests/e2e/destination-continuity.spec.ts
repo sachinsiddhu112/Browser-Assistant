@@ -310,7 +310,8 @@ test(followup==='send'?'BA-32: resumes and approves a verified draft once':
     const copied=await panel.evaluate(()=>(window as Window & {copiedDiagnosticReport:string}).copiedDiagnosticReport);
     const report=JSON.parse(copied);
     expect(report).toMatchObject({extensionVersion:expect.stringMatching(/^\d+\.\d+\.\d+$/),clientContractVersion:1});
-    if(process.env.GITHUB_SHA)expect(report).toMatchObject({buildCommit:process.env.GITHUB_SHA,buildCommitStatus:'verified_checkout'});
+    const expectedCommit=process.env.PLAYWRIGHT_EXPECTED_BUILD_SHA??process.env.GITHUB_SHA;
+    if(expectedCommit)expect(report).toMatchObject({buildCommit:expectedCommit,buildCommitStatus:'verified_checkout'});
     expect(copied).not.toContain(prompt);
     expect(copied).not.toContain(pageOnly);
     expect(copied).not.toContain(responseOnly);

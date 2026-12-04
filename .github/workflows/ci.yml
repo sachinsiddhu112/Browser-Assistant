@@ -27,6 +27,7 @@ jobs:
           test "$tested_commit" = "${{ github.event.pull_request.head.sha || github.sha }}"
           grep -Fq "$tested_commit" apps/extension/.output/chrome-mv3/chunks/sidepanel-*.js
           printf '%s\n' "$tested_commit" > tested-commit.txt
+          printf 'PLAYWRIGHT_EXPECTED_BUILD_SHA=%s\n' "$tested_commit" >> "$GITHUB_ENV"
       - run: pnpm exec playwright install --with-deps chromium
       - run: node tests/e2e/prepare-extension.mjs
         id: prepare
