@@ -47,7 +47,8 @@ export function resourceOutputKind(o:BoundObjective):BrowserResourceOutput['outp
 }
 export function acceptsResourceOutput(o:BoundObjective,key:BrowserResourceOutput['outputKey']){
  const a=o.authority;
- if(key==='read_page'&&a.kind!=='tab')return a.kind==='heading_comparison'||a.kind==='heading_paragraphs'||a.kind==='excerpt_summary'||a.kind==='search'&&!!a.section;
+ if(key==='read_page'&&a.kind!=='tab')return a.kind==='heading_comparison'||a.kind==='heading_paragraphs'||a.kind==='excerpt_summary'||a.kind==='search'&&!!a.section||
+  a.kind==='list'||a.kind==='item'||a.kind==='named_item';
  if(key==='playback_page'&&a.kind!=='tab')return ['list','summary','page_discovery'].includes(a.kind);
  if(a.kind==='navigate')return key==='tab'&&a.destination.tab==='current';
  if(a.kind==='tab')return ['mute','unmute','zoom_in','zoom_out','zoom_reset','reset_zoom'].includes(a.operation);
@@ -548,15 +549,16 @@ function bindObjectiveEntries(entries:readonly WireObjective[],goal:string,bindS
   // immediate binding rule rather than inferring a different resource.
   const producer=immediate&&resourceOutputKind(immediate)?immediate:prior;
   const key=producer&&resourceOutputKind(producer);
-  const resource=key&&acceptsResourceOutput(item,key)?{type:'objective_output' as const,objectiveId:producer.id,revision:1,outputKey:key}:undefined;
+  const resource=key&&!(key==='read_page'&&producer.authority.kind==='tab_headings'&&item.authority.kind!=='heading_comparison')&&acceptsResourceOutput(item,key)?{type:'objective_output' as const,objectiveId:producer.id,revision:1,outputKey:key}:undefined;
   const input=item.input??collection??resource;
   if(input&&!dependsOn.includes(input.objectiveId))dependsOn.push(input.objectiveId);
   // A presented collection can retain the producing page as a separate
   // prerequisite, but only if no navigation intervened before the list.
   const listSource=collection?bindings[priorIndex-1]:undefined;
+  const listSourceKey=listSource&&resourceOutputKind(listSource);
   const additionalInputs:ObjectiveOutputReference[]=[...(item.additionalInputs??[]),
-   ...(listSource&&resourceOutputKind(listSource)==='page'?
-    [{type:'objective_output' as const,objectiveId:listSource.id,revision:1,outputKey:'page' as const}]:[])];
+   ...(listSource&&(listSourceKey==='page'||listSourceKey==='read_page'&&listSource.authority.kind!=='tab_headings')?
+    [{type:'objective_output' as const,objectiveId:listSource.id,revision:1,outputKey:listSourceKey}]:[])];
   for(const ref of additionalInputs)if(!dependsOn.includes(ref.objectiveId))dependsOn.push(ref.objectiveId);
   return {...item,dependsOn,...(input?{input}:{}),...(additionalInputs.length?{additionalInputs}:{})};
  });
