@@ -358,7 +358,12 @@ function bindObjectiveEntries(entries:readonly WireObjective[],goal:string,bindS
   const rawClause=matches[0],clause=stripPoliteness(rawClause),sourceOrder=clauses.indexOf(rawClause);
   if(sourceOrder<=lastClause)throw Error('The proposed objectives changed the user’s operation order.');
   lastClause=sourceOrder;covered.add(rawClause);
-  if(!operations.test(clause)||!operations.test(source)||sideEffects.test(clause)&&capability!=='send_prompt')
+  // A verb can be literal page text. Accept that distinction only for an
+  // independently parsed local read whose complete clause and one-word
+  // operand are copied from the user. Never reinterpret a joined effect.
+  const discovery=capability==='summarize_page'?pageDiscoveryAuthority(clause):undefined;
+  const singleLiteralRead=discovery&&source===rawClause&&args.instruction===entry.source&&/^[\p{L}\p{N}]+$/u.test(discovery.query);
+  if(!operations.test(clause)||!operations.test(source)||sideEffects.test(clause)&&capability!=='send_prompt'&&!singleLiteralRead)
    return done(fallback(clause,id,dependsOn));
   if(capability==='tab'){
    const tab=tabObjective(clause);
@@ -453,7 +458,6 @@ function bindObjectiveEntries(entries:readonly WireObjective[],goal:string,bindS
     return done({...base,requirement:'summarize_page',authority:{kind:'heading_paragraphs',heading:last.authority.heading,producer:last.id,count:number!},
      input:{type:'objective_output',objectiveId:last.id,revision:1,outputKey:'read_page'}});
    }
-   const discovery=pageDiscoveryAuthority(clause);
    if(discovery)return done({...base,requirement:'summarize_page',authority:{kind:'page_discovery',query:discovery.query}});
    const authority=summaryAuthority(clause);
    if(authority)return done({...base,requirement:'summarize_page',authority});

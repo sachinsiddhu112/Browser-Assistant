@@ -396,3 +396,15 @@ it('expands only exact counted zoom on the same typed page and makes downstream 
  expect(localObjectiveProposal('Find users on this page; then zoom in twice')).toBeUndefined();
  expect(localObjectiveProposal('Open GitHub in a new tab; then open two new tabs')).toBeUndefined();
 });
+
+it('compiles a complete local read graph when one explicit page term is a verb, without authorizing a joined effect',()=>{
+ const goal='Open https://example.com/notes in this tab; then find teardown on this page; separately find Cache policy on this page; separately find unsubscribe on this page';
+ const proposal=localObjectiveProposal(goal)!;
+ const graph=bindObjectiveAuthority(proposal,goal,()=> 'site-1');
+ expect(graph.map(step=>step.authority.kind)).toEqual(['navigate','page_discovery','page_discovery','page_discovery']);
+ expect(graph[3]).toMatchObject({requirement:'summarize_page',authority:{kind:'page_discovery',query:'unsubscribe'},
+  input:{objectiveId:'o1',outputKey:'page'},independentReadAfter:'o3'});
+ expect(localObjectiveProposal(goal.replace('find unsubscribe','find teardown and unsubscribe'))).toBeUndefined();
+ expect(bindObjectiveAuthority([...proposal.slice(0,3),{...proposal[3],capability:'open_link'}],goal,()=> 'site-1').at(-1)?.authority.kind)
+  .toBe('unsupported');
+});
