@@ -371,11 +371,14 @@ test('compound site command opens a separate tab, then reads the verified destin
  try{
   const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
   await context.route('https://example.com/**',r=>r.fulfill({contentType:'text/html',body:'<main><h1>Starting fixture</h1></main>'}));
+  await context.route('https://example.org/independent',r=>r.fulfill({contentType:'text/html',body:'<main><h1>Unrelated starting fixture</h1></main>'}));
   await context.route('https://example.com/redirect',r=>r.fulfill({status:302,headers:{location:'https://example.com/login'}}));
   const source=await context.newPage();await source.goto('https://example.com/source');
   const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
   await panel.evaluate(()=>{
    const globals=globalThis as any;
+   globals.verifiedSummaries=[];
+   globalThis.fetch=async()=>{throw Error('The deterministic source and its summary must stay local')};
    const create=chrome.tabs.create.bind(chrome.tabs);
    chrome.tabs.create=async options=>{
     if(options.url!=='https://example.com/docs')return create(options);
@@ -385,33 +388,37 @@ test('compound site command opens a separate tab, then reads the verified destin
    Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{
     availability:async()=> 'available',
     create:async()=>({destroy(){},prompt:async(raw:string)=>{
-     const {goal,observation,candidates,history}=JSON.parse(raw);
-     if(goal.startsWith('Open https://example.com/redirect'))return JSON.stringify({decision:{kind:'navigate',candidate:candidates[0].id}});
-     if(!goal.endsWith('describe the page'))throw Error('Compound goal was lost');
-     if(!history.length){
-      if(candidates.length!==1||observation.text.includes('Documentation fixture'))throw Error('Expected source and one literal destination');
-      return JSON.stringify({decision:{kind:'navigate',candidate:candidates[0].id}});
-     }
-     if(history.at(-1)?.kind!=='navigate'||!observation.text.includes('Documentation fixture'))throw Error('Wrong destination evidence');
-     return JSON.stringify({decision:{kind:'finish',status:'done',message:'Verified the opened documentation page.'}});
+     const payload=JSON.parse(raw);
+     if(payload.instruction!=='Summarize the visible document'||JSON.stringify(payload.excerpts)!==JSON.stringify(['Documentation fixture']))
+      throw Error('Summary evidence did not come exclusively from the verified destination');
+     globals.verifiedSummaries.push(payload.excerpts);
+     return 'Verified the opened documentation page.';
     }}),
    }});
   });
-  await panel.getByRole('textbox',{name:'Command'}).fill('Open example.com/docs in a new tab, then describe the page');
-  await source.bringToFront();
-  await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
-  await expect(panel.getByRole('region',{name:'Website access review'})).toContainText('https://example.com/docs');
-  const opened=context.waitForEvent('page');
-  await panel.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
-  const destination=await opened;
-  await expect.poll(()=>panel.evaluate(()=>typeof (globalThis as any).releaseFixture)).toBe('function');
-  await destination.route('https://example.com/docs',r=>r.fulfill({contentType:'text/html',body:'<main><h1>Documentation fixture</h1></main>'}));
-  await destination.goto('https://example.com/docs');
-  await expect(destination.getByRole('heading',{name:'Documentation fixture'})).toBeVisible();
-  await panel.evaluate(()=>(globalThis as any).releaseFixture());
-  await expect(source).toHaveURL('https://example.com/source');
-  await expect(panel.getByRole('status')).toContainText('Unverified page summary: Verified the opened documentation page.');
-  await expect(panel.locator('.task-outcome summary')).toContainText('partially completed');
+  for(const startingUrl of ['https://example.com/source','https://example.org/independent']){
+   await source.goto(startingUrl);
+   await panel.evaluate(()=>{delete (globalThis as any).releaseFixture});
+   await panel.getByRole('textbox',{name:'Command'}).fill('Open example.com/docs in a new tab, then describe the page');
+   await source.bringToFront();
+   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+   await expect(panel.getByRole('region',{name:'Website access review'})).toContainText('https://example.com/docs');
+   const opened=context.waitForEvent('page');
+   await panel.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
+   const destination=await opened;
+   await expect.poll(()=>panel.evaluate(()=>typeof (globalThis as any).releaseFixture)).toBe('function');
+   await destination.route('https://example.com/docs',r=>r.fulfill({contentType:'text/html',body:'<main><h1>Documentation fixture</h1></main>'}));
+   await destination.goto('https://example.com/docs');
+   await expect(destination.getByRole('heading',{name:'Documentation fixture'})).toBeVisible();
+   await panel.evaluate(()=>(globalThis as any).releaseFixture());
+   await expect(source).toHaveURL(startingUrl);
+   await expect(panel.getByRole('status')).toContainText('Summary of the visible page excerpt:');
+   await expect(panel.locator('.result-message')).toContainText('Verified the opened documentation page.');
+   await expect(panel.locator('.task-outcome summary')).toContainText('completed (2/2 verified)');
+   await destination.close();
+  }
+  expect(await panel.evaluate(()=>(globalThis as any).verifiedSummaries)).toEqual([['Documentation fixture'],['Documentation fixture']]);
+  await source.goto('https://example.com/source');
   await panel.getByRole('textbox',{name:'Command'}).fill('Open https://example.com/redirect in this tab');
   await source.bringToFront();
   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());

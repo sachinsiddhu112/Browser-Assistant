@@ -39,8 +39,8 @@ test('BA-20/25: resolves page items, searches YouTube without autoplay and verif
    });
    const late=url.searchParams.get('search_query')==='late clips',gap=url.searchParams.get('search_query')==='unsafe gap';
    const fourth='<ytd-video-renderer style="display:block"><a id="video-title" href="/watch?v=44444444444">Fourth song</a></ytd-video-renderer>';
-   const extra=late?'<div style="height:200vh"></div><div id="lazy"></div><script>addEventListener("scroll",()=>{if(scrollY>40)document.querySelector("#lazy").innerHTML='+JSON.stringify(fourth)+'},{once:true})</script>':gap?fourth:'';
-   const body=path==='/results'?`<main>
+   const extra=late?'<div style="height:3200px"></div><div id="lazy"></div><script>addEventListener("scroll",function load(){if(!scrollY)return;document.querySelector("#lazy").innerHTML='+JSON.stringify(fourth)+';removeEventListener("scroll",load)})</script>':gap?fourth:'';
+   const body=path==='/results'?`<!doctype html><main>
     <ytd-video-renderer><a id="video-title" href="/watch?v=abcdefghijk">First song</a></ytd-video-renderer>
     <ytd-video-renderer><a id="video-title" href="${gap?'https://example.org/not-a-video':'/watch?v=lmnopqrstuv'}">Second song</a></ytd-video-renderer>
     <ytd-video-renderer><a id="video-title" href="/watch?v=zyxwvutsrqp">Third song</a></ytd-video-renderer>
@@ -220,6 +220,7 @@ test('BA-20/25: resolves page items, searches YouTube without autoplay and verif
   for(const goal of ['Play the fourth video','Cjheck current thab and play 4 vidoe']){
    await site.goto('https://www.youtube.com/results?search_query=late%20clips');
    await expect(site.getByText('Fourth song',{exact:true})).toHaveCount(0);
+   expect(await site.evaluate(()=>(document.scrollingElement?.scrollHeight??0)-innerHeight-scrollY)).toBeGreaterThan(1000);
    const beforeWatch=loads.length;
    await run(goal);
    await expect(review).toContainText('Fourth song');

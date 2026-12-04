@@ -219,3 +219,8 @@ describe('novel compound command acceptance (local authority and dependency cont
   }
  });
 });
+
+it('binds describe-page phrasing to the same verified local summary capability',()=>{
+ expect(summaryAuthority('describe the page')).toEqual({kind:'summary'});
+ expect(summaryAuthority('describe the page and send it')).toBeUndefined();
+});

@@ -215,7 +215,7 @@ These entries point to relevant checked-in tests, not live website acceptance. A
 | 8 | Gmail companies applied to today | Chromium dated-local-preview flow in `intent-reliability.spec.ts`; separately approved body evidence in `open-mail-evidence.spec.ts`; no full progressive body scan |
 | 9 | NestJS search, list three, open second | Chromium: `reviewed-search-objective.spec.ts` |
 | 10 | Open previously presented item | Chromium: `search-followup.spec.ts`, including DOM reordering |
-| 11 | Repeat from unrelated starting sites | `native-search.spec.ts` repeats exact document discovery across unrelated origins; the same compound navigation flow from multiple starting sites still needs an exact repeat |
+| 11 | Repeat from unrelated starting sites | `extension.spec.ts` repeats the same reviewed navigation and verified summary from two unrelated sites; `native-search.spec.ts` repeats document discovery across origins |
 | 12 | React official docs, useEffect, exactly five points | Chromium: `section-summary.spec.ts`; summary provider mocked |
 | 13 | Search current page without public search | Exact utterance across two origins in Chromium `native-search.spec.ts`; also local `page-discovery.test.ts` |
 | 14 | Nonexistent rank stays incomplete | Chromium: `search-followup.spec.ts` |
@@ -240,3 +240,5 @@ The dynamic YouTube adapter uses recognized result-card positions rather than nu
 Send, draft, select and expand distinguish an explicit same-document pre-dispatch refusal from a missing, changed-document or failed Chrome result after invocation. A possibly completed send remains uncertain and can only be checked read-only, including when continuing a saved draft. The Chromium ChatGPT fixture performs the real synthetic click, drops the returned dispatch result, and verifies the later receipt without a second send.
 
 Tab settings now revalidate a typed document dependency immediately before the browser call, not just during objective selection. If zoom settings could have changed before a stale document or error is detected, the step remains uncertain and cannot be replayed. A Chromium regression replaces the read document at the same URL during zoom preflight and requires that zoom never dispatch.
+
+Exact CI on `148bb7e` exposed two failures. A legacy “describe the page” command depended on an unverified planner completion; the phrase now binds to the existing verified summary capability. Its fixture exercises the same reviewed navigation and local evidence read starting on two unrelated sites. The fourth-video fixture now proves its initial scroll range on a standards-mode page and loads the fourth card upon movement; the no-play-before-approval and exact destination assertions remain.
