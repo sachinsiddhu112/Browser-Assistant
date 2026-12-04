@@ -133,3 +133,44 @@ it('does not make previously persisted hashless records or malformed hashes exec
  expect(registry.selectForRestoration(old.id,current())).toBeUndefined();
  expect(registry.record(current({sourceKey:'not a URL fingerprint'}),'task')).toBeUndefined();
 });
+
+it('retains the strongest privacy classification on all SPA routes in the same document',()=>{
+ let now=100;
+ const registry=new BrowserResourceRegistry('browser-a',()=>now);
+ const publicRoot=registry.record(current({sourceKey:'a'.repeat(64)}),'root','public')!;
+ const sensitive=registry.record(current({sourceKey:'b'.repeat(64),observedAt:++now}),'secret','sensitive')!;
+ const later=registry.record(current({sourceKey:'c'.repeat(64),observedAt:++now}),'later','public')!;
+ expect(publicRoot.id).not.toBe(later.id);
+ expect(registry.get(publicRoot.id)).toMatchObject({status:'navigated',classification:'sensitive'});
+ expect(registry.get(sensitive.id)).toMatchObject({status:'navigated',classification:'sensitive'});
+ expect(later.classification).toBe('sensitive');
+ const replacement=registry.record(current({sourceKey:'c'.repeat(64),documentId:'replacement',observedAt:++now}),'replacement','public');
+ expect(replacement?.classification).toBe('public');
+});
+
+it('rejects late or same-timestamp competing session route writes and merges concurrent task links',async()=>{
+ const chat=crypto.randomUUID(), task=crypto.randomUUID(), second=crypto.randomUUID();
+ const storageRows:Record<string,unknown>={'assistant.chat.1':{id:chat}};
+ const store=new SessionResources({
+  get:async()=>structuredClone(storageRows),set:async values=>{Object.assign(storageRows,structuredClone(values))},
+  remove:async()=>{},
+ },async fn=>fn());
+ const firstPanel=await store.open(1,chat),latePanel=await store.open(1,chat);
+ const binding=current({browserSessionId:firstPanel.browserSessionId,observedAt:Date.now()-10,sourceKey:'a'.repeat(64)});
+ const late=latePanel.record(binding,task)!;
+ const newerBinding={...binding,observedAt:binding.observedAt+1,sourceKey:'b'.repeat(64)};
+ const newer=firstPanel.record(newerBinding,task)!;
+ await store.remember(chat,newer);
+ await store.remember(chat,late);
+ const tied=latePanel.record({...binding,observedAt:newerBinding.observedAt,sourceKey:'c'.repeat(64)},task)!;
+ await store.remember(chat,tied);
+ await store.remember(chat,{...newer,taskIds:[second]});
+ const reopened=await store.open(1,chat);
+ expect(reopened.get(late.id)).toBeUndefined();
+ expect(reopened.get(tied.id)).toBeUndefined();
+ expect(reopened.get(newer.id)).toMatchObject({status:'active',taskIds:[second,task]});
+ await store.invalidate(page=>page.id===newer.id,'closed');
+ await store.remember(chat,{...newer,id:crypto.randomUUID()});
+ const closed=await store.open(1,chat);
+ expect(closed.listForTask(task)).toMatchObject([{id:newer.id,status:'closed'}]);
+});

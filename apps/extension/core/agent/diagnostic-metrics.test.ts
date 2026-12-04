@@ -1,0 +1,37 @@
+import {describe,expect,it} from 'vitest';
+import {diagnosticBuildReport} from './diagnostic-build';
+import type {Diagnostic} from './diagnostics';
+
+const base={taskId:'beea8f48-acb4-4d25-9f9d-6db42b3f11cd',provider:'deterministic',action:'tab',
+ stage:'execution',recovery:0,verification:'not_attempted'} as const satisfies Diagnostic;
+
+describe('bounded diagnostic metrics',()=>{
+ it('deduplicates attempt phases and does not turn uncertainty or an unfinished dispatch into success',()=>{
+  const report=diagnosticBuildReport('1.0','a'.repeat(40),[
+   {...base,actionId:1,dispatchState:'dispatching'},
+   {...base,actionId:1,dispatchState:'verified',verification:'verified'},
+   {...base,actionId:1,dispatchState:'verified',verification:'verified'},
+   {...base,actionId:2,dispatchState:'dispatching'},
+   {...base,actionId:2,dispatchState:'uncertain',verification:'uncertain'},
+   {...base,actionId:3,dispatchState:'dispatching'},
+   {...base,action:'finish',stage:'completion',terminalReason:'uncertain',durationMs:27,providerDecisions:0,deterministicDecisions:2},
+  ]);
+  expect(report.metrics).toMatchObject({
+   scope:'retained_events',eventCount:7,terminal:'uncertain',durationMs:27,providerDecisions:0,deterministicDecisions:2,
+   dispatchAttempts:{verified:1,uncertain:1,not_dispatched:0,dispatching:1},unboundDispatchEvents:0,
+   maxObservedItems:null,maxOutcomeAttempt:null,
+  });
+ });
+
+ it('leaves unavailable metrics null and does not retain raw page text or malformed diagnostic identifiers',()=>{
+  const report=diagnosticBuildReport('1.0',null,[{
+   ...base,taskId:'https://PRIVATE-DOCUMENT.invalid/',dispatchState:'uncertain',
+   untrustedPageText:'NEVER-EXPORT-PAGE-TEXT',
+  } as Diagnostic]);
+  expect(report.metrics).toMatchObject({
+   terminal:null,durationMs:null,providerDecisions:null,deterministicDecisions:null,unboundDispatchEvents:1,
+   dispatchAttempts:{verified:0,uncertain:0,not_dispatched:0,dispatching:0},
+  });
+  expect(JSON.stringify(report)).not.toMatch(/PRIVATE-DOCUMENT|NEVER-EXPORT/);
+ });
+});

@@ -140,8 +140,11 @@ export function applicationMailboxAdvance(source:string,current:string,page:numb
  return sameApplicationMailbox(source,current)?'same_document' as const:undefined;
 }
 
+export type UnreadReview={url:string;subject:string;binding?:string};
+type ReviewCapture={kind:'candidate';review:UnreadReview}|{kind:'shortlist';reviews:UnreadReview[]}|{kind:'clicked'};
+type ProgressiveApplicationReview={limit:number;approved?:UnreadReview|null;inspectOnly?:boolean};
 type ApplicationPageRange={first:number;last:number;total?:number};
-export type ApplicationEvidence={companies:string[];scanned:number;ambiguous:number;missingDate?:number;missingEmployer?:number;unreadable?:number;otherDateReceipts?:number;verifiedReceiptRows?:number;excluded?:{declined:number;recruiting:number;other:number};hasMore:boolean;fingerprint:string;advanced?:true;coverage?:{rendered:number;uninspected:number;duplicate:number;expected?:number;range?:ApplicationPageRange}};
+export type ApplicationEvidence={companies:string[];scanned:number;ambiguous:number;missingDate?:number;missingEmployer?:number;unreadable?:number;otherDateReceipts?:number;verifiedReceiptRows?:number;excluded?:{declined:number;recruiting:number;other:number};hasMore:boolean;fingerprint:string;advanced?:true;review?:ReviewCapture;coverage?:{rendered:number;uninspected:number;duplicate:number;expected?:number;range?:ApplicationPageRange}};
 
 /** After an Older click, a visible Gmail range must prove the exact next
  * window. Fixtures/UI states without a prior range fall back to the
@@ -153,10 +156,12 @@ export function nextApplicationEvidencePage(previous:ApplicationEvidence,current
 }
 /** Read rendered Gmail rows or an explicitly requested already opened message. Match structured dates and conservative
  * receipt language; never guess from the sender when the employer is unclear. */
-export function captureApplicationEvidence(expectedUrl:string,today:string,advanceFrom?:string|null,openedMessage=false,reviewedSubject?:string):ApplicationEvidence|null{
+export function captureApplicationEvidence(expectedUrl:string,today:string,advanceFrom?:string|null,openedMessage=false,reviewedSubject?:string|null,progressive?:ProgressiveApplicationReview):ApplicationEvidence|null{
  if(location.origin!=='https://mail.google.com'||location.href!==expectedUrl||!/^\d{4}-\d{2}-\d{2}$/.test(today))return null;
- if(reviewedSubject!==undefined&&(!openedMessage||!reviewedSubject||reviewedSubject.length>160))return null;
+ if(reviewedSubject!=null&&(!openedMessage||!reviewedSubject||reviewedSubject.length>160))return null;
  if(openedMessage&&(advanceFrom!=null||!/^https:\/\/mail\.google\.com\/mail\/u\/\d+\/#(?:inbox|all)\/[a-z0-9_-]{8,120}$/i.test(expectedUrl)))return null;
+ if(progressive&&(openedMessage||advanceFrom!=null||!Number.isInteger(progressive.limit)||progressive.limit<1||progressive.limit>3||
+    !/^https:\/\/mail\.google\.com\/mail\/u\/\d+\/#(?:inbox|all)(?:\/p[1-9]\d*)?$/i.test(expectedUrl)))return null;
  const main=document.querySelector('main,[role="main"]');
  if(!main)return null;
  const visible=(el:Element)=>{
@@ -202,7 +207,7 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
   if(headings.length!==1||bodies.length!==1)return null;
   const node=bodies[0],row=node.closest('[data-message-id]');
   const subject=read(headings[0]);
-  if(!row||!main.contains(row)||!subject||reviewedSubject!==undefined&&subject!==reviewedSubject)return null;
+  if(!row||!main.contains(row)||!subject||reviewedSubject!=null&&subject!==reviewedSubject)return null;
   // Read only the already expanded message. Exclude quoted history, hidden
   // sections, links, attachments and interactive controls before looking for evidence.
   const exclusion='blockquote,.gmail_quote,.gmail_signature,[hidden],[aria-hidden="true"],[data-private],[data-sensitive],a[href],form,input,textarea,script,style,iframe';
@@ -229,6 +234,9 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
   if(!parts.length)return null;
   bodySource={row,node,subject,body:parts.join(' '),parts:[...blocks].filter(([group])=>!omitted.has(group)).map(([,values])=>values.join(' '))};
  }
+ if(progressive&&[...main.querySelectorAll('.a3s.aiL')].some(visible))return null;
+ const candidates:{node:HTMLAnchorElement;review:UnreadReview}[]=[];
+ const rowUrls=new Map<string,number>();
  const rows:{row:Element;subject:string;snippet:string;threadId:string}[]=[];
  const rowCounts=new Map<string,number>();
  for(const row of bodySource?[bodySource.row]:main.querySelectorAll('tr.zA,[role="row"]')){
@@ -241,6 +249,10 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
   const flagged=bodySource||row.matches?.('tr.zA,[data-thread-id],[data-legacy-thread-id],[data-unread]')||
    thread||row.querySelector('.bog,.y6,.y2,.xW,a[href*="#inbox/"],a[href*="#all/"]');
   if(!flagged&&!subject)continue;
+  if(progressive){
+   const anchor=subjectNode?.closest('a[href]');
+   if(anchor instanceof HTMLAnchorElement)rowUrls.set(anchor.href,(rowUrls.get(anchor.href)??0)+1);
+  }
   // Read at most 150 row previews. Keep counting only a bounded number of
   // rendered rows so unusually large or hostile lists cannot hide omissions.
   if(++rendered>300){uninspected++;break}
@@ -258,12 +270,12 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
   if(!subject){unreadable++;uninspected++;continue}
   if(threadId&&(rowCounts.get(threadId)??0)>1){duplicate++;uninspected++;continue}
   scanned++;
-  const keys=new Set<string>();
+  const keys=new Set<string>(), dateProof:string[]=[];
   for(const node of Array.from(row.querySelectorAll(openedMessage?'time[datetime],.g3[title],.g3[aria-label]':'time[datetime],.xW [title],.xW[title],.xW [aria-label],.xW[aria-label]')).slice(0,12)){
    if(bodySource?.node.contains(node)||typeof node.getBoundingClientRect==='function'&&!visible(node))continue;
    for(const attr of ['datetime','title','aria-label']){
     const raw=(node.getAttribute(attr)??'').trim().slice(0,130);
-    if(raw)fingerprint(attr+':'+raw+'\u001d');
+    if(raw){fingerprint(attr+':'+raw+'\u001d');if(progressive)dateProof.push(attr+':'+raw)}
     const key=dateKey(raw);
     if(key)keys.add(key);
    }
@@ -281,9 +293,22 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
   if(/\bjobs? alert\b/i.test(subject)||!/\b(?:thanks? for applying|thank you for (?:applying|your (?:job )?application)|application (?:received|submitted|confirmation)|we (?:have )?(?:successfully )?received your (?:job )?application|your (?:job )?application (?:to|at|with) .{2,80}? (?:has been|was|is) (?:successfully )?(?:received|submitted))\b/i.test(bodySource?snippet:preview)){
    excluded.other++;continue;
   }
+  const considerReview=()=>{
+   if(!progressive||subject.length>160||row.closest('[aria-busy="true"]'))return;
+   const anchor=row.querySelector('.bog,.y6 span,[data-thread-subject]')?.closest('a[href]');
+   if(!(anchor instanceof HTMLAnchorElement)||!row.contains(anchor)||!visible(anchor)||
+      anchor.hasAttribute('download')||anchor.target&&anchor.target!=='_self')return;
+   const url=anchor.href;
+   const mailbox=expectedUrl.replace(/\/p[1-9]\d*$/,'');
+   if(!url.startsWith(mailbox+'/')||!/^[a-z0-9_-]{8,120}$/i.test(url.slice(mailbox.length+1)))return;
+   // Ephemeral exact preview snapshot including status and visible date
+   // metadata. It stays only within the local approval and isolated script.
+   const binding=JSON.stringify([threadId,snippet,dateProof,row.matches('.zE,[data-unread="true"]')]);
+   candidates.push({node:anchor,review:{url,subject,binding}});
+  };
   // A bare clock time or conflicting dates cannot verify the requested day.
   const key=keys.size===1?[...keys][0]:undefined;
-  if(!key){ambiguous++;missingDate++;continue}
+  if(!key){ambiguous++;missingDate++;considerReview();continue}
   if(key!==today){otherDateReceipts++;continue}
   const employers=new Map<string,string>();
   // Allow several independently phrased, local receipt assertions. A conflict
@@ -303,7 +328,7 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
     employers.set(company.normalize('NFKC').toLowerCase(),company);
    }
   }
-  if(employers.size!==1){ambiguous++;missingEmployer++;continue}
+  if(employers.size!==1){ambiguous++;missingEmployer++;considerReview();continue}
   verifiedReceiptRows++;
   for(const [id,company] of employers)named.set(id,company);
  }
@@ -325,6 +350,25 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
  fingerprint(rangeText+'|'+rendered+'|'+uninspected);
  const page=String(hash>>>0);
  const result={companies:[...named.values()].slice(0,30),scanned,ambiguous,missingDate,missingEmployer,unreadable,otherDateReceipts,verifiedReceiptRows,excluded,hasMore:hasMore||named.size>30,fingerprint:page,coverage:{rendered,uninspected,duplicate,...range?{range,expected}:{}}};
+ if(progressive){
+  if(rendered>150)return null;
+  const unique=candidates.filter(({review})=>rowUrls.get(review.url)===1&&
+   candidates.filter(candidate=>candidate.review.subject===review.subject).length===1);
+  const approved=progressive.approved;
+  if(!approved){
+   const selected=unique.slice(0,progressive.limit).map(candidate=>candidate.review);
+   if(!selected.length)return result;
+   return {...result,review:{kind:'shortlist',reviews:selected}};
+  }
+  const picked=unique.find(({review})=>review.url===approved.url&&review.subject===approved.subject&&review.binding===approved.binding);
+  if(!picked)return null;
+  if(progressive.inspectOnly)return {...result,review:{kind:'candidate',review:picked.review}};
+  const {node}=picked,bounds=node.getBoundingClientRect();
+  const hit=document.elementFromPoint(bounds.left+bounds.width/2,bounds.top+bounds.height/2);
+  if(!hit||!node.contains(hit))return null;
+  node.click();
+  return {...result,review:{kind:'clicked'}};
+ }
  if(advanceFrom!=null){
   if(advanceFrom!==page||next.length!==1||uninspected||named.size>30)return null;
   next[0].click();
@@ -340,11 +384,17 @@ export function requestsUnreadApplicationReview(raw:string){
  return (count===1)===!match[3]?count:undefined;
 }
 
-export type UnreadReview={url:string;subject:string};
+export function requestsAmbiguousApplicationReview(raw:string){
+ const match=/^(?:(?:please|could you|can you) )*(?:review|check) (one|an?|two|three|[1-3]) ambiguous gmail application (receipt|confirmation)(s?)[.!?]*$/i.exec(raw.trim());
+ if(!match)return;
+ const count=/^(?:two|2)$/i.test(match[1])?2:/^(?:three|3)$/i.test(match[1])?3:1;
+ return (count===1)===!match[3]?count:undefined;
+}
+
 /** Local inbox only. Approval rebinds the exact visible unread row before one
  * native click. No arbitrary selector or URL is supplied by inference. */
 export function captureUnreadApplicationReview(expectedUrl:string,approved?:UnreadReview|null,limit=1,inspectOnly=false):
- {kind:'candidate';review:UnreadReview}|{kind:'shortlist';reviews:UnreadReview[]}|{kind:'clicked'}|null{
+ ReviewCapture|null{
  if(location.origin!=='https://mail.google.com'||location.href!==expectedUrl||
     !/^https:\/\/mail\.google\.com\/mail\/u\/\d+\/#inbox$/i.test(expectedUrl))return null;
  const main=document.querySelector('main,[role="main"]');

@@ -154,3 +154,51 @@ test('a bounded unread Gmail shortlist seeks separate approval and never opens a
   expect(JSON.stringify(attempts)).not.toMatch(/threadFixture01|Example Labs|Application confirmation/);
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
+
+test('ambiguous Gmail previews lead only to separately reviewed local body evidence',async()=>{
+ const dir=await mkdtemp(resolve(tmpdir(),'assistant-gmail-ambiguous-'));
+ const extension=resolve('apps/extension/.output/chrome-mv3-test');
+ const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
+  args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ try{
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  const inbox='https://mail.google.com/mail/u/0/#inbox';
+  const date=new Date(),today=[date.getFullYear(),String(date.getMonth()+1).padStart(2,'0'),String(date.getDate()).padStart(2,'0')].join('-');
+  await context.route('https://mail.google.com/**',route=>route.fulfill({contentType:'text/html',body:`<!doctype html>
+   <main><table>
+    <tr class="zA zE"><td><a id="receipt" href="#inbox/ambiguousThread01"><span class="bog">A portal sent a receipt</span></a>
+    <span class="y2">We received your application. PRIVATE-PREVIEW-FIXTURE</span><time datetime="${today}">Today</time></td></tr>
+    <tr class="zA zE"><td><a href="#inbox/completeThread001"><span class="bog">Application received: Verified Corp</span></a>
+    <time datetime="${today}">Today</time></td></tr>
+   </table></main>
+   <script>
+    window.opens=0;
+    document.querySelector('#receipt').addEventListener('click',event=>{
+     event.preventDefault();
+     window.opens++;location.hash='#inbox/ambiguousThread01';
+     document.querySelector('main').innerHTML='<h2 class="hP">A portal sent a receipt</h2>'+
+      '<article data-message-id="receipt"><time datetime="${today}">Today</time><div class="a3s aiL">'+
+      '<p>Thank you for applying to Example Labs for the developer role.</p><p>PRIVATE-BODY-FIXTURE</p></div></article>';
+    });
+   </script>`}));
+  const mail=await context.newPage();await mail.goto(inbox);
+  const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  await panel.evaluate(()=>{Object.assign(globalThis,{mailRequests:0});
+   globalThis.fetch=async()=>{(globalThis as any).mailRequests++;throw Error('Private evidence must stay local')};
+  });
+  await panel.getByRole('textbox',{name:'Command'}).fill('Review one ambiguous Gmail application confirmation');
+  await mail.bringToFront();await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  const review=panel.getByRole('region',{name:'Gmail confirmation review'});
+  await expect(review).toContainText('A portal sent a receipt');
+  await expect(review).toContainText('may mark it as read');
+  await expect(review).not.toContainText('Private');
+  expect(await mail.evaluate(()=>(window as any).opens)).toBe(0);
+  await review.getByRole('button',{name:'Open this message'}).evaluate((el:HTMLButtonElement)=>el.click());
+  await expect(panel.locator('.result-message')).toContainText('confirms receipt by Example Labs');
+  await expect(mail).toHaveURL(inbox+'/ambiguousThread01');
+  expect(await mail.evaluate(()=>(window as any).opens)).toBe(1);
+  const state=await panel.evaluate(async()=>({calls:(globalThis as any).mailRequests,session:await chrome.storage.session.get(null)}));
+  expect(state.calls).toBe(0);
+  expect(JSON.stringify(state.session)).not.toMatch(/Example Labs|PRIVATE-|ambiguousThread01|A portal sent a receipt/);
+ }finally{await context.close();await rm(dir,{recursive:true,force:true})}
+});

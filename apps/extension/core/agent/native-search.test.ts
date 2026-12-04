@@ -1,5 +1,5 @@
 import {afterEach,expect,it,vi} from 'vitest';
-import {captureNativeSearchResult,captureNativeSearchRoute,nativeSearchAuthority} from './native-search';
+import {awaitNativeSearchObservation,captureNativeSearchResult,captureNativeSearchRoute,nativeSearchAuthority} from './native-search';
 import {publicSearchAuthority} from './search-authority';
 
 const url='https://example.org/docs';
@@ -18,10 +18,11 @@ it('refuses additional effects and leaves explicit document and public requests 
  expect(publicSearchAuthority('Search Google for React',undefined,true)?.engine).toBe('google');
 });
 
-function fixtures(forms:{path?:string;method?:string;controls?:'extra'|'submit-override'}[],heading='Search results for C++ & React',page=url,fields:string[]=[]){
+function fixtures(forms:{path?:string;method?:string;controls?:'extra'|'submit-override';landmark?:boolean;inputType?:string;onkeydown?:boolean}[],heading='Search results for C++ & React',page=url,fields:string[]=[]){
  class Input {
-  type='search';name='q';disabled=false;readOnly=false;
-  checkVisibility=()=>true;closest=()=>null;hasAttribute=()=>false;
+  type:string;name='q';disabled=false;readOnly=false;
+  constructor(type='search',private onkeydown=false){this.type=type;}
+  checkVisibility=()=>true;closest=()=>null;hasAttribute=(name:string)=>this.onkeydown&&name==='onkeydown';
  }
  class Button {
   type='submit';name='';
@@ -33,24 +34,50 @@ function fixtures(forms:{path?:string;method?:string;controls?:'extra'|'submit-o
  vi.stubGlobal('location',new URL(page));
  vi.stubGlobal('document',{querySelectorAll:(selector:string)=>selector==='form'?forms.map(form=>({
   action:new URL(form.path??'/docs/search',url).href, method:form.method??'get',target:'',
-  checkVisibility:()=>true,closest:()=>null,hasAttribute:(name:string)=>name==='action',
-  elements:[new Input(),new Button(form.controls==='submit-override'),...(form.controls==='extra'?[{}]:[])],
- })): selector==='input[type="search"]'?fields.map(value=>({...new Input(),value})): [{innerText:heading,checkVisibility:()=>true,closest:()=>null}]});
+  checkVisibility:()=>true,closest:(selector:string)=>selector.startsWith('search')&&form.landmark?{}:null,hasAttribute:(name:string)=>name==='action',
+  elements:[new Input(form.inputType,form.onkeydown),new Button(form.controls==='submit-override'),...(form.controls==='extra'?[{}]:[])],
+ })): selector.startsWith('input[type="search"]')?fields.map(value=>({...new Input(),value})): [{innerText:heading,checkVisibility:()=>true,closest:()=>null}]});
 }
 
 it('reads one eligible same-origin route and encodes the exact query as a single value',()=>{
  fixtures([{}]);
- const route=captureNativeSearchRoute(url,'C++ & React')!;
+ const route=captureNativeSearchRoute(url,'C++ & React');
+ if(route.status!=='ready')throw Error('Search expected');
  expect(new URL(route.url).pathname).toBe('/docs/search');
  expect([...new URL(route.url).searchParams]).toEqual([['q','C++ & React']]);
- expect(captureNativeSearchRoute('https://example.org/stale','React')).toBeUndefined();
+ expect(captureNativeSearchRoute('https://example.org/stale','React')).toEqual({status:'unavailable'});
 });
 
 it('rejects ambiguous, cross-origin, POST, mutation-shaped and form-dependent routes',()=>{
- for(const forms of [[{},{}],[{path:'https://example.com/search'}],[{method:'post'}],[{path:'/billing/search'}],
+ for(const forms of [[{path:'https://example.com/search'}],[{method:'post'}],[{path:'/billing/search'}],
   [{path:'/delete'}],[{path:'/search?scope=private'}],[{controls:'extra' as const}],[{controls:'submit-override' as const}]]){
-  fixtures(forms);expect(captureNativeSearchRoute(url,'React')).toBeUndefined();
+  fixtures(forms);expect(captureNativeSearchRoute(url,'React')).toEqual({status:'pending'});
  }
+});
+
+it('allows a textbox only inside an explicit search landmark with a simple GET',()=>{
+ fixtures([{inputType:'text'}]);expect(captureNativeSearchRoute(url,'React')).toEqual({status:'pending'});
+ fixtures([{inputType:'text',landmark:true}]);expect(captureNativeSearchRoute(url,'React')).toEqual({
+  status:'ready',url:'https://example.org/docs/search?q=React'});
+ fixtures([{inputType:'text',landmark:true,onkeydown:true}]);expect(captureNativeSearchRoute(url,'React')).toEqual({status:'pending'});
+ fixtures([{},{}]);expect(captureNativeSearchRoute(url,'React')).toEqual({status:'unavailable'});
+});
+
+it('polls readiness within a fixed budget and never resumes after unsafe ambiguity or cancellation',async()=>{
+ const signal=new AbortController();
+ const wait=vi.fn(async()=>{});
+ const observe=vi.fn().mockResolvedValueOnce(undefined).mockResolvedValueOnce(undefined).mockResolvedValue('exact');
+ expect(await awaitNativeSearchObservation(observe,signal.signal,wait)).toBe('exact');
+ expect(observe).toHaveBeenCalledTimes(3);
+ expect(wait).toHaveBeenCalledTimes(2);
+ const unavailable=vi.fn().mockResolvedValueOnce(null).mockResolvedValue('unsafe');
+ expect(await awaitNativeSearchObservation(unavailable,signal.signal,wait)).toBeUndefined();
+ expect(unavailable).toHaveBeenCalledTimes(1);
+ const missing=vi.fn().mockResolvedValue(undefined);
+ expect(await awaitNativeSearchObservation(missing,signal.signal,wait)).toBeUndefined();
+ expect(missing).toHaveBeenCalledTimes(10);
+ const canceled=vi.fn().mockImplementation(async()=>{signal.abort();return 'late';});
+ await expect(awaitNativeSearchObservation(canceled,signal.signal,wait)).rejects.toMatchObject({name:'AbortError'});
 });
 
 it('requires the exact reached query and rejects stale or ambiguous rendered evidence',()=>{

@@ -1,3 +1,4 @@
+import {sessionReadResumeKey} from '../core/context/session-read-resume';
 import {sessionAttemptsKey} from '../core/context/session-attempts';
 import {privateMailbox} from '../core/private-mail';
 import {assertOriginAllowed,assertTabOriginAllowed,readBlockedOrigins,UNKNOWN_HISTORY,BLOCKED_ORIGINS_KEY} from '../core/blocked-origins';
@@ -367,7 +368,7 @@ export default defineBackground(()=>{
   const blocked:unknown=changes[BLOCKED_ORIGINS_KEY]?.newValue;
   void resources.invalidate(p=>!Array.isArray(blocked)||blocked.includes(p.origin),'invalidated').catch(()=>{});
  });
- browser.windows.onRemoved.addListener(windowId=>{void serial(async()=>{await browser.storage.session.remove([taskKey(windowId),chatKey(windowId),sessionAttemptsKey(windowId),sessionRelationshipsKey(windowId),navigationProvenanceKey(windowId)]);await resources.clear(windowId)}).catch(()=>{})});
+ browser.windows.onRemoved.addListener(windowId=>{void serial(async()=>{await browser.storage.session.remove([taskKey(windowId),chatKey(windowId),sessionAttemptsKey(windowId),sessionRelationshipsKey(windowId),navigationProvenanceKey(windowId),sessionReadResumeKey(windowId)]);await resources.clear(windowId)}).catch(()=>{})});
  // Chrome's automatic side-panel toggle intentionally skips the activeTab grant.
  // Use the normal action click, then open the panel during that same gesture.
  const canOpenPanel=typeof browser.sidePanel.open==='function';
@@ -398,7 +399,7 @@ export default defineBackground(()=>{
     if(req.type==='CHAT_RESET'){
      const before=await readChat(windowId);
      await new DraftContinuations(browser.storage.session).clear(windowId+':'+before.id);
-     await browser.storage.session.remove([chatKey(windowId),taskKey(windowId),reversibleKey(windowId),reversibleHistoryKey(windowId),sessionAttemptsKey(windowId),sessionRelationshipsKey(windowId),navigationProvenanceKey(windowId)]);
+     await browser.storage.session.remove([chatKey(windowId),taskKey(windowId),reversibleKey(windowId),reversibleHistoryKey(windowId),sessionAttemptsKey(windowId),sessionRelationshipsKey(windowId),navigationProvenanceKey(windowId),sessionReadResumeKey(windowId)]);
      await resources.clear(windowId);
      return {chat:freshChat()};
     }

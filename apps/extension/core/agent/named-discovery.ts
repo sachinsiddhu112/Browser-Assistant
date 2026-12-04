@@ -1,6 +1,6 @@
 /** Read-only census and one separately journaled reveal of an exact, rendered
  * link. This never clicks, fetches or grants permission to open the link. */
-export async function discoverRenderedExactLink(expectedUrl:string,title:string,approved?:{url:string;direction:'up'|'down'}|null,mode:'title'|'description'='title',inventory=false){
+export async function discoverRenderedExactLink(expectedUrl:string,title:string,approved?:{url:string;direction:'up'|'down';viewportKey:string}|null,mode:'title'|'description'='title',inventory=false){
  if(location.href!==expectedUrl||location.protocol!=='https:'||document.visibilityState!=='visible'||
     document.querySelector('dialog[open],[aria-modal="true"]'))return {kind:'not_dispatched'} as const;
  const norm=(x:string)=>x.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
@@ -32,13 +32,53 @@ export async function discoverRenderedExactLink(expectedUrl:string,title:string,
  let url:URL;
  try{url=new URL(link.href)}catch{return {kind:approved?'not_dispatched':'unavailable'} as const}
  if(url.protocol!=='https:'||url.username||url.password||url.search||url.hash||url.port)return {kind:approved?'not_dispatched':'unavailable'} as const;
- const box=link.getBoundingClientRect();
- const direction=box.bottom<=0?'up':box.top>=innerHeight?'down':undefined;
- if(!approved)return direction?{kind:'offscreen',url:url.href,direction,prefix,canExpand} as const:{kind:'rendered',url:url.href,prefix,canExpand} as const;
- if(url.href!==approved.url||direction!==approved.direction)return {kind:'not_dispatched'} as const;
- link.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});
+ const view=(anchor:HTMLAnchorElement)=>{
+  const box=anchor.getBoundingClientRect();
+  let top=0,bottom=innerHeight,left=0,right=innerWidth;
+  let clipped:{top:number;bottom:number;scroller:HTMLElement;viewportKey:string}|undefined;
+  let limit=0;
+  for(let parent=anchor.parentElement;parent&&parent!==document.documentElement;parent=parent.parentElement){
+   if(++limit>32)return;
+   if(parent===document.scrollingElement)continue;
+   const style=getComputedStyle(parent);
+   const clipX=style.overflowX!=='visible',clipY=style.overflowY!=='visible';
+   if(!clipX&&!clipY)continue;
+   const rect=parent.getBoundingClientRect(),y=rect.top+parent.clientTop,x=rect.left+parent.clientLeft;
+   if(clipX){left=Math.max(left,x);right=Math.min(right,x+parent.clientWidth)}
+   if(clipY){
+    if(box.bottom<=y||box.top>=y+parent.clientHeight){
+     if(clipped||!['auto','scroll'].includes(style.overflowY)||parent.scrollHeight<=parent.clientHeight)return;
+     const path:number[]=[];
+     for(let node:Element|null=parent;node?.parentElement;node=node.parentElement){
+      if(path.length>=32||node.parentElement.children.length>2000)return;
+      path.push(Array.prototype.indexOf.call(node.parentElement.children,node));
+     }
+     clipped={top:y,bottom:y+parent.clientHeight,scroller:parent,viewportKey:'container:'+path.join('.')};
+    }
+    top=Math.max(top,y);bottom=Math.min(bottom,y+parent.clientHeight);
+   }
+  }
+  if(top>=bottom||left>=right||box.right<=left||box.left>=right)return;
+  if(!clipped&&box.bottom>top&&box.top<bottom)return {visible:true as const};
+  const direction: 'up'|'down'=box.bottom<=(clipped?.top??top)?'up':'down';
+  if(clipped){
+   const {scroller,viewportKey}=clipped;
+   const delta=box.top-(clipped.top+clipped.bottom-box.height)/2;
+   if(direction==='up'&&scroller.scrollTop<1||direction==='down'&&scroller.scrollHeight-scroller.clientHeight-scroller.scrollTop<1)return;
+   return {visible:false as const,direction,scroller,viewportKey,delta};
+  }
+  return {visible:false as const,direction,scroller:document.scrollingElement,viewportKey:'document',
+   delta:box.top-(innerHeight-box.height)/2};
+ };
+ const viewport=view(link);
+ if(!viewport)return {kind:approved?'not_dispatched':'unavailable'} as const;
+ if(!approved)return viewport.visible?{kind:'rendered',url:url.href,prefix,canExpand} as const:
+  {kind:'offscreen',url:url.href,direction:viewport.direction,viewportKey:viewport.viewportKey,prefix,canExpand} as const;
+ if(viewport.visible||url.href!==approved.url||viewport.direction!==approved.direction||viewport.viewportKey!==approved.viewportKey||
+    !viewport.scroller||!Number.isFinite(viewport.delta)||Math.abs(viewport.delta)<1)return {kind:'not_dispatched'} as const;
+ const before=viewport.scroller.scrollTop;
+ viewport.scroller.scrollBy({top:viewport.delta,behavior:'instant'});
  await new Promise<void>(resolve=>setTimeout(resolve,120));
- const revealed=link.getBoundingClientRect();
  return {kind:location.href===expectedUrl&&document.visibilityState==='visible'&&link.isConnected&&
-  link.href===approved.url&&revealed.height>0&&revealed.top<innerHeight&&revealed.bottom>0?'verified':'uncertain'} as const;
+  link.href===approved.url&&viewport.scroller.scrollTop!==before&&view(link)?.visible?'verified':'uncertain'} as const;
 }

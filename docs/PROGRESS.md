@@ -1,5 +1,10 @@
 # Browser Assistant status
 
+## PR #29 expanded implementation
+
+The [current acceptance register](PR29-ACCEPTANCE.md#current-acceptance-register-expanded-review) is authoritative for expanded PR #29 requirements. It separates integrated behavior, fixture evidence and unsupported or externally blocked cases. Prior benchmark evidence remains in [the historical ledger](BROWSER-BENCHMARK-RESULTS.md).
+
+
 ## 0.11.0 — Adaptive ordered plans and local inbox lookup
 
 Initial planning receives a coarse browser-view type. Verified steps run without further model calls. The executor requests a bounded replacement plan on classified deviations (invalid plan, external tab change, or an unexpected destination), reporting completed and remaining action identifiers without URLs, text or private page contents. It does not automatically retry opaque browser failures. Literal typed/search values and verified target/permission checks are retained; descriptive page operations can be rephrased within the original goal.

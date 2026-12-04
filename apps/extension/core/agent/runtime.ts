@@ -69,7 +69,7 @@ type Input={
  modelObjectives?:readonly BoundObjective[];
  captureResourceOutput?(kind:BrowserResourceOutput['outputKey'],browserTabId?:number,readObservationId?:string):Promise<BrowserResourceOutput|undefined>;
  validateResourceOutput?(output:Exclude<VerifiedObjectiveOutput,{outputKey:'collection'}>,consumerId:string):Promise<boolean>;
- focus?(objective:BoundObjective|undefined,active?:{id:string;requirement:string},dependencyOutput?:VerifiedObjectiveOutput):void|Promise<void>;
+ focus?(objective:BoundObjective|undefined,active?:{id:string;requirement:string},dependencyOutput?:VerifiedObjectiveOutput,inputs?:readonly VerifiedObjectiveOutput[]):void|Promise<void>;
  actualProvider?():PlannerProvider;
  authorizedSearch?:PublicSearchAuthority;
  requiredNavigation?:boolean;
@@ -509,7 +509,16 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    dependencyOutputs.push(output);
   }
   const dependencyOutput=dependencyOutputs[0];
-  await input.focus?.(activeBound,state.current,dependencyOutput);
+  const section=activeBound?.authority.kind==='search'?activeBound.authority.section:undefined;
+  if(section&&!dependencyOutputs.some(row=>row.objectiveId===section.producer&&row.outputKey==='read_page'&&
+    row.read.kind==='section_summary'&&!!row.read.topicKey))
+   return result('The verified public section is unavailable. No related search was sent.','OUTCOME_UNVERIFIED');
+  const collectionInput=dependencyOutputs.find(row=>row.outputKey==='collection');
+  const pageInput=dependencyOutputs.find(row=>row.outputKey==='page');
+  if(collectionInput&&pageInput&&(collectionInput.collection.tabId!==pageInput.page.tabId||
+   collectionInput.collection.documentId!==pageInput.page.documentId||collectionInput.collection.sourceKey!==pageInput.page.sourceKey))
+   return result('The list does not belong to the verified source page. No item was opened.','BROWSER_CONTEXT_CHANGED');
+  await input.focus?.(activeBound,state.current,dependencyOutput,dependencyOutputs);
   if(input.modelObjectives&&state.active==='unverified_follow_up')return result(state.partial()!,'OUTCOME_UNVERIFIED');
   const sectionCandidate=state.active==='summarize_page'?await input.prepareSectionNavigation?.(observation,input.signal):undefined;
   input.signal.throwIfAborted();
@@ -842,6 +851,15 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    await input.checkpoint({history,inFlight:true});
    return result('The browser action did not verify the originally listed item. It was not repeated.','OUTCOME_UNVERIFIED');
   }
+  if(verified&&outcome.handoff){
+   // The reviewed workflow was handed off, not verified as a browser outcome.
+   // Never credit an objective or unlock a dependent tool on the handoff acknowledgment.
+   await journalPhase('verified');
+   await input.checkpoint({history,inFlight:false});
+   state.complete('partial');
+   emit({action:kind,stage:'completion',verification:'stopped',terminalReason:'partial',durationMs:elapsed(startedAt)});
+   return {kind:'handoff' as const};
+  }
   emit({action:kind,stage:verified||outcome.status==='uncertain'?'verification':'authorization',
    code:outcome.code??(outcome.status==='uncertain'?'UNVERIFIED':outcome.status==='blocked'?'POLICY_BLOCKED':undefined),
    verification:verified?'verified':outcome.status==='uncertain'?'uncertain':'stopped',sideEffect:verified?'confirmed':outcome.status==='uncertain'?'possible':'none',correlationId});
@@ -884,7 +902,6 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   if(!state.current&&input.authorizedSearch&&(kind==='search'||kind==='youtube_search'||kind==='open_link'||kind==='play_media'))return result(outcome.summary);
   if(!state.current&&input.standaloneNavigation)
    return result('Opened the verified website in '+(input.navigationPlacement==='current'?'this tab.':'a new tab.'));
-  if(outcome.handoff){state.complete('partial');emit({action:kind,stage:'completion',verification:'stopped',terminalReason:'partial',durationMs:elapsed(startedAt)});return {kind:'handoff' as const}}
   if(outcome.finalResult!==undefined&&(!input.modelObjectives||!state.current))return result(outcome.finalResult);
   if(outcome.privateResult!==undefined)return {...result(outcome.privateResult,state.current?'OUTCOME_UNVERIFIED':undefined),private:true as const};
   if(kind==='draft'){draftPending=true;lastDraftStale=false}

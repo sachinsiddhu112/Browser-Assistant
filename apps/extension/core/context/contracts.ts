@@ -53,7 +53,7 @@ export interface ContextJournal {
  /** Bind a pending read to its validated criteria and observed document, without retaining raw content. */
  bindReadOnlyIntent(scope:TaskScope,objectiveId:string,proof:ReadIntentProof|string):Promise<void>;
  /** A matching current read and fresh document are required; unbound historical rows are ineligible. */
- beginReadOnlyContinuation(taskId:string,newTurnId:string,requirement:ReadOnlyContinuationRequirement,proof:ReadIntentProof|string):Promise<ReadOnlyContinuation>;
+ beginReadOnlyContinuation(taskId:string,newTurnId:string,requirement:ReadOnlyContinuationRequirement,proof:ReadIntentProof|string,expectedObjectiveId?:string):Promise<ReadOnlyContinuation>;
  /** Claim one previously staged send after fresh local approval. Creates a new turn link on the same task. */
  beginSubmissionContinuation(scope:TaskScope,originalTurnId:string,draftObjectiveId:string):Promise<SubmissionContinuation>;
  /** Links a known conversation turn; references/reports do not move active execution authority. */

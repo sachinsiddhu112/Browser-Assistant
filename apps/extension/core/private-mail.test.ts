@@ -1,5 +1,5 @@
 import {describe,expect,it,vi} from 'vitest';
-import {applicationEvidenceCriteria,captureApplicationEvidence,gmailApplicationQuestion,applicationMailboxAdvance,sameApplicationMailbox,mailboxPage,mailPreviewCount,nextApplicationEvidencePage,privateMailbox,requestsTodayApplications,requestsOpenApplicationMessage,requestsUnreadApplicationReview} from './private-mail';
+import {applicationEvidenceCriteria,captureApplicationEvidence,gmailApplicationQuestion,applicationMailboxAdvance,sameApplicationMailbox,mailboxPage,mailPreviewCount,nextApplicationEvidencePage,privateMailbox,requestsTodayApplications,requestsOpenApplicationMessage,requestsUnreadApplicationReview,requestsAmbiguousApplicationReview} from './private-mail';
 describe('local inbox preview',()=>{
  it('recognizes common count and preview requests without interpreting mutations',()=>{
   expect(mailPreviewCount('read first five mails')).toBe(5);
@@ -206,4 +206,13 @@ it('binds Gmail pagination to an adjacent visible range when the source supplied
  expect(nextApplicationEvidencePage(page(1,2,6),page(3,4,9))).toBe(false);
  expect(nextApplicationEvidencePage(page(1,2,6),result)).toBe(false);
  expect(nextApplicationEvidencePage(result,result)).toBe(true); // Caller still checks document and fingerprint.
+});
+
+it('requires an explicit bounded ambiguous Gmail review command',()=>{
+ expect(requestsAmbiguousApplicationReview('Review one ambiguous Gmail application confirmation')).toBe(1);
+ expect(requestsAmbiguousApplicationReview('Please check three ambiguous Gmail application receipts.')).toBe(3);
+ for(const text of ['Review all ambiguous Gmail application confirmations',
+  'Review one ambiguous Gmail application confirmation and reply',
+  'Open an ambiguous Gmail application confirmation',
+  'Review four ambiguous Gmail application confirmations'])expect(requestsAmbiguousApplicationReview(text)).toBeUndefined();
 });

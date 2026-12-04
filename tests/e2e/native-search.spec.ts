@@ -3,7 +3,7 @@ import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
 
-test('website-native search uses one exact same-site GET and does not submit page controls or contact a planner',async()=>{
+test('a dynamically rendered site search uses one exact same-site GET, no form events and no planner',async()=>{
  const dir=await mkdtemp(resolve(tmpdir(),'assistant-native-search-'));
  const extension=resolve('apps/extension/.output/chrome-mv3-test');
  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
@@ -13,10 +13,16 @@ test('website-native search uses one exact same-site GET and does not submit pag
   const attempts:string[]=[];
   await context.route('https://www.google.com/search?**',r=>{attempts.push('public');return r.abort()});
   await context.route('https://example.org/docs/start',r=>r.fulfill({contentType:'text/html',body:
-   '<main><h1>Public documentation</h1><form method="GET" action="/docs/search"><label>Search docs <input type="search" name="q"></label><button>Search</button></form></main>'}));
+   '<main><h1>Public documentation</h1><section id="mount"></section></main>'+
+   '<script>window.revealSearch=()=>setTimeout(()=>{document.querySelector("#mount").innerHTML='+
+   JSON.stringify('<search><form method="GET" action="/docs/search"><label>Search docs <input type="text" name="q"></label><button>Search</button></form></search>')+
+   '},350); document.addEventListener("submit",event=>{event.preventDefault(); location.href="/unexpected-form-submit"})</script>'}));
+  await context.route('https://example.org/unexpected-form-submit',r=>{attempts.push('unexpected form submit');return r.abort()});
   await context.route('https://example.org/docs/search?**',r=>{
    attempts.push(r.request().method()+':'+new URL(r.request().url()).searchParams.get('q'));
-   return r.fulfill({contentType:'text/html',body:'<main><h1>Search results for C++ &amp; React</h1><a href="/docs/result">Documentation</a></main>'});
+   return r.fulfill({contentType:'text/html',body:'<main id="results"><h1>Loading</h1></main>'+
+    '<script>setTimeout(()=>{document.querySelector("#results").innerHTML='+
+    JSON.stringify('<h1>Search results for C++ &amp; React</h1><a href="/docs/result">Documentation</a>')+'},350)</script>'});
   });
   const page=await context.newPage();await page.goto('https://example.org/docs/start');
   const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
@@ -27,7 +33,9 @@ test('website-native search uses one exact same-site GET and does not submit pag
   });
   await panel.getByRole('textbox',{name:'Command'}).fill('Search this site for C++ & React');
   await page.bringToFront();
+  await expect(page.getByRole('textbox')).toHaveCount(0);
   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  await page.evaluate(()=>(window as any).revealSearch());
   await expect(panel.locator('.result-message')).toContainText('Verified the search results page on this website.');
   expect(attempts).toEqual(['GET:C++ & React']);
   expect(await panel.evaluate(()=>(globalThis as any).nativePlannerCalls)).toBe(0);
@@ -47,6 +55,8 @@ test('website-native search uses one exact same-site GET and does not submit pag
   await expect(page).toHaveURL('https://example.com/source');
   expect(attempts).toEqual(['GET:C++ & React']);
   await approval.evaluate((button:HTMLButtonElement)=>button.click());
+  await expect(page).toHaveURL('https://example.org/docs/start');
+  await page.evaluate(()=>(window as any).revealSearch());
   await expect(page).toHaveURL(/example\.org\/docs\/search\?q=/);
   await expect(panel.locator('.result-message')).toContainText('Verified the search results page on this website.');
   expect(attempts).toEqual(['GET:C++ & React','GET:C++ & React']);
@@ -69,6 +79,7 @@ test('website-native search uses one exact same-site GET and does not submit pag
   await panel.getByRole('textbox',{name:'Command'}).fill('Search this site for TypeScript');
   await page.bringToFront();
   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  await page.evaluate(()=>(window as any).revealSearch());
   await expect(page).toHaveURL('https://example.org/docs/search?q=TypeScript');
   await expect(panel.locator('.result-message')).toContainText('couldn’t verify its results. It was not repeated.');
   expect(attempts).toEqual(['GET:C++ & React','GET:C++ & React','GET:TypeScript']);

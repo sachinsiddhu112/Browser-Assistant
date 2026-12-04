@@ -110,3 +110,20 @@ it('proves the entire ordinal prefix, not only the selected item, on the new doc
  expect(await verifiesCatalogRank(source,3,[...fresh,{...fresh[2],id:'e5',groupId:'ambiguous'}])).toBe(false);
  expect(await witnessedCatalog(fresh.map((item,index)=>index===2?{...item,url:fresh[0].url}:item))).toHaveLength(2);
 });
+
+it('binds the typed selecting action to the exact source/destination pair without storing the selected URL or title',async()=>{
+ const chatId=crypto.randomUUID(),identity={chatId,taskId:crypto.randomUUID(),objectiveId:'o2',actionId:3};
+ const data:Record<string,unknown>={[chatKey(1)]:{id:chatId}};
+ const storage={get:async(keys:string[])=>Object.fromEntries(keys.map(k=>[k,data[k]])),set:async(items:Record<string,unknown>)=>{Object.assign(data,structuredClone(items))}};
+ const source={tabId:3,url:'https://example.com/catalog',documentId:'source'};
+ const destination={tabId:4,url:'https://example.com/second',documentId:'dest'};
+ const receipt={operation:'open_link' as const,placement:'new' as const,rank:2,itemKey:(await witnessedCatalog(catalog()))[1],objectiveRevision:1};
+ await rememberNavigation(storage,1,identity,source,destination,undefined,receipt);
+ expect(await resolveNavigationSource(storage,1,chatId,destination)).toMatchObject({
+  engine:'page',sourceTabId:3,sourceDocumentId:'source',receipt:{...receipt,taskId:identity.taskId,objectiveId:identity.objectiveId,actionId:identity.actionId},
+ });
+ expect(JSON.stringify(data[navigationProvenanceKey(1)])).not.toMatch(/\/second|Second item/);
+ expect(await resolveNavigationSource(storage,1,chatId,{...destination,url:'https://example.com/replaced'})).toBeUndefined();
+ await expect(rememberNavigation(storage,1,identity,source,destination,undefined,{...receipt,placement:'current'})).rejects.toThrow();
+ await expect(rememberNavigation(storage,1,identity,source,destination,undefined,{...receipt,operation:'play_media'})).rejects.toThrow();
+});

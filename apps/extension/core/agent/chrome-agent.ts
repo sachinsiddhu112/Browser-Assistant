@@ -1,6 +1,6 @@
 import {discoverRenderedExactLink} from './named-discovery';
 import {SubmittedTurnEvidence,type BrowserResourceOutput,type VerifiedObjectiveOutput} from '@browser-assistant/shared';
-import {captureNativeSearchResult,captureNativeSearchRoute,hasNativeSearchScope,nativeSearchAuthority} from './native-search';
+import {awaitNativeSearchObservation,captureNativeSearchResult,captureNativeSearchRoute,hasNativeSearchScope,nativeSearchAuthority} from './native-search';
 import {AgentDecisionError,agentDecisionSchema,agentPrompt,dynamicAgentDecisionSchema,dynamicAgentTaskPrompt,objectRecord,objectivePlanFormat,objectivePlanPrompt,parseObjectivePlanInput,parseObjectivePlanReply,projectPublicSearchCandidates,type ObjectivePlan,type AgentContext,type AgentContinuity,type AgentDecision} from '@browser-assistant/shared';
 import {createLocalTaskModel,checkGuidedModel} from '../guided-model';
 import {assertSiteAccess,PAYMENT_BLOCKED} from '../page-access';
@@ -23,13 +23,13 @@ import {matchesPublicSearch,publicSearchAuthority,type PublicSearchAuthority} fr
 import {tabObjective} from './browser-objectives';
 import {nextZoom} from '../tab-operations';
 import {assertTabOriginAllowed,BLOCKED_ORIGINS_KEY} from '../blocked-origins';
-import {approvesNextMailPage,captureMailPreviews,captureApplicationEvidence,type ApplicationEvidence,applicationEvidenceCriteria,gmailApplicationQuestion,nextApplicationEvidencePage,applicationMailboxAdvance,sameApplicationMailbox,requestsOpenApplicationMessage,requestsUnreadApplicationReview,captureUnreadApplicationReview,mailboxPage,privateMailbox} from '../private-mail';
+import {approvesNextMailPage,captureMailPreviews,captureApplicationEvidence,type ApplicationEvidence,applicationEvidenceCriteria,gmailApplicationQuestion,nextApplicationEvidencePage,applicationMailboxAdvance,sameApplicationMailbox,requestsOpenApplicationMessage,requestsUnreadApplicationReview,requestsAmbiguousApplicationReview,captureUnreadApplicationReview,mailboxPage,privateMailbox} from '../private-mail';
 import {parseNamedSite,parseSiteIntent,type SiteIntent,type TabPlacement} from '../site-intent';
 import {captureResponseEvidence} from './response-evidence';
 import {semanticPage,verifyDraft,scrollObservedRankedList,scrollObservedDocument} from './semantic-page';
 import {explicitDestinationSequence,TaskState} from './task-state';
 import {runBrowserAgent,type AgentRunResult,type DiscoveryScroll} from './runtime';
-import {bindObjectiveAuthority,localObjectiveProposal,namedItemAuthority,possibleCompound,compoundSearchObjectives,summaryAuthority,type BoundObjective} from './objective-authority';
+import {bindObjectiveAuthority,localObjectiveProposal,namedItemAuthority,possibleCompound,possibleModelObjectiveCompound,compoundSearchObjectives,summaryAuthority,type BoundObjective} from './objective-authority';
 import {captureSectionEvidence,captureSectionLink} from './section-evidence';
 import {prepareCloudSummary,summarizeApprovedCloud} from './cloud-summary';
 import {repositoryComparisonScope} from './repository-intent';
@@ -41,13 +41,14 @@ import {maskCloudText} from '../cloud-client';
 import {classifyDraftFollowup,DraftContinuations,type DraftRecord} from '../context/draft-continuation';
 import {BrowserResourceRegistry,SessionResources,type LiveResource} from '../context/resource-registry';
 import {resolveReversibleContext,isSelfContainedSearchTask} from '../context/context-manager';
-import {rememberNavigation,resolveNavigationSource,returnAndSelect,restorableSearch,restorablePublicPage,replayableCatalogUrl,restorationSite,witnessedCatalog,verifiesCatalogRank,type NavigationSource,type PublicCatalogSource} from '../context/navigation-provenance';
+import {rememberNavigation,resolveNavigationSource,returnAndSelect,restorableSearch,restorablePublicPage,replayableCatalogUrl,restorationSite,witnessedCatalog,verifiesCatalogRank,type NavigationReceipt,type NavigationSource,type PublicCatalogSource} from '../context/navigation-provenance';
 import {createIndexedJournal} from '../context/indexeddb';
 import {SessionAttempts,sessionAttemptsKey} from '../context/session-attempts';
-import {rememberSessionRelationship,sessionSubmissionClaim} from '../context/session-relationships';
+import {rememberSessionRelationship,sessionSubmissionClaim,sessionReadClaim} from '../context/session-relationships';
 import {expectedAfter,readyChanges,requestsUndo,resolveUndo,reversibleHistoryKey,reversibleKey,sameValue,TabChange,ReversibleTurn} from '../context/reversible';
 import {HISTORY_KEY,MAX_SECTION_LINKS,readOnlyContinuationOperations,type JournalEvent,type TaskScope,type TaskStatus} from '../context/contracts';
 import {checkedSite,groundedDestination,trustedDestination,rememberSite,SAVED_DESTINATIONS,verifiedNamedLanding,verifiedMailboxLanding,verifiedSiteRecords} from './site-resolver';
+import {eligibleReadClause,readResumeCheckpoint,readResumeCommand,sessionReadResumeKey} from '../context/session-read-resume';
 import {correctedReadChain,proveReadIntent,readOnlyContinuationObjective,type ReadOnlySelection} from '../context/read-only-continuation';
 type NavigationOutcome={status:'verified'|'stale'|'uncertain'|'blocked';summary:string;question?:string;browserTabId?:number;
  code?:'NAVIGATION_NOT_DISPATCHED';
@@ -56,10 +57,10 @@ type Options={
  adapter?:BrowserAdapter;
  windowId:number;goal:string;signal:AbortSignal;previous?:string;incognito?:boolean;chatId?:string;turnId?:string;previousTurnId?:string;targetResource?:string;
  continueReadOnly?:ReadOnlySelection;
- selectSite(name:string,placement:TabPlacement):Promise<SiteIntent>;
+ selectSite(name:string,placement:TabPlacement,onLookupDispatched:()=>void):Promise<SiteIntent>;
  selectItem(items:{id:string;title:string;url:string;position:number;groupId:string}[]):Promise<string|undefined>;
  reviewSite(site:SiteIntent,needsPermission:boolean,rememberEligible?:boolean,canDiscover?:boolean):Promise<boolean|'search'|void>;
- reviewDraft(draft:{origin:string;label:string;text:string;operation:'draft'|'send'|'select'|'expand'|'play'|'close_tab'|'open_unread_mail'}):Promise<boolean|string>;
+ reviewDraft(draft:{origin:string;label:string;text:string;operation:'draft'|'send'|'select'|'expand'|'play'|'close_tab'|'open_unread_mail'|'open_mail'}):Promise<boolean|string>;
  reviewCloudSummary?(preview:{origin:string;text:string},signal:AbortSignal):Promise<boolean>;
  pendingMail?:ReturnType<typeof pendingQuestion>;
  previousSources?:ResearchSource[];
@@ -92,11 +93,21 @@ if(typeof browser!=='undefined'){
 
 export function agentCheckpointKey(windowId:number){return 'assistant.agent.'+windowId}
 export async function runChromeAgent(options:Options):Promise<AgentRunResult & {continuedCollection?:PresentedCollection;resourceId?:string}>{
- const {signal,goal,windowId}=options;
+ const {signal,windowId}=options;
+ let goal=options.goal;
  const adapter=options.adapter??createChromeBrowserAdapter();
  return navigator.locks.request('browser-assistant-agent-'+windowId,{ifAvailable:true},async lock=>{
   if(!lock)throw new Error('A dynamic task is already running in this window.');
   signal.throwIfAborted();
+  const resumeKey=sessionReadResumeKey(windowId);
+  const wantsSavedRead=!options.continueReadOnly&&readResumeCommand(goal);
+  const durableHistory=!options.incognito&&!!options.chatId&&!!options.turnId&&
+   (await browser.storage.local.get(HISTORY_KEY))[HISTORY_KEY]===true;
+  const savedRead=wantsSavedRead&&!options.incognito&&options.chatId&&options.turnId?
+   readResumeCheckpoint((await browser.storage.session.get(resumeKey))[resumeKey],
+    {conversationId:options.chatId,turnId:options.previousTurnId,durable:durableHistory}):undefined;
+  if(wantsSavedRead&&!savedRead)return {kind:'question',message:'I can’t verify a resumable read from the previous task. Ask for the specific read on the intended page. Nothing was repeated.'};
+  if(savedRead)goal=savedRead.row.command;
   if(contextualOrdinal(goal)?.scope==='user_presented')
    return {kind:'question',message:'I don’t have a verified list you shared earlier. Open the list or share the exact result again.'};
   if(unresolvedDeicticItem(goal))
@@ -139,8 +150,10 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   const mailCriteria=applicationEvidenceCriteria(namedGmailScan??directDestination?.follow??goal);
   const datedMailScan=!!mailCriteria;
   const openedMailEvidence=requestsOpenApplicationMessage(goal);
+  const ambiguousMailReview=requestsAmbiguousApplicationReview(goal);
   const unreadMailReview=requestsUnreadApplicationReview(goal);
-  const standaloneSummary=summaryAuthority(goal);
+  const localCompound=possibleCompound(goal)?localObjectiveProposal(goal):undefined;
+  const standaloneSummary=localCompound?undefined:summaryAuthority(goal);
   const undo=requestsUndo(goal),draftFollowup=classifyDraftFollowup(goal);
   // An exact browser Back command is not a request to switch to a saved resource.
   const returnResource=!restoreSelection&&tabCapability?.operation!=='back'&&
@@ -150,7 +163,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   const draftStore=draftScope?new DraftContinuations(browser.storage.session):undefined;
   let retainedDraft:DraftRecord|undefined;
   let local:Awaited<ReturnType<typeof createLocalTaskModel>>|undefined;
-  if(!standaloneNamed&&!datedMailScan&&!unreadMailReview&&!openedMailEvidence&&!nativeScope&&!pageDiscovery&&!undo&&!draftFollowup&&!restoreSelection&&!returnResource&&!tabCapability&&!closeTab&&!repositoryPair&&!standaloneSummary?.paragraphsOnly&&!ownedGuide&&(!directDestination?.savedOnly||!!directDestination.follow)&&await checkGuidedModel()==='available'){
+  if(!savedRead&&!options.continueReadOnly&&!localCompound&&!standaloneNamed&&!datedMailScan&&!unreadMailReview&&!ambiguousMailReview&&!openedMailEvidence&&!nativeScope&&!pageDiscovery&&!undo&&!draftFollowup&&!restoreSelection&&!returnResource&&!tabCapability&&!closeTab&&!repositoryPair&&!standaloneSummary?.paragraphsOnly&&!ownedGuide&&(!directDestination?.savedOnly||!!directDestination.follow)&&await checkGuidedModel()==='available'){
    try{local=await createLocalTaskModel(agentPrompt+' '+dynamicAgentTaskPrompt,signal)}catch{signal.throwIfAborted()}
   }
   let cloudCalls=0,cloudRecoveries=0;
@@ -237,7 +250,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   let untrackedChange=false;
   let reversibleCreatedAt:number|undefined;
   let journalScope:TaskScope|undefined=!options.incognito&&options.chatId&&options.turnId&&
-   (await browser.storage.local.get(HISTORY_KEY))[HISTORY_KEY]===true?
+   durableHistory?
    {taskId,conversationId:options.chatId,turnId:options.turnId}:undefined;
   const journal=journalScope?createIndexedJournal(indexedDB):undefined;
   let sessionAttempts:SessionAttempts|undefined,sessionAttemptTask:string|undefined,lastSessionDispatch:JournalEvent|undefined;
@@ -740,19 +753,31 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   async function discoverSite(ref:string,nameKey:string,tab:TabPlacement,follow:string|undefined,onFound:(site:SiteIntent)=>NavigationOutcome|Promise<NavigationOutcome>):Promise<NavigationOutcome>{
    if(!protectsInference&&!discoveries.has(nameKey)){
     discoveries.add(nameKey);
-    let safe:SiteIntent|null=null;
+    let safe:SiteIntent|null=null,lookupDispatched=false;
+    const lookupOnly=(message:string)=>lookupDispatched?
+     status(message+' The address lookup may already have run; it was not repeated.','uncertain'):status(message,'blocked');
     try{
-     const found=await options.selectSite(ref,tab);
+     const found=await options.selectSite(ref,tab,()=>{lookupDispatched=true});
      await same();
      safe=checkedSite(found.url,tab,follow);
      if(safe)await assertSiteAccess(safe.url);
     }catch(error){
      signal.throwIfAborted();
+     if(error instanceof Error&&error.message.startsWith('No website was chosen'))return lookupOnly('No website was chosen.');
+     if(lookupDispatched)return lookupOnly('No destination was opened.');
      await same();
-     if(error instanceof Error&&error.message.startsWith('No website was chosen'))return status(error.message,'blocked');
-     safe=null;
     }
-    if(safe)return onFound(safe);
+    if(safe){
+     try{
+      const outcome=await onFound(safe);
+      return lookupDispatched&&(outcome.status==='stale'||outcome.status==='blocked')?lookupOnly(outcome.summary):outcome;
+     }catch(error){
+      if(!lookupDispatched||!(error instanceof BrowserPreflightFailure))throw error;
+      signal.throwIfAborted();
+      return lookupOnly('The replacement address was not opened.');
+     }
+    }
+    if(lookupDispatched)return lookupOnly('I couldn’t verify an eligible destination. Paste its official address to try again.');
    }
    return {...status('No eligible destination was found.'),question:'I couldn’t verify a website for '+ref+'. Can you give me its full name or a link?'};
   }
@@ -817,15 +842,17 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     return resource.id;
    }catch{/* Optional metadata cannot erase a verified browser effect. */}
   }
-  async function rememberItemNavigation(source:PageProof,verifiedDestination:PageProof|undefined,witnessedRanks?:readonly string[]){
+  let pendingItemNavigation:{actionId:number;objectiveId:string;source:PageProof;destination:PageProof;ranks?:readonly string[];receipt:NavigationReceipt}|undefined;
+  async function stageItemNavigation(source:PageProof,verifiedDestination:PageProof|undefined,item:BoundItem,witnessedRanks?:readonly string[]){
    const action=lastSessionDispatch;
    if(!verifiedDestination||!options.chatId||options.incognito||protectsInference||!action?.objectiveId||
-      !['open_link','play_media'].includes(action.operation)||!restorableSearch(source.url)&&!restorablePublicPage(source.url))return;
+      action.operation!=='open_link'&&action.operation!=='play_media'||!restorableSearch(source.url)&&!restorablePublicPage(source.url))return;
    try{
     const destination=await bindLanding(verifiedDestination.tabId,verifiedDestination);
     if(!destination||privateInferenceSurface(destination.url)||privateMailbox(destination.url))return;
-    await rememberNavigation(browser.storage.session,windowId,{chatId:options.chatId,taskId,objectiveId:action.objectiveId,actionId:action.actionId},
-     source,destination,witnessedRanks);
+    pendingItemNavigation={actionId:action.actionId,objectiveId:action.objectiveId,source,destination,ranks:witnessedRanks,
+     receipt:{operation:action.operation,placement:source.tabId===destination.tabId?'current':'new',
+      rank:item.position,itemKey:await itemIdentity(item),objectiveRevision:action.objectiveRevision??1}};
    }catch{/* Optional metadata cannot erase an independently verified effect. */}
   }
   async function checkedReturnSite(source:NavigationSource|undefined){
@@ -901,17 +928,36 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     receipt:{observationId:context.observation.id,provider:'google',authorizedPublic:true},
     items:items.filter(item=>item.observationId===context.observation.id).map(({id,kind,title,url})=>({id,kind,title,domain:new URL(url).hostname}))});
   }
+   const resourceOutputIsCurrent=async(output:Exclude<VerifiedObjectiveOutput,{outputKey:'collection'}>)=>{
+    try{
+     const tab=await same();
+     if(output.outputKey==='tab')return output.tab.tabId===tab.id&&output.tab.windowId===windowId;
+     const page=output.page;
+     if(page.tabId!==tab.id||page.windowId!==windowId||!tab.url||page.sourceKey!==await referenceKey(tab.url))return false;
+     return !!await bindLanding(tab.id,{tabId:tab.id,url:tab.url,documentId:page.documentId});
+    }catch{signal.throwIfAborted();return false}
+   };
+  let verifiedSearchSection:Extract<VerifiedObjectiveOutput,{outputKey:'read_page'}>|undefined;
   async function searchDestination(text:string,engine:'google'|'youtube'){
    const planned=focus?.authority.kind==='search'?focus.authority:undefined;
    const scope=planned?{...planned,hasFollowUp:false}:searchScope??publicSearchAuthority(goal,undefined,true);
    if(pageDiscovery||protectsInference||!scope||text.length>200||/@|https?:|[\n\r]/.test(text)||!matchesPublicSearch(scope,engine,text))
     return status('I could not ground that public search in your request. No search was sent.','blocked');
    const tab=await same(),query=scope.query;
+   if(planned?.section){
+    const receipt=verifiedSearchSection;
+    if(!receipt||receipt.objectiveId!==planned.section.producer||receipt.read.kind!=='section_summary'||
+       receipt.read.topicKey!==await referenceKey('public section:'+planned.section.heading)||
+       !tab.url||publicResearchUrl(tab.url)!==tab.url||!await resourceOutputIsCurrent(receipt))
+     return status('The verified public section changed. No related search was sent.','blocked');
+   }
    const effect=JSON.stringify([engine,query.normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase()]);
    if(attemptedSearches.has(effect))return status('This authorized search was already attempted. It will not be repeated.','blocked');
    const url=engine==='youtube'?'https://www.youtube.com/results?search_query='+encodeURIComponent(query):'https://www.google.com/search?q='+encodeURIComponent(query);
    await assertSiteAccess(url);
    await same();
+   if(planned?.section&&(!verifiedSearchSection||!await resourceOutputIsCurrent(verifiedSearchSection)))
+    return status('The verified public section changed. No related search was sent.','blocked');
    signal.throwIfAborted();
    attemptedSearches.add(effect);
    landing.proof=undefined;
@@ -1170,14 +1216,16 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
           fresh.result.text.slice(0,16).map(t=>t.slice(0,450)).join('\n')!==excerpts.join('\n'))return undefined;
       }
       const kind=section?'section_summary':'page_summary';
+      const topicKey=section&&summary?.heading&&publicResearchUrl(url)===url?
+       await referenceKey('public section:'+summary.heading):undefined;
       if(count){
        const value:unknown=JSON.parse(result);
        if(!objectRecord(value)||Object.keys(value).length!==1||!Array.isArray(value.points)||value.points.length!==count||
         !value.points.every((point:unknown)=>typeof point==='string'&&point.trim().length>0&&point.length<=220&&!/[\r\n]/.test(point))||
         new Set(value.points.map((point:string)=>point.trim().toLowerCase())).size!==count)return undefined;
-       return read(prefix+value.points.map((point:string,index:number)=>(index+1)+'. '+point.trim()).join('\n'),tab.id,url,checked,{kind,count});
+       return read(prefix+value.points.map((point:string,index:number)=>(index+1)+'. '+point.trim()).join('\n'),tab.id,url,checked,{kind,count,...(topicKey?{topicKey}:{})});
       }
-      return result.trim()?read(prefix+result.trim().slice(0,1800),tab.id,url,checked,{kind,count:excerpts.length}):undefined;
+      return result.trim()?read(prefix+result.trim().slice(0,1800),tab.id,url,checked,{kind,...(topicKey?{topicKey}:{}),count:excerpts.length}):undefined;
      }catch{checkSignal.throwIfAborted();return undefined}finally{summarizer?.destroy()}
     }
   async function resumeResource():Promise<AgentRunResult & {resourceId?:string}>{
@@ -1305,24 +1353,30 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      await same();
      const [observation]=await adapter.executeScript({target:doc,func:captureNativeSearchRoute,args:[from,authority.query]});
      await same();signal.throwIfAborted();
-     return observation?.documentId===doc.documentIds[0]?observation.result?.url:undefined;
+     if(observation?.documentId!==doc.documentIds[0]||!observation.result||observation.result.status==='unavailable')return null;
+     return observation.result.status==='ready'?observation.result.url:undefined;
     };
-    const destination=await capture();
+    const destination=await awaitNativeSearchObservation(capture,signal);
     if(!destination)return await incomplete();
     const target=new URL(destination),source=new URL(from);
     if(target.origin!==source.origin||target.href===from||target.searchParams.size!==1)return await incomplete();
     await assertSiteAccess(destination);
     await stage();reserved=true;await record(searchId,'dispatching');
     if(await capture()!==destination)throw Error('Search control changed');
+    if((await adapter.bindDocument({tabId:tab.id})).documentIds[0]!==doc.documentIds[0])throw Error('Search document changed');
     await same();signal.throwIfAborted();
     dispatched=true;
     await adapter.navigateTab(tab.id,destination);
     if(!await waitForTab(tab.id,raw=>raw===destination))throw Error('Search destination unverified');
     const reached=await adapter.bindDocument({tabId:tab.id});
     if(reached.documentIds[0]===doc.documentIds[0])throw Error('No new search document');
-    const [evidence]=await adapter.executeScript({target:reached,func:captureNativeSearchResult,args:[destination]});
-    await same();signal.throwIfAborted();
-    if(evidence?.documentId!==reached.documentIds[0]||evidence.result!==true)throw Error('Search results unverified');
+    const verifiedEvidence=await awaitNativeSearchObservation(async()=>{
+     await same();
+     const [evidence]=await adapter.executeScript({target:reached,func:captureNativeSearchResult,args:[destination]});
+     await same();
+     return evidence?.documentId!==reached.documentIds[0]?null:evidence.result===true?true:undefined;
+    },signal);
+    if(!verifiedEvidence)throw Error('Search results unverified');
     await record(searchId,'verified');verified=true;
     await finish('completed');
     options.diagnostic?.({provider:'deterministic',action:'search',stage:'completion',verification:'verified',dispatchState:'verified',
@@ -1345,22 +1399,32 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   let journalStarted=false;
   try{
    expected=await active();
-   const restart=options.continueReadOnly;
+   const restart=options.continueReadOnly??savedRead?.selection;
    const restartObjective=restart?readOnlyContinuationObjective(goal,restart.requirement):undefined;
-   if(restart&&(!journal||!options.turnId||!restartObjective||protectsInference||!expected.url?.startsWith('https:')||privateMailbox(expected.url)))
+   if(restart&&(!savedRead&&!journal||!options.turnId||!restartObjective||protectsInference||!expected.url?.startsWith('https:')||privateMailbox(expected.url)))
     throw Error('Continue this task on a permitted HTTPS page with a fresh command for the selected read-only step.');
    if(!restart){
-    if(unreadMailReview){
+    if(unreadMailReview||ambiguousMailReview){
      const localOnly={kind:'result' as const,private:true as const};
      const tab=await same();
-     if(!tab.url||!privateMailbox(tab.url))return {...localOnly,message:'Open your Gmail inbox before reviewing an unread confirmation. Nothing was opened.'};
+     if(!tab.url||!privateMailbox(tab.url))return {...localOnly,message:'Open your Gmail inbox before reviewing a confirmation. Nothing was opened.'};
      const inbox=tab.url,doc=await adapter.bindDocument({tabId:tab.id});await same();
-     const limit=unreadMailReview;
-     const [row]=await adapter.executeScript({target:doc,func:captureUnreadApplicationReview,args:[inbox,null,limit]});
-     await same();signal.throwIfAborted();
-     const received=row?.documentId===doc.documentIds[0]?row.result:undefined;
+     const limit=(ambiguousMailReview??unreadMailReview)!;
+     const day=new Date(),today=[day.getFullYear(),String(day.getMonth()+1).padStart(2,'0'),String(day.getDate()).padStart(2,'0')].join('-');
+     const captureReview=async(document:typeof doc,approved?:import('../private-mail').UnreadReview,inspectOnly=false)=>{
+      const [row]=ambiguousMailReview?
+       await adapter.executeScript({target:document,func:captureApplicationEvidence,args:[inbox,today,null,false,null,{limit,approved:approved??null,inspectOnly}]}):
+       await adapter.executeScript({target:document,func:captureUnreadApplicationReview,args:[inbox,approved??null,limit,inspectOnly]});
+      if(row?.documentId!==document.documentIds[0])return undefined;
+      const result=row.result;
+      if(result===null)return null;
+      return result&&('fingerprint' in result?result.review:result);
+     };
+     const received=await captureReview(doc);await same();signal.throwIfAborted();
      const reviews=received?.kind==='candidate'?[received.review]:received?.kind==='shortlist'?received.reviews:[];
-     if(!reviews.length)return {...localOnly,message:'I couldn’t verify '+(limit===1?'one unambiguous unread confirmation':'an unambiguous shortlist of unread confirmations')+' in this inbox. No message was opened.'};
+     if(!reviews.length)return {...localOnly,message:ambiguousMailReview?
+      'No unique ambiguous confirmations with verifiable thread links were found on this visible Gmail page. No message was opened.':
+      'I couldn’t verify '+(limit===1?'one unambiguous unread confirmation':'an unambiguous shortlist of unread confirmations')+' in this inbox. No message was opened.'};
      const objectives=Array.from({length:reviews.length*2-1},(_,index)=>({
       id:'o'+(index+1),requirement:index%2?'navigate' as const:'mail_thread_open' as const,dependsOn:index?['o'+index]:[],
      }));
@@ -1372,7 +1436,6 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      };
      let inboxDoc=doc,opened=0,uncertain=false,journalStarted=false,unverified=0,completionNote='';
      const companies=new Map<string,string>();
-     const day=new Date(),today=[day.getFullYear(),String(day.getMonth()+1).padStart(2,'0'),String(day.getDate()).padStart(2,'0')].join('-');
      for(const [index,review] of reviews.entries()){
       const actionId=index*2+1;
       let reserved=false,possible=false,settled=false,returning=false;
@@ -1381,25 +1444,26 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
         let ready=false;
         for(let attempt=0;attempt<8&&!ready;attempt++){
          await same();signal.throwIfAborted();
-         const [candidate]=await adapter.executeScript({target:inboxDoc,func:captureUnreadApplicationReview,args:[inbox,review,limit,true]});
+         const candidate=await captureReview(inboxDoc,review,true);
          await same();signal.throwIfAborted();
-         ready=candidate?.documentId===inboxDoc.documentIds[0]&&candidate.result?.kind==='candidate';
+         ready=candidate?.kind==='candidate';
          if(!ready)await new Promise(resolve=>setTimeout(resolve,150));
         }
-        if(!ready){completionNote='The next shortlisted unread message could not be reverified. No additional message was opened.';break}
+        if(!ready){completionNote='The next shortlisted message could not be reverified. No additional message was opened.';break}
        }
-       if(await options.reviewDraft({origin:'https://mail.google.com',label:review.subject,operation:'open_unread_mail',
+       if(await options.reviewDraft({origin:'https://mail.google.com',label:review.subject,operation:ambiguousMailReview?'open_mail':'open_unread_mail',
         text:'Opening this message may mark it as read in Gmail. Its contents will be checked only on this device.'})!==true){
-        completionNote=opened?'The next unread message was not opened.':'The unread message was not opened.';break;
+        completionNote=ambiguousMailReview?(opened?'The next message was not opened.':'The message was not opened.'):
+         opened?'The next unread message was not opened.':'The unread message was not opened.';break;
        }
        if(journal&&journalScope&&!journalStarted){await journal.begin(journalScope);await journal.stageObjectives(journalScope,objectives);journalStarted=true}
        reserved=true;await record(actionId,'dispatching');
        await adapter.bindDocument(inboxDoc);const current=await same();signal.throwIfAborted();
        if(current.id!==tab.id||current.url!==inbox)throw Error('Inbox changed');
        possible=true;
-       const [clicked]=await adapter.executeScript({target:inboxDoc,func:captureUnreadApplicationReview,args:[inbox,review,limit]});
-       if(clicked?.documentId===inboxDoc.documentIds[0]&&clicked.result===null){possible=false;throw Error('Reviewed message changed')}
-       if(clicked?.documentId!==inboxDoc.documentIds[0]||clicked.result?.kind!=='clicked'||!await waitForTab(tab.id,url=>url===review.url))
+       const clicked=await captureReview(inboxDoc,review);
+       if(clicked===null){possible=false;throw Error('Reviewed message changed')}
+       if(clicked?.kind!=='clicked'||!await waitForTab(tab.id,url=>url===review.url))
         throw Error('Unread thread unverified');
        const thread=await adapter.bindDocument({tabId:tab.id});await same();
        await record(actionId,'verified');settled=true;opened++;
@@ -1445,7 +1509,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      }
      return {...localOnly,message:'Opened '+opened+' of '+limit+' requested Gmail messages, each after separate approval. '+
       (companies.size?'Confirmed receipt by '+[...companies.values()].join(', ')+' on '+today+' (email date, local time). ':'No employer receipt could be verified for today. ')+
-      (unverified?unverified+' opened message(s) lacked a verified receipt. ':'')+(reviews.length<limit?'Only '+reviews.length+' eligible unread confirmations were found in the visible shortlist. ':'')+completionNote};
+      (unverified?unverified+' opened message(s) lacked a verified receipt. ':'')+(reviews.length<limit?'Only '+reviews.length+' eligible '+(ambiguousMailReview?'ambiguous':'unread')+' confirmations were found in the visible shortlist. ':'')+completionNote};
 
     }
     if(openedMailEvidence){
@@ -1484,22 +1548,18 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       return {kind:'result',message:'There is no other tab left in this window. Nothing was closed.'};
      const event={taskId,actionId:1,objectiveId:'o1',operation:'tab_close',
       objectives:[{id:'o1',requirement:'tab',dependsOn:[]}]};
-     await recordSessionAttempt({...event,phase:'dispatching'});
-     if(journal&&journalScope){
-      await journal.begin(journalScope);journalStarted=true;
-      await journal.stageObjectives(journalScope,event.objectives);
-      await journal.record(journalScope,{...event,phase:'dispatching'});
-     }
+     let dispatched=false;
      try{
-      const stable=await same();
-      if(stable.id!==tab.id||stable.url!==tab.url||signal.aborted){
-       await recordSessionAttempt({...event,phase:'not_dispatched'});
-       if(journal&&journalScope){
-        await journal.record(journalScope,{...event,phase:'not_dispatched'});
-        await journal.finish(journalScope,'blocked');
-       }
-       return {kind:'result',message:'The active tab changed. Nothing was closed.'};
+      await recordSessionAttempt({...event,phase:'dispatching'});
+      if(journal&&journalScope){
+       await journal.begin(journalScope);journalStarted=true;
+       await journal.stageObjectives(journalScope,event.objectives);
+       await journal.record(journalScope,{...event,phase:'dispatching'});
       }
+      const stable=await same();
+      if(stable.id!==tab.id||stable.url!==tab.url)throw Error('The active tab changed.');
+      signal.throwIfAborted();
+      dispatched=true;
       await adapter.closeTab(tab.id);
       if(!(await adapter.listTabs({})).some(row=>row.id===tab.id)){
        await recordSessionAttempt({...event,phase:'verified',objectiveVerified:true});
@@ -1512,13 +1572,15 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
          status:'verified',revision:1,checks:1,evidence:{kind:'action',actionId:1,observationId:crypto.randomUUID()}},
        ]}};
       }
-     }catch{/* The dispatch may have occurred. Never retry a close. */}
-     await recordSessionAttempt({...event,phase:'uncertain'}).catch(()=>{});
-     if(journal&&journalScope){
-      await journal.record(journalScope,{...event,phase:'uncertain'}).catch(()=>{});
-      await journal.finish(journalScope,'uncertain').catch(()=>{});
+     }catch{/* Preserve uncertainty only once a closure might have occurred. */}
+     const phase=dispatched?'uncertain':'not_dispatched';
+     await recordSessionAttempt({...event,phase}).catch(()=>{});
+     if(journal&&journalScope&&journalStarted){
+      await journal.record(journalScope,{...event,phase}).catch(()=>{});
+      await journal.finish(journalScope,dispatched?'uncertain':'blocked').catch(()=>{});
      }
-     return {kind:'result',message:'I couldn’t verify the tab closed. Check Chrome; nothing was retried.'};
+     return {kind:'result',message:dispatched?'I couldn’t verify the tab closed. Check Chrome; nothing was retried.':
+      'I couldn’t safely prepare to close the tab. Nothing was closed.'};
     }
     if(undo)return await undoChanges();
     if(draftFollowup)return await continueDraft();
@@ -1532,13 +1594,21 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     const tab=await same();
     if(!tab.url)throw Error('The saved page could not be verified.');
     continuationDocumentId=current.documentIds[0];
-    if(privateInferenceSurface(tab.url))throw Error('The saved page could not be verified.');
+    if(privateInferenceSurface(tab.url)||savedRead&&publicResearchUrl(tab.url)!==tab.url)throw Error('The saved page could not be verified.');
     restartProof=await proveReadIntent(browser.storage.session,browser.storage.local,restart.taskId,restartObjective,{
      tabId:tab.id,windowId,documentId:continuationDocumentId,url:tab.url,
-    },publicResearchUrl(tab.url)===tab.url);
+    },!!journal&&publicResearchUrl(tab.url)===tab.url);
     await same();
+    if(savedRead&&restartProof?.fingerprint!==savedRead.row.fingerprint)
+     throw Error('The saved page or document changed. Nothing was continued.');
+    if(savedRead)await browser.storage.session.remove(resumeKey);
    }
-   const resumed=restart&&restartProof?await journal!.beginReadOnlyContinuation(restart.taskId,options.turnId!,restart.requirement,restartProof):undefined;
+   const resumed=restart&&restartProof?(journal?
+    await journal.beginReadOnlyContinuation(restart.taskId,options.turnId!,restart.requirement,restartProof,savedRead?.row.objectiveId):
+    savedRead&&await sessionReadClaim(browser.storage.session,windowId,
+     {taskId:restart.taskId,conversationId:options.chatId!,turnId:options.turnId!},
+     savedRead.row.turnId,savedRead.row.objectiveId,restart.requirement)):undefined;
+   if(resumed&&!journal)sessionContinuedFrom=savedRead?.row.turnId;
    if(restart&&!resumed)throw Error('The saved objective could not be verified. Nothing was continued.');
    if(resumed){journalScope=resumed.scope;taskId=resumed.scope.taskId;inheritedVerified=resumed.verifiedObjectiveIds;journalStarted=true}
    else if(journal&&journalScope){await journal.begin(journalScope);journalStarted=true}
@@ -1631,12 +1701,12 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    else if(standaloneSummary&&!protectsInference&&!privateMailbox(expected.url??'')){
     inferred=[{id:'o1',requirement:'summarize_page',dependsOn:[],source:goal,authority:standaloneSummary}];
    }else if(!tabCapability&&!requestedSource&&!mailToday&&!protectsInference&&!privateSurface()&&!reference&&!nameReference&&(!searchScope||compoundSearchObjectives(goal))&&!navigationTargets.length&&
-    possibleCompound(goal)&&(!knownScope.required.length||knownScope.required.includes('unverified_follow_up'))){
+    (localCompound||possibleCompound(goal)&&(!knownScope.required.length||knownScope.required.includes('unverified_follow_up'))||possibleModelObjectiveCompound(goal))){
     try{
      const input=parseObjectivePlanInput({mode:'objectives',version:1,goal:maskCloudText(goal),
       snapshot:{surface:expected.url?.startsWith('https:')?'public':'blank',
        capabilities:['navigate','catalog_search','list_items','open_link','play_media','tab','draft','send_prompt','summarize_page','unsupported'],selectors:[]}});
-     const localProposal=localObjectiveProposal(goal);
+     const localProposal=localCompound??localObjectiveProposal(goal);
      let proposal:ObjectivePlan|undefined;
      if(!localProposal&&local){
       let session:Awaited<ReturnType<typeof createLocalTaskModel>>|undefined;
@@ -1655,7 +1725,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       const id=add(trusted.site,destination.reference,trusted.source==='saved'||trusted.source==='conversation');
       candidatesToCheck.push(trusted.site.url);
       return id;
-     });
+     },{allowModelReflow:!localProposal});
      for(const url of candidatesToCheck)await assertSiteAccess(url);
      if(searchScope&&inferred.every(objective=>objective.authority.kind!=='unsupported'))searchScope=undefined;
     }catch{signal.throwIfAborted();inferred=undefined}
@@ -1710,7 +1780,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    let discovery=new OrdinalDiscovery();
    let discoveryObjective:string|undefined;
    let pendingDiscovery:{scope:{tabId:number;documentId:string;url:string;position:number;kind:'video'|'search_result'|'content_link'};observationId:string}|undefined;
-   let namedScroll:{objectiveId:string;observationId:string;tabId:number;documentId:string;sourceUrl:string;destination:string;title:string;mode:'title'|'description';direction:'up'|'down'}|undefined;
+   let namedScroll:{objectiveId:string;observationId:string;tabId:number;documentId:string;sourceUrl:string;destination:string;title:string;mode:'title'|'description';direction:'up'|'down';viewportKey:string}|undefined;
    const namedScrolled=new Set<string>();
    type NamedExpansion={tabId:number;url:string;documentId:string;prefix:readonly string[]};
    const namedExpansions=new Map<string,NamedExpansion>();
@@ -1724,15 +1794,6 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    let verifiedPlaybackPage:{tabId:number;url:string;documentId:string}|undefined;
    type VerifiedResource=Exclude<VerifiedObjectiveOutput,{outputKey:'collection'}>;
    let tabDependency:VerifiedResource|undefined;
-   const resourceOutputIsCurrent=async(output:VerifiedResource)=>{
-    try{
-     const tab=await same();
-     if(output.outputKey==='tab')return output.tab.tabId===tab.id&&output.tab.windowId===windowId;
-     const page=output.page;
-     if(page.tabId!==tab.id||page.windowId!==windowId||!tab.url||page.sourceKey!==await referenceKey(tab.url))return false;
-     return !!await bindLanding(tab.id,{tabId:tab.id,url:tab.url,documentId:page.documentId});
-    }catch{signal.throwIfAborted();return false}
-   };
    const result=await runBrowserAgent({
     signal,goal,taskId,navigationTargets,tabObjective:tabCapability,modelObjectives:inferred,initialSequence:resumed?.previousActionId,
     captureResourceOutput:async(kind,browserTabId,readObservationId)=>{
@@ -1761,20 +1822,32 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      // read, never substitute a new document for another consumer's input.
      return !!await bindLanding(journey.page.tabId,journey.page);
     },
-    focus:async(o,activeObjective,dependencyOutput)=>{
+    focus:async(o,activeObjective,dependencyOutput,dependencyOutputs)=>{
      if(discoveryObjective!==activeObjective?.id){discovery=new OrdinalDiscovery();discoveryObjective=activeObjective?.id;pendingDiscovery=undefined;}
      focus=o;
+     verifiedSearchSection=o?.authority.kind==='search'&&o.authority.section?
+      dependencyOutputs?.find((row):row is Extract<VerifiedObjectiveOutput,{outputKey:'read_page'}>=>row.outputKey==='read_page'):undefined;
      if(sectionJourney&&sectionJourney.objectiveId!==o?.id){sectionJourney=undefined;sectionNavigation=undefined}
      activeReadResource=o?.authority.kind==='summary'&&dependencyOutput&&dependencyOutput.outputKey!=='collection'?dependencyOutput:undefined;
      tabDependency=o?.authority.kind==='tab'&&dependencyOutput&&dependencyOutput.outputKey!=='collection'?dependencyOutput:undefined;
      dependencyCollection=dependencyOutput?.outputKey==='collection'?dependencyOutput.collection:undefined;
-     if(!journal||!durableScope||resumed||!bound||protectsInference||
+     if(resumed||!bound||protectsInference||
        (activeObjective?.requirement!=='list_items'&&activeObjective?.requirement!=='summarize_page'))return;
      const intent=o??readOnlyContinuationObjective(goal,activeObjective.requirement);
      if(!intent)return;
      const observedDocument=bound;
      const tab=await same();
      if(!tab.url||privateInferenceSurface(tab.url)||privateMailbox(tab.url))return;
+     const target={tabId:tab.id,windowId,documentId:observedDocument.documentIds[0],url:tab.url};
+     const isolated=eligibleReadClause(intent);
+     if(isolated&&options.chatId&&options.turnId&&!options.incognito&&publicResearchUrl(tab.url)===tab.url){
+      const proof=await proveReadIntent(browser.storage.session,browser.storage.local,taskId,intent,target,false);
+      if(proof&&await bindLanding(tab.id,{...target,documentId:target.documentId})){
+       await browser.storage.session.set({[resumeKey]:{...isolated,taskId,conversationId:options.chatId,turnId:options.turnId,
+        objectiveId:activeObjective.id,fingerprint:proof.fingerprint,savedAt:Date.now(),durable:!!journal}});
+      }
+     }
+     if(!journal||!durableScope)return;
      // Bind continuation to the final section document, not its starting index.
      if(sectionSearchRequested()&&focus?.authority.kind==='summary'){
       const [section]=await adapter.executeScript({target:observedDocument,func:captureSectionEvidence,args:[tab.url,focus.authority.heading!]});
@@ -1794,6 +1867,14 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       throw Error('No other action is authorized during a saved read-only continuation.');
      await recordSessionAttempt(scoped,false);
      if(journal&&durableScope)await journal.record(durableScope,scoped);
+     const navigation=pendingItemNavigation;
+     if(navigation&&scoped.actionId===navigation.actionId&&scoped.phase!=='dispatching'){
+      pendingItemNavigation=undefined;
+      if(scoped.phase==='verified'&&scoped.objectiveId===navigation.objectiveId&&scoped.operation===navigation.receipt.operation&&
+         (scoped.objectiveRevision??1)===navigation.receipt.objectiveRevision&&options.chatId)
+       await rememberNavigation(browser.storage.session,windowId,{chatId:options.chatId,taskId,objectiveId:navigation.objectiveId,
+        actionId:navigation.actionId},navigation.source,navigation.destination,navigation.ranks,navigation.receipt).catch(()=>{});
+     }
     },
     captureCorrectedPage:!resumed?async checkSignal=>{
      const page=correctedPage;
@@ -1870,7 +1951,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        (unreadable?' '+unreadable+' rendered message '+(unreadable===1?'row had':'rows had')+' no readable subject and could not be checked.':'')+
        (uninspected>unreadable?' In total, '+uninspected+' rows could not be fully inspected or verified ('+rendered+
         ' rendered; '+duplicates+' duplicate or conflicting rows).':'')+
-       ' Message bodies were not inspected.'+(missingEmployer?' If one unread confirmation is visible, you can ask to review it before opening.':'')+
+        ' Message bodies were not inspected.'+(ambiguous?' To check the visible shortlist, say “Review one ambiguous Gmail application confirmation.” Each opening requires approval.':'')+
        (earlierRowsUnchecked?' Earlier inbox rows were not inspected.':'')+
        (hasMore||partial?' More rows or pages may be available; they weren’t checked.':'');
       return {message:scope+found+remainder+' Email dates do not verify when you submitted an application. Applications without a receipt in these rows were not checked.',
@@ -1963,10 +2044,10 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
         return {kind:'scroll',direction:'down'};
        }
        if(row?.kind==='ambiguous')return {kind:'ask',message:named.match?'More than one item matches that description. Can you give its exact title?':'More than one item has that exact title. Can you specify its position or section?'};
-       if(!exact.length&&row?.kind==='offscreen'&&!namedScrolled.has(focus!.id)&&
+       if(row?.kind==='offscreen'&&!namedScrolled.has(focus!.id)&&
          publicResearchUrl(row.url)===row.url){
         namedScroll={objectiveId:focus!.id,observationId:context.observation.id,tabId:tab.id,documentId:doc.documentIds[0],
-         sourceUrl:tab.url,destination:row.url,title:named.title,mode:named.match??'title',direction:row.direction};
+         sourceUrl:tab.url,destination:row.url,title:named.title,mode:named.match??'title',direction:row.direction,viewportKey:row.viewportKey};
         return {kind:'scroll',direction:row.direction};
        }
       }
@@ -2277,12 +2358,20 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       if(!named.known&&(!grounded||protectsInference))
        return status('Confirm the site name or paste its official HTTPS address. No search was sent.','blocked');
       const source=await same();
-      const site=named.known??await options.selectSite(named.name,d.placement);
-      const current=await same();
-      if(source.id!==current.id)return status('The active tab changed during site lookup.','blocked');
-      await assertSiteAccess(site.url);
-      const id=add(site,named.name,!named.known);
-      return status('Resolved '+id+'; choose it to navigate.');
+      let lookupDispatched=false;
+      const lookupOnly=()=>status('The address lookup may have run, but no destination was verified. It was not repeated.','uncertain');
+      try{
+       const site=named.known??await options.selectSite(named.name,d.placement,()=>{lookupDispatched=true});
+       const current=await same();
+       if(source.id!==current.id)return lookupDispatched?lookupOnly():status('The active tab changed during site lookup.','blocked');
+       await assertSiteAccess(site.url);
+       const id=add(site,named.name,!named.known);
+       return status('Resolved '+id+'; choose it to navigate.');
+      }catch(error){
+       if(!lookupDispatched)throw error;
+       signal.throwIfAborted();
+       return lookupOnly();
+      }
      },
      navigate:async d=>{
       const candidate=candidates.get(d.candidate);
@@ -2478,7 +2567,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       const ranks=place==='current'&&replayableCatalogUrl(source.url)?await witnessedCatalog(items):undefined;
       const outcome=await navigate(site,true);
       if(outcome.status!=='verified')return outcome;
-      await rememberItemNavigation(source,landing.proof,ranks);
+      await stageItemNavigation(source,landing.proof,item,ranks);
       const message='Opened '+(item.kind==='search_result'?'Visible search result '+item.position+': ':'')+item.title+' '+(place==='new'?'in a new tab.':'in this tab.');
       return /\b(?:then|after that|and)\b/i.test(goal)&&!searchScope?.result&&!focus&&!liveOrdinal?{...outcome,summary:message}:{...outcome,summary:message,finalResult:message,contextualTargetVerified:contextualItem===item.id?true:undefined};
      },
@@ -2510,7 +2599,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        verifiedPlaybackPage={tabId:tab.id,url:playerTab.url,documentId:player.documentIds[0]};
        if(reached.id!==verifiedPlaybackPage.tabId||reached.url!==verifiedPlaybackPage.url)
         return status('The selected video page changed before playback could be verified.','uncertain');
-       await rememberItemNavigation(source,verifiedPlaybackPage);
+       await stageItemNavigation(source,verifiedPlaybackPage,item);
        const message=playback==='muted'?'The video is playing muted. Unmute it on YouTube to listen.':'Selected video is playing.';
        return {...status(message),finalResult:message,browserTabId:tab.id,contextualTargetVerified:contextualItem===item.id?true:undefined};
       }catch{
@@ -2566,7 +2655,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        namedScrolled.add(named.objectiveId);
        try{
         const [move]=await adapter.executeScript({target:doc,func:discoverRenderedExactLink,
-         args:[named.sourceUrl,named.title,{url:named.destination,direction:named.direction},named.mode]});
+         args:[named.sourceUrl,named.title,{url:named.destination,direction:named.direction,viewportKey:named.viewportKey},named.mode]});
         if(move?.documentId===named.documentId&&move.result?.kind==='not_dispatched')
          return status('The exact link changed before discovery. Nothing was scrolled.','blocked');
         if(move?.documentId===named.documentId&&move.result?.kind==='verified'){
@@ -2883,7 +2972,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     const remaining=resumed.objectives.length-resumed.verifiedObjectiveIds.length-1;
     if(remaining>0){
      return {...result,outcome:undefined,message:result.message+'\n\nThis read was verified. '+remaining+
-      (remaining===1?' saved step is':' saved steps are')+' still unfinished. Only eligible reads can continue from execution history.'};
+      (remaining===1?' saved step is':' saved steps are')+' still unfinished. Only an eligible read was authorized by this continuation.'};
     }
    }
    if(result.kind==='result'&&result.correctOutcome){
@@ -2892,6 +2981,10 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      if(!lock)return {message:'Another browser task is active. No retry ran.',outcome:result.outcome!};
      return correct(ids,signal);
     });
+   }
+   if(result.kind==='result'&&result.outcome?.status==='completed'&&!options.incognito&&options.chatId&&options.turnId){
+    const saved=(await browser.storage.session.get(resumeKey))[resumeKey];
+    if(objectRecord(saved)&&saved.turnId===options.turnId)await browser.storage.session.remove(resumeKey);
    }
    let verifiedResource:string|undefined;
    if(result.kind==='result'&&options.chatId&&!protectsInference&&!result.private&&result.outcome?.objectives.some(o=>

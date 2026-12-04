@@ -321,3 +321,47 @@ it('splits plain conjunctions only after a complete, disambiguated instruction',
  expect(localObjectiveProposal('Search Google for quick start and open the second link; then mute this tab')).toBeUndefined();
  expect(localObjectiveProposal('Open GitHub in this tab; then list the first three links from yesterday')).toBeUndefined();
 });
+
+describe('model-assisted read-only source reflow',()=>{
+ const first='Describe this page';
+ const second='show me the first three links';
+ const link=' and once you’re done with that, ';
+ const command=first+link+second+'.';
+ const proposals=[
+  {id:'o1',capability:'summarize_page',dependsOn:[],source:first,args:{instruction:first}},
+  {id:'o2',capability:'list_items',dependsOn:['o1'],source:second,args:{count:3}},
+ ];
+ const provider={allowModelReflow:true};
+ const bind=(entries:typeof proposals,goal=command)=>bindObjectiveAuthority(entries,goal,()=>{throw Error('Must not navigate')},provider);
+ it('grounds a provider’s exact segmentation when deterministic compilation cannot resolve the connective',()=>{
+  expect(localObjectiveProposal(command)).toBeUndefined();
+  expect(bind(proposals)).toMatchObject([
+   {requirement:'summarize_page',source:first,authority:{kind:'summary'}},
+   {requirement:'list_items',source:second,dependsOn:['o1'],authority:{kind:'list',count:3}},
+  ]);
+ });
+ it('rejects incomplete, out-of-order, or rewritten proposals as a whole',()=>{
+  for(const entries of [proposals.slice(0,1),[...proposals].reverse(),[proposals[0],{...proposals[1],args:{count:9}}]]){
+   expect(bind(entries)).toMatchObject([{requirement:'unverified_follow_up',authority:{kind:'unsupported'}}]);
+  }
+ });
+ it('does not let a model remove an intervening instruction, negation, or hidden qualifier',()=>{
+  for(const goal of [
+   first+link+'also zoom in once; '+second,
+   first+link+second+' from yesterday',
+   first+link+second+' but don’t show advertisements',
+   first+link+'“'+second+'”',
+  ])expect(bind(proposals,goal).every(o=>o.authority.kind==='unsupported')).toBe(true);
+ });
+});
+
+it('grounds a related YouTube search in the explicit public section operand, never a model query',()=>{
+ const request='Summarize the section about useEffect in two points; then search YouTube for tutorials about that section in a new tab';
+ const entries=localObjectiveProposal(request)!;
+ expect(entries).toHaveLength(2);
+ const bound=bindObjectiveAuthority(entries,request,()=>undefined);
+ expect(bound[1]).toMatchObject({authority:{kind:'search',engine:'youtube',query:'useEffect tutorials',placement:'new',section:{producer:'o1',heading:'useEffect'}},
+  input:{type:'objective_output',objectiveId:'o1',revision:1,outputKey:'read_page'}});
+ expect(bindObjectiveAuthority([entries[0],{...entries[1],args:{query:'send the document text',placement:'new'}}],request,()=>undefined)[1].authority.kind).toBe('unsupported');
+ expect(localObjectiveProposal(request.replace('the section about useEffect','this page'))).toBeUndefined();
+});

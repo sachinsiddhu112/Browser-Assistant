@@ -134,6 +134,15 @@ for(const changed of [false,true])test('reviewed same-tab catalog return '+(chan
   await submit('Open the first item on this page in this tab');
   await expect(source).toHaveURL('https://example.com/first');
   await expect(panel.locator('.result-message')).toContainText('Opened First article');
+  const stored=await worker.evaluate(async()=>{
+   const entries=await chrome.storage.session.get(null);
+   return Object.entries(entries).find(([key])=>key.startsWith('assistant.navigation.provenance.'))?.[1];
+  });
+  expect(stored).toEqual([expect.objectContaining({
+   sourceDocumentId:expect.any(String),destinationDocumentId:expect.any(String),
+   receipt:{operation:'open_link',placement:'current',rank:1,itemKey:expect.stringMatching(/^[a-f0-9]{64}$/),objectiveRevision:1},
+  })]);
+  expect(JSON.stringify(stored)).not.toContain('https://example.com/first');
   await submit('No, go back and open the third result');
   const review=panel.getByRole('region',{name:'Website access review'});
   await expect(review).toContainText('https://example.com/catalog');

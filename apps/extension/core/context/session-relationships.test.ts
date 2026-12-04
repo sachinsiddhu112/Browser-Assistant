@@ -1,5 +1,5 @@
 import {expect,it} from 'vitest';
-import {rememberSessionRelationship,sessionRelationshipReader,sessionSubmissionClaim} from './session-relationships';
+import {rememberSessionRelationship,sessionRelationshipReader,sessionSubmissionClaim,sessionReadClaim} from './session-relationships';
 import {chatKey} from '../working-chat';
 import type {JournalEvent} from './contracts';
 it('keeps temporary task relationships and only verified objective receipts',async()=>{
@@ -42,4 +42,25 @@ it('links a verified draft to a pending send in a new turn without copying origi
  expect((await reader.listObjectives(next)).map(o=>o.status)).toEqual(['verified','verified']);
  expect(await reader.linksByTask(next)).toMatchObject([{turnId:scope.turnId,relation:'originated'},{turnId:next.turnId,relation:'continued'}]);
  expect((await reader.receipts(scope.taskId)).map(r=>r.executedInTurnId)).toEqual([scope.turnId,next.turnId]);
+});
+
+it('claims only a receipt-backed, pending read in the same unresolved task',async()=>{
+ const scope={conversationId:crypto.randomUUID(),turnId:crypto.randomUUID(),taskId:crypto.randomUUID()};
+ const next={...scope,turnId:crypto.randomUUID()};
+ const data:Record<string,unknown>={[chatKey(1)]:{id:scope.conversationId}};
+ const storage={get:async(key:string|string[])=>Object.fromEntries((Array.isArray(key)?key:[key]).map(k=>[k,data[k]])),
+  set:async(values:Record<string,unknown>)=>{Object.assign(data,structuredClone(values))}};
+ const event:JournalEvent={taskId:scope.taskId,actionId:1,objectiveId:'o1',operation:'navigate',phase:'dispatching',
+  objectives:[{id:'o1',requirement:'navigate',dependsOn:[]},{id:'o2',requirement:'summarize_page',dependsOn:['o1']},
+   {id:'o3',requirement:'navigate',dependsOn:['o2']}]};
+ const claim=()=>sessionReadClaim(storage,1,next,scope.turnId,'o2','summarize_page');
+ await rememberSessionRelationship(storage,1,scope,event);
+ expect(await claim()).toBeUndefined();
+ await rememberSessionRelationship(storage,1,scope,{...event,phase:'verified',objectiveVerified:true});
+ expect(await claim()).toMatchObject({objectiveId:'o2',objectiveRevision:1,verifiedObjectiveIds:['o1'],previousActionId:1});
+ expect(await sessionReadClaim(storage,1,next,scope.turnId,'o3','summarize_page')).toBeUndefined();
+ expect(await sessionReadClaim(storage,1,{...next,taskId:crypto.randomUUID()},scope.turnId,'o2','summarize_page')).toBeUndefined();
+ const read={...event,actionId:2,objectiveId:'o2',operation:'page_summary'};
+ await rememberSessionRelationship(storage,1,next,read,scope.turnId);
+ expect(await claim()).toBeUndefined();
 });

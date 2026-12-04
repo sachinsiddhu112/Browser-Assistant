@@ -9,6 +9,9 @@ const normalized=(text:string)=>text.normalize('NFKC').toLowerCase().replace(/[^
 const delimiters=/(?:[,;]\s*(?:(?:and\s+)?then\s+|and\s+)?|\s+(?:and then|then|and)\s+)(?=(?:please\s+)?(?:search|show|tell|list|read|play|open|visit|compare|summari[sz]e|check|find|scroll|describe|select|inspect)\b)/gi;
 const extract=/^(?:please\s+)?search(?:\s+(google|youtube|you tube))?\s+for\s+(.+)$/i;
 const unsafe=/@|https?:|[\r\n\x00-\x1f]|\b(?:password|access token|api key|otp|private key)\b/i;
+// Relative queries are never literal public-search operands. The structured
+// graph binder may resolve this slot from one verified public section.
+export const relativeSectionQuery=(value:string)=>/^(?:tutorials?|videos?) (?:about|on|related to) (?:that|this|the) (?:section|topic)$/i.test(value.trim());
 const terminator=/\s+(?:in|on)\s+(?:a |the )?(new|another|separate|same|current|this|existing) tab$/i;
 
 // This parser supplies authority, not intent: models still parse or propose an
@@ -24,7 +27,7 @@ export function publicSearchAuthority(goal:string,verifiedDestination?:string,al
  if(!(index===0&&allowLeadingSearch)&&!(index===1&&(opensBlank||verifiedDestination)))return;
  const sourcePlacement=terminator.exec(match![2])?.[0];
  const query=(sourcePlacement?match![2].slice(0,-sourcePlacement.length):match![2]).trim();
- if(!query||query.length>200||unsafe.test(query)||!normalized(query))return;
+ if(!query||query.length>200||unsafe.test(query)||relativeSectionQuery(query)||!normalized(query))return;
  let host:string|undefined;
  if(verifiedDestination)try{host=new URL(verifiedDestination).hostname}catch{return}
  const engine=match![1]?normalized(match![1])==='google'?'google':'youtube':

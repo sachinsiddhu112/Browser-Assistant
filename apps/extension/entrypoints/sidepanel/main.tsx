@@ -112,7 +112,7 @@ function App(){
    .finally(()=>setPending(false));
  }
  const [siteChoices,setSiteChoices]=useState<{name:string;options:{label:string;site:SiteIntent}[];source:{id:number;url?:string}}|null>(null);
- async function chooseSiteForPlan(name:string,tabMode:TabPlacement,signal:AbortSignal):Promise<SiteIntent>{
+ async function chooseSiteForPlan(name:string,tabMode:TabPlacement,signal:AbortSignal,onLookupDispatched:()=>void):Promise<SiteIntent>{
   let temporary:number|undefined;
   const [source]=await browser.tabs.query({active:true,windowId:windowRef.current});
   if(source?.id===undefined)throw new Error('Select the tab you want to start from.');
@@ -122,6 +122,7 @@ function App(){
   const options:{label:string;site:SiteIntent}[]=[];
   try{
    signal.throwIfAborted();
+   onLookupDispatched();
    temporary=(await browser.tabs.create({windowId:source.windowId,active:false,url})).id;
    if(temporary===undefined)throw new Error('Could not start website lookup.');
    let result:unknown;
@@ -147,7 +148,15 @@ function App(){
     seen.add(site.origin);options.push({label:item.title,site});
     if(options.length===4)break;
    }
-  }finally{if(temporary!==undefined)await browser.tabs.remove(temporary).catch(()=>{})}
+  }finally{
+   if(temporary!==undefined){
+    await browser.tabs.remove(temporary).catch(async()=>{
+     // A manually closed lookup tab is also safe; an unconfirmed cleanup isn't.
+     const tabs=await browser.tabs.query({windowId:source.windowId});
+     if(tabs.some(tab=>tab.id===temporary))throw new Error('The lookup tab could not be closed.');
+    });
+   }
+  }
   signal.throwIfAborted();
   if(!options.length)throw new Error('I couldn’t verify an address for '+name+'. Paste the official URL to open it.');
   return new Promise<SiteIntent>((resolve,reject)=>{
@@ -204,10 +213,10 @@ function App(){
  const clearOutcomeActions=()=>{responseRecheck.current=undefined;submissionRecheck.current=undefined;objectiveCorrection.current=undefined};
  const [executionLog,setExecutionLog]=useState<Diagnostic[]>([]);
  const [diagnosticCopy,setDiagnosticCopy]=useState('');
- const [composerReview,setComposerReview]=useState<{origin:string;label:string;text:string;operation:'draft'|'send'|'select'|'expand'|'play'|'close_tab'|'open_unread_mail'|'cloud_summary'}|null>(null);
+ const [composerReview,setComposerReview]=useState<{origin:string;label:string;text:string;operation:'draft'|'send'|'select'|'expand'|'play'|'close_tab'|'open_unread_mail'|'open_mail'|'cloud_summary'}|null>(null);
  const [composerText,setComposerText]=useState('');
  const composerGate=useRef<((allow:boolean|string)=>void)|null>(null);
- function approveComposer(draft:{origin:string;label:string;text:string;operation:'draft'|'send'|'select'|'expand'|'play'|'close_tab'|'open_unread_mail'|'cloud_summary'},signal:AbortSignal){
+ function approveComposer(draft:{origin:string;label:string;text:string;operation:'draft'|'send'|'select'|'expand'|'play'|'close_tab'|'open_unread_mail'|'open_mail'|'cloud_summary'},signal:AbortSignal){
   signal.throwIfAborted();
   return new Promise<boolean|string>(resolve=>{
    const abort=()=>complete(false);
@@ -517,7 +526,7 @@ function App(){
    const result=await runChromeAgent({windowId:window.id,goal,signal,incognito:window.incognito,continueReadOnly,
     chatId:past?.id,turnId:chatTurn.current,targetResource,previousTurnId:past?.turns.at(-1)?.id,previous:scope?.local,progress:setAgentProgress,
     diagnostic:event=>setExecutionLog(items=>[...items.slice(-79),{...event,referenceScope:interpreted?.reference.scope,clientContractVersion:1}]),
-    selectSite:(name,placement)=>withApproval(()=>chooseSiteForPlan(name,placement,signal)),
+    selectSite:(name,placement,onLookupDispatched)=>withApproval(()=>chooseSiteForPlan(name,placement,signal,onLookupDispatched)),
     selectItem:items=>withApproval(()=>pickItem(items,signal)),
     reviewSite:(site,permission,remember,discover)=>withApproval(()=>reviewPlanSite(site,permission,signal,remember,discover)),
     reviewDraft:draft=>withApproval(()=>approveComposer(draft,signal)),
@@ -731,12 +740,12 @@ function App(){
    {draftNotice&&<p className="muted helper">{draftNotice}</p>}
   </form>
 
-  {composerReview&&<section className="card review" aria-label={composerReview.operation==='cloud_summary'?'Cloud excerpt review':composerReview.operation==='expand'?'Disclosure review':composerReview.operation==='play'?'Media review':composerReview.operation==='close_tab'?'Tab closure review':composerReview.operation==='open_unread_mail'?'Unread Gmail message review':'Review browser draft'}>
-   <h2>{composerReview.operation==='cloud_summary'?'Send this excerpt for cloud summarization?':composerReview.operation==='send'?'Send this prompt to the AI site?':composerReview.operation==='select'?'Select this option?':composerReview.operation==='expand'?'Expand this section?':composerReview.operation==='play'?'Play the selected video?':composerReview.operation==='close_tab'?'Close this tab?':composerReview.operation==='open_unread_mail'?'Open this unread message?':'Enter this draft without sending?'}</h2>
+  {composerReview&&<section className="card review" aria-label={composerReview.operation==='cloud_summary'?'Cloud excerpt review':composerReview.operation==='expand'?'Disclosure review':composerReview.operation==='play'?'Media review':composerReview.operation==='close_tab'?'Tab closure review':composerReview.operation==='open_unread_mail'?'Unread Gmail message review':composerReview.operation==='open_mail'?'Gmail confirmation review':'Review browser draft'}>
+   <h2>{composerReview.operation==='cloud_summary'?'Send this excerpt for cloud summarization?':composerReview.operation==='send'?'Send this prompt to the AI site?':composerReview.operation==='select'?'Select this option?':composerReview.operation==='expand'?'Expand this section?':composerReview.operation==='play'?'Play the selected video?':composerReview.operation==='close_tab'?'Close this tab?':composerReview.operation==='open_unread_mail'?'Open this unread message?':composerReview.operation==='open_mail'?'Open this Gmail message?':'Enter this draft without sending?'}</h2>
    <p>{composerReview.label} on {composerReview.origin}</p>
     {composerReview.operation==='cloud_summary'&&<p className="muted">On-device summarization is unavailable. Only the text below will be sent to the configured cloud service and its AI provider. Do not approve private or sensitive content.</p>}
    {composerReview.operation==='draft'?<label>Draft text<textarea aria-label="Draft text" value={composerText} maxLength={800} onChange={e=>setComposerText(e.currentTarget.value)}/></label>:<p>{composerReview.text}</p>}
-   <button type="button" className="primary" disabled={composerReview.operation==='draft'&&!composerText.trim()} onClick={()=>composerGate.current?.(composerReview.operation==='draft'?composerText:true)}>{composerReview.operation==='cloud_summary'?'Send excerpt once':composerReview.operation==='send'?'Send prompt':composerReview.operation==='select'?'Select option':composerReview.operation==='expand'?'Expand and continue':composerReview.operation==='play'?'Play this video':composerReview.operation==='close_tab'?'Close this tab':composerReview.operation==='open_unread_mail'?'Open this message':'Enter draft'}</button>
+   <button type="button" className="primary" disabled={composerReview.operation==='draft'&&!composerText.trim()} onClick={()=>composerGate.current?.(composerReview.operation==='draft'?composerText:true)}>{composerReview.operation==='cloud_summary'?'Send excerpt once':composerReview.operation==='send'?'Send prompt':composerReview.operation==='select'?'Select option':composerReview.operation==='expand'?'Expand and continue':composerReview.operation==='play'?'Play this video':composerReview.operation==='close_tab'?'Close this tab':(composerReview.operation==='open_unread_mail'||composerReview.operation==='open_mail')?'Open this message':'Enter draft'}</button>
    <button type="button" className="quiet" onClick={()=>composerGate.current?.(false)}>Cancel</button>
   </section>}
   {siteReview&&<section className="card review" aria-label="Website access review">

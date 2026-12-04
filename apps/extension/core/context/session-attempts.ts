@@ -3,10 +3,10 @@ import {MAX_SECTION_LINKS,SECTION_LINK_OPERATION,canTransition,validateJournalEv
 type SessionAttempt=Pick<JournalEvent,'taskId'|'objectiveId'|'actionId'|'operation'|'phase'> & {
  objectiveRevision:number;objectiveVerified?:true;
 };
-const singleDispatch=new Set(['navigate','search','youtube_search','draft','send_prompt','open_link','play_media',
+const singleDispatch=new Set(['tab','undo_tab','navigate','search','youtube_search','draft','send_prompt','open_link','play_media',
  'select_option','expand','return_resource','tab_close','research','application_lookup','youtube_play','mail_next','mail_thread_open']);
 // These mutations must not repeat for the same objective simply because it was revised.
-const neverReplayAcrossRevision=new Set(['draft','send_prompt','select_option','expand','tab_close','mail_next','mail_thread_open']);
+const neverReplayAcrossRevision=new Set(['tab','undo_tab','draft','send_prompt','select_option','expand','tab_close','mail_next','mail_thread_open']);
 // These receipts account for intermediate browser effects, not the enclosing read.
 const auxiliaryDispatch=new Map<string,{requirements:readonly string[];limit:number}>([
  [SECTION_LINK_OPERATION,{requirements:['summarize_page'],limit:MAX_SECTION_LINKS}],
@@ -36,7 +36,7 @@ export class SessionAttempts {
     row.operation===event.operation&&row.objectiveId===event.objectiveId&&row.objectiveRevision===revision).length>=auxiliary.limit)
     throw Error(event.operation===SECTION_LINK_OPERATION?'The section navigation limit was reached. No page was opened.':
      'The auxiliary action limit was reached. No operation was attempted.');
-   if(singleDispatch.has(event.operation)&&[...this.attempts.values()].some(row=>
+   if((current||event.operation!=='tab'&&event.operation!=='undo_tab')&&singleDispatch.has(event.operation)&&[...this.attempts.values()].some(row=>
     row.phase==='verified'&&row.operation===event.operation&&row.objectiveId===event.objectiveId&&
     (row.objectiveRevision===revision||neverReplayAcrossRevision.has(event.operation))))
     throw new Error('That operation already ran for this objective. No action was repeated.');

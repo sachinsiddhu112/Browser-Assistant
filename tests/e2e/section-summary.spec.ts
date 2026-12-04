@@ -356,3 +356,41 @@ test('a verified section read follows at most two exact same-origin links with a
   await expect(review).toHaveCount(0);
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
+
+test('a verified public section feeds only the user-supplied topic to YouTube',async()=>{
+ const dir=await mkdtemp(resolve(tmpdir(),'assistant-related-tutorial-'));
+ const extension=resolve('apps/extension/.output/chrome-mv3-test');
+ const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
+  args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ try{
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  await context.route('https://example.com/docs',r=>r.fulfill({contentType:'text/html',body:
+   '<main><h1>Docs</h1><h2>useEffect</h2><p>Setup runs after a commit.</p><p>Cleanup releases your subscription.</p>'+
+   '<p>PAGE-ONLY-SENTINEL</p><h2>Appendix</h2></main>'}));
+  const queries:string[]=[];
+  await context.route('https://www.youtube.com/results?**',r=>{
+   queries.push(new URL(r.request().url()).searchParams.get('search_query')??'');
+   return r.fulfill({contentType:'text/html',body:'<main><h1>Tutorials</h1></main>'});
+  });
+  const site=await context.newPage();await site.goto('https://example.com/docs');
+  const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  await panel.evaluate(()=>{
+   const state={local:[] as unknown[],cloud:0};Object.assign(globalThis,{relatedFixture:state});
+   globalThis.fetch=async()=>{state.cloud++;throw Error('Unexpected cloud inference')};
+   Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{availability:async()=> 'available',
+    create:async()=>({destroy(){},prompt:async(raw:string)=>{
+     const input=JSON.parse(raw);
+     if(input.instruction!=='Summarize the visible document')throw Error('Unexpected planner call');
+     state.local.push(input);
+     return JSON.stringify({points:['Setup runs after a commit.','Cleanup releases your subscription.']});
+    }})}});
+  });
+  await panel.getByRole('textbox',{name:'Command'}).fill('Summarize the section about useEffect in two points; then search YouTube for tutorials about that section in this tab');
+  await site.bringToFront();
+  await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  await expect(site).toHaveURL('https://www.youtube.com/results?search_query=useEffect%20tutorials');
+  await expect(panel.locator('.task-outcome summary')).toContainText('completed (2/2 verified)');
+  expect(queries).toEqual(['useEffect tutorials']);
+  expect(await panel.evaluate(()=>(globalThis as any).relatedFixture)).toMatchObject({local:[{count:2}],cloud:0});
+ }finally{await context.close();await rm(dir,{recursive:true,force:true})}
+});

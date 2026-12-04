@@ -34,13 +34,20 @@ export function returnAndSelect(goal:string){
 }
 const fingerprint=z.string().regex(/^[0-9a-f]{64}$/);
 const ranks=z.array(fingerprint).min(1).max(12).refine(keys=>new Set(keys).size===keys.length);
+const navigationReceipt=z.object({
+ operation:z.enum(['open_link','play_media']),placement:z.enum(['current','new']),
+ rank:z.number().int().min(1).max(100_000),itemKey:fingerprint,objectiveRevision:z.number().int().min(1).max(20),
+}).strict();
+export type NavigationReceipt=z.infer<typeof navigationReceipt>;
 const schema=z.object({chatId:z.string().uuid(),taskId:z.string().uuid(),objectiveId:z.string().regex(/^o[1-9]\d?$/),
  actionId:z.number().int().positive(),tabId:z.number().int().nonnegative(),sourceTabId:z.number().int().nonnegative().optional(),
  sourceUrl:z.string().max(1500).optional(),sourceKey:fingerprint.optional(),rankKeys:ranks.optional(),sourceDocumentId:z.string().min(1).max(100),
  destinationKey:z.string().regex(/^[0-9a-f]{64}$/),destinationDocumentId:z.string().min(1).max(100),
- createdAt:z.number().int().nonnegative()}).strict().refine(row=>
+ createdAt:z.number().int().nonnegative(),receipt:navigationReceipt.optional()}).strict().refine(row=>
   row.sourceUrl!==undefined?row.sourceKey===undefined&&(row.rankKeys===undefined||row.sourceTabId===undefined):
-   row.rankKeys===undefined&&row.sourceKey!==undefined&&row.sourceTabId!==undefined&&row.sourceTabId!==row.tabId);
+   row.rankKeys===undefined&&row.sourceKey!==undefined&&row.sourceTabId!==undefined&&row.sourceTabId!==row.tabId)
+ .refine(row=>!row.receipt||(row.receipt.placement===(row.sourceTabId===undefined?'current':'new')&&
+  (row.receipt.operation==='open_link'||row.receipt.placement==='current')));
 type Row=z.infer<typeof schema>;
 type Storage={get(key:string[]):Promise<Record<string,unknown>>;set(values:Record<string,unknown>):Promise<void>};
 function matchesChat(raw:unknown,id:string){return !!raw&&typeof raw==='object'&&'id' in raw&&raw.id===id}
@@ -48,7 +55,8 @@ type Page={tabId:number;url:string;documentId:string};
 type SearchSource=NonNullable<ReturnType<typeof restorableSearch>>&{sourceTabId?:number;sourceDocumentId?:string};
 type GeneralSource={engine:'page';sourceKey:string;sourceTabId:number;sourceDocumentId:string};
 export type PublicCatalogSource={engine:'public_catalog';url:string;rankKeys:readonly string[];sourceDocumentId:string};
-export type NavigationSource=SearchSource|GeneralSource|PublicCatalogSource;
+type BoundNavigationReceipt=NavigationReceipt&Pick<Row,'taskId'|'objectiveId'|'actionId'|'createdAt'>;
+export type NavigationSource=(SearchSource|GeneralSource|PublicCatalogSource)&{receipt?:BoundNavigationReceipt};
 export function restorablePublicPage(raw:string){
  return publicResearchUrl(raw)===raw&&!privateInferenceSurface(raw)?raw:undefined;
 }
@@ -84,7 +92,7 @@ export async function verifiesCatalogRank(source:PublicCatalogSource,rank:number
  const fresh=await witnessedCatalog(items);
  return fresh.length>=rank&&source.rankKeys.slice(0,rank).every((key,index)=>key===fresh[index]);
 }
-export async function rememberNavigation(storage:Storage,windowId:number,identity:Pick<Row,'chatId'|'taskId'|'objectiveId'|'actionId'>,source:Page,destination:Page,witnessedRanks?:readonly string[]){
+export async function rememberNavigation(storage:Storage,windowId:number,identity:Pick<Row,'chatId'|'taskId'|'objectiveId'|'actionId'>,source:Page,destination:Page,witnessedRanks?:readonly string[],receipt?:NavigationReceipt){
  const safe=restorableSearch(source.url);
  const publicSource=restorablePublicPage(source.url),crossTab=source.tabId!==destination.tabId;
  const replaySource=!safe&&!crossTab?replayableCatalogUrl(source.url):undefined;
@@ -96,7 +104,7 @@ export async function rememberNavigation(storage:Storage,windowId:number,identit
  const stored=await storage.get([key,ck]);
  if(!matchesChat(stored[ck],identity.chatId))return;
  const row=schema.parse({...identity,tabId:destination.tabId,...(source.tabId!==destination.tabId?{sourceTabId:source.tabId}:{}),...(safe?{sourceUrl:safe.url}:rankKeys?.success?{sourceUrl:replaySource,rankKeys:rankKeys.data}:{sourceKey:await referenceKey(source.url)}),sourceDocumentId:source.documentId,
-  destinationKey:await referenceKey(destination.url),destinationDocumentId:destination.documentId,createdAt:Date.now()});
+  destinationKey:await referenceKey(destination.url),destinationDocumentId:destination.documentId,createdAt:Date.now(),...(receipt?{receipt}:{})});
  const parsed=z.array(schema).max(16).safeParse(stored[key]);
  const previous=parsed.success?parsed.data.filter(r=>r.chatId===identity.chatId&&r.tabId!==row.tabId):[];
  await storage.set({[key]:[...previous,row].slice(-16)});
@@ -111,15 +119,16 @@ export async function resolveNavigationSource(storage:Storage,windowId:number,ch
   r.destinationKey===hash&&now>=r.createdAt&&now-r.createdAt<=ttl);
  if(rows.length!==1)return;
  const row=rows[0];
+ const evidence=row.receipt?{receipt:{...row.receipt,taskId:row.taskId,objectiveId:row.objectiveId,actionId:row.actionId,createdAt:row.createdAt}}:{};
  if(row.sourceKey&&row.sourceTabId!==undefined)return {
-  engine:'page',sourceKey:row.sourceKey,sourceTabId:row.sourceTabId,sourceDocumentId:row.sourceDocumentId,
+  engine:'page',sourceKey:row.sourceKey,sourceTabId:row.sourceTabId,sourceDocumentId:row.sourceDocumentId,...evidence,
  };
  if(row.rankKeys&&row.sourceUrl&&row.sourceTabId===undefined&&replayableCatalogUrl(row.sourceUrl)&&
     restorablePublicPage(current.url)&&row.sourceUrl!==current.url)
-  return {engine:'public_catalog',url:row.sourceUrl,rankKeys:row.rankKeys,sourceDocumentId:row.sourceDocumentId};
+  return {engine:'public_catalog',url:row.sourceUrl,rankKeys:row.rankKeys,sourceDocumentId:row.sourceDocumentId,...evidence};
  const source=row.sourceUrl?restorableSearch(row.sourceUrl):undefined;
  if(!source)return;
- return row.sourceTabId===undefined?source:{...source,sourceTabId:row.sourceTabId,sourceDocumentId:row.sourceDocumentId};
+ return row.sourceTabId===undefined?{...source,...evidence}:{...source,sourceTabId:row.sourceTabId,sourceDocumentId:row.sourceDocumentId,...evidence};
 }
 
 /** Only an already resolved search source may enter this narrow navigation

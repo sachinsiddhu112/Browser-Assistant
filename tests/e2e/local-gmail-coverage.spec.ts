@@ -52,3 +52,39 @@ test('approved open body checks explicit receipt statements without crossing exc
  expect(capture).toMatchObject({companies:['Example Labs (India)'],verifiedReceiptRows:1});
  expect(JSON.stringify(capture)).not.toMatch(/Fabricated|Private|Quoted Corp|threadFixture01/);
 });
+
+test('ambiguous review is captured locally and rebinds exact account, thread, and preview before an approved click',async({page})=>{
+ const thread=(id:string,subject:string,date:string,snippet:string,unread=false)=>
+  '<tr class="zA'+(unread?' zE':'')+'"><td><a href="#inbox/'+id+'"><span class="bog">'+subject+
+  '</span></a><span class="y2">'+snippet+'</span><span class="xW"><time datetime="'+date+'">Date</time></span></td></tr>';
+ await page.route('https://mail.google.com/**',route=>route.fulfill({contentType:'text/html; charset=utf-8',body:
+  '<main><table>'+
+  thread('explicit001','Application received: Known Corp',today,'Thank you for applying')+
+  thread('uncertain01','Receipt from portal',today,'We have received your application.',true)+
+  thread('uncertain02','Application receipt via portal','9:00 AM','Thank you for your application.')+
+  thread('rejection01','Application received: Invalid Co',today,'Thank you for applying, but we are not moving forward.',true)+
+  thread('previous001','Application confirmation','2026-12-02','Thank you for your application.',true)+
+  '</table></main><script>window.opened=[];document.querySelectorAll("a").forEach(a=>a.addEventListener("click",e=>{e.preventDefault();window.opened.push(a.hash)}))</script>'}));
+ await page.goto(url);
+ await install(page);
+ const opts={url,today};
+ const normal=await page.evaluate(({url,today})=>(globalThis as any).verifyMail(url,today),opts);
+ expect(normal).toMatchObject({companies:['Known Corp'],ambiguous:2});
+ expect(normal.review).toBeUndefined();
+ const shortlist=await page.evaluate(({url,today})=>(globalThis as any).verifyMail(url,today,null,false,undefined,{limit:3}).review,opts);
+ expect(shortlist).toMatchObject({kind:'shortlist',reviews:[
+  {url:url+'/uncertain01',subject:'Receipt from portal'},{url:url+'/uncertain02',subject:'Application receipt via portal'},
+ ]});
+ const clicked=()=>page.evaluate(()=>(globalThis as any).opened);
+ expect(await clicked()).toEqual([]);
+ const select=(approved:object,inspectOnly=false,target=url)=>page.evaluate(({url,today,approved,inspectOnly})=>
+  (globalThis as any).verifyMail(url,today,null,false,undefined,{limit:3,approved,inspectOnly}),{url:target,today,approved,inspectOnly});
+ const approved=shortlist.reviews[0];
+ expect((await select(approved,true))?.review.kind).toBe('candidate');
+ expect(await select(approved,false,url.replace('/0/','/1/'))).toBeNull();
+ await page.locator('tr.zE').first().locator('.y2').evaluate(el=>{el.textContent='Thank you for your application.'});
+ expect(await select(approved)).toBeNull();
+ expect(await clicked()).toEqual([]);
+ expect((await select(shortlist.reviews[1]))?.review.kind).toBe('clicked');
+ expect(await clicked()).toEqual(['#inbox/uncertain02']);
+});

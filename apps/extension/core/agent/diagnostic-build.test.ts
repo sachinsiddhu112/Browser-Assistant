@@ -3,8 +3,8 @@ import {buildCommitIdentity,diagnosticBuildReport} from './diagnostic-build';
 
 it('reports a full source revision and a versioned diagnostic envelope',()=>{
  const sha='a67b06c6c1136ac636ff530f52b562e914edc26d';
- expect(diagnosticBuildReport('0.11.0',sha.toUpperCase(),[])).toEqual({
-  extensionVersion:'0.11.0',buildCommit:sha,buildCommitStatus:'verified_checkout',clientContractVersion:1,events:[],
+ expect(diagnosticBuildReport('0.11.0',sha.toUpperCase(),[])).toMatchObject({
+  extensionVersion:'0.11.0',buildCommit:sha,buildCommitStatus:'verified_checkout',clientContractVersion:1,events:[],metrics:{scope:'retained_events',eventCount:0,terminal:null},
  });
 });
 it.each([null,undefined,'a67b06c', 'https://example.org/private', 'a'.repeat(41),{sha:'a'.repeat(40)}])('never exports an unverified build identifier: %s',value=>{

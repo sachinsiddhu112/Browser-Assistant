@@ -18,8 +18,16 @@ const validSourceKey=(key:string)=>/^[0-9a-f]{64}$/.test(key);
 const validOrigin=(value:string)=>{
  try{const url=new URL(value);return url.protocol==='https:'&&url.origin===value}catch{return false}
 };
+const classOrder:readonly ResourceClass[]=['public','unknown','private','sensitive'];
+function stricterClassification(a:ResourceClass,b:ResourceClass){
+ return classOrder.indexOf(a)>classOrder.indexOf(b)?a:b;
+}
 function sameDocument(a:ResourceScope,b:ResourceScope){
  return a.browserSessionId===b.browserSessionId&&a.windowId===b.windowId&&a.tabId===b.tabId&&a.documentId===b.documentId;
+}
+
+function sameRoute(a:ResourceScope&{origin:string;sourceKey?:string},b:ResourceScope&{origin:string;sourceKey?:string}){
+ return sameDocument(a,b)&&a.origin===b.origin&&a.sourceKey===b.sourceKey;
 }
 
 export class BrowserResourceRegistry {
@@ -47,10 +55,13 @@ export class BrowserResourceRegistry {
   if(!this.valid(live)||!taskId||taskId.length>100)return;
   if([...this.pages.values()].some(p=>liveDocument(p)&&p.tabId===live.tabId&&p.windowId===live.windowId&&p.observedAt>live.observedAt))return;
   this.invalidateChangedDocument(live);
-  const previous=[...this.pages.values()].find(p=>liveDocument(p)&&p.origin===live.origin&&sameDocument(p,live));
-  // Never downgrade a classification when a second task touches the document.
-  const order:readonly ResourceClass[]=['public','unknown','private','sensitive'];
-  const classificationToKeep=previous&&order.indexOf(previous.classification)>order.indexOf(classification)?previous.classification:classification;
+  const related=[...this.pages.values()].filter(page=>sameDocument(page,live));
+  const previous=related.find(page=>liveDocument(page)&&sameRoute(page,live));
+  // SPA navigation does not replace the document. Its privacy floor applies
+  // to every route in that same document, even after earlier routes expire.
+  const classificationToKeep=related.reduce((strictest,page)=>stricterClassification(strictest,page.classification),classification);
+  if(classificationToKeep==='private'||classificationToKeep==='sensitive')
+   for(const page of related)page.classification=stricterClassification(page.classification,classificationToKeep);
   const item:PageResource={
    id:previous?.id??crypto.randomUUID(),browserSessionId:this.browserSessionId,windowId:live.windowId,
    tabId:live.tabId,documentId:live.documentId,origin:live.origin,classification:classificationToKeep,
@@ -83,7 +94,7 @@ export class BrowserResourceRegistry {
   }
   const item=this.pages.get(id);
   if(!item||!liveDocument(item)||!this.valid(freshLive)||freshLive.observedAt<item.observedAt||
-     !sameDocument(item,freshLive)||item.origin!==freshLive.origin)return;
+     !sameRoute(item,freshLive))return;
   return this.get(id);
  }
 
@@ -97,7 +108,7 @@ export class BrowserResourceRegistry {
 
  private invalidateChangedDocument(live:LiveResource){
   for(const item of this.pages.values())if(item.tabId===live.tabId&&item.windowId===live.windowId&&liveDocument(item)&&item.observedAt<=live.observedAt&&
-   (!sameDocument(item,live)||item.origin!==live.origin||item.sourceKey!==live.sourceKey))item.status='navigated';
+   !sameRoute(item,live))item.status='navigated';
  }
 
  invalidateTab(tabId:number,status:'closed'|'navigated'|'invalidated'='invalidated') {
@@ -169,10 +180,15 @@ export class SessionResources {
    const all=await this.storage.get([key,ck]),snapshot=parseSnapshot(all[key],page.windowId,chatId);
    if(!snapshot||!chatMatches(all[ck],chatId)||snapshot.browserSessionId!==page.browserSessionId)return;
    const existing=snapshot.pages.find(p=>p.id===page.id);
-   if(existing&&(!liveDocument(existing)||existing.observedAt>page.observedAt))return;
+   if(existing&&(!liveDocument(existing)||!sameRoute(existing,page)||existing.observedAt>page.observedAt))return;
+   const tabPages=snapshot.pages.filter(p=>p.tabId===page.tabId);
+   // A late panel write cannot roll back a more recently observed route, or
+   // resurrect a closed/navigated binding under another resource ID.
+   if(tabPages.some(p=>p.observedAt>page.observedAt||
+      p.observedAt===page.observedAt&&(!liveDocument(p)||!sameRoute(p,page))))return;
    const pages=snapshot.pages.filter(p=>p.id!==page.id).map(p=>liveDocument(p)&&p.tabId===page.tabId&&
-    (p.documentId!==page.documentId||p.origin!==page.origin||p.sourceKey!==page.sourceKey)?{...p,status:'navigated' as const}:p);
-   pages.push(parsed.data);
+    !sameRoute(p,page)?{...p,status:'navigated' as const}:p);
+   pages.push({...parsed.data,taskIds:[...new Set([...parsed.data.taskIds,...(existing?.taskIds??[])])].slice(0,MAX_TASK_LINKS)});
    pages.sort((a,b)=>Number(liveDocument(b))-Number(liveDocument(a))||b.observedAt-a.observedAt);
    await this.storage.set({[key]:{...snapshot,pages:pages.slice(0,MAX_RESOURCES)}});
   });

@@ -90,3 +90,14 @@ it.each([['discovery_scroll','list_items'],['discovery_scroll','summarize_page']
   expect(()=>ledger.record({...first,actionId:3})).toThrow(/limit/);
   expect(ledger.snapshot().attempts.every(row=>!row.objectiveVerified)).toBe(true);
  });
+
+it.each(['tab','undo_tab'])('accepts separate explicit %s objectives without allowing revision-based redispatch',operation=>{
+ const ledger=new SessionAttempts(scope);
+ const graph=[{id:'o1',requirement:'tab',dependsOn:[]},{id:'o2',requirement:'tab',dependsOn:['o1']}];
+ const first=attempt({operation,objectives:graph});
+ ledger.record(first);
+ ledger.record({...first,phase:'verified',objectiveVerified:true});
+ expect(()=>ledger.record({...first,actionId:2,objectiveRevision:2})).toThrow(/already ran/);
+ const second=attempt({operation,actionId:2,objectiveId:'o2',objectives:graph});
+ expect(()=>ledger.record(second)).not.toThrow();
+});

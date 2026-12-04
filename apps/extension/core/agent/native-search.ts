@@ -14,15 +14,15 @@ export function nativeSearchAuthority(goal:string){
  return {query};
 }
 
-export type NativeSearchRoute={url:string};
+export type NativeSearchRoute={status:'ready';url:string}|{status:'pending'|'unavailable'};
 
 /** Serializable isolated-world inspection. Never writes, clicks or submits a form. */
-export function captureNativeSearchRoute(expectedUrl:string,query:string):NativeSearchRoute|undefined{
- if(location.href!==expectedUrl||location.protocol!=='https:'||!query.trim()||query.length>120)return;
+export function captureNativeSearchRoute(expectedUrl:string,query:string):NativeSearchRoute{
+ if(location.href!==expectedUrl||location.protocol!=='https:'||!query.trim()||query.length>120)return {status:'unavailable'};
  const visible=(node:HTMLElement)=>node.checkVisibility({checkOpacity:true,checkVisibilityCSS:true})&&
   !node.closest('[hidden],[inert],[aria-hidden="true"],[role="dialog"],[role="log"],[data-private],[data-sensitive]');
  const forms=document.querySelectorAll<HTMLFormElement>('form');
- if(forms.length>60)return;
+ if(forms.length>60)return {status:'unavailable'};
  const routes:NativeSearchRoute[]=[];
  for(const form of forms){
   if(!visible(form)||form.method!=='get'||form.target||form.hasAttribute('onsubmit')||!form.hasAttribute('action'))continue;
@@ -33,16 +33,22 @@ export function captureNativeSearchRoute(expectedUrl:string,query:string):Native
    /\/(?:admin|auth|account|billing|checkout|payment|settings|private)(?:\/|$)/i.test(action.pathname))continue;
   const controls=Array.from(form.elements);
   if(controls.length>2)continue;
-  const input=controls.find((control):control is HTMLInputElement=>control instanceof HTMLInputElement&&control.type==='search');
+  // Some progressively enhanced search pages render a plain textbox in an
+  // explicit search landmark. Its safe native GET fallback remains authoritative.
+  const landmark=!!form.closest('search,[role="search"]');
+  const input=controls.find((control):control is HTMLInputElement=>control instanceof HTMLInputElement&&
+   (control.type==='search'||landmark&&control.type==='text'));
   if(!input||input.disabled||input.readOnly||!visible(input)||!['q','query','search','keyword','term'].includes(input.name)||
-   input.hasAttribute('formaction')||input.hasAttribute('onchange')||input.hasAttribute('oninput')||
+   ['formaction','formmethod','formtarget','onchange','oninput','onkeydown','onkeyup','onkeypress']
+    .some(attribute=>input.hasAttribute(attribute))||
    controls.some(control=>control!==input&&(!(control instanceof HTMLButtonElement)||control.type!=='submit'||!!control.name||
     control.hasAttribute('formaction')||control.hasAttribute('formmethod')||control.hasAttribute('formtarget')||control.hasAttribute('onclick'))))continue;
   action.searchParams.set(input.name,query);
   if(action.href===expectedUrl)continue;
-  routes.push({url:action.href});
+  routes.push({status:'ready',url:action.href});
  }
- return routes.length===1?routes[0]:undefined;
+ // Preserve status explicitly across the isolated-world serialization boundary.
+ return routes.length>1?{status:'unavailable'}:routes[0]??{status:'pending'};
 }
 
 /** Confirm an exact query, not a stale result header left by a SPA.
@@ -69,8 +75,26 @@ export function captureNativeSearchResult(expectedUrl:string){
  // A conflicting explicit query is never rescued by a matching field.
  if(echoed.length)return echoed.every(value=>value===wanted);
  if(!labels.some(label=>/^(?:search results|results|no (?:search )?results|[0-9]+ (?:search )?results)[.!:]?$/i.test(label)))return false;
- const fields=document.querySelectorAll<HTMLInputElement>('input[type="search"]');
+ const fields=document.querySelectorAll<HTMLInputElement>('input[type="search"],:is(search,[role="search"]) input[type="text"]');
  if(fields.length>20)return false;
  const matching=Array.from(fields).filter(field=>field.name===name&&visible(field));
  return matching.length===1&&normalize(matching[0].value)===wanted;
+}
+
+
+/** Passive bounded observation of a progressively rendered search interface.
+ * Null is terminal (e.g. ambiguous route, or a lost document binding).
+ * No callback for a click, submission or repeat navigation is accepted. */
+export async function awaitNativeSearchObservation<T>(
+ observe:()=>Promise<T|null|undefined>,signal:AbortSignal,
+ wait:()=>Promise<unknown>=()=>new Promise(resolve=>setTimeout(resolve,120)),
+):Promise<T|undefined>{
+ for(let n=0;n<10;n++){
+  signal.throwIfAborted();
+  const result=await observe();
+  signal.throwIfAborted();
+  if(result===null)return;
+  if(result!==undefined)return result;
+  if(n<9)await wait();
+ }
 }

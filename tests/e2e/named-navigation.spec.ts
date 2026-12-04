@@ -32,6 +32,7 @@ test('named navigation opens the right tab, reviews unknown sites and obeys bloc
   await stubAgentPlan(panel,{
    'Could you pull up Gmail in a new tab?':[{kind:'resolve',name:'Gmail',placement:'new'},{kind:'navigate',candidate:'site-1'},{kind:'finish',status:'done',message:'Opened Gmail in a new tab'}],
    'Open the Forgeworks website in the same tab':[{kind:'resolve_site',name:'Forgeworks',userReference:'Forgeworks',suggestedUrl:'https://example.com/wrong-site',placement:'current'},{kind:'navigate',candidate:'site-1'},{kind:'finish',status:'done',message:'Opened Forgeworks in this tab'}],
+   'Open the Fixtureworks website in the same tab':[{kind:'resolve_site',name:'Fixtureworks',userReference:'Fixtureworks',suggestedUrl:'https://example.com/wrong-site',placement:'current'},{kind:'navigate',candidate:'site-1'}],
    'Open Gmail in a new tab':[{kind:'resolve',name:'Gmail',placement:'new'},{kind:'navigate',candidate:'site-1'}],
   });
   const run=async(command:string,active=source)=>{
@@ -72,6 +73,30 @@ test('named navigation opens the right tab, reviews unknown sites and obeys bloc
   await expect(source).toHaveURL('https://example.org/');
   await expect(panel.locator('.result-message')).toContainText('in this tab');
   expect(context.pages()).toHaveLength(total);
+  // Declining the replacement does not undo the already dispatched lookup.
+  const cancelledSearch=context.waitForEvent('page');
+  await run('Open the Fixtureworks website in the same tab');
+  await panel.getByRole('button',{name:'Search for a different address'}).evaluate((button:HTMLButtonElement)=>button.click());
+  const cancelledTemp=await cancelledSearch;
+  await expect.poll(searchUrl).toMatch(/Fixtureworks/);
+  await cancelledTemp.goto((await searchUrl())+'&sei=fixture');
+  await panel.evaluate(()=>(globalThis as any).orderedSearchFixture.release());
+  const cancelChoice=panel.getByRole('region',{name:'Website choices'});
+  await expect(cancelChoice).toBeVisible();
+  await expect.poll(()=>context.pages().length).toBe(total);
+  await source.bringToFront();
+  await cancelChoice.getByRole('button',{name:'Cancel',exact:true}).evaluate((button:HTMLButtonElement)=>button.click());
+  await expect(panel.locator('.result-message')).toContainText('The address lookup may already have run');
+  await expect(source).toHaveURL('https://example.org/');
+  const attempts=async()=>await worker.evaluate(async()=>{
+   const stored=await chrome.storage.session.get(null);
+   return Object.entries(stored).filter(([key])=>key.startsWith('assistant.dispatch.attempts.')).map(([,value])=>value);
+  });
+  await expect.poll(attempts).toEqual([expect.objectContaining({attempts:expect.arrayContaining([
+   expect.objectContaining({operation:'navigate',phase:'uncertain'}),
+  ])})]);
+  expect(context.pages()).toHaveLength(total);
+
   await worker.evaluate(()=>chrome.storage.local.set({'assistant.blockedOrigins':['https://mail.google.com']}));
   await run('Open Gmail in a new tab');
   await expect(panel.getByRole('alert')).toContainText('website is blocked');

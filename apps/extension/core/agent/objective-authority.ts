@@ -1,3 +1,4 @@
+import {relativeSectionQuery} from './search-authority';
 import {pageDiscoveryAuthority} from './page-discovery';
 import {objectiveClauseMask as clauseMask,objectiveQuoteEnds,type BrowserResourceOutput,type ObjectiveOutputReference} from '@browser-assistant/shared';
 import type {ObjectiveSpec} from './capabilities';
@@ -11,7 +12,7 @@ type WireObjective={id:string;capability:string;dependsOn:readonly string[];sour
 type SourceAuthority=
  | {kind:'navigate';destination:NonNullable<ReturnType<typeof groundedDestination>>}
  | {kind:'restore_search'}
- | {kind:'search';query:string;placement:'new'|'current';engine:'google'|'youtube'}
+ | {kind:'search';query:string;placement:'new'|'current';engine:'google'|'youtube';section?:{producer:string;heading:string}}
  | {kind:'item';action:'open'|'play';position:number;placement:'new'|'current'}
  | {kind:'named_item';action:'open'|'play';title:string;match?:'description';placement:'new'|'current'}
  | {kind:'reviewed_search_item';placement:'new'|'current'}
@@ -36,7 +37,7 @@ export function resourceOutputKind(o:BoundObjective):BrowserResourceOutput['outp
 }
 export function acceptsResourceOutput(o:BoundObjective,key:BrowserResourceOutput['outputKey']){
  const a=o.authority;
- if(key==='read_page'&&a.kind!=='tab')return false;
+ if(key==='read_page'&&a.kind!=='tab')return a.kind==='search'&&!!a.section;
  if(key==='playback_page'&&a.kind!=='tab')return ['list','summary','page_discovery'].includes(a.kind);
  if(a.kind==='navigate')return key==='tab'&&a.destination.tab==='current';
  if(a.kind==='tab')return ['mute','unmute','zoom_in','zoom_out','zoom_reset','reset_zoom'].includes(a.operation);
@@ -203,8 +204,61 @@ function hasClosedOperand(source:string):boolean{
   !!(groundedDestination(clause)||catalogAuthority(clause));
 }
 
-export function bindObjectiveAuthority(entries:readonly WireObjective[],goal:string,bindSite:(destination:NonNullable<ReturnType<typeof groundedDestination>>)=>string|undefined):BoundObjective[]{
- const clauses=objectiveClauses(goal);
+// Reflow is opt-in for provider proposals. The provider can identify where
+// readable instructions begin and end, but cannot grant an extra effect,
+// omit a user constraint, mutate any operand or supply rewritten commands.
+const connector=/(?:^|[\s,;.!?])(?:and[, ]+)?(?:once (?:you(?:'|’)re done(?: with that)?|that(?:'|’)s done)|after you(?:'|’)ve done that|when you(?:'|’)re done(?: with that)?|with that (?:done|complete)|as a (?:next|final) step)(?=$|[\s,;.!?])/i;
+const punctuation=/^[\s,;.!?]*$/u;
+const readCapabilities=new Set(['summarize_page','list_items']);
+
+export function possibleModelObjectiveCompound(goal:string){
+ const masked=clauseMask(goal);
+ return !!masked&&connector.test(masked)&&!forbidden.test(goal)&&!sideEffects.test(goal)&&
+  Array.from(masked.matchAll(/\b(?:describe|summari[sz]e|find|locate|list|show|overview|summary|what does)\b/gi)).length>=2;
+}
+
+function modelObjectiveClauses(entries:readonly WireObjective[],goal:string):string[]|undefined{
+ if(entries.length<2||entries.length>10||!possibleModelObjectiveCompound(goal)||entries.some(entry=>!readCapabilities.has(entry.capability)))return;
+ const masked=clauseMask(goal)!;
+ const clauses:string[]=[];
+ let end=0;
+ for(const [index,entry] of entries.entries()){
+  const source=entry.source.trim();
+  if(!source)return;
+  const at=goal.indexOf(source);
+  if(at<end||goal.indexOf(source,at+1)!==-1)return;
+  const through=at+source.length;
+  // Text inside a quoted operand is not a user-authored action. The
+  // provider cannot selectively strip a quoted qualifier from the span.
+  if((masked[at-1]==='\u0000'&&masked[at]==='\u0000')||
+   (masked[through-1]==='\u0000'&&masked[through]==='\u0000'))return;
+  const gap=goal.slice(end,at);
+  if(!index){if(!punctuation.test(gap))return}
+  else if(!gap)return;
+  else if(!punctuation.test(gap)){
+   const match=connector.exec(gap);
+   if(!match||!punctuation.test(gap.slice(0,match.index)+gap.slice(match.index+match[0].length)))return;
+  }
+  clauses.push(trim(source));end=through;
+ }
+ return punctuation.test(goal.slice(end))?clauses:undefined;
+}
+
+export function bindObjectiveAuthority(entries:readonly WireObjective[],goal:string,
+ bindSite:(destination:NonNullable<ReturnType<typeof groundedDestination>>)=>string|undefined,
+ options?:{allowModelReflow?:boolean}):BoundObjective[]{
+ if(!options?.allowModelReflow||!possibleModelObjectiveCompound(goal))
+  return bindObjectiveEntries(entries,goal,bindSite,objectiveClauses(goal));
+ const clauses=modelObjectiveClauses(entries,goal);
+ if(clauses){
+  const rebuilt=bindObjectiveEntries(entries,goal,()=>undefined,clauses);
+  if(rebuilt.length===entries.length&&rebuilt.every(objective=>objective.authority.kind!=='unsupported'))return rebuilt;
+ }
+ // An incomplete or effectful reflow isn't authority to run even a prefix.
+ return [{id:'o1',dependsOn:[],source:goal,requirement:'unverified_follow_up',authority:{kind:'unsupported'}}];
+}
+
+function bindObjectiveEntries(entries:readonly WireObjective[],goal:string,bindSite:(destination:NonNullable<ReturnType<typeof groundedDestination>>)=>string|undefined,clauses:string[]):BoundObjective[]{
  const fallback=(source:string,id:string,dependsOn:readonly string[]):BoundObjective=>({id,dependsOn,source,requirement:'unverified_follow_up',authority:{kind:'unsupported'}});
  if(!clauses.length)return entries.map(entry=>fallback(entry.source,entry.id,entry.dependsOn));
  let last:BoundObjective|undefined;
@@ -248,6 +302,16 @@ export function bindObjectiveAuthority(entries:readonly WireObjective[],goal:str
     (search.placement==='current'||newTabs<3)&&args.placement===search.placement){
     if(search.placement==='new')newTabs++;
     const {query,engine,placement}=search;
+    if(relativeSectionQuery(query)){
+     const topic=last?.authority.kind==='summary'&&!last.authority.paragraphsOnly?last.authority.heading:undefined;
+     // Only the user-supplied heading is used in the public search. Never
+     // derive query text from the page, model output or summary content.
+     if(!last||!topic||engine!=='youtube'||!dependsOn.includes(last.id)||
+        !/^[\p{L}\p{N}][\p{L}\p{N} .+#-]{0,63}$/u.test(topic))return done(fallback(clause,id,dependsOn));
+     const resource={type:'objective_output' as const,objectiveId:last.id,revision:1,outputKey:'read_page' as const};
+     return done({...base,input:resource,requirement:'catalog_search',
+      authority:{kind:'search',query:topic+' tutorials',placement,engine,section:{producer:last.id,heading:topic}}});
+    }
     return done({...base,requirement:'catalog_search',authority:{kind:'search',query,placement,engine}});
    }
   }
@@ -336,7 +400,7 @@ export function bindObjectiveAuthority(entries:readonly WireObjective[],goal:str
   const producer=immediate&&resourceOutputKind(immediate)?immediate:prior;
   const key=producer&&resourceOutputKind(producer);
   const resource=key&&acceptsResourceOutput(item,key)?{type:'objective_output' as const,objectiveId:producer.id,revision:1,outputKey:key}:undefined;
-  const input=collection??resource;
+  const input=item.input??collection??resource;
   if(input&&!dependsOn.includes(input.objectiveId))dependsOn.push(input.objectiveId);
   // A presented collection can retain the producing page as a separate
   // prerequisite, but only if no navigation intervened before the list.

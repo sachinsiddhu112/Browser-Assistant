@@ -1,0 +1,53 @@
+// Usage: node tools/fixture-metrics.mjs <Playwright JSON report> <40-character tested commit>
+// Collect via: playwright test --reporter=json > playwright.json
+import {readFileSync} from 'node:fs';
+import {resolve} from 'node:path';
+import {fileURLToPath} from 'node:url';
+
+const outcomes=['expected','unexpected','flaky','skipped'];
+const percentile=(ordered,fraction)=>ordered.length?ordered[Math.max(0,Math.ceil(fraction*ordered.length)-1)]:null;
+
+export function fixtureMetrics(report,commit){
+ if(!/^[a-f0-9]{40}$/i.test(commit??'')||!Array.isArray(report?.suites))
+  throw Error('Provide a Playwright JSON report and the exact 40-character tested commit.');
+ const overall=Object.fromEntries(outcomes.map(status=>[status,0]));
+ const cases=new Map(),durations=[];
+ let unknown=0,attempts=0;
+ function walk(suite){
+  for(const spec of suite.specs??[]){
+   const id=/\bBA-(?:0[1-9]|[1-4][0-9]|50)\b/.exec(spec.title)?.[0];
+   for(const test of spec.tests??[]){
+    const status=outcomes.includes(test.status)?test.status:null;
+    if(status)overall[status]++;else unknown++;
+    const runs=Array.isArray(test.results)?test.results:[];
+    attempts+=runs.length;
+    for(const run of runs)
+     if(run.status!=='skipped'&&typeof run.duration==='number'&&Number.isFinite(run.duration)&&run.duration>=0)durations.push(run.duration);
+    if(id){
+     const row=cases.get(id)??{expected:0,unexpected:0,flaky:0,skipped:0,unknown:0,fixtureAttempts:0};
+     row[status??'unknown']++;row.fixtureAttempts+=runs.length;cases.set(id,row);
+    }
+   }
+  }
+  for(const child of suite.suites??[])walk(child);
+ }
+ report.suites.forEach(walk);
+ durations.sort((a,b)=>a-b);
+ return {
+  commit:commit.toLowerCase(),tier:'controlled_chromium_fixtures',
+  fixtureVerdicts:{...overall,unknown},fixtureAttempts:attempts,
+  fixtureAttemptDurationMs:{samples:durations.length,p50:percentile(durations,.5),p95:percentile(durations,.95)},
+  taggedCases:Object.fromEntries([...cases].sort(([a],[b])=>a.localeCompare(b))),
+  // Playwright pass/fail cannot establish the browser task outcome or its counters.
+  taskOutcomes:null,wrongTargets:null,unauthorizedEffects:null,duplicateEffects:null,modelCalls:null,
+  contextBytes:null,dispatchAttempts:null,selectiveRecoveries:null,
+ };
+}
+
+if(process.argv[1]&&fileURLToPath(import.meta.url)===resolve(process.argv[1])){
+ try{
+  const [, , path, commit]=process.argv;
+  const report=JSON.parse(readFileSync(path,'utf8'));
+  process.stdout.write(JSON.stringify(fixtureMetrics(report,commit),null,2)+'\n');
+ }catch(error){process.stderr.write('Unable to summarize the fixture report: '+error.message+'\n');process.exitCode=1}
+}

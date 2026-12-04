@@ -1,6 +1,7 @@
 import {agentActionKinds,plannerErrorCodes,plannerErrorStages,plannerValidationRules} from '@browser-assistant/shared';
 import {z} from 'zod';
 import {capabilityRegistry} from './capabilities';
+import {diagnosticMetrics} from './diagnostic-metrics';
 import {localDiagnosticCodes,outcomeCodes,safeCorrelation,type Diagnostic} from './diagnostics';
 
 export function buildCommitIdentity(value:unknown){
@@ -51,9 +52,10 @@ const diagnosticEvent=z.object({
 export function diagnosticBuildReport(extensionVersion:string,buildCommit:unknown,events:readonly Diagnostic[]){
  const commit=buildCommitIdentity(buildCommit);
  // TypeScript's structural types do not remove extra runtime fields. Copy only validated metadata.
+ const safeEvents=events.flatMap(event=>{
+  const result=diagnosticEvent.safeParse(event);
+  return result.success?[result.data]:[];
+ });
  return {extensionVersion,buildCommit:commit??null,buildCommitStatus:commit?'verified_checkout':'unavailable',
-  clientContractVersion:1 as const,events:events.flatMap(event=>{
-   const result=diagnosticEvent.safeParse(event);
-   return result.success?[result.data]:[];
-  })};
+  clientContractVersion:1 as const,events:safeEvents,metrics:diagnosticMetrics(safeEvents)};
 }
