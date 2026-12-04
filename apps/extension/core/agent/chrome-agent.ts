@@ -1,4 +1,4 @@
-import type {BrowserResourceOutput} from '@browser-assistant/shared';
+import type {BrowserResourceOutput,VerifiedObjectiveOutput} from '@browser-assistant/shared';
 import {captureNativeSearchResult,captureNativeSearchRoute,hasNativeSearchScope,nativeSearchAuthority} from './native-search';
 import {AgentDecisionError,agentDecisionSchema,agentPrompt,dynamicAgentDecisionSchema,dynamicAgentTaskPrompt,objectRecord,objectivePlanFormat,objectivePlanPrompt,parseObjectivePlanInput,parseObjectivePlanReply,projectPublicSearchCandidates,type ObjectivePlan,type AgentContext,type AgentContinuity,type AgentDecision} from '@browser-assistant/shared';
 import {createLocalTaskModel,checkGuidedModel} from '../guided-model';
@@ -1612,6 +1612,17 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    let sectionNavigationAttempted=false;
    const sectionSearchRequested=()=>focus?.authority.kind==='summary'&&!!focus.authority.heading&&!focus.authority.paragraphsOnly&&/^\s*(?:please\s+)?(?:find|locate)\s/i.test(focus.source);
    let verifiedPlaybackPage:{tabId:number;url:string;documentId:string}|undefined;
+   type VerifiedResource=Exclude<VerifiedObjectiveOutput,{outputKey:'collection'}>;
+   let tabDependency:VerifiedResource|undefined;
+   const resourceOutputIsCurrent=async(output:VerifiedResource)=>{
+    try{
+     const tab=await same();
+     if(output.outputKey==='tab')return output.tab.tabId===tab.id&&output.tab.windowId===windowId;
+     const page=output.page;
+     if(page.tabId!==tab.id||page.windowId!==windowId||!tab.url||page.sourceKey!==await referenceKey(tab.url))return false;
+     return !!await bindLanding(tab.id,{tabId:tab.id,url:tab.url,documentId:page.documentId});
+    }catch{signal.throwIfAborted();return false}
+   };
    const result=await runBrowserAgent({
     signal,goal,taskId,navigationTargets,tabObjective:tabCapability,modelObjectives:inferred,initialSequence:resumed?.previousActionId,
     captureResourceOutput:async(kind,browserTabId,readObservationId)=>{
@@ -1630,18 +1641,11 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       return read?{outputKey:'read_page',page,read:read.read}:kind==='playback_page'?{outputKey:'playback_page',page}:{outputKey:'page',page};
      }catch{signal.throwIfAborted();return undefined}
     },
-    validateResourceOutput:async(output)=>{
-     try{
-      const tab=await same();
-      if(output.outputKey==='tab')return output.tab.tabId===tab.id&&output.tab.windowId===windowId;
-      const page=output.page;
-      if(page.tabId!==tab.id||page.windowId!==windowId||!tab.url||page.sourceKey!==await referenceKey(tab.url))return false;
-      await adapter.bindDocument({tabId:tab.id,documentIds:[page.documentId]});await same();return true;
-     }catch{signal.throwIfAborted();return false}
-    },
+    validateResourceOutput:resourceOutputIsCurrent,
     focus:async(o,activeObjective,dependencyOutput)=>{
      if(discoveryObjective!==activeObjective?.id){discovery=new OrdinalDiscovery();discoveryObjective=activeObjective?.id;pendingDiscovery=undefined;}
      focus=o;
+     tabDependency=o?.authority.kind==='tab'&&dependencyOutput&&dependencyOutput.outputKey!=='collection'?dependencyOutput:undefined;
      dependencyCollection=dependencyOutput?.outputKey==='collection'?dependencyOutput.collection:undefined;
      if(!journal||!durableScope||resumed||!bound||protectsInference||
        (activeObjective?.requirement!=='list_items'&&activeObjective?.requirement!=='summarize_page'))return;
@@ -2412,53 +2416,67 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      tab:async d=>{
       const tab=await same();
       signal.throwIfAborted();
-      if(d.operation==='new'){
-       const next=await adapter.createTab(windowId);
-       // Reconcile this exact returned tab ID; never create a replacement.
-       if(next.id===undefined||next.id===tab.id)return status('Could not verify a distinct new tab.','uncertain');
-       for(let attempt=0;attempt<4;attempt++){
-        signal.throwIfAborted();
-        const actual=await active();
-        if(actual.id===next.id){
-         expected=actual;
-         return {...status('Opened a blank new tab'),browserTabId:actual.id};
+      const dependency=tabDependency;
+      const valid=()=>dependency?resourceOutputIsCurrent(dependency):same().then(()=>true);
+      const changed=()=>status('The verified tab or page changed. No tab setting was attempted.','blocked');
+      const uncertain=()=>status('The tab action may have run, but it could not be verified. It was not repeated.','uncertain');
+      let dispatched=false;
+      try{
+       if(d.operation==='new'){
+        dispatched=true;
+        const next=await adapter.createTab(windowId);
+        // Reconcile this exact returned tab ID; never create a replacement.
+        if(next.id===undefined||next.id===tab.id)return status('Could not verify a distinct new tab.','uncertain');
+        for(let attempt=0;attempt<4;attempt++){
+         signal.throwIfAborted();
+         const actual=await active();
+         if(actual.id===next.id){
+          expected=actual;
+          return {...status('Opened a blank new tab'),browserTabId:actual.id};
+         }
+         if(actual.id!==tab.id)break;
+         await new Promise(resolve=>setTimeout(resolve,80));
         }
-        if(actual.id!==tab.id)break;
-        await new Promise(resolve=>setTimeout(resolve,80));
+        return status('Could not verify the new tab. I didn’t create another.','uncertain');
+       }else if(d.operation==='next'||d.operation==='previous'){
+        const tabs=(await adapter.listTabs({windowId})).sort((a,b)=>a.index-b.index);
+        if(tabs.length<2)return status('There is no other tab in this window.','blocked');
+        const index=tabs.findIndex(t=>t.id===tab.id);
+        const next=tabs[(index+(d.operation==='next'?1:tabs.length-1))%tabs.length];
+        if(index<0||next.id===undefined)return status('Could not resolve the next tab.','stale');
+        await assertTabOriginAllowed(next,true);if(next.url?.startsWith('https:'))await assertSiteAccess(next.url);
+        await same();signal.throwIfAborted();
+        dispatched=true;await adapter.activateTab(next.id);
+        const actual=await active();if(actual.id!==next.id)return status('The tab switch could not be verified.','uncertain');
+        expected=actual;
+        return status(d.operation==='next'?'Switched to the next tab':'Switched to the previous tab');
+       }else if(d.operation==='back'){
+        return status('The prior destination cannot be checked before Chrome opens it. Use Chrome’s Back button.','blocked');
+       }else if(d.operation==='mute'||d.operation==='unmute'){
+        const binding=await reversibleDocument(tab), before=(await adapter.getTab(tab.id)).mutedInfo?.muted;
+        const muted=d.operation==='mute';
+        if(!await valid())return changed();
+        signal.throwIfAborted();
+        dispatched=true;await adapter.setMuted(tab.id,muted);
+        if((await adapter.getTab(tab.id)).mutedInfo?.muted!==muted||!await valid())return uncertain();
+        const afterBinding=await reversibleDocument(tab);
+        await captureChange(binding&&afterBinding?.documentId===binding.documentId&&typeof before==='boolean'?{...binding,property:'muted',before,after:muted}:null).catch(()=>{});
+        return status(muted?'Tab muted':'Tab unmuted');
+       }else{
+        if(!tab.url?.startsWith('https:'))return status('Select a regular HTTPS page before zooming.','blocked');
+        const binding=await reversibleDocument(tab);
+        const old=await adapter.getZoom(tab.id),zoom=nextZoom(old,d.operation==='zoom_reset'?'reset':d.operation==='zoom_in'?'in':'out');
+        if(!await valid())return changed();
+        signal.throwIfAborted();
+        dispatched=true;await adapter.enablePerTabZoom(tab.id);
+        if(signal.aborted||!await valid())return uncertain();
+        await adapter.setZoom(tab.id,zoom);
+        if(Math.abs((await adapter.getZoom(tab.id))-zoom)>.01||!await valid())return uncertain();
+        const afterBinding=await reversibleDocument(tab);
+        await captureChange(binding&&afterBinding?.documentId===binding.documentId?{...binding,property:'zoom',before:old,after:zoom}:null).catch(()=>{});
+        return status('Page zoom is '+Math.round(zoom*100)+'%');
        }
-       return status('Could not verify the new tab. I didn’t create another.','uncertain');
-      }else if(d.operation==='next'||d.operation==='previous'){
-       const tabs=(await adapter.listTabs({windowId})).sort((a,b)=>a.index-b.index);
-       if(tabs.length<2)return status('There is no other tab in this window.','blocked');
-       const index=tabs.findIndex(t=>t.id===tab.id);
-       const next=tabs[(index+(d.operation==='next'?1:tabs.length-1))%tabs.length];
-       if(index<0||next.id===undefined)return status('Could not resolve the next tab.','stale');
-       await assertTabOriginAllowed(next,true);if(next.url?.startsWith('https:'))await assertSiteAccess(next.url);
-       await same();await adapter.activateTab(next.id);
-       const actual=await active();if(actual.id!==next.id)return status('The tab switch could not be verified.','uncertain');
-       expected=actual;
-       return status(d.operation==='next'?'Switched to the next tab':'Switched to the previous tab');
-      }else if(d.operation==='back'){
-       return status('The prior destination cannot be checked before Chrome opens it. Use Chrome’s Back button.','blocked');
-      }else if(d.operation==='mute'||d.operation==='unmute'){
-       const binding=await reversibleDocument(tab), before=(await adapter.getTab(tab.id)).mutedInfo?.muted;
-       const muted=d.operation==='mute';signal.throwIfAborted();await adapter.setMuted(tab.id,muted);await same();
-       if((await adapter.getTab(tab.id)).mutedInfo?.muted!==muted)return status('The audio setting could not be verified.','uncertain');
-       const afterBinding=await reversibleDocument(tab);
-       await captureChange(binding&&afterBinding?.documentId===binding.documentId&&typeof before==='boolean'?{...binding,property:'muted',before,after:muted}:null).catch(()=>{});
-       return status(muted?'Tab muted':'Tab unmuted');
-      }else{
-       if(!tab.url?.startsWith('https:'))return status('Select a regular HTTPS page before zooming.','blocked');
-       const binding=await reversibleDocument(tab);
-       const old=await adapter.getZoom(tab.id),zoom=nextZoom(old,d.operation==='zoom_reset'?'reset':d.operation==='zoom_in'?'in':'out');
-       await same();
-       await adapter.enablePerTabZoom(tab.id);
-       await adapter.setZoom(tab.id,zoom);
-       await same();if(Math.abs((await adapter.getZoom(tab.id))-zoom)>.01)return status('The zoom level could not be verified.','uncertain');
-       const afterBinding=await reversibleDocument(tab);
-       await captureChange(binding&&afterBinding?.documentId===binding.documentId?{...binding,property:'zoom',before:old,after:zoom}:null).catch(()=>{});
-       return status('Page zoom is '+Math.round(zoom*100)+'%');
-      }
+      }catch(error){if(dispatched)return uncertain();throw error}
      },
      select_option:async d=>{
       const tab=await same(),element=observed.elements.find(e=>e.id===d.element);

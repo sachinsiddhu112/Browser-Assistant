@@ -90,3 +90,49 @@ test('BA-13: requires approval before closing only the bound tab',async()=>{
   expect(context.pages()).toHaveLength(count-1);
  }finally{await context.close();await rm(directory,{recursive:true,force:true})}
 });
+
+test('a same-URL document replacement after a verified read cannot authorize zoom',async()=>{
+ const directory=await mkdtemp(resolve(tmpdir(),'assistant-stale-tab-dependency-'));
+ const extension=resolve('apps/extension/.output/chrome-mv3-test');
+ const context=await chromium.launchPersistentContext(directory,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
+  args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ try{
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  const url='https://example.com/pinned-doc';
+  let visits=0;
+  await context.route(url,route=>route.fulfill({contentType:'text/html',body:'<main><h1>'+
+   (++visits===1?'Response cache rules':'Replacement content')+'</h1></main>'}));
+  const page=await context.newPage();await page.goto(url);
+  const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  const tabId=await worker.evaluate(async url=>(await chrome.tabs.query({url}))[0].id!,url);
+  await panel.evaluate(tabId=>{
+   Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{availability:async()=> 'unavailable'}});
+   globalThis.fetch=async()=>{throw Error('Current-page discovery must stay local')};
+   const getZoom=chrome.tabs.getZoom.bind(chrome.tabs);
+   const state={reloads:0,writes:0};Object.assign(window,{staleReadFixture:state});
+   chrome.tabs.getZoom=async id=>{
+    const zoom=await getZoom(id);
+    if(id===tabId&&++state.reloads===1){
+     const loaded=new Promise<void>(resolve=>{
+      const listener=(id:number,change:chrome.tabs.TabChangeInfo)=>{
+       if(id!==tabId||change.status!=='complete')return;
+       chrome.tabs.onUpdated.removeListener(listener);resolve();
+      };
+      chrome.tabs.onUpdated.addListener(listener);
+     });
+     await chrome.tabs.reload(tabId);await loaded;
+    }
+    return zoom;
+   };
+   const setZoom=chrome.tabs.setZoom.bind(chrome.tabs);
+   chrome.tabs.setZoom=async(id,zoom)=>{state.writes++;return setZoom(id,zoom)};
+  },tabId);
+  await panel.getByRole('textbox',{name:'Command'}).fill('Find cache rules on this page; then zoom in');
+  await page.bringToFront();await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  await expect(panel.locator('.result-message')).toContainText('No tab setting was attempted');
+  await expect(panel.locator('.task-outcome summary')).toContainText('partially completed (1/2 verified)');
+  await expect(page).toHaveURL(url);
+  await expect(page.getByRole('heading')).toHaveText('Replacement content');
+  expect(await panel.evaluate(()=>(window as any).staleReadFixture)).toEqual({reloads:1,writes:0});
+ }finally{await context.close();await rm(directory,{recursive:true,force:true})}
+});

@@ -238,3 +238,5 @@ The dynamic YouTube adapter uses recognized result-card positions rather than nu
 
 ### Missing document-action results
 Send, draft, select and expand distinguish an explicit same-document pre-dispatch refusal from a missing, changed-document or failed Chrome result after invocation. A possibly completed send remains uncertain and can only be checked read-only, including when continuing a saved draft. The Chromium ChatGPT fixture performs the real synthetic click, drops the returned dispatch result, and verifies the later receipt without a second send.
+
+Tab settings now revalidate a typed document dependency immediately before the browser call, not just during objective selection. If zoom settings could have changed before a stale document or error is detected, the step remains uncertain and cannot be replayed. A Chromium regression replaces the read document at the same URL during zoom preflight and requires that zoom never dispatch.
