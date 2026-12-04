@@ -193,6 +193,7 @@ it('blocks indirect dependents until a revised upstream objective has fresh veri
  expect(()=>ledger.record({...first,actionId:4})).toThrow(/outdated objective revision/);
  const retry={...revised,actionId:4};
  ledger.record(retry);ledger.record({...retry,phase:'verified',objectiveVerified:true});
+ expect(()=>ledger.record({...dependent,actionId:5,objectiveRevision:2})).toThrow(/required objective/);
  const reread={...read,actionId:5,objectiveRevision:2};
  ledger.record(reread);ledger.record({...reread,phase:'verified',objectiveVerified:true});
  expect(()=>ledger.record({...dependent,actionId:6,objectiveRevision:2})).not.toThrow();
