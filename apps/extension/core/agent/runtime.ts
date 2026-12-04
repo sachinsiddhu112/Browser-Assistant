@@ -125,7 +125,9 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
  const budget=new RecoveryBudget();
  let draftPending=false,sent=false,lastDraftStale=false,actions=0,sequence=input.initialSequence??0;
  let displayList:{message:string;collection?:ChatNote['collection']}|undefined;
- let deterministic=false,providerDecisions=0;
+ const startedAt=performance.now();
+ const elapsed=(since:number)=>Math.max(0,Math.round(performance.now()-since));
+ let deterministic=false,providerDecisions=0,deterministicDecisions=0;
  let correlationId:string|undefined,listReadAttempts=0;
  let lastListObservationId:string|undefined;
  const outcomeOverrides=new Map<string,Partial<ObjectiveOutcome>>();
@@ -133,7 +135,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   const id=event.objectiveId??state.current?.id;
   input.diagnostic?.({provider:provider??(deterministic?'deterministic':input.actualProvider?.()??input.provider??'on-device'),
    recovery:budget.total,taskId:input.taskId,actionId:sequence,objective:state.active??state.objective,objectiveId:id,
-   ...(id?{objectiveRevision:outcomeOverrides.get(id)?.revision??1}:{}),providerDecisions,...event});
+   ...(id?{objectiveRevision:outcomeOverrides.get(id)?.revision??1}:{}),providerDecisions,deterministicDecisions,...event});
  };
  // Nested DOM effects have their own action IDs. A verified scroll is not
  // evidence that the list or summary itself was verified.
@@ -195,7 +197,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   const uncertain=code==='UNVERIFIED'||code==='RECONCILIATION_REQUIRED'||report?.status==='uncertain';
   const terminal=input.signal.aborted?'cancelled':code==='POLICY_BLOCKED'||code==='BROWSER_CONTEXT_CHANGED'?'blocked':verified?'verified':'partial';
   state.complete(terminal);
-  emit({action:'finish',stage:'completion',verification:terminal==='verified'?'verified':uncertain?'uncertain':'stopped',code,terminalReason:uncertain&&terminal==='partial'?'uncertain':terminal});
+  emit({action:'finish',stage:'completion',verification:terminal==='verified'?'verified':uncertain?'uncertain':'stopped',code,terminalReason:uncertain&&terminal==='partial'?'uncertain':terminal,durationMs:elapsed(startedAt)});
   return {kind:'result' as const,message:(displayList&&displayList.message!==message?displayList.message+'\n\n':'')+message,
    ...(displayList?.collection?{collection:displayList.collection}:{}),...(report?{outcome:report}:{})};
  };
@@ -456,6 +458,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
  for(let i=0;i<15&&actions<10;i++){
   input.signal.throwIfAborted();
   sequence++;correlationId=undefined;deterministic=state.active==='tab'&&approvedTabSteps.length>0;
+  const observeStarted=performance.now();
   let observation:AgentContext['observation'];
   try{
    observation=await input.observe();
@@ -501,7 +504,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   if(sectionCandidate&&!candidates.some(c=>c.id===sectionCandidate))return result('The section destination is no longer available.','INVALID_TARGET');
   const projected=state.projection(observation,candidates,input.provider==='cloud');
   const taskState=sectionCandidate&&!projected.availableActions.includes('navigate')?{...projected,availableActions:[...projected.availableActions,'navigate' as const]}:projected;
-  emit({action:'observe',stage:'observation',verification:'verified',eligibleControls:observation.elements.length});
+  emit({action:'observe',stage:'observation',verification:'verified',eligibleControls:observation.elements.length,durationMs:elapsed(observeStarted)});
   if(state.active==='list_items'&&input.listOutcome){
    const objective=state.current!;
    const {expectedCount}=input.listOutcome;
@@ -543,7 +546,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    outcomeOverrides.set(objective.id,{status:match?'verified':actualCount?'partial':'failed',expectedCount,actualCount,code,
     checks:listReadAttempts,...(match?{evidence}:{})});
    emit({action:'list_items',stage:'verification',objectiveId:objective.id,requirementId:'result_count_matches',
-    verification:match?'verified':'stopped',code,outcomeAttempt:listReadAttempts,sideEffect:'none'});
+    verification:match?'verified':'stopped',code,outcomeAttempt:listReadAttempts,requestedCount:expectedCount,observedItemCount:actualCount,sideEffect:'none'});
    if(match){
     if(sequence!==readSequence)sequence++;
     await journalRead('list_items',objective.id);
@@ -651,7 +654,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
     state.active==='catalog_search'&&search?{kind:search.engine==='youtube'?'youtube_search':'search',text:search.query,placement:search.placement}:
     input.deterministicPlan?.(context);
    deterministic=!!trusted;
-   if(!trusted)providerDecisions++;
+   if(trusted)deterministicDecisions++;else providerDecisions++;
    decision=trusted??await input.decide(context,input.signal);
   }
   catch(error){
@@ -676,7 +679,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   if(decision.kind==='ask'){
    if(/\?\s*$/.test(decision.message)&&!/^\s*(?:(?:please|can you|could you|would you)\s+)*(?:write|draft|compose|generate|create|tell me|explain|summari[sz]e)\b/i.test(decision.message)){
     state.complete('partial');
-    emit({action:'ask',stage:'completion',verification:'stopped'});
+    emit({action:'ask',stage:'completion',verification:'stopped',terminalReason:'partial',durationMs:elapsed(startedAt)});
     return {kind:'question' as const,message:decision.message};
    }
    if(!recover('ask','validation','INVALID_TARGET','That is not a question for the user. Draft the intended prompt or report what is unsupported.'))break;
@@ -762,15 +765,18 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   const actionId=sequence,objectiveId=state.current?.id;
   const journalScope=input.journal&&input.taskId?{taskId:input.taskId,actionId,operation:kind,objectiveId,objectives:
    state.objectives.map(({id,requirement,dependsOn})=>({id,requirement,dependsOn}))}:undefined;
+  let dispatchStarted:number|undefined;
   const journalPhase=async(phase:JournalEvent['phase'],objectiveVerified?:true)=>{
    if(journalScope)await input.journal?.({...journalScope,phase,objectiveVerified});
-   if(phase==='verified'||phase==='not_dispatched'||phase==='uncertain')emit({action:kind,stage:'execution',objectiveId,dispatchState:phase,verification:phase==='verified'?'verified':phase==='not_dispatched'?'stopped':'uncertain'});
+   if(phase==='verified'||phase==='not_dispatched'||phase==='uncertain')emit({action:kind,stage:'execution',objectiveId,dispatchState:phase,verification:phase==='verified'?'verified':phase==='not_dispatched'?'stopped':'uncertain',
+    ...(dispatchStarted===undefined?{}:{durationMs:elapsed(dispatchStarted)})});
   };
   input.signal.throwIfAborted();
   await journalPhase('dispatching');
   emit({action:kind,stage:'execution',verification:'not_attempted',dispatchState:'dispatching',objectiveId});
   if(input.signal.aborted){await journalPhase('not_dispatched');input.signal.throwIfAborted()}
   let outcome:Outcome;
+  dispatchStarted=performance.now();
   try{outcome=await invocation.execute()}
   catch(error){
    if(input.signal.aborted){
@@ -839,7 +845,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   if(repeatableKey)performed.add(repeatableKey);
   if(outcome.question||outcome.mailQuestion){
    state.complete('partial');
-   emit({action:kind,stage:'completion',verification:'stopped'});
+   emit({action:kind,stage:'completion',verification:'stopped',terminalReason:'partial',durationMs:elapsed(startedAt)});
    return outcome.mailQuestion?{kind:'question' as const,message:outcome.summary,...outcome.mailQuestion}:{kind:'question' as const,message:outcome.question!};
   }
   if(kind==='tab')emit({action:'tab',stage:'verification',verification:'verified',objectiveId:receipt.objectiveId,
@@ -853,7 +859,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   if(!state.current&&input.authorizedSearch&&(kind==='search'||kind==='youtube_search'||kind==='open_link'||kind==='play_media'))return result(outcome.summary);
   if(!state.current&&input.standaloneNavigation)
    return result('Opened the verified website in '+(input.navigationPlacement==='current'?'this tab.':'a new tab.'));
-  if(outcome.handoff){state.complete('partial');emit({action:kind,stage:'completion',verification:'stopped'});return {kind:'handoff' as const}}
+  if(outcome.handoff){state.complete('partial');emit({action:kind,stage:'completion',verification:'stopped',terminalReason:'partial',durationMs:elapsed(startedAt)});return {kind:'handoff' as const}}
   if(outcome.finalResult!==undefined&&(!input.modelObjectives||!state.current))return result(outcome.finalResult);
   if(outcome.privateResult!==undefined)return {...result(outcome.privateResult,state.current?'OUTCOME_UNVERIFIED':undefined),private:true as const};
   if(kind==='draft'){draftPending=true;lastDraftStale=false}
@@ -863,8 +869,8 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   }
  }}catch(error){
   state.complete(input.signal.aborted?'cancelled':'blocked');
-  if(input.signal.aborted)emit({action:'finish',stage:'completion',code:input.signal.reason==='timeout'?'BUDGET_EXHAUSTED':'TASK_CANCELLED',verification:'stopped'});
-  else emit({action:'finish',stage:'completion',code:terminalCode??'EXECUTION_STOPPED',verification:'stopped'});
+  if(input.signal.aborted)emit({action:'finish',stage:'completion',code:input.signal.reason==='timeout'?'BUDGET_EXHAUSTED':'TASK_CANCELLED',verification:'stopped',terminalReason:'cancelled',durationMs:elapsed(startedAt)});
+  else emit({action:'finish',stage:'completion',code:terminalCode??'EXECUTION_STOPPED',verification:terminalCode==='UNVERIFIED'?'uncertain':'stopped',terminalReason:terminalCode==='UNVERIFIED'?'uncertain':'blocked',durationMs:elapsed(startedAt)});
   throw error;
  }
  const partial=state.partial();

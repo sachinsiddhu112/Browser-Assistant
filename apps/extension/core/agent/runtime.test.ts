@@ -898,3 +898,18 @@ it('records cancellation after browser dispatch as uncertain, with no repeat or 
  expect(events.map(e=>[e.operation,e.phase])).toEqual([['navigate','dispatching'],['navigate','uncertain']]);
  expect(input.checkpoint).toHaveBeenLastCalledWith(expect.objectContaining({inFlight:true}));
 });
+
+it('reports deterministic counts, observation and dispatch timings, and the exact terminal state without page text',async()=>{
+ const {input}=fixture([]);
+ const diagnostic=vi.fn();
+ const result=await runBrowserAgent({...input,goal:'Mute this tab',taskId:'diagnostic-test',diagnostic,
+  tabObjective:{operation:'mute',count:1},observe:async()=>({...observation,text:['PAGE_TEXT_UNSAFE_TO_EXPORT']})});
+ expect(result).toMatchObject({outcome:{status:'completed'}});
+ const events=diagnostic.mock.calls.map(([e])=>e);
+ expect(events).toEqual(expect.arrayContaining([
+  expect.objectContaining({stage:'observation',durationMs:expect.any(Number)}),
+  expect.objectContaining({stage:'execution',dispatchState:'verified',durationMs:expect.any(Number),objectiveId:'o1'}),
+  expect.objectContaining({stage:'completion',terminalReason:'verified',providerDecisions:0,deterministicDecisions:1,durationMs:expect.any(Number)}),
+ ]));
+ expect(JSON.stringify(events)).not.toMatch(/PAGE_TEXT_UNSAFE_TO_EXPORT|Mute this tab/);
+});

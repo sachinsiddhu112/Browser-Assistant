@@ -30,6 +30,7 @@ export type Diagnostic={
  requestedPosition?:number;
  observedItemCount?:number;
  providerDecisions?:number;
+ deterministicDecisions?:number;
  dispatchState?:'dispatching'|'not_dispatched'|'verified'|'uncertain';
  clientContractVersion?:1;
  terminalReason?:'verified'|'partial'|'blocked'|'cancelled'|'uncertain';
