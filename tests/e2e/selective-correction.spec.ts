@@ -9,15 +9,18 @@ test('BA-41: retrying one approved destination does not replay an independent ve
  const context=await chromium.launchPersistentContext(path,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
   args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
  try{
-  const isExtensionWorker=(worker:import('@playwright/test').Worker)=>worker.url().startsWith('chrome-extension://');
+  const isExtensionWorker=(candidate:import('@playwright/test').Worker)=>{
+   const url=new URL(candidate.url());return url.protocol==='chrome-extension:'&&url.pathname==='/background.js';
+  };
   const worker=context.serviceWorkers().find(isExtensionWorker)??await context.waitForEvent('serviceworker',{predicate:isExtensionWorker});
+  await expect.poll(()=>worker.evaluate(()=>typeof globalThis.chrome?.storage?.local?.set==='function').catch(()=>false)).toBe(true);
+  await worker.evaluate(()=>chrome.storage.local.set({'assistant.context.durableHistory':true}));
   const source=await context.newPage();
   const requests:string[]=[];
   await context.route('https://example.com/**',route=>{requests.push(route.request().url());return route.fulfill({contentType:'text/html',body:'<main><h1>Controlled fixture</h1></main>'})});
   await source.goto('https://example.com/start');
   const panel=await context.newPage();
   await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
-  await panel.evaluate(()=>chrome.storage.local.set({'assistant.context.durableHistory':true}));
   await panel.evaluate(()=>{
    const g=globalThis as any,read=chrome.tabs.get.bind(chrome.tabs);
    chrome.tabs.get=async id=>{
@@ -81,8 +84,12 @@ for(const discovery of [false,true])test('a corrected destination saves its veri
  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
   args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
  try{
-  const isExtensionWorker=(worker:import('@playwright/test').Worker)=>worker.url().startsWith('chrome-extension://');
+  const isExtensionWorker=(candidate:import('@playwright/test').Worker)=>{
+   const url=new URL(candidate.url());return url.protocol==='chrome-extension:'&&url.pathname==='/background.js';
+  };
   const worker=context.serviceWorkers().find(isExtensionWorker)??await context.waitForEvent('serviceworker',{predicate:isExtensionWorker});
+  await expect.poll(()=>worker.evaluate(()=>typeof globalThis.chrome?.storage?.local?.set==='function').catch(()=>false)).toBe(true);
+  await worker.evaluate(()=>chrome.storage.local.set({'assistant.context.durableHistory':true}));
   const visits:string[]=[];
   await context.route('https://example.com/**',r=>{
    visits.push(new URL(r.request().url()).pathname);
@@ -90,7 +97,6 @@ for(const discovery of [false,true])test('a corrected destination saves its veri
   });
   const site=await context.newPage();await site.goto('https://example.com/start');
   const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
-  await panel.evaluate(()=>chrome.storage.local.set({'assistant.context.durableHistory':true}));
   await panel.evaluate(()=>{
    const g=globalThis as any,read=chrome.tabs.get.bind(chrome.tabs);
    chrome.tabs.get=async id=>{
@@ -160,8 +166,12 @@ for(const mode of ['temporary','durable','replaced-document'] as const)test('use
  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
   args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
  try{
-  const isExtensionWorker=(worker:import('@playwright/test').Worker)=>worker.url().startsWith('chrome-extension://');
+  const isExtensionWorker=(candidate:import('@playwright/test').Worker)=>{
+   const url=new URL(candidate.url());return url.protocol==='chrome-extension:'&&url.pathname==='/background.js';
+  };
   const worker=context.serviceWorkers().find(isExtensionWorker)??await context.waitForEvent('serviceworker',{predicate:isExtensionWorker});
+  await expect.poll(()=>worker.evaluate(()=>typeof globalThis.chrome?.storage?.local?.set==='function').catch(()=>false)).toBe(true);
+  if(mode==='durable')await worker.evaluate(()=>chrome.storage.local.set({'assistant.context.durableHistory':true}));
   const visits:string[]=[];
   await context.route('https://example.com/**',r=>{
    if(r.request().isNavigationRequest())visits.push(new URL(r.request().url()).pathname);
@@ -169,7 +179,6 @@ for(const mode of ['temporary','durable','replaced-document'] as const)test('use
   });
   const site=await context.newPage();await site.goto('https://example.com/start');
   const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
-  if(mode==='durable')await panel.evaluate(()=>chrome.storage.local.set({'assistant.context.durableHistory':true}));
   const isolate=()=>panel.evaluate(()=>{
    Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{availability:async()=> 'unavailable'}});
    globalThis.fetch=async()=>{throw Error('Unexpected planner call')};
