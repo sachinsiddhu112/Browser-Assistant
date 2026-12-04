@@ -37,11 +37,14 @@ test('BA-20/25: resolves page items, searches YouTube without autoplay and verif
     contentType:'text/html',headers:{'Permissions-Policy':'autoplay=()'},
     body:'<main><div id="movie_player"><video preload="auto" src="/audible-fixture.wav"></video></div></main>',
    });
+   const late=url.searchParams.get('search_query')==='late clips',gap=url.searchParams.get('search_query')==='unsafe gap';
+   const fourth='<ytd-video-renderer style="display:block"><a id="video-title" href="/watch?v=44444444444">Fourth song</a></ytd-video-renderer>';
+   const extra=late?'<div style="height:200vh"></div><div id="lazy"></div><script>addEventListener("scroll",()=>{if(scrollY>40)document.querySelector("#lazy").innerHTML='+JSON.stringify(fourth)+'},{once:true})</script>':gap?fourth:'';
    const body=path==='/results'?`<main>
     <ytd-video-renderer><a id="video-title" href="/watch?v=abcdefghijk">First song</a></ytd-video-renderer>
-    <ytd-video-renderer><a id="video-title" href="/watch?v=lmnopqrstuv">Second song</a></ytd-video-renderer>
+    <ytd-video-renderer><a id="video-title" href="${gap?'https://example.org/not-a-video':'/watch?v=lmnopqrstuv'}">Second song</a></ytd-video-renderer>
     <ytd-video-renderer><a id="video-title" href="/watch?v=zyxwvutsrqp">Third song</a></ytd-video-renderer>
-    <ytd-video-renderer hidden><a id="video-title" href="/watch?v=abcdefghij0">Invisible song</a></ytd-video-renderer></main>`:
+    <ytd-video-renderer hidden><a id="video-title" href="/watch?v=abcdefghij0">Invisible song</a></ytd-video-renderer>${extra}</main>`:
      '<main><h1>Playback details</h1><p>Playback details for this fixture.</p><div id="movie_player"><video autoplay muted playsinline src="/fixture.webm"></video></div></main>';
    return r.fulfill({contentType:'text/html',body});
   });
@@ -213,6 +216,26 @@ test('BA-20/25: resolves page items, searches YouTube without autoplay and verif
   await expect(panel.locator('.result-message')).toContainText('Matching rendered content on the current page');
   await expect(panel.locator('.result-message')).toContainText('Playback details');
   expect(loads).toEqual(['zyxwvutsrqp','lmnopqrstuv','abcdefghijk','abcdefghijk','abcdefghijk']);
+  expect(await panel.evaluate(()=>(globalThis as any).itemRequests.length)).toBe(plannerBefore);
+  for(const goal of ['Play the fourth video','Cjheck current thab and play 4 vidoe']){
+   await site.goto('https://www.youtube.com/results?search_query=late%20clips');
+   await expect(site.getByText('Fourth song',{exact:true})).toHaveCount(0);
+   const beforeWatch=loads.length;
+   await run(goal);
+   await expect(review).toContainText('Fourth song');
+   expect(loads).toHaveLength(beforeWatch);
+   await approve();
+   await expect(site).toHaveURL('https://www.youtube.com/watch?v=44444444444');
+   await expect(panel.locator('.task-outcome summary')).toContainText('completed (1/1 verified)');
+   expect(loads.slice(beforeWatch)).toEqual(['44444444444']);
+  }
+  await site.goto('https://www.youtube.com/results?search_query=unsafe%20gap');
+  const beforeGap=loads.length;
+  await run('Play the second video');
+  await expect(panel.getByRole('status')).toContainText('requested result could not be verified');
+  await expect(review).toHaveCount(0);
+  expect(loads).toHaveLength(beforeGap);
+  await expect(site).toHaveURL('https://www.youtube.com/results?search_query=unsafe%20gap');
   expect(await panel.evaluate(()=>(globalThis as any).itemRequests.length)).toBe(plannerBefore);
   const sent=JSON.stringify(await panel.evaluate(()=>(globalThis as any).itemRequests));
   expect(sent).not.toContain('https://example.org/beta');

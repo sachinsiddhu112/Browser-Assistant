@@ -9,10 +9,10 @@ type Active={id:number;url?:string};
 export async function observeMediaItems(doc:Bound,url:string,observationId:string):Promise<BoundItem[]|null>{
  const query=youtubeResultsQuery(url);
  if(!query)return null;
- const [capture]=await browser.scripting.executeScript({target:doc,func:readYouTubeChoices,args:[query,false,24]});
+ const [capture]=await browser.scripting.executeScript({target:doc,func:readYouTubeChoices,args:[query,false,24,true]});
  if(capture?.documentId!==doc.documentIds[0])throw new Error('The video results changed.');
- return (capture.result??[]).map(({title,id:video},index)=>({id:'e'+(33+index),observationId,kind:'video',title,
-  position:index+1,groupId:'g1',collection:'content',url:'https://www.youtube.com/watch?v='+video}));
+ return (capture.result??[]).flatMap(({title,id:video,position})=>position?
+  [{id:'e'+(32+position),observationId,kind:'video' as const,title,position,groupId:'g1',collection:'content' as const,url:'https://www.youtube.com/watch?v='+video}]:[]);
 }
 
 export function mediaDestination(item:BoundItem){

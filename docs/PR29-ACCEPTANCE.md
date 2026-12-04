@@ -172,9 +172,9 @@ Explicit “open this permitted website, then search this site” requests now k
 | A. Semantic intent | Scoped structured turns, bounded local compound compilation, validated provider proposals and ordinal repair | General semantic normalization across effects and open-ended compositions |
 | B. Typed composition | Exact producer/revision/key binding for tab, pinned page, playback, local read and collection outputs; verified prerequisites and transitive invalidation | Typed submission outputs, corrected output rebinding and general independent scheduling |
 | C. Continuation | Explicit pending read/draft continuation and a fresh read proof after a verified navigation correction | General dependency rebinding and safe continuation across other effects |
-| D. Item discovery | Bounded ranked discovery for public result and rendered link groups; overlap proof for supported recycled lists | Broader exact-title/descriptive discovery beyond the initial catalog and more adapters |
+| D. Item discovery | Bounded ranked discovery for public results, video cards and rendered link groups; overlap proof for supported recycled lists | Broader exact-title/descriptive discovery beyond the initial catalog and more adapters |
 | E. Site/document discovery | Distinct public, page-local and validated same-origin GET flows; named-site navigation gates native search | Broader authorized multi-page discovery and verified semantic summary shapes |
-| F. Gmail evidence | Local dated previews, bounded paging, evidence classes, and explicitly reviewed single unread receipt | Progressive evidence review across a shortlist, broader local extraction and complete scan coverage accounting |
+| F. Gmail evidence | Local dated previews, exact Gmail wording, account-bound paging, coverage counts, evidence classes, and explicitly reviewed single unread receipt | Progressive evidence review across a shortlist, broader local extraction and complete scan coverage accounting |
 | G. Provenance | Canonical public search restoration and exact document-bound reuse of still-live public source tabs | General same-tab restoration and ambiguous historical resource selection |
 | H. Dispatch | Dependency and receipt gates, terminal uncertainty for reviewed search/navigation/playback and scroll paths, additional Gmail accounting | Complete audit and unification of remaining legacy and nested effects |
 | I. Diagnostics | Build/contract identity, structural counts and selected terminal/revision events | Complete provider/recovery and terminal-event coverage |
@@ -210,8 +210,8 @@ These entries point to relevant checked-in tests, not live website acceptance. A
 | 3 | Separate tab and search Agents-Kart | Chromium: `context-journal.spec.ts` |
 | 4 | Return and select third result | Chromium analog: return to retained public catalog and select a different ranked link in `public-page-return.spec.ts`; not a universal same-tab guarantee |
 | 5 | YouTube event loop and first video | Chromium: `visible-items.spec.ts` verifies on-page advancing playback and approval |
-| 6 | Fourth video below initial viewport | Bounded runtime discovery test in `runtime.test.ts`; Chromium covers ranked recycled article links in `virtualized-items.spec.ts`, not this exact video scenario |
-| 7 | Typo-heavy fourth-video request | Exact spelling in `ordinal-language.test.ts`; interpretation contract, not browser playback |
+| 6 | Fourth video below initial viewport | Exact lazy fourth-video fixture in `visible-items.spec.ts`; recycled article overlaps separately covered in `virtualized-items.spec.ts` |
+| 7 | Typo-heavy fourth-video request | Exact spelling in `ordinal-language.test.ts` and exact late-rendered playback with approval in `visible-items.spec.ts` |
 | 8 | Gmail companies applied to today | Chromium dated-local-preview flow in `intent-reliability.spec.ts`; separately approved body evidence in `open-mail-evidence.spec.ts`; no full progressive body scan |
 | 9 | NestJS search, list three, open second | Chromium: `reviewed-search-objective.spec.ts` |
 | 10 | Open previously presented item | Chromium: `search-followup.spec.ts`, including DOM reordering |
@@ -230,3 +230,7 @@ Ten additional compound requests in `objective-authority.test.ts` exercise exact
 
 ### Dated Gmail scan coverage
 The coordinated request “Check Gmail and tell me which companies I applied to today” now reuses the active Gmail mailbox, or opens the exact reviewed Gmail destination in a separate tab. A generic “check my emails” request reads only an already active Gmail list; it does not guess a provider. The scan stays within the same Gmail account, list view and document, distinguishes receipt rows dated today from other dates, deduplicates employers, and reports rendered rows that had no readable subject as uninspected. It does not advance an incomplete list past such a row. Browser fixtures cover both the named and generic wording, unreadable rows, and no planner calls. Progressive review of more than one message body remains unimplemented.
+
+
+### Sparse video ranks and lazy playback
+The dynamic YouTube adapter uses recognized result-card positions rather than numbering only valid links. A visible result slot with an ineligible or duplicate destination no longer renumbers later videos. The existing bounded discovery scroll can surface an appended fourth card, then must verify its exact position and obtain the ordinary playback approval. The Chromium fixture exercises the normal and typo-heavy fourth-video requests, and verifies that an off-site second card does not fall through to the third.
