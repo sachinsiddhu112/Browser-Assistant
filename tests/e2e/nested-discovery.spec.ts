@@ -154,6 +154,12 @@ test('Run task reviews a link grounded in its visible same-card description and 
   expect(visits).toEqual([catalog]);
   await site.locator('#description').evaluate(node=>node.textContent='Learn Redis persistence.');
   await run();
+  await site.locator('#description').evaluate(node=>node.replaceWith(node.cloneNode(true)));
+  await review.evaluate((button:HTMLButtonElement)=>button.click());
+  await expect(panel.locator('.result-message')).toContainText('No link opened.');
+  await expect(site).toHaveURL(catalog);
+  expect(visits).toEqual([catalog]);
+  await run();
   await review.evaluate((button:HTMLButtonElement)=>button.click());
   await expect(site).toHaveURL(origin+'/guide');
   await expect(panel.locator('.task-outcome summary')).toContainText('completed (1/1 verified)');
