@@ -17,7 +17,7 @@ const fixture=(options:{tabs?:BrowserTab[];deny?:boolean;drift?:boolean;replace?
  const switchTab=vi.fn();
  const adapter={listTabs:async()=>tabs,getTab:async(id:number)=>tabs.find(tab=>tab.id===id)!,
   bindDocument,executeScript:read,activateTab:switchTab} as unknown as BrowserAdapter;
- const run=()=>compareTabHeadings({adapter,windowId:7,otherIndex:1,signal:new AbortController().signal,
+ const run=(leftIndex?:number)=>compareTabHeadings({adapter,windowId:7,leftIndex,otherIndex:1,signal:new AbortController().signal,
   allowed:async tab=>!options.deny||tab.id===current.id,authorizePage:()=>true,
  });
  return {run,read,switchTab};
@@ -25,9 +25,18 @@ const fixture=(options:{tabs?:BrowserTab[];deny?:boolean;drift?:boolean;replace?
 describe('two-parent local heading comparison',()=>{
  it('requires explicit heading scope and the other tab index, without accepting a trailing effect',()=>{
   expect(tabHeadingComparison('Compare the headings on this page with tab 2')).toEqual({otherIndex:1});
+  expect(tabHeadingComparison('Compare headings in tabs 1 and 2')).toEqual({leftIndex:0,otherIndex:1});
   for(const bad of ['Compare the headings on this page with tab 0','Compare tab 2 and send the result',
    'Compare the headings on this page with tab 2 and click the first match','Compare headings on this page with https://example.org'])
    expect(tabHeadingComparison(bad)).toBeUndefined();
+ });
+ it('never substitutes the active tab for an explicitly numbered source',async()=>{
+  const {run,read,switchTab}=fixture({tabs:[{...current,active:false},other,{id:9,windowId:7,index:2,active:true,url:'https://example.com/unrelated',status:'complete'}]});
+  expect((await run(0)).message).toContain('Only in tab 1: Browser guide');
+  expect(read.mock.calls.map(([options])=>options.target.tabId)).toEqual([5,8,5,8]);
+  expect((await run(1)).outcome.verified).toBe(0);
+  expect(read).toHaveBeenCalledTimes(4);
+  expect(switchTab).not.toHaveBeenCalled();
  });
  it('compares the two typed document receipts without switching tabs',async()=>{
   const {run,switchTab}=fixture();

@@ -32,22 +32,12 @@ export function repairOrdinalGrammar(goal:string){
  return command;
 }
 
-/** Model proposals are suggestions for a new user command, never authority.
- * Keep this fallback narrow and require independently grounded action/rank. */
+/** Detect an explicit but unresolved numeric request for clarification.
+ * This is deliberately looser than the semantic authorization envelope. */
 export function ordinalClarificationAnchor(goal:string){
  if(goal.length>160||forbidden.test(goal)||!/^[a-z0-9\s,.!?]+$/i.test(goal))return;
  const actions=[...goal.matchAll(/\b(play|watch|open|visit|view)\b/gi)];
  const positions=[...goal.matchAll(/\b([1-9]|1[0-2])(?:st|nd|rd|th)?\b/g)];
  if(actions.length!==1||positions.length!==1||!/\b(?:current|this) (?:tab|page)\b/i.test(goal))return;
  return {action:/^(?:play|watch)$/i.test(actions[0][1])?'play' as const:'open' as const,position:Number(positions[0][1])};
-}
-export function validateOrdinalSuggestion(raw:string,anchor:NonNullable<ReturnType<typeof ordinalClarificationAnchor>>){
- try{
-  const proposal:unknown=JSON.parse(raw);
-  if(!proposal||typeof proposal!=='object'||Array.isArray(proposal)||Object.keys(proposal).length!==1||!('command' in proposal)||typeof proposal.command!=='string')return;
-  const match=/^(Play|Open) (?:video|item) ([1-9]|1[0-2]) on this page$/.exec(proposal.command);
-  if(!match||match[1].toLowerCase()!==anchor.action||Number(match[2])!==anchor.position)return;
-  const command=(anchor.action==='play'?'Play video ':'Open item ')+anchor.position+' on this page';
-  return proposal.command===command?command:undefined;
- }catch{return undefined}
 }

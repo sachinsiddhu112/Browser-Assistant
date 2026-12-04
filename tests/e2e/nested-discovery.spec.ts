@@ -15,7 +15,12 @@ test('reveals a distinct descriptive match only in the trusted nested scroller',
  expect(row).toMatchObject({kind:'offscreen',url:'https://example.com/redis',direction:'down',viewportKey:expect.stringMatching(/^container:/)});
  expect(await inspect({...row,viewportKey:'document'})).toEqual({kind:'not_dispatched'});
  expect(await page.evaluate(()=>[scrollY,document.querySelector('#catalog')!.scrollTop])).toEqual([0,0]);
- expect(await inspect(row)).toEqual({kind:'verified'});
+ await page.locator('#catalog').evaluate(el=>el.replaceWith(el.cloneNode(true)));
+ expect(await inspect(row)).toEqual({kind:'not_dispatched'});
+ expect(await page.evaluate(()=>[scrollY,document.querySelector('#catalog')!.scrollTop])).toEqual([0,0]);
+ const replacement=await inspect();
+ expect(replacement.viewportKey).not.toBe(row.viewportKey);
+ expect(await inspect(replacement)).toEqual({kind:'verified'});
  expect(await page.evaluate(()=>[scrollY,document.querySelector('#catalog')!.scrollTop])).toEqual([0,expect.any(Number)]);
  expect(await inspect()).toMatchObject({kind:'rendered',url:'https://example.com/redis'});
 });
@@ -44,4 +49,29 @@ test('expands only the pinned lazy viewport and refuses an identical replacement
  await page.locator('#list').evaluate(el=>el.replaceWith(el.cloneNode(true)));
  expect(await inspect({viewportKey:initial.expansionViewport,prefix:initial.prefix})).toEqual({kind:'not_dispatched'});
  expect(await page.locator('#list').evaluate(el=>el.scrollTop)).toBe(0);
+});
+
+test('a staged follow-up scroll requires the complete confirmed census at dispatch',async({page})=>{
+ const url='https://example.com/stages';
+ await page.route(url,route=>route.fulfill({contentType:'text/html',body:
+  '<main><div id="list" style="height:100px;overflow-y:auto"><a href="/initial">Initial guide</a>'+
+  '<div style="height:800px"></div></div></main>'}));
+ await page.goto(url);
+ await page.addScriptTag({content:'globalThis.findFixture=('+discoverRenderedExactLink.toString()+')'});
+ const inspect=(approved:unknown=null)=>page.evaluate(({url,approved})=>
+  (globalThis as any).findFixture(url,'Missing guide',approved,'title',true),{url,approved});
+ const initial=await inspect();
+ expect(await inspect({viewportKey:initial.expansionViewport,prefix:initial.prefix})).toEqual({kind:'verified'});
+ const list=page.locator('#list');
+ await list.evaluate(el=>el.insertAdjacentHTML('beforeend','<a href="/new">New stage</a>'));
+ const staged=await inspect();
+ expect(staged).toMatchObject({kind:'missing',completePrefix:true,prefix:[initial.prefix[0],expect.any(String)]});
+ const approved={viewportKey:staged.expansionViewport,prefix:staged.prefix,completePrefix:true};
+ const before=await list.evaluate(el=>el.scrollTop);
+ await list.evaluate(el=>el.insertAdjacentHTML('beforeend','<a href="/late">Late mutation</a>'));
+ expect(await inspect(approved)).toEqual({kind:'not_dispatched'});
+ expect(await list.evaluate(el=>el.scrollTop)).toBe(before);
+ await list.evaluate(el=>el.lastElementChild!.remove());
+ expect(await inspect(approved)).toEqual({kind:'verified'});
+ expect(await list.evaluate(el=>el.scrollTop)).toBeGreaterThan(before);
 });

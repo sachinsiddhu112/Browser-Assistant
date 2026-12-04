@@ -7,7 +7,10 @@ import {outcomeReport,type ObjectiveOutcome,type TaskOutcomeReport} from './outc
 import {ObjectiveOutputStore} from './objective-output-store';
 
 export function tabHeadingComparison(goal:string){
- const match=/^(?:please\s+)?compare (?:the )?(?:headings|topics) (?:on|of) (?:this|the current) page (?:with|to|against) (?:those (?:on|in) )?tab ([1-9]\d?)[.!?]?$/i.exec(goal.trim());
+ const command=goal.trim();
+ const two=/^(?:please\s+)?compare (?:the )?(?:headings|topics) (?:in|on|of) tabs? ([1-9]\d?) (?:and|with|against) (?:tab )?([1-9]\d?)[.!?]?$/i.exec(command);
+ if(two)return {leftIndex:Number(two[1])-1,otherIndex:Number(two[2])-1};
+ const match=/^(?:please\s+)?compare (?:the )?(?:headings|topics) (?:on|of) (?:this|the current) page (?:with|to|against) (?:those (?:on|in) )?tab ([1-9]\d?)[.!?]?$/i.exec(command);
  if(!match)return;
  return {otherIndex:Number(match[1])-1};
 }
@@ -33,13 +36,14 @@ export function captureTabHeadings(url:string){
 type HeadingReceipt={producer:'o1'|'o2';revision:1;page:z.infer<typeof PageEvidence>;observationId:string;headings:string[]};
 type ReadResult={message:string;outcome:TaskOutcomeReport};
 type Input={
- adapter:BrowserAdapter;windowId:number;otherIndex:number;signal:AbortSignal;
+ adapter:BrowserAdapter;windowId:number;leftIndex?:number;otherIndex:number;signal:AbortSignal;
  allowed(tab:BrowserTab):Promise<boolean>;
  authorizePage(page:z.infer<typeof PageEvidence>,url:string):boolean;
 };
-export async function compareTabHeadings({adapter,windowId,otherIndex,signal,allowed,authorizePage}:Input):Promise<ReadResult>{
+export async function compareTabHeadings({adapter,windowId,leftIndex,otherIndex,signal,allowed,authorizePage}:Input):Promise<ReadResult>{
+ const leftLabel=leftIndex===undefined?'on the current page':'in tab '+(leftIndex+1);
  const outcomes:ObjectiveOutcome[]=[
-  {id:'o1',label:'Read headings on the current page',requirement:'observed_page_summarized',dependsOn:[],mandatory:true,status:'pending',revision:1,checks:0},
+  {id:'o1',label:'Read headings '+leftLabel,requirement:'observed_page_summarized',dependsOn:[],mandatory:true,status:'pending',revision:1,checks:0},
   {id:'o2',label:'Read headings in tab '+(otherIndex+1),requirement:'observed_page_summarized',dependsOn:[],mandatory:true,status:'pending',revision:1,checks:0},
   {id:'o3',label:'Compare both verified heading sets',requirement:'requested_criteria_satisfied',dependsOn:['o1','o2'],mandatory:true,status:'pending',revision:1,checks:0},
  ];
@@ -52,10 +56,11 @@ export async function compareTabHeadings({adapter,windowId,otherIndex,signal,all
  try{
   signal.throwIfAborted();
   const tabs=await adapter.listTabs({windowId});
-  const actives=tabs.filter(tab=>tab.active),targets=tabs.filter(tab=>tab.index===otherIndex);
-  if(actives.length!==1||targets.length!==1||actives[0].id===targets[0].id)
-   return stopped('Choose a different tab number in this Chrome window. No tab was read or switched.');
-  const pairs:[BrowserTab,BrowserTab]=[actives[0],targets[0]];
+  const leftTabs=tabs.filter(tab=>leftIndex===undefined?tab.active:tab.index===leftIndex);
+  const rightTabs=tabs.filter(tab=>tab.index===otherIndex);
+  if(leftTabs.length!==1||rightTabs.length!==1||leftTabs[0].id===rightTabs[0].id)
+   return stopped('Choose two different tabs in this Chrome window. No tab was read or switched.');
+  const pairs:[BrowserTab,BrowserTab]=[leftTabs[0],rightTabs[0]];
   if(pairs.some(tab=>!safe(tab))||!await allowed(pairs[0])||!await allowed(pairs[1]))
    return stopped('Both tabs must be eligible public HTTPS pages with website access already granted. No tab was read or switched.');
   const checkTabs=async()=>{
@@ -129,7 +134,7 @@ export async function compareTabHeadings({adapter,windowId,otherIndex,signal,all
   outcomes[2].status='verified';outcomes[2].checks=1;
   outcomes[2].evidence={kind:'read',revision:1,attempt:1,observationId:crypto.randomUUID()};
   return {message:[line('Shared headings',left.headings.filter(text=>other.has(key(text)))),
-   line('Only on the current page',left.headings.filter(text=>!other.has(key(text)))),
+   line('Only '+leftLabel,left.headings.filter(text=>!other.has(key(text)))),
    line('Only in tab '+(otherIndex+1),right.headings.filter(text=>!active.has(key(text)))),
    'Compared up to eight rendered headings per page. No tab was switched.'].join('\n'),outcome:outcomeReport(outcomes)};
  }catch{

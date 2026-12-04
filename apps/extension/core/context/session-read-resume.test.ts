@@ -1,5 +1,6 @@
 import {expect,it} from 'vitest';
-import {eligibleReadClause,eligibleReadSuccessor,promoteReadSuccessor,rearmEmptyRead,readResumeCheckpoint,readResumeCommand} from './session-read-resume';
+import {eligibleReadClause,eligibleReadSuccessor,eligibleReadSuccessors,promoteReadSuccessor,rearmEmptyRead,readResumeCheckpoint,readResumeCommand} from './session-read-resume';
+import {bindObjectiveAuthority,localObjectiveProposal} from '../agent/objective-authority';
 import {readOnlyContinuationObjective} from './read-only-continuation';
 
 it('recognizes bounded explicit resume, not an instruction with a new effect',()=>{
@@ -45,4 +46,35 @@ it('retains only a self-contained matching read clause and the correct recent ch
  expect(retry).toMatchObject({receiptTurnId:row.turnId,turnId:newTurn,savedAt:row.savedAt});
  expect(rearmEmptyRead(retry,crypto.randomUUID(),objective)).toBeUndefined();
  expect(rearmEmptyRead(checked,newTurn,readOnlyContinuationObjective('Summarize this page','summarize_page')!)).toBeUndefined();
+});
+
+it('pins and promotes a bounded ordered chain without carrying a retry or extending expiry',()=>{
+ const find=(term:string,id:string,dependsOn:string[])=>({
+  ...readOnlyContinuationObjective('Find '+term+' on this page','summarize_page')!,id,dependsOn,
+ });
+ const first=find('one','o1',[]),second=find('two','o2',['o1']),third=find('three','o3',['o2']),fourth=find('four','o4',['o3']);
+ const chain=eligibleReadSuccessors([first,second,third,fourth],first);
+ expect(chain.map(r=>r.objective.id)).toEqual(['o2','o3']);
+ expect(eligibleReadSuccessors([first,second,fourth,third],first).map(r=>r.objective.id)).toEqual(['o2']);
+ expect(eligibleReadSuccessors([first,second,third,{...fourth,dependsOn:['o2']}],first).map(r=>r.objective.id)).toEqual(['o2']);
+ const session={taskId:crypto.randomUUID(),conversationId:crypto.randomUUID(),turnId:crypto.randomUUID(),savedAt:1,durable:true};
+ const pins=chain.map(({isolated,objective},i)=>({...isolated,objectiveId:objective.id,fingerprint:String(i+1).repeat(64)}));
+ const checkpoint={...session,...eligibleReadClause(first)!,objectiveId:'o1',fingerprint:'0'.repeat(64),
+  receiptTurnId:crypto.randomUUID(),next:pins[0],following:[pins[1]]};
+ expect(readResumeCheckpoint(checkpoint,session,200)?.row.following).toEqual([pins[1]]);
+ expect(readResumeCheckpoint({...checkpoint,following:[pins[0]]},session,200)).toBeUndefined();
+ expect(readResumeCheckpoint({...checkpoint,next:undefined},session,200)).toBeUndefined();
+ const turnId=crypto.randomUUID();
+ const promoted=promoteReadSuccessor(checkpoint,turnId,'o1',pins[0].fingerprint)!;
+ expect(promoted).toEqual({...session,...pins[0],turnId,next:pins[1]});
+ expect(promoteReadSuccessor(promoted,crypto.randomUUID(),'o2',pins[1].fingerprint)).toMatchObject({
+  ...pins[1],savedAt:session.savedAt,durable:true,
+ });
+});
+
+it('finds the same three-read chain from the canonical numbered local objective compiler',()=>{
+ const goal='1. Open https://example.com/notes in this tab; 2. Find useEffect on this page; 3. Find cleanup guidance on this page; 4. Find subscription teardown on this page';
+ const graph=bindObjectiveAuthority(localObjectiveProposal(goal)!,goal,()=> 'site-1');
+ expect(graph.map(o=>o.authority.kind)).toEqual(['navigate','page_discovery','page_discovery','page_discovery']);
+ expect(eligibleReadSuccessors(graph,graph[1]).map(r=>r.objective.id)).toEqual(['o3','o4']);
 });

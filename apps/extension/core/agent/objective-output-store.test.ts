@@ -114,3 +114,41 @@ it('rebinds a fresh corrected page only to its original read and never accepts a
  expect(store.rebindCorrectedRead('o3',ref,verified)).toBeUndefined();
  expect(store.rebindCorrectedRead('o2',ref,new Set())).toBeUndefined();
 });
+
+it('does not grant input or publishing authority from post-validation graph mutations',()=>{
+ const candidate=structuredClone(graph);
+ const unknown:BoundObjective={id:'o3',requirement:'open_link',dependsOn:[],source:'Open another item',
+  authority:{kind:'item' as const,action:'open' as const,position:1,placement:'current' as const}};
+ const mutable=[...candidate,unknown];
+ const store=new ObjectiveOutputStore(taskId,mutable);
+ const verified=new Set(['o1']);
+ mutable[0].requirement='summarize_page';
+ mutable[0].authority={kind:'summary'};
+ mutable[1].input={...mutable[1].input!,revision:2};
+ mutable[2]={...unknown,dependsOn:['o1'],input:graph[1].input!};
+ expect(()=>store.publish({...output,outputKey:'read_page',read:{kind:'page_summary',count:1},
+  page:{tabId:1,windowId:1,documentId:'doc',sourceKey:'a'.repeat(64)}},verified)).toThrow();
+ store.publish(output,verified);
+ expect(store.resolve('o2',graph[1].input!,verified)).toEqual(output);
+ expect(store.resolve('o2',mutable[1].input!,verified)).toBeUndefined();
+ expect(store.resolve('o3',graph[1].input!,verified)).toBeUndefined();
+});
+
+it('restricts a section-derived search declaration to its exact named summary producer',()=>{
+ const producer:BoundObjective={id:'o1',requirement:'summarize_page',dependsOn:[],source:'Summarize the React hooks section',
+  authority:{kind:'summary',heading:'React hooks',count:3}};
+ const consumer:BoundObjective={id:'o2',requirement:'catalog_search',dependsOn:['o1'],source:'Find tutorials about that section',
+  authority:{kind:'search',engine:'youtube',placement:'new',query:'React hooks tutorials',section:{producer:'o1',heading:'React hooks'}},
+  input:{type:'objective_output',objectiveId:'o1',revision:1,outputKey:'read_page'}};
+ const reads=[producer,consumer];
+ const store=new ObjectiveOutputStore(taskId,reads),verified=new Set(['o1']);
+ const section:VerifiedObjectiveOutput={taskId,objectiveId:'o1',actionId:1,revision:1,observationId:'doc',outputKey:'read_page',
+  page:{tabId:1,windowId:1,documentId:'doc',sourceKey:'a'.repeat(64)},read:{kind:'section_summary',count:3,topicKey:'b'.repeat(64)}};
+ expect(()=>store.publish({...section,read:{kind:'page_summary',count:3}},verified)).toThrow();
+ expect(()=>store.publish({...section,read:{kind:'section_summary',count:2}},verified)).toThrow();
+ store.publish(section,verified);
+ expect(store.resolve('o2',consumer.input!,verified)).toEqual(section);
+ expect(()=>new ObjectiveOutputStore(taskId,[{...producer,authority:{kind:'page_discovery',query:'React hooks'}},consumer])).toThrow();
+ expect(()=>new ObjectiveOutputStore(taskId,[{...producer,authority:{kind:'summary',heading:'Other topic',count:3}},consumer])).toThrow();
+ expect(()=>new ObjectiveOutputStore(taskId,[{...producer,authority:{kind:'summary',heading:'React hooks',count:3,paragraphsOnly:true}},consumer])).toThrow();
+});

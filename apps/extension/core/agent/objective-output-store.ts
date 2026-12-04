@@ -2,13 +2,31 @@ import {ObjectiveOutputReference,VerifiedObjectiveOutput,type ObjectiveOutputRef
 import {validateObjectiveSpecs} from '../context/contracts';
 import {resourceOutputKind,acceptsResourceOutput,objectiveInputs,type BoundObjective} from './objective-authority';
 
+type Read = Extract<Output,{outputKey:'read_page'}>['read'];
+
+/** A page-bound read is not interchangeable with another read on that page.
+ * Require the verified evidence class and quantity of the producing objective. */
+export function matchesReadOutputCriteria(producer:BoundObjective,read:Read):boolean{
+ const authority=producer.authority;
+ if(authority.kind==='page_discovery')return read.kind==='page_match'&&!read.topicKey;
+ if(authority.kind==='tab_headings')return read.kind==='tab_headings'&&read.count<=8&&!read.topicKey;
+ if(authority.kind!=='summary'||authority.count!==undefined&&read.count!==authority.count)return false;
+ if(authority.paragraphsOnly)return read.kind==='paragraphs'&&!read.topicKey;
+ if(authority.heading||authority.sectionPosition!==undefined)
+  return read.kind==='section_summary'&&(!read.topicKey||!!authority.heading);
+ return read.kind==='page_summary'&&!read.topicKey;
+}
+
 /** Per-run verified output store. No durable references or model-supplied
  * browser handles are accepted. Every output must match its active revision. */
 export class ObjectiveOutputStore{
  private readonly outputs=new Map<string,Output>();
  private readonly revisions=new Map<string,number>();
  private readonly seenActions=new Set<number>();
- constructor(private readonly taskId:string,private readonly graph:readonly BoundObjective[]){
+ private readonly graph:readonly BoundObjective[];
+ constructor(private readonly taskId:string,objectives:readonly BoundObjective[]){
+  // The validated snapshot, not the caller’s mutable plan, owns authority.
+  const graph=this.graph=structuredClone(objectives);
   validateObjectiveSpecs(graph);
   for(const objective of graph){
    const declared=new Set<string>();
@@ -19,7 +37,10 @@ export class ObjectiveOutputStore{
     const ref=ObjectiveOutputReference.parse(input),producer=graph.find(item=>item.id===ref.objectiveId);
     const allowed=ref.outputKey==='collection'?objective.authority.kind==='item'&&producer?.requirement==='list_items':
      !!producer&&resourceOutputKind(producer)===ref.outputKey&&acceptsResourceOutput(objective,ref.outputKey);
-    if(!allowed||headingComparison!==(producer?.authority.kind==='tab_headings')||
+    const section=objective.authority.kind==='search'?objective.authority.section:undefined;
+    const matchesSectionSource=!section||ref.outputKey!=='read_page'||section.producer===ref.objectiveId&&
+     producer?.authority.kind==='summary'&&!producer.authority.paragraphsOnly&&producer.authority.heading===section.heading;
+    if(!allowed||!matchesSectionSource||headingComparison!==(producer?.authority.kind==='tab_headings')||
      !objective.dependsOn.includes(ref.objectiveId)||!this.revisions.has(ref.objectiveId)||ref.revision!==1||
      declared.has(ref.objectiveId+':'+ref.outputKey))throw Error('Invalid declared objective input');
     declared.add(ref.objectiveId+':'+ref.outputKey);
@@ -51,8 +72,7 @@ export class ObjectiveOutputStore{
   const output=VerifiedObjectiveOutput.parse(value);
   const producer=this.graph.find(o=>o.id===output.objectiveId);
   if(output.taskId!==this.taskId||output.revision!==this.revisions.get(output.objectiveId)||(!producer||(output.outputKey==='collection'?producer.requirement!=='list_items':resourceOutputKind(producer)!==output.outputKey))||
-   output.outputKey==='read_page'&&((output.read.kind==='tab_headings')!==(producer.authority.kind==='tab_headings')||
-    output.read.kind==='tab_headings'&&(output.read.count>8||output.read.topicKey!==undefined))||
+   output.outputKey==='read_page'&&!matchesReadOutputCriteria(producer,output.read)||
    !this.dependenciesVerified(output.objectiveId,verified)||this.outputs.has(output.objectiveId)||this.seenActions.has(output.actionId))throw Error('Invalid verified objective output');
   this.outputs.set(output.objectiveId,structuredClone(output));this.seenActions.add(output.actionId);
  }

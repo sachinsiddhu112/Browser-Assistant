@@ -170,6 +170,9 @@ test('ambiguous Gmail previews lead only to separately reviewed local body evide
     <span class="y2">We received your application. PRIVATE-PREVIEW-FIXTURE</span><time datetime="${today}">Today</time></td></tr>
     <tr class="zA zE"><td><a href="#inbox/completeThread001"><span class="bog">Application received: Verified Corp</span></a>
     <time datetime="${today}">Today</time></td></tr>
+    <tr class="zA zE"><td><span class="bog">Application received: Disputed Corp</span>
+    <span class="y2">Thank you for applying to Rival Corp.</span>
+    <span class="xW" aria-label="Today, 9:00 AM">9:00 AM</span></td></tr>
    </table></main>
    <script>
     window.opens=0;
@@ -190,6 +193,8 @@ test('ambiguous Gmail previews lead only to separately reviewed local body evide
   await mail.bringToFront();await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
   await expect(panel.locator('.result-message')).toContainText('Verified Corp');
   await expect(panel.locator('.result-message')).toContainText('Message bodies were not inspected');
+  await expect(panel.locator('.result-message')).toContainText('Conflicting preview evidence: 0 date, 1 employer.');
+  await expect(panel.locator('.result-message')).not.toContainText('Disputed Corp');
   expect(await mail.evaluate(()=>(window as any).opens)).toBe(0);
   await panel.getByRole('button',{name:'Review ambiguous confirmations on this Gmail page'}).evaluate((el:HTMLButtonElement)=>el.click());
   const review=panel.getByRole('region',{name:'Gmail confirmation review'});
@@ -199,6 +204,8 @@ test('ambiguous Gmail previews lead only to separately reviewed local body evide
   expect(await mail.evaluate(()=>(window as any).opens)).toBe(0);
   await review.getByRole('button',{name:'Open this message'}).evaluate((el:HTMLButtonElement)=>el.click());
   await expect(panel.locator('.result-message')).toContainText('Verified Corp, Example Labs');
+  await expect(panel.locator('.result-message')).toContainText('The original scan checked 3 previews across 1 page.');
+  await expect(panel.locator('.result-message')).toContainText('1 possible confirmation body was not opened.');
   await expect(mail).toHaveURL(inbox+'/ambiguousThread01');
   expect(await mail.evaluate(()=>(window as any).opens)).toBe(1);
   const state=await panel.evaluate(async()=>({calls:(globalThis as any).mailRequests,session:await chrome.storage.session.get(null)}));

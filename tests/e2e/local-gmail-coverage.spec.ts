@@ -144,3 +144,31 @@ test('Gmail range update and reordered source rows cannot settle an Older click'
  expect(reconcilesApplicationPage(before,after)).toBe(true);
  expect(after.companies).toEqual(['New Labs','Next Systems']);
 });
+
+test('Gmail only accepts explicit relative dates from visible message timestamp evidence',async({page})=>{
+ await page.clock.setFixedTime(new Date(2026,11,3,12));
+ const subject=(name:string,stamp:string,snippet='')=>
+  '<tr class="zA"><td><span class="bog">Application received: '+name+'</span>'+
+  '<span class="y2">'+snippet+'</span><span class="xW">'+stamp+'</span></td></tr>';
+ await page.route('https://mail.google.com/**',route=>route.fulfill({contentType:'text/html; charset=utf-8',body:
+  '<main><table>'+
+  subject('Relative Labs','Today, 9:20 AM')+
+  subject('Label Works','<span aria-label="Today at 18:45">6:45 PM</span>')+
+  subject('Previous Corp','<span title="Yesterday, 9:20 AM">9:20 AM</span>')+
+  subject('Conflicting Date Co','<time datetime="2026-12-02">Yesterday</time><span title="Today, 9:20 AM">Today</span>')+
+  subject('Bare Clock Corp','9:30 AM')+
+  subject('Spoofed Receipt','9:30 AM','<time datetime="2026-12-03">Today</time>')+
+  subject('Hidden Label Corp','<span hidden title="Today">9:30 AM</span>')+
+  subject('Conflicting Employer Co','Today','Thank you for applying to Different Corp.')+
+  '</table></main>'}));
+ await page.goto(url);await install(page);
+ const capture=()=>page.evaluate(({url,today})=>(globalThis as any).verifyMail(url,today),{url,today});
+ const evidence=await capture();
+ expect(evidence).toMatchObject({
+  companies:['Relative Labs','Label Works'],scanned:8,verifiedReceiptRows:2,
+  otherDateReceipts:1,missingDate:4,missingEmployer:1,conflictingDates:1,conflictingEmployers:1
+ });
+ expect(JSON.stringify(evidence)).not.toMatch(/Spoofed Receipt|Different Corp|Hidden Label Corp/);
+ await page.clock.setFixedTime(new Date(2026,11,4,0,1));
+ expect(await capture()).toMatchObject({companies:[],otherDateReceipts:1});
+});

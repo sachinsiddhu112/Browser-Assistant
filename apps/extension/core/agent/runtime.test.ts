@@ -947,7 +947,7 @@ it('records an acknowledged legacy handoff without crediting its browser objecti
  expect(input.decide).toHaveBeenCalledTimes(1);
 });
 
-it.each(['verified','missing-topic','stale','no-receipt'] as const)('dispatches related search only from a %s typed section output',async mode=>{
+it.each(['verified','missing-topic','stale','no-receipt','wrong-kind','wrong-count'] as const)('dispatches related search only from a %s typed section output',async mode=>{
  const {localObjectiveProposal,bindObjectiveAuthority}=await import('./objective-authority');
  const {input}=fixture([]);
  const goal='Summarize the section about useEffect in two points; then search YouTube for tutorials about that section in a new tab';
@@ -956,7 +956,7 @@ it.each(['verified','missing-topic','stale','no-receipt'] as const)('dispatches 
  const outcome=await runBrowserAgent({...input,goal,modelObjectives:plan,
   summarizePage:async()=> 'A summary of the verified section',
   captureResourceOutput:async()=>mode==='no-receipt'?undefined:{outputKey:'read_page',page,
-   read:{kind:'section_summary',count:2,...(mode==='missing-topic'?{}:{topicKey:'b'.repeat(64)})}},
+   read:{kind:mode==='wrong-kind'?'page_summary':'section_summary',count:mode==='wrong-count'?1:2,...(mode==='missing-topic'?{}:{topicKey:'b'.repeat(64)})}},
   validateResourceOutput:async()=>mode!=='stale'});
  expect(input.decide).not.toHaveBeenCalled();
  if(mode==='verified'){
@@ -966,6 +966,10 @@ it.each(['verified','missing-topic','stale','no-receipt'] as const)('dispatches 
  }else{
   expect(input.tools.youtube_search).not.toHaveBeenCalled();
   expect(outcome).not.toMatchObject({outcome:{status:'completed'}});
+  if(mode==='wrong-kind'||mode==='wrong-count'){
+   expect(outcome).toMatchObject({outcome:{verified:0}});
+   expect(JSON.stringify(outcome)).toContain('did not match the requested kind or quantity');
+  }
  }
 });
 

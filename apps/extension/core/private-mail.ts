@@ -146,6 +146,7 @@ export function applicationMailboxAdvance(source:string,current:string,page:numb
 export type VisibleApplicationReview={
  windowId:number;tabId:number;documentId:string;url:string;date:string;fingerprint:string;
  limit:1|2|3;previewEmployers:readonly string[];
+ previewCoverage?:{scanned:number;pages:number;ambiguous:number;uninspected:number;moreOrEarlier:boolean};
  targets?:readonly {pageUrl:string;review:UnreadReview}[];
 };
 export type UnreadReview={url:string;subject:string;binding?:string};
@@ -180,7 +181,7 @@ export function verifiedApplicationReviewTargets(
 type ReviewCapture={kind:'candidate';review:UnreadReview}|{kind:'shortlist';reviews:UnreadReview[]}|{kind:'clicked'};
 type ProgressiveApplicationReview={limit:number;approved?:UnreadReview|null;inspectOnly?:boolean};
 type ApplicationPageRange={first:number;last:number;total?:number};
-export type ApplicationEvidence={companies:string[];scanned:number;ambiguous:number;missingDate?:number;missingEmployer?:number;unreadable?:number;otherDateReceipts?:number;verifiedReceiptRows?:number;excluded?:{declined:number;recruiting:number;other:number};hasMore:boolean;fingerprint:string;rowFingerprint?:string;advanced?:true;review?:ReviewCapture;coverage?:{rendered:number;uninspected:number;duplicate:number;expected?:number;range?:ApplicationPageRange}};
+export type ApplicationEvidence={companies:string[];scanned:number;ambiguous:number;missingDate?:number;missingEmployer?:number;conflictingDates?:number;conflictingEmployers?:number;unreadable?:number;otherDateReceipts?:number;verifiedReceiptRows?:number;excluded?:{declined:number;recruiting:number;other:number};hasMore:boolean;fingerprint:string;rowFingerprint?:string;advanced?:true;review?:ReviewCapture;coverage?:{rendered:number;uninspected:number;duplicate:number;expected?:number;range?:ApplicationPageRange}};
 
 /** After an Older click, a visible Gmail range must prove the exact next
  * window. Fixtures/UI states without a prior range fall back to the
@@ -220,7 +221,15 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
   return Number.isFinite(parsed.getTime())&&parsed.toISOString().slice(0,10)===value;
  };
  if(!isCalendarDay(today))return null;
- const dateKey=(raw:string)=>{
+ // Relative labels are usable only while the request's calendar day still matches
+ // this local document's calendar. They are not a fallback for bare clock times.
+ const sameLocalDay=day(new Date())===today;
+ const yesterday=new Date(today+'T00:00:00.000Z');
+ yesterday.setUTCDate(yesterday.getUTCDate()-1);
+ const yesterdayKey=yesterday.toISOString().slice(0,10);
+ const dateKey=(raw:string,relative:boolean)=>{
+  const relativeLabel=relative&&sameLocalDay&&/^(today|yesterday)(?:(?:[, ]+| at )(?:(?:0?[1-9]|1[0-2]):[0-5]\d(?:[:][0-5]\d)?\s*[ap]m|(?:[01]?\d|2[0-3]):[0-5]\d(?:[:][0-5]\d)?))?$/i.exec(raw);
+  if(relativeLabel)return relativeLabel[1].toLowerCase()==='today'?today:yesterdayKey;
   if(isCalendarDay(raw))return raw;
   if(/^\d{4}-\d{2}-\d{2}T/.test(raw)){
    const time=new Date(raw);
@@ -238,7 +247,7 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
   if(isCalendarDay(key))return key;
  };
  const named=new Map<string,string>();
- let scanned=0,ambiguous=0,missingDate=0,missingEmployer=0,unreadable=0,otherDateReceipts=0,verifiedReceiptRows=0;
+ let scanned=0,ambiguous=0,missingDate=0,missingEmployer=0,conflictingDates=0,conflictingEmployers=0,unreadable=0,otherDateReceipts=0,verifiedReceiptRows=0;
  let rendered=0,duplicate=0,uninspected=0;
 
  const excluded={declined:0,recruiting:0,other:0};
@@ -353,14 +362,23 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
   if(threadId&&(rowCounts.get(threadId)??0)>1){duplicate++;uninspected++;continue}
   scanned++;
   const keys=new Set<string>(), dateProof:string[]=[];
-  for(const node of Array.from(row.querySelectorAll(openedMessage?'time[datetime],.g3[title],.g3[aria-label]':'time[datetime],.xW [title],.xW[title],.xW [aria-label],.xW[aria-label]')).slice(0,12)){
-   if(bodySource?.node.contains(node)||typeof node.getBoundingClientRect==='function'&&!visible(node))continue;
-   for(const attr of ['datetime','title','aria-label']){
-    const raw=(node.getAttribute(attr)??'').trim().slice(0,130);
-    if(raw){fingerprint(attr+':'+raw+'\u001d');if(progressive)dateProof.push(attr+':'+raw)}
-    const key=dateKey(raw);
+  const dateNodes=row.querySelectorAll(openedMessage?'time[datetime],.g3':'time[datetime],.xW,.xW [title],.xW [aria-label]');
+  // Refuse dense or injected date metadata instead of silently ignoring evidence after the cap.
+  const tooManyDateNodes=dateNodes.length>12;
+  for(const node of Array.from(dateNodes).slice(0,12)){
+   if(bodySource?.node.contains(node)||node.closest?.('.bog,.y2,[data-thread-subject],blockquote,.gmail_quote,[data-private],[data-sensitive]')||
+      typeof node.getBoundingClientRect==='function'&&!visible(node))continue;
+   const timestampLabel=!!node.closest?.(openedMessage?'.g3':'.xW');
+   const direct=timestampLabel?Array.from(node.childNodes).filter(child=>child.nodeType===3).map(child=>child.textContent).join(' '):'';
+   const observe=(kind:string,value:string,relative:boolean)=>{
+    const raw=value.trim().replace(/\s+/g,' ');
+    if(!raw||raw.length>130)return;
+    fingerprint(kind+':'+raw+'\u001d');if(progressive)dateProof.push(kind+':'+raw);
+    const key=dateKey(raw,relative);
     if(key)keys.add(key);
-   }
+   };
+   for(const attr of ['datetime','title','aria-label'])observe(attr,node.getAttribute(attr)??'',attr!=='datetime'&&timestampLabel);
+   if(timestampLabel)observe('rendered',direct,true);
   }
   const preview=subject+' '+snippet;
   // A copied receipt sentence in a later recruiting update or rejection is
@@ -391,8 +409,8 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
    candidates.push({node:anchor,review:{url,subject,binding}});
   };
   // A bare clock time or conflicting dates cannot verify the requested day.
-  const key=keys.size===1?[...keys][0]:undefined;
-  if(!key){ambiguous++;missingDate++;considerReview();continue}
+  const key=keys.size===1&&!tooManyDateNodes?[...keys][0]:undefined;
+  if(!key){ambiguous++;missingDate++;if(keys.size>1)conflictingDates++;considerReview();continue}
   if(key!==today){otherDateReceipts++;continue}
   const employers=new Map<string,string>();
   const acceptEmployer=(name:string)=>{
@@ -415,7 +433,9 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
    ];
    for(const name of names)acceptEmployer(name[1]);
   }
-  if(employers.size!==1||bodySource?.structuredConflict){ambiguous++;missingEmployer++;considerReview();continue}
+  if(employers.size!==1||bodySource?.structuredConflict){
+   ambiguous++;missingEmployer++;if(employers.size>1||bodySource?.structuredConflict)conflictingEmployers++;considerReview();continue;
+  }
   verifiedReceiptRows++;
   for(const [id,company] of employers)named.set(id,company);
  }
@@ -437,7 +457,7 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
  fingerprint(rangeText+'|'+rendered+'|'+uninspected);
  const page=String(hash>>>0);
  for(const c of JSON.stringify(rowKeys.sort()))rowHash=Math.imul(rowHash^c.charCodeAt(0),16777619);
- const result={companies:[...named.values()].slice(0,30),scanned,ambiguous,missingDate,missingEmployer,unreadable,otherDateReceipts,verifiedReceiptRows,excluded,hasMore:hasMore||named.size>30,fingerprint:page,rowFingerprint:String(rowHash>>>0),coverage:{rendered,uninspected,duplicate,...range?{range,expected}:{}}};
+ const result={companies:[...named.values()].slice(0,30),scanned,ambiguous,missingDate,missingEmployer,conflictingDates,conflictingEmployers,unreadable,otherDateReceipts,verifiedReceiptRows,excluded,hasMore:hasMore||named.size>30,fingerprint:page,rowFingerprint:String(rowHash>>>0),coverage:{rendered,uninspected,duplicate,...range?{range,expected}:{}}};
  if(progressive){
   if(rendered>150)return null;
   const unique=candidates.filter(({review})=>rowUrls.get(review.url)===1&&

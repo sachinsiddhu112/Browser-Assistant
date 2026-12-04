@@ -15,6 +15,7 @@ const checkpointSchema=readSchema.extend({
  savedAt:z.number().int().nonnegative(),durable:z.boolean(),
  receiptTurnId:z.string().uuid().optional(),
  next:readSchema.optional(),
+ following:z.array(readSchema).min(1).max(1).optional(),
 }).strict();
 export type SessionReadCheckpoint=z.infer<typeof checkpointSchema>;
 
@@ -45,12 +46,28 @@ export function eligibleReadSuccessor(graph:readonly BoundObjective[],current:Bo
  return isolated?{objective:next,isolated}:undefined;
 }
 
+/** Freeze at most two adjacent read successors, in graph order. Each
+ * later step remains unusable until its own predecessor has been verified. */
+export function eligibleReadSuccessors(graph:readonly BoundObjective[],current:BoundObjective){
+ const successors:NonNullable<ReturnType<typeof eligibleReadSuccessor>>[]=[];
+ const seen=new Set([current.id]);
+ for(let i=0;i<2;i++){
+  const next=eligibleReadSuccessor(graph,current);
+  if(!next||seen.has(next.objective.id))break;
+  seen.add(next.objective.id);
+  successors.push(next);
+  current=next.objective;
+ }
+ return successors;
+}
+
 export function promoteReadSuccessor(row:SessionReadCheckpoint,turnId:string,verifiedObjectiveId:string,verifiedFingerprint:string){
- const {next}=row;
+ const {next,following=[]}=row;
  if(!next||row.objectiveId!==verifiedObjectiveId||next.objectiveId===verifiedObjectiveId||
     verifiedFingerprint!==next.fingerprint||readOnlyContinuationObjective(next.command,next.requirement)?.authority.kind!=='page_discovery')return;
  return checkpointSchema.parse({...next,taskId:row.taskId,conversationId:row.conversationId,turnId,
-  savedAt:row.savedAt,durable:row.durable});
+  savedAt:row.savedAt,durable:row.durable,
+  ...(following.length?{next:following[0]}:{})});
 }
 
 /** A short local copy of the exact already-authorized isolated read clause.
@@ -68,11 +85,14 @@ export function readResumeCheckpoint(raw:unknown,scope:{conversationId?:string;t
  const checked=checkpointSchema.safeParse(raw);
  if(!checked.success)return;
  const row=checked.data;
+ const queue=[...(row.next?[row.next]:[]),...(row.following??[])];
+ const ids=new Set([row.objectiveId,...queue.map(step=>step.objectiveId)]);
+ if(row.following&&!row.next||ids.size!==queue.length+1)return;
  if(scope.conversationId!==row.conversationId||scope.turnId!==row.turnId||scope.durable!==row.durable||
    row.savedAt>now||now-row.savedAt>lifetime||contextText(row.command)!==row.command||
    !readOnlyContinuationObjective(row.command,row.requirement)||
-   row.next&&(row.next.objectiveId===row.objectiveId||contextText(row.next.command)!==row.next.command||
-    readOnlyContinuationObjective(row.next.command,row.next.requirement)?.authority.kind!=='page_discovery'))return;
+   queue.some(step=>contextText(step.command)!==step.command||
+    readOnlyContinuationObjective(step.command,step.requirement)?.authority.kind!=='page_discovery'))return;
  const selection:ReadOnlySelection={taskId:row.taskId,requirement:row.requirement};
  return {row,selection};
 }

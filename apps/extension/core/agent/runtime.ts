@@ -1,7 +1,7 @@
 import {correctedReadChain} from '../context/read-only-continuation';
 import {SECTION_LINK_OPERATION} from '../context/contracts';
 import {BrowserResourceOutput,type AgentContext,type AgentDecision,type VerifiedObjectiveOutput} from '@browser-assistant/shared';
-import {ObjectiveOutputStore} from './objective-output-store';
+import {ObjectiveOutputStore,matchesReadOutputCriteria} from './objective-output-store';
 import {ExecutableToolRegistry,type ToolHandlers,type ToolOutcome as Outcome,type NavigationCorrection} from './tool-registry';
 import {objectiveInputs,type BoundObjective} from './objective-authority';
 import type {PublicSearchAuthority} from './search-authority';
@@ -619,18 +619,19 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
     }
     return objective.requirement==='summarize_page'?offerSummaryCorrection(objective.id,observation.id,message):result(message,'OUTCOME_UNVERIFIED');
    }
+   const requiresTypedRead=input.modelObjectives?.some(o=>objectiveInputs(o).some(ref=>ref.objectiveId===objective.id&&ref.outputKey==='read_page'));
+   const readCandidate=requiresTypedRead?await input.captureResourceOutput?.('read_page',undefined,observation.id):undefined;
+   input.signal.throwIfAborted();
+   const captured=BrowserResourceOutput.safeParse(readCandidate);
+   const typedRead=captured.success&&captured.data.outputKey==='read_page'?captured.data:undefined;
+   if(readCandidate!==undefined&&(!typedRead||!activeBound||!matchesReadOutputCriteria(activeBound,typedRead.read)))
+    return result('The read evidence did not match the requested kind or quantity. No dependent action ran.','OUTCOME_UNVERIFIED');
    if(sequence!==readSequence)sequence++;
    await journalRead('page_summary',objective.id);
    const receipt=state.verify('page_summary',observation.id,sequence,undefined,false,true);
-   if(input.modelObjectives?.some(o=>objectiveInputs(o).some(ref=>ref.objectiveId===objective.id&&ref.outputKey==='read_page'))){
-    const captured=BrowserResourceOutput.safeParse(await input.captureResourceOutput?.('read_page',undefined,observation.id));
-    if(!captured.success||captured.data.outputKey!=='read_page'){
-     await input.checkpoint({history,inFlight:false,receipt:{actionId:sequence,kind:'page_summary',objectiveId:receipt.objectiveId,read:true}});
-     return result(summary+'\n\nThe read could not be bound to the same document. No later action ran.','BROWSER_CONTEXT_CHANGED');
-    }
-    outputs.publish({...captured.data,taskId:outputTaskId,objectiveId:objective.id,revision:1,actionId:sequence,observationId:observation.id},verifiedIds());
-   }
+   if(typedRead)outputs.publish({...typedRead,taskId:outputTaskId,objectiveId:objective.id,revision:1,actionId:sequence,observationId:observation.id},verifiedIds());
    await input.checkpoint({history,inFlight:false,receipt:{actionId:sequence,kind:'page_summary',objectiveId:receipt.objectiveId,read:true}});
+   if(requiresTypedRead&&!typedRead)return result(summary+'\n\nThe read could not be bound to the same document. No later action ran.','BROWSER_CONTEXT_CHANGED');
    if(!state.current)return result(summary);
    if(state.current.id===objective.id)return result(summary,'OUTCOME_UNVERIFIED');
    // A summary is an observable output; do not lose it if more actions follow.
