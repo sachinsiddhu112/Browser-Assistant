@@ -1,7 +1,7 @@
 import {correctedReadChain} from '../context/read-only-continuation';
 import {SECTION_LINK_OPERATION} from '../context/contracts';
 import {BrowserResourceOutput,type AgentContext,type AgentDecision,type VerifiedObjectiveOutput} from '@browser-assistant/shared';
-import {ObjectiveOutputStore,matchesReadOutputCriteria,requiresSameReadSource,sameReadSource} from './objective-output-store';
+import {ObjectiveOutputStore,matchesReadOutputCriteria,requiresSameReadSource,sameReadSource,matchesAllocatedTab} from './objective-output-store';
 import {ExecutableToolRegistry,type ToolHandlers,type ToolOutcome as Outcome,type NavigationCorrection} from './tool-registry';
 import {objectiveInputs,type BoundObjective} from './objective-authority';
 import type {PublicSearchAuthority} from './search-authority';
@@ -940,6 +940,8 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   if(objectiveId&&verifiedIds().has(objectiveId)&&outputKey&&outputKey!=='collection'){
    const captured=BrowserResourceOutput.safeParse(await input.captureResourceOutput?.(outputKey,outcome.browserTabId));
    if(!captured.success||captured.data.outputKey!==outputKey)return result('The action was verified, but its resource could not be bound. No dependent action ran.','OUTCOME_UNVERIFIED');
+   if(captured.data.outputKey==='page'&&!matchesAllocatedTab(captured.data.page,dependencyOutputs))
+    return result('The action was verified, but its page did not belong to the allocated tab. No dependent action ran.','BROWSER_CONTEXT_CHANGED');
    outputs.publish({...captured.data,taskId:outputTaskId,objectiveId,revision:1,actionId:sequence,observationId:observation.id},verifiedIds());
   }
   if(kind==='send_prompt'&&input.verifyPromptResponse)return await verifyAfterSend(receipt);

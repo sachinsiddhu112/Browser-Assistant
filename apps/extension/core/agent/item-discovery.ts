@@ -22,7 +22,10 @@ export class OrdinalDiscovery{
   if(this.clock()-this.started>=8000){this.stopped=true;return 'unavailable'}
   const rows=items.filter(i=>i.collection==='content'&&(scope.kind==='content_link'?i.kind==='link'||i.kind==='card':i.kind===scope.kind));
   // A generic document must expose a real content group before scrolling.
-  if(scope.kind==='content_link'&&!rows.length)return this.ranks.size?'changed':'unavailable';
+  if(scope.kind==='content_link'&&!rows.length){
+   if(this.ranks.size){this.stopped=true;return 'changed'}
+   return 'unavailable';
+  }
   if(new Set(rows.map(i=>i.groupId)).size>1){this.stopped=true;return 'ambiguous'}
   const ranked=rows.some(row=>row.logicalSize!==undefined);
   const first=rows[0];
@@ -39,7 +42,7 @@ export class OrdinalDiscovery{
   const identities=new Set<string>();
   for(const row of rows){
    if(!Number.isSafeInteger(row.position)||row.position<1||row.logicalSize!==undefined&&row.position>row.logicalSize||fresh.has(row.position)){this.stopped=true;return 'ambiguous'}
-   const key=JSON.stringify([row.url,row.title.normalize('NFKC').trim()]);
+   const key=JSON.stringify([row.kind,row.url,row.title.normalize('NFKC').trim()]);
    if(identities.has(key)){this.stopped=true;return 'ambiguous'}
    identities.add(key);
    fresh.set(row.position,key);

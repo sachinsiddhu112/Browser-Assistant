@@ -101,3 +101,15 @@ it('does not grant selection authority to a late target outside the discovery li
  expect(discovery.inspect(scope,[...prefix,item(4)])).toBe('unavailable');
  expect(discovery.reserve(scope,prefix)).toBe(false);
 });
+
+it('seals a lost content group and rejects changed item kinds even when title and URL survive',()=>{
+ const initial=[ranked(1),ranked(2),ranked(3)];
+ const lost=new OrdinalDiscovery();
+ expect(lost.reserve(virtualScope,initial)).toBe(true);
+ expect(lost.inspect(virtualScope,[])).toBe('changed');
+ expect(lost.inspect(virtualScope,[...initial,ranked(4)])).toBe('changed');
+ const replaced=new OrdinalDiscovery();
+ expect(replaced.reserve(virtualScope,initial)).toBe(true);
+ expect(replaced.inspect(virtualScope,[ranked(3,{kind:'link'}),ranked(4)])).toBe('changed');
+ expect(replaced.reserve(virtualScope,initial)).toBe(false);
+});

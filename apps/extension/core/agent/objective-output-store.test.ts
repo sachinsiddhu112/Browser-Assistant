@@ -207,3 +207,25 @@ it('rejects duplicate collection identities even with distinct IDs and ranks',()
  expect(()=>store.publish(output,verified)).not.toThrow();
  expect(store.resolve('o2',graph[1].input!,verified)).toEqual(output);
 });
+
+it('binds a search landing to the exact allocated tab before it can authorize a read',()=>{
+ const ref={type:'objective_output' as const,objectiveId:'o1',revision:1,outputKey:'tab' as const};
+ const pageRef={type:'objective_output' as const,objectiveId:'o2',revision:1,outputKey:'page' as const};
+ const chain:BoundObjective[]=[
+  {id:'o1',requirement:'tab',dependsOn:[],source:'Open a new tab',authority:{kind:'tab',operation:'new'}},
+  {id:'o2',requirement:'catalog_search',dependsOn:['o1'],source:'Search Google for React in this tab',authority:{kind:'search',engine:'google',query:'React',placement:'current'},input:ref},
+  {id:'o3',requirement:'summarize_page',dependsOn:['o2'],source:'Find React on this page',authority:{kind:'page_discovery',query:'React'},input:pageRef},
+ ];
+ const store=new ObjectiveOutputStore(taskId,chain),verified=new Set(['o1','o2']);
+ const tab={tabId:5,windowId:1};
+ const base={taskId,revision:1,observationId:'obs'};
+ const page={...base,objectiveId:'o2',actionId:2,outputKey:'page' as const,page:{...tab,documentId:'new-doc',sourceKey:'a'.repeat(64)}};
+ expect(()=>store.publish(page,verified)).toThrow('Invalid verified allocated tab source');
+ store.publish({...base,objectiveId:'o1',actionId:1,outputKey:'tab',tab},verified);
+ for(const mutation of [{tabId:6},{windowId:2}]){
+  expect(()=>store.publish({...page,page:{...page.page,...mutation}},verified)).toThrow('Invalid verified allocated tab source');
+  expect(store.resolve('o3',pageRef,verified)).toBeUndefined();
+ }
+ expect(()=>store.publish(page,verified)).not.toThrow();
+ expect(store.resolve('o3',pageRef,verified)).toEqual(page);
+});

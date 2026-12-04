@@ -18,7 +18,7 @@ it('refuses additional effects and leaves explicit document and public requests 
  expect(publicSearchAuthority('Search Google for React',undefined,true)?.engine).toBe('google');
 });
 
-function fixtures(forms:{path?:string;method?:string;controls?:'extra'|'submit-override';landmark?:boolean;inputType?:string;onkeydown?:boolean}[],heading='Search results for C++ & React',page=url,fields:string[]=[],payload:readonly string[]=['/docs/result']){
+function fixtures(forms:{path?:string;method?:string;controls?:'extra'|'submit-override';landmark?:boolean;inputType?:string;onkeydown?:boolean}[],heading:string|string[]='Search results for C++ & React',page=url,fields:string[]=[],payload:readonly string[]=['/docs/result']){
  class Input {
   type:string;name='q';disabled=false;readOnly=false;
   constructor(type='search',private onkeydown=false){this.type=type;}
@@ -39,8 +39,8 @@ function fixtures(forms:{path?:string;method?:string;controls?:'extra'|'submit-o
   action:new URL(form.path??'/docs/search',url).href, method:form.method??'get',target:'',
   checkVisibility:()=>true,closest:(selector:string)=>selector.startsWith('search')&&form.landmark?{}:null,hasAttribute:(name:string)=>name==='action',
   elements:[new Input(form.inputType,form.onkeydown),new Button(form.controls==='submit-override'),...(form.controls==='extra'?[{}]:[])],
- })): selector.startsWith('input[type="search"]')?fields.map(value=>({...new Input(),value})): [{innerText:heading,checkVisibility:()=>true,querySelector:()=>null,
-  closest:(selector:string)=>selector.startsWith('section,')?root:null}]});
+ })): selector.startsWith('input[type="search"]')?fields.map(value=>({...new Input(),value})): (Array.isArray(heading)?heading:[heading]).map(innerText=>({innerText,checkVisibility:()=>true,querySelector:()=>null,
+  closest:(selector:string)=>selector.startsWith('section,')?root:null}))});
 }
 
 it('reads one eligible same-origin route and encodes the exact query as a single value',()=>{
@@ -113,4 +113,13 @@ it('accepts only the single exact query on an otherwise unchanged public SPA rou
   url+'?q=React#fragment','https://example.org/other?q=React','https://example.com/docs?q=React','https://a@example.org/docs?q=React']){
   expect(isScriptedSearchRoute(url,candidate,'React')).toBe(false);
  }
+});
+
+it('rejects contradictory GET result totals and counts distinct rendered destinations',()=>{
+ const reached='https://example.org/search?q=C%2B%2B+%26+React';
+ const labels=['2 results for C++ & React','3 results for C++ & React'];
+ fixtures([],labels,reached);expect(captureNativeSearchResult(reached)).toBe(false);
+ fixtures([],'1 results for C++ & React',reached,[],['/docs/one','/docs/two']);expect(captureNativeSearchResult(reached)).toBe(false);
+ fixtures([],'1 results for C++ & React',reached,[],['/docs/one','/docs/one#details']);expect(captureNativeSearchResult(reached)).toBe(true);
+ fixtures([],'3 results for C++ & React',reached,[],['/docs/one','/docs/two']);expect(captureNativeSearchResult(reached)).toBe(true);
 });

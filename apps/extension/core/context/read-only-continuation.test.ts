@@ -79,3 +79,15 @@ it('prebinds only a short linear read chain and stops at browser effects or reso
  expect(correctedReadChain([nav,find,{...list,input:target},outbound],'o1')).toEqual([find]);
  expect(correctedReadChain([nav,find,list,{...list,id:'o4'}],'o1')).toEqual([find]);
 });
+
+it('does not prepare a correction read across another ordered objective or a malformed graph',()=>{
+ const nav:BoundObjective={id:'o1',requirement:'navigate',dependsOn:[],source:'Open React',authority:{kind:'navigate',destination:{reference:'React',key:'react',tab:'current',literal:undefined,follow:undefined,explicitSite:true}}};
+ const page={type:'objective_output' as const,objectiveId:'o1',revision:1,outputKey:'page' as const};
+ const read:BoundObjective={id:'o2',requirement:'summarize_page',dependsOn:['o1'],source:'Find hooks on this page',authority:{kind:'page_discovery',query:'hooks'},input:page};
+ const effect:BoundObjective={id:'o3',requirement:'tab',dependsOn:['o1'],source:'Mute this tab',authority:{kind:'tab',operation:'mute'}};
+ const next:BoundObjective={id:'o4',requirement:'summarize_page',dependsOn:['o2'],source:'Find cache on this page',authority:{kind:'page_discovery',query:'cache'}};
+ expect(correctedReadChild([nav,effect,read],'o1')).toBeUndefined();
+ expect(correctedReadChain([nav,read,effect,next],'o1')).toEqual([read]);
+ expect(correctedReadChain([nav,read,read],'o1')).toEqual([]);
+ expect(correctedReadChain([nav,read,next],'o1')).toEqual([read,next]);
+});

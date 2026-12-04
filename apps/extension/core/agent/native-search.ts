@@ -76,11 +76,14 @@ export function captureNativeSearchResult(expectedUrl:string){
   const root=node.closest<HTMLElement>(roots);
   if(!root||!visible(root)||root.getAttribute('aria-busy')==='true')return [];
   const echo=match[2]?.replace(/^(?:"(.+)"|“(.+)”|'(.+)')$/,(_all,a,b,c)=>a??b??c);
-  return [{root,echo,empty:/^(?:no|0) (?:search )?results$/i.test(match[1])}];
+  const numeric=/^([0-9]+) (?:search )?results$/i.exec(match[1]);
+  return [{root,echo,empty:/^(?:no|0) (?:search )?results$/i.test(match[1]),total:numeric?Number(numeric[1]):undefined}];
  });
  if(!labels.length||labels.some(row=>row.echo!==undefined&&row.echo!==wanted))return false;
  const root=labels[0].root;
  if(labels.some(row=>row.root!==root||row.empty!==labels[0].empty))return false;
+ const totals=labels.flatMap(row=>row.total===undefined?[]:[row.total]);
+ if(totals.some(total=>!Number.isSafeInteger(total))||new Set(totals).size>1)return false;
  if(!labels.some(row=>row.echo===wanted)){
   const fields=document.querySelectorAll<HTMLInputElement>('input[type="search"],:is(search,[role="search"]) input[type="text"]');
   if(fields.length>20)return false;
@@ -92,16 +95,21 @@ export function captureNativeSearchResult(expectedUrl:string){
  if(links.length>180)return false;
  const explicitlyNamed=/(?:^|[-_])(?:search[-_])?results?(?:$|[-_])/i.test(root.id)||
    /^search results\b/i.test(root.getAttribute('aria-label')??'');
- const payload=Array.from(links).some(link=>{
+ const destinations=new Set<string>();
+ for(const link of Array.from(links)){
   if(!visible(link)||!normalize(link.innerText)||link.hasAttribute('download')||
-     !explicitlyNamed&&!link.closest('li,[role="listitem"],article'))return false;
+     !explicitlyNamed&&!link.closest('li,[role="listitem"],article'))continue;
   try{
    const destination=new URL(link.href,expectedUrl);
-   return destination.protocol==='https:'&&!destination.username&&!destination.password&&
-    destination.href!==expectedUrl&&destination.pathname!==location.pathname;
-  }catch{return false}
- });
- return labels[0].empty?!payload:payload;
+   if(destination.protocol==='https:'&&!destination.username&&!destination.password&&
+    destination.href!==expectedUrl&&destination.pathname!==location.pathname){
+    destination.hash='';
+    destinations.add(destination.href);
+   }
+  }catch{/* Invalid links do not supply result evidence. */}
+ }
+ if(totals.some(total=>total<destinations.size))return false;
+ return labels[0].empty?destinations.size===0:destinations.size>0;
 }
 
 /** An approved native scripted search may reflect its exact query as the

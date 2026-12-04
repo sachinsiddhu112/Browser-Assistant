@@ -188,6 +188,14 @@ The additional changes need exact-head CI. No live provider or account acceptanc
 - **Diagnostics (9):** Retained diagnostic metrics separately count repeated dispatch reservations and reservations following terminal evidence, excluding both from credited dispatch outcomes. Duplicate terminal records remain deduplicated. These counters describe contradictory retained evidence, not measured physical duplicate effects.
 - Regression coverage is added for all four items; exact-head CI remains required. These bounded items do not close their entire architectural phases.
 
+### Allocated tab, correction order, catalog and GET evidence batch
+
+- **Typed composition (2):** Page outputs with a declared allocated-tab prerequisite must match that tab and window. The runtime stops subsequent work on a substituted landing, and the output store independently enforces the same invariant.
+- **Continuation (3):** Corrected navigation read preparation checks the ordered graph and only accepts an adjacent eligible read or adjacent linear successors. An intervening objective cannot be skipped by a saved correction.
+- **Discovery (4):** Ordinal expansion incorporates item kind in its immutable rank witness and permanently stops if a previously observed generic content group vanishes. A recovered or reclassified group cannot silently inherit the old authorization.
+- **Native search (5):** GET result verification rejects conflicting explicit totals or totals below the distinct rendered destination count. Repeated links to the same destination do not inflate that count; paginated totals may exceed it.
+- Added regression coverage for each scoped item. Broader capabilities and exact-head CI remain outstanding.
+
 ## Historical implementation notes
 
 ## First implementation batch

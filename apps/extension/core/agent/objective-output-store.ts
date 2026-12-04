@@ -14,6 +14,13 @@ export function sameReadSource(a:Page,b:Page):boolean{
  return a.tabId===b.tabId&&a.windowId===b.windowId&&a.documentId===b.documentId&&a.sourceKey===b.sourceKey;
 }
 
+/** A page opened in an explicitly allocated tab must inherit that tab's
+ * identity even if the landing document has changed. */
+export function matchesAllocatedTab(page:Page,inputs:readonly Output[]):boolean{
+ return inputs.every(source=>source.outputKey!=='tab'||
+  source.tab.tabId===page.tabId&&source.tab.windowId===page.windowId);
+}
+
 /** A page-bound read is not interchangeable with another read on that page.
  * Require the verified evidence class and quantity of the producing objective. */
 export function matchesReadOutputCriteria(producer:BoundObjective,read:Read):boolean{
@@ -109,6 +116,14 @@ export class ObjectiveOutputStore{
   if(output.taskId!==this.taskId||output.revision!==this.revisions.get(output.objectiveId)||(!producer||(output.outputKey==='collection'?producer.requirement!=='list_items':resourceOutputKind(producer)!==output.outputKey))||
    output.outputKey==='read_page'&&!matchesReadOutputCriteria(producer,output.read)||
    !this.dependenciesVerified(output.objectiveId,verified)||this.outputs.has(output.objectiveId)||this.seenActions.has(output.actionId))throw Error('Invalid verified objective output');
+  if(output.outputKey==='page'){
+   for(const ref of objectiveInputs(producer)){
+    if(ref.outputKey!=='tab')continue;
+    const source=this.resolve(producer.id,ref,verified);
+    if(!source||source.outputKey!=='tab'||!matchesAllocatedTab(output.page,[source]))
+     throw Error('Invalid verified allocated tab source');
+   }
+  }
   if(output.outputKey==='read_page'&&requiresSameReadSource(producer)){
    for(const ref of objectiveInputs(producer)){
     if(ref.outputKey!=='page'&&ref.outputKey!=='playback_page'&&ref.outputKey!=='read_page')continue;

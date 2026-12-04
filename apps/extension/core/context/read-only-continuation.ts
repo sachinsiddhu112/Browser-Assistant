@@ -1,7 +1,7 @@
 import {pageDiscoveryAuthority} from '../agent/page-discovery';
 import {presentedCount} from '../agent/item-catalog';
 import {objectiveInputs,summaryAuthority,type BoundObjective} from '../agent/objective-authority';
-import type {ReadIntentProof,ReadOnlyContinuationRequirement,SavedReadPin} from './contracts';
+import {validateObjectiveSpecs,type ReadIntentProof,type ReadOnlyContinuationRequirement,type SavedReadPin} from './contracts';
 
 export type ReadOnlySelection={taskId:string;requirement:ReadOnlyContinuationRequirement};
 export type ExplicitReadOnlySelection=ReadOnlySelection&{pin:SavedReadPin};
@@ -34,6 +34,7 @@ export function purePinnedRead(objective:BoundObjective|undefined):boolean{
 /** A corrected page can prepare one directly dependent read for explicit
  * continuation. Do not reconstruct an effect or choose among ambiguous reads. */
 export function correctedReadChild(graph:readonly BoundObjective[],producer:string):BoundObjective|undefined{
+ try{validateObjectiveSpecs(graph)}catch{return}
  const source=graph.find(objective=>objective.id===producer);
  if(source?.authority.kind!=='navigate'||source.requirement!=='navigate')return;
  const candidates=graph.filter(objective=>{
@@ -43,7 +44,7 @@ export function correctedReadChild(graph:readonly BoundObjective[],producer:stri
    (objective.requirement==='list_items'&&objective.authority.kind==='list'||
     objective.requirement==='summarize_page'&&['summary','page_discovery'].includes(objective.authority.kind));
  });
- return candidates.length===1?candidates[0]:undefined;
+ return candidates.length===1&&graph[graph.indexOf(source)+1]===candidates[0]?candidates[0]:undefined;
 }
 
 /** Prebind a short linear chain on the newly verified correction page. An
@@ -58,7 +59,7 @@ export function correctedReadChain(graph:readonly BoundObjective[],producer:stri
    !objectiveInputs(step).length&&!result.some(row=>row.id===step.id)&&
    (step.requirement==='list_items'&&step.authority.kind==='list'||
     step.requirement==='summarize_page'&&(step.authority.kind==='page_discovery'||step.authority.kind==='summary')));
-  if(candidates.length!==1)break;
+  if(candidates.length!==1||graph[graph.indexOf(last)+1]!==candidates[0])break;
   result.push(candidates[0]);
  }
  return result;
