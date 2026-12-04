@@ -115,6 +115,20 @@ The existing runtime is canonical: structured turn scope → deterministic or po
 
 For CI, retain the build- and provider-staging checks plus the complete Chromium suite. To summarize a Playwright JSON fixture report: `node tools/fixture-metrics.mjs playwright.json "$(git rev-parse HEAD)" --require-primary`. That script measures fixture-level timing/verdicts and deliberately distinguishes them from runtime task rates. Use a SHA from the checkout that produced the report, not the previous passing job.
 
+### Further verification hardening
+
+The latest completed baseline inspected, `caabe56a8e69eb71e47f7794607e565de197f43b` ([CI](https://github.com/sachinsiddhu112/Browser-Assistant/actions/runs/47336289301)), passed typecheck, unit/contract tests, fixture metrics tests, offline staging contract fixtures, build, build identity and the high-severity audit. Chromium passed 223/224 tests; BA-41 failed during service-worker setup before exercising correction behavior. The three selective-correction setups now await the exact extension background worker and storage API before setting history mode, retaining the behavioral assertions.
+
+| Plan phase | Integrated change in this batch | Verification and remaining limitation |
+|---|---|---|
+| 1–2 · Intent and typed composition | Fresh displayed ordinal references require the immediately preceding explicit list producer; “you showed” and “you just showed me” can bind the last item. Historical/user-presented references cannot silently substitute the current task's list. | Authority tests cover fresh and historical references. General historical-resource composition remains partial. |
+| 2, 4 · Typed list evidence | The output store rejects incorrect collection quantity or a collection that does not match its typed source page/playback document. The runtime rejects mismatched document/rank evidence before crediting list fulfillment. | Store and runtime tests cover altered source and ranks. General cross-resource graphs and unknown catalogs remain partial. |
+| 5 · Summary grounding | The existing counted-summary relevance gate preserves signed numeric evidence instead of treating negative and positive values as equivalent. | Unit regression, not a proof of semantic entailment or general website discovery. |
+| 6 · Gmail | Local confirmation extraction rejects explicit non-receipt or unsuccessful/pending submission evidence despite a receipt-shaped subject. | Synthetic mailbox regression. Broader local semantic extraction and comprehensive progressive coverage remain partial. |
+| 9 · Metrics | The retained diagnostic report identifies conflicting action identities across objectives/revisions and terminal events without retained reservation evidence. | Diagnostic unit regression; missing retained events are not proof of unauthorized effects. This is not a universal effect audit. |
+
+These changes were pushed on the existing PR branch. Exact-head checks and live/provider acceptance must be assessed separately. The remaining phase boundaries above have not been waived. No merge, deployment or publication was performed.
+
 ## Historical implementation notes
 
 ## First implementation batch
