@@ -137,6 +137,13 @@ These changes were pushed on the existing PR branch. Exact-head checks and live/
 
 Exact-head CI is pending. The broader phase boundaries and external live/provider prerequisites remain unchanged.
 
+### Catalog identity and cross-tab source verification
+
+- **Item discovery (4):** Named discovery binds the rendered anchor and its eligible description node, not merely its label and destination. That proof is checked before a reveal scroll and again before the final reviewed navigation. Identical cloned nodes do not inherit the proof. Ordinal discovery stops on competing groups or duplicate identities, and a target that appears after the discovery deadline cannot authorize a selection. Coverage: nested-discovery Chromium fixtures and item-discovery unit tests. Arbitrary recycled layouts and unknown pagination remain partial.
+- **Typed composition and resource graph (2, 7):** A verified inactive public section source must still bind to the original document after content digest and permission checks, including when a replacement has the same URL. Coverage: section-source-proof unit regression. General cross-resource composition remains partial.
+
+The additional changes need exact-head CI. No live provider or account acceptance is claimed.
+
 ## Historical implementation notes
 
 ## First implementation batch
