@@ -241,6 +241,15 @@ test(followup==='send'?'BA-32: resumes and approves a verified draft once':
    ]);
    return;
   }
+  if(followup==='reconcile')await panel.evaluate(()=>{
+   const execute=chrome.scripting.executeScript.bind(chrome.scripting);
+   chrome.scripting.executeScript=(async (injection:chrome.scripting.ScriptInjection)=>{
+    const result=await execute(injection);
+    const action=injection.args?.[1] as {kind?:string}|undefined;
+    // Run the actual send click, but simulate Chrome losing its result.
+    return action?.kind==='send'?[]:result;
+   }) as typeof chrome.scripting.executeScript;
+  });
   await review.getByRole('button',{name:'Send prompt'}).evaluate((button:HTMLButtonElement)=>button.click());
   const submitted=streaming?'#transcript [data-message-id="new-user"]':'#transcript p';
   await expect(destination.locator('body')).toHaveAttribute('data-sends','1');

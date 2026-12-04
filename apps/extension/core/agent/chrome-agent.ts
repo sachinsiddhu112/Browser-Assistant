@@ -432,8 +432,10 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    const [receipt]=await adapter.executeScript({target:document,func:semanticPage,
     args:[current.url,{kind:'verify_send',id:attempt.observation,element:attempt.element,text:attempt.text}]});
    checkSignal.throwIfAborted();
+   if(receipt?.documentId!==attempt.documentId||receipt.result?.kind!=='verified')return false;
+   const rebound=await adapter.bindDocument(document);
    const after=await active();
-   if(receipt?.documentId!==attempt.documentId||receipt.result?.kind!=='verified'||after.id!==current.id||after.url!==current.url)return false;
+   if(rebound.documentIds[0]!==attempt.documentId||after.id!==current.id||after.url!==current.url)return false;
    expected=current;return true;
   }
   async function verifyAssociatedResponse(checkSignal:AbortSignal):Promise<import('./outcomes').OutcomeCheck>{
@@ -555,12 +557,13 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    }
    try{
     const fired=await target(send,'send',record.text);
-    if(fired?.kind!=='changed'){
+    if(fired===null){
      await store.settleSubmission(scope,record.id,'not_dispatched');
      await recordDispatch('not_dispatched').catch(()=>{});
      if(journal&&claimed)await journal.finish(claimed.scope,'partial').catch(()=>{});
      return {kind:'result',message:'The verified send control changed before dispatch. Nothing was sent.'};
     }
+    // An absent dispatch result permits only the same read-only receipt polling.
     for(let i=0;i<24;i++){
      signal.throwIfAborted();
      if(await readSubmission({...record,...send},signal)){
@@ -721,8 +724,16 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    let targetState:Awaited<ReturnType<typeof preflight>>;
    try{targetState=await preflight()}catch(error){throw classifyBrowserPreflight(error)??error}
    if(!targetState)return null;
-   const [result]=await adapter.executeScript({target:targetState.verified,func:semanticPage,args:[targetState.url,{kind,id:d.observation,element:d.element,text,option}]});
-   return result?.result;
+   signal.throwIfAborted();
+   try{
+    const [result]=await adapter.executeScript({target:targetState.verified,func:semanticPage,args:[targetState.url,{kind,id:d.observation,element:d.element,text,option}]});
+    return result?.documentId===targetState.verified.documentIds[0]?result.result:undefined;
+   }catch(error){
+    // Having invoked Chrome, neither an exception nor absent evidence proves
+    // that the script was not executed. In particular, never relay a preflight
+    // classification from a post-dispatch transport error.
+    throw new Error('No verified result was returned by the document action.',{cause:error});
+   }
   }
   async function captureCatalog(doc:BoundDocument,url:string,id:string,raw?:Extract<NonNullable<ReturnType<typeof semanticPage>>,{kind:'observation'}>){
    const media=await observeMediaItems(doc,url,id);
@@ -2267,7 +2278,15 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       if(!tab.url||!element)return status('The section is no longer visible.','stale');
       if(!await options.reviewDraft({origin:new URL(tab.url).origin,label:element.label??'Details',text:'',operation:'expand'}))
        return status('The section was not expanded.','blocked');
-      return (await target(d,'expand'))?.kind==='verified'?status('Native section is expanded.'):status('The section changed. No further action ran.','blocked');
+      try{
+       const result=await target(d,'expand');
+       if(result===null)return status('The section changed before expansion. Nothing was opened.','blocked');
+       if(result?.kind==='verified'){try{await same();return status('Native section is expanded.')}catch{/* possible expansion */}}
+       return status('The section may have expanded, but it could not be verified. It was not repeated.','uncertain');
+      }catch(error){
+       if(error instanceof BrowserPreflightFailure)throw error;
+       return status('The section may have expanded, but it could not be verified. It was not repeated.','uncertain');
+      }
      },
      scroll:async d=>{
       const tab=await same();
@@ -2449,9 +2468,13 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        return status('The selected option was not approved.','blocked');
       try{
        const result=await target(d,'select',undefined,d.option);
-       return result?.kind==='verified'?status('The reviewed dropdown option was selected.'):
-        result?.kind==='changed'?status('The dropdown change could not be verified. Check the page.','uncertain'):status('The dropdown changed.','stale');
-      }catch{return status('Could not verify the dropdown change. Check the page.','uncertain')}
+       if(result===null)return status('The dropdown changed before selection.','stale');
+       if(result?.kind==='verified'){try{await same();return status('The reviewed dropdown option was selected.')}catch{/* possible selection */}}
+       return status('The dropdown change could not be verified. Check the page.','uncertain');
+      }catch(error){
+       if(error instanceof BrowserPreflightFailure)throw error;
+       return status('Could not verify the dropdown change. Check the page.','uncertain');
+      }
      },
      send_prompt:async d=>{
       const tab=await same(),approved=draft;
@@ -2471,11 +2494,12 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       submissionAttempt={...approved,observation:d.observation,element:d.element};
       try{
        const fired=await target(d,'send',approved.text);
-       if(fired?.kind!=='changed'){
+       if(fired===null){
         submissionAttempt=undefined;
         if(retainedDraft&&draftScope&&draftStore)await draftStore.settleSubmission(draftScope,retainedDraft.id,'not_dispatched');
         return status('The composer or send control changed. Nothing was sent.','blocked');
        }
+       // Never repeat the click when Chrome lost its response.
        sentPrompt=true;
        for(let i=0;i<24;i++){
         signal.throwIfAborted();
@@ -2527,8 +2551,10 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        if(result?.kind==='unsupported'){await abortKnown();return status('The editor could not be focused or does not support safe entry. Enter the draft manually.','blocked')}
        if(result?.kind!=='changed')return status('Draft could not be verified. Check the page before trying again.','uncertain');
        await same();
-       const [verification]=await adapter.executeScript({target:bound,func:verifyDraft,args:[tab.url,d.observation,d.element,text]});
-       if(!verification?.result)return status('Draft could not be verified. Check the page before trying again.','uncertain');
+       const writeDocument=bound;
+       const [verification]=await adapter.executeScript({target:writeDocument,func:verifyDraft,args:[tab.url,d.observation,d.element,text]});
+       await same();await adapter.bindDocument(writeDocument);await same();
+       if(verification?.documentId!==writeDocument.documentIds[0]||!verification.result)return status('Draft could not be verified. Check the page before trying again.','uncertain');
        if(retainedDraft&&draftScope&&draftStore)await draftStore.markVerified(draftScope,retainedDraft.id);
        draft={tabId:tab.id,url:tab.url,documentId:bound.documentIds[0],text};
        return status('Draft text verified without sending.');

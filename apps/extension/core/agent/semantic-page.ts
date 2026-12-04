@@ -182,7 +182,7 @@ export function semanticPage(expectedUrl:string,request:PageRequest){
  if(request.kind==='target'&&current.kind==='link')return {kind:'link' as const,url:current.target!};
  if(request.kind==='expand'&&current.kind==='disclosure'&&current.node instanceof HTMLDetailsElement){
   current.node.open=true;
-  return {kind:'verified' as const};
+  return current.node.isConnected&&current.node.open?{kind:'verified' as const}:{kind:'changed' as const};
  }
  if(request.kind==='send'&&current.purpose==='send'&&request.text&&hit(current.node)){
   const field=composePair(current,request.text);

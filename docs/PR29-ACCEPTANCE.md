@@ -234,3 +234,7 @@ The coordinated request “Check Gmail and tell me which companies I applied to 
 
 ### Sparse video ranks and lazy playback
 The dynamic YouTube adapter uses recognized result-card positions rather than numbering only valid links. A visible result slot with an ineligible or duplicate destination no longer renumbers later videos. The existing bounded discovery scroll can surface an appended fourth card, then must verify its exact position and obtain the ordinary playback approval. The Chromium fixture exercises the normal and typo-heavy fourth-video requests, and verifies that an off-site second card does not fall through to the third.
+
+
+### Missing document-action results
+Send, draft, select and expand distinguish an explicit same-document pre-dispatch refusal from a missing, changed-document or failed Chrome result after invocation. A possibly completed send remains uncertain and can only be checked read-only, including when continuing a saved draft. The Chromium ChatGPT fixture performs the real synthetic click, drops the returned dispatch result, and verifies the later receipt without a second send.
