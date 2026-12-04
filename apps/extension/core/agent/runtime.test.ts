@@ -1154,3 +1154,28 @@ it('rejects a substituted page discovery receipt before its dependent list runs'
  expect(verifyList).not.toHaveBeenCalled();
  expect(result).toMatchObject({outcome:{status:'partially_completed',verified:1,required:3}});
 });
+
+
+it.each([{tabId:2},{windowId:2},{documentId:'replacement'},{sourceKey:'d'.repeat(64)}])(
+ 'rejects substituted dependent paragraph proof before a later list (%j)',async mutation=>{
+ const {input}=fixture([]);
+ const page={tabId:1,windowId:1,documentId:'original',sourceKey:'a'.repeat(64)};
+ const verifyList=vi.fn(async()=>undefined);
+ let current='';
+ const result=await runBrowserAgent({...input,goal:'Find the heading Install; quote the next two paragraphs under that heading; then list two items',
+  modelObjectives:[
+   {id:'o1',requirement:'summarize_page',dependsOn:[],source:'Find the heading Install',authority:{kind:'exact_heading',heading:'Install'}},
+   {id:'o2',requirement:'summarize_page',dependsOn:['o1'],source:'quote the next two paragraphs under that heading',
+    authority:{kind:'heading_paragraphs',heading:'Install',producer:'o1',count:2},
+    input:{type:'objective_output',objectiveId:'o1',revision:1,outputKey:'read_page'}},
+   {id:'o3',requirement:'list_items',dependsOn:['o2'],source:'list two items',authority:{kind:'list',count:2},
+    input:{type:'objective_output',objectiveId:'o2',revision:1,outputKey:'read_page'}},
+  ],focus:async objective=>{current=objective?.id??''},
+  captureResourceOutput:async()=>current==='o1'?
+   {outputKey:'read_page',page,read:{kind:'exact_heading',count:1,topicKey:'b'.repeat(64)}}:
+   {outputKey:'read_page',page:{...page,...mutation},read:{kind:'bound_paragraphs',count:2,topicKey:'c'.repeat(64)}},
+  validateResourceOutput:async()=>true,summarizePage:async()=> 'Verified read.',
+  listOutcome:{expectedCount:2,requiresSearch:false,verify:verifyList}});
+ expect(verifyList).not.toHaveBeenCalled();
+ expect(result).toMatchObject({outcome:{status:'partially_completed',verified:1,required:3}});
+});

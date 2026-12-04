@@ -3,6 +3,16 @@ import {validateObjectiveSpecs} from '../context/contracts';
 import {resourceOutputKind,acceptsResourceOutput,objectiveInputs,relatedSectionProducers,type BoundObjective} from './objective-authority';
 
 type Read = Extract<Output,{outputKey:'read_page'}>['read'];
+type Page = Extract<Output,{outputKey:'read_page'}>['page'];
+
+/** These reads are explicitly bound to the original document, unlike a
+ * reviewed section lookup which may navigate to a verified internal link. */
+export function requiresSameReadSource(producer:BoundObjective):boolean{
+ return ['page_discovery','heading_paragraphs','excerpt_summary'].includes(producer.authority.kind);
+}
+export function sameReadSource(a:Page,b:Page):boolean{
+ return a.tabId===b.tabId&&a.windowId===b.windowId&&a.documentId===b.documentId&&a.sourceKey===b.sourceKey;
+}
 
 /** A page-bound read is not interchangeable with another read on that page.
  * Require the verified evidence class and quantity of the producing objective. */
@@ -99,13 +109,12 @@ export class ObjectiveOutputStore{
   if(output.taskId!==this.taskId||output.revision!==this.revisions.get(output.objectiveId)||(!producer||(output.outputKey==='collection'?producer.requirement!=='list_items':resourceOutputKind(producer)!==output.outputKey))||
    output.outputKey==='read_page'&&!matchesReadOutputCriteria(producer,output.read)||
    !this.dependenciesVerified(output.objectiveId,verified)||this.outputs.has(output.objectiveId)||this.seenActions.has(output.actionId))throw Error('Invalid verified objective output');
-  if(output.outputKey==='read_page'&&producer.authority.kind==='page_discovery'){
+  if(output.outputKey==='read_page'&&requiresSameReadSource(producer)){
    for(const ref of objectiveInputs(producer)){
     if(ref.outputKey!=='page'&&ref.outputKey!=='playback_page'&&ref.outputKey!=='read_page')continue;
     const source=this.resolve(producer.id,ref,verified);
     if(!source||source.outputKey==='tab'||source.outputKey==='collection'||
-     source.page.tabId!==output.page.tabId||source.page.windowId!==output.page.windowId||
-     source.page.documentId!==output.page.documentId||source.page.sourceKey!==output.page.sourceKey)
+     !sameReadSource(source.page,output.page))
      throw Error('Invalid verified read source');
    }
   }

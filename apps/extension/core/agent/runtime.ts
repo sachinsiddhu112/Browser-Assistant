@@ -1,7 +1,7 @@
 import {correctedReadChain} from '../context/read-only-continuation';
 import {SECTION_LINK_OPERATION} from '../context/contracts';
 import {BrowserResourceOutput,type AgentContext,type AgentDecision,type VerifiedObjectiveOutput} from '@browser-assistant/shared';
-import {ObjectiveOutputStore,matchesReadOutputCriteria} from './objective-output-store';
+import {ObjectiveOutputStore,matchesReadOutputCriteria,requiresSameReadSource,sameReadSource} from './objective-output-store';
 import {ExecutableToolRegistry,type ToolHandlers,type ToolOutcome as Outcome,type NavigationCorrection} from './tool-registry';
 import {objectiveInputs,type BoundObjective} from './objective-authority';
 import type {PublicSearchAuthority} from './search-authority';
@@ -663,10 +663,8 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    const typedRead=captured.success&&captured.data.outputKey==='read_page'?captured.data:undefined;
    if(readCandidate!==undefined&&(!typedRead||!activeBound||!matchesReadOutputCriteria(activeBound,typedRead.read)))
     return result('The read evidence did not match the requested kind or quantity. No dependent action ran.','OUTCOME_UNVERIFIED');
-   if(typedRead&&activeBound?.authority.kind==='page_discovery'&&dependencyOutputs.some(source=>
-    source.outputKey!=='tab'&&source.outputKey!=='collection'&&
-    (source.page.tabId!==typedRead.page.tabId||source.page.windowId!==typedRead.page.windowId||
-     source.page.documentId!==typedRead.page.documentId||source.page.sourceKey!==typedRead.page.sourceKey)))
+   if(typedRead&&activeBound&&requiresSameReadSource(activeBound)&&dependencyOutputs.some(source=>
+    source.outputKey!=='tab'&&source.outputKey!=='collection'&&!sameReadSource(source.page,typedRead.page)))
     return result('The read evidence did not match its verified source document. No dependent action ran.','BROWSER_CONTEXT_CHANGED');
    if(sequence!==readSequence)sequence++;
    await journalRead('page_summary',objective.id);

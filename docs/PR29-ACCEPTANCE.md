@@ -160,6 +160,10 @@ The additional changes need exact-head CI. No live provider or account acceptanc
 - **Selective recovery (3):** The bounded saved-read queue can now pin explicit local paragraph extraction under a named heading, as well as current-document lookups. An exact authored command, existing dependency order, document fingerprint, and original expiry remain mandatory. Resumed section extraction may not scroll or navigate to acquire missing content. The queue does not authorize arbitrary summaries, list expansion, or browser writes; an unsuccessful paragraph read is not automatically rearmed.
 - Added unit coverage for lookup → paragraph extraction → lookup and a Chromium side-panel reload fixture for the same sequence. The original navigation must not repeat. Exact-head CI is required; general effect continuation remains partial.
 
+### Dependent read provenance hardening
+
+- **Typed composition (2):** The existing Run task runtime and output store now share an exact-document provenance check for dependent heading-to-paragraph and paragraph-to-extractive-summary receipts, in addition to current-document discovery. A substituted tab, window, document or route fingerprint is rejected before a dependent operation can run. The reviewed cross-document section-navigation lane is unchanged. Regression coverage is added in the semantic heading flow and runtime unit suites; exact-head CI is required. General composition remains partial.
+
 ## Historical implementation notes
 
 ## First implementation batch

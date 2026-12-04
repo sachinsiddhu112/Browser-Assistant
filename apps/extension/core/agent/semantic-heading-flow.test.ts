@@ -62,3 +62,26 @@ describe('source-complete semantic heading flow',()=>{
   expect(()=>new ObjectiveOutputStore(taskId,[falseProducer,graph[1]])).toThrow();
  });
 });
+
+
+it('binds a dependent paragraph and extractive summary receipt to the exact original page',()=>{
+ const taskId=crypto.randomUUID();
+ const graph=bind();
+ const source:BoundObjective={id:'o3',requirement:'summarize_page',dependsOn:['o2'],source:'Summarize those paragraphs in one point',
+  authority:{kind:'excerpt_summary',heading:'Install',producer:'o2',paragraphCount:2,count:1},
+  input:{type:'objective_output',objectiveId:'o2',revision:1,outputKey:'read_page'}};
+ const store=new ObjectiveOutputStore(taskId,[...graph,source]);
+ const page={tabId:1,windowId:1,documentId:'original',sourceKey:'a'.repeat(64)};
+ const base={taskId,revision:1,observationId:'read',outputKey:'read_page' as const,page};
+ const verified=new Set(['o1','o2','o3']);
+ store.publish({...base,objectiveId:'o1',actionId:1,read:{kind:'exact_heading',count:1,topicKey:'b'.repeat(64)}},verified);
+ const paragraphs={...base,objectiveId:'o2',actionId:2,read:{kind:'bound_paragraphs' as const,count:2,topicKey:'c'.repeat(64)}};
+ const summary={...base,objectiveId:'o3',actionId:3,read:{kind:'extractive_summary' as const,count:1}};
+ const mutations=[{tabId:2},{windowId:2},{documentId:'replacement'},{sourceKey:'d'.repeat(64)}];
+ for(const mutation of mutations)
+  expect(()=>store.publish({...paragraphs,page:{...page,...mutation}},verified)).toThrow('Invalid verified read source');
+ expect(()=>store.publish(paragraphs,verified)).not.toThrow();
+ for(const mutation of mutations)
+  expect(()=>store.publish({...summary,page:{...page,...mutation}},verified)).toThrow('Invalid verified read source');
+ expect(()=>store.publish(summary,verified)).not.toThrow();
+});
