@@ -72,7 +72,8 @@ type Input={
  discoverMore?(observation:AgentContext['observation'],signal:AbortSignal,
   dispatch:DiscoveryScroll):Promise<AuxiliaryDispatch|undefined>;
  validateResourceOutput?(output:Exclude<VerifiedObjectiveOutput,{outputKey:'collection'}>,consumerId:string):Promise<boolean>;
- focus?(objective:BoundObjective|undefined,active?:{id:string;requirement:string},dependencyOutput?:VerifiedObjectiveOutput,inputs?:readonly VerifiedObjectiveOutput[]):void|Promise<void>;
+ focus?(objective:BoundObjective|undefined,active?:{id:string;requirement:string},dependencyOutput?:VerifiedObjectiveOutput,
+  inputs?:readonly VerifiedObjectiveOutput[],deferredReadPending?:boolean):void|Promise<void>;
  actualProvider?():PlannerProvider;
  authorizedSearch?:PublicSearchAuthority;
  requiredNavigation?:boolean;
@@ -542,7 +543,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   if(collectionInput&&pageInput&&(collectionInput.collection.tabId!==pageInput.page.tabId||
    collectionInput.collection.documentId!==pageInput.page.documentId||collectionInput.collection.sourceKey!==pageInput.page.sourceKey))
    return result('The list does not belong to the verified source page. No item was opened.','BROWSER_CONTEXT_CHANGED');
-  await input.focus?.(activeBound,state.current,dependencyOutput,dependencyOutputs);
+  await input.focus?.(activeBound,state.current,dependencyOutput,dependencyOutputs,!!independentReadGate);
   if(input.modelObjectives&&state.active==='unverified_follow_up')return result(state.partial()!,'OUTCOME_UNVERIFIED');
   if(state.active==='open_link'&&activeBound?.authority.kind==='named_item'&&input.discoverMore){
    const expansion=await input.discoverMore(observation,input.signal,discoveryScroll(activeBound.id,true));

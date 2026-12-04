@@ -9,6 +9,7 @@ export class OrdinalDiscovery{
  private ranks=new Map<number,string>();
  private previousViewport=new Map<number,string>();
  private logical?:{group:string;size:number};
+ private renderedGroup?:string;
  private moves=0;
  private started=0;
  private stopped=false;
@@ -24,6 +25,9 @@ export class OrdinalDiscovery{
   if(new Set(rows.map(i=>i.groupId)).size>1)return 'ambiguous';
   const ranked=rows.some(row=>row.logicalSize!==undefined);
   const first=rows[0];
+  if(first&&this.renderedGroup!==undefined&&first.groupId!==this.renderedGroup){
+   this.stopped=true;return 'changed';
+  }
   if(ranked&&(!first?.logicalSize||!Number.isSafeInteger(first.logicalSize)||first.logicalSize>99999||
    rows.some(row=>row.logicalSize!==first.logicalSize)))return 'ambiguous';
   if(this.ranks.size&&(ranked!==!!this.logical||this.logical&&
@@ -39,6 +43,7 @@ export class OrdinalDiscovery{
    identities.add(key);
    fresh.set(row.position,key);
   }
+  if(first)this.renderedGroup=first.groupId;
   if(ranked){
    // A recycled viewport is accepted only with an overlapping anchor from the
    // immediately previous render and immutable rank/identity bindings.

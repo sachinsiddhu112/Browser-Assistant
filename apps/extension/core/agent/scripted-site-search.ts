@@ -1,11 +1,12 @@
-export type ScriptedSearchOperation='capture'|'dispatch'|'dispatch_approved_button'|'verify';
-export type ScriptedSearchStatus='ready'|'review_button'|'dispatched'|'verified'|'pending'|'unavailable';
+export type ScriptedSearchOperation='capture'|'dispatch'|'dispatch_approved_button'|'dispatch_approved_keyboard'|'verify';
+export type ScriptedSearchStatus='ready'|'review_button'|'review_keyboard'|'dispatched'|'verified'|'pending'|'unavailable';
 
 /** Self-contained isolated-world entry point. Only a unique native search box
- * connected to its own rendered status region is supported. A labeled region
+ * connected to its own rendered status region is supported. Result evidence
  * must show a fresh list or explicit empty result, not just an updated label.
- * A narrowly bound native Search button requires a separate explicit review.
- * No form submit, keyboard activation, arbitrary selector, page code, or navigation. */
+ * A narrowly bound native Search button or explicitly search-hinted keyboard
+ * control requires separate review. No form submit, arbitrary selector, page
+ * code, navigation, or follow-up attempt after possible dispatch. */
 export function scriptedSiteSearch(expectedUrl:string,query:string,nonce:string,operation:ScriptedSearchOperation):ScriptedSearchStatus{
  if(location.href!==expectedUrl||location.protocol!=='https:'||document.visibilityState!=='visible'||
   !query.trim()||query.length>120||/[@<>;\u0000-\u001f]|https?:/i.test(query)||!/^[a-f\d-]{36}$/i.test(nonce))return 'unavailable';
@@ -49,6 +50,9 @@ export function scriptedSiteSearch(expectedUrl:string,query:string,nonce:string,
  // visible Search text; do not infer a control from position, icons or labels
  // alone. Separate its approval from the existing live-input-only action.
  let button:HTMLButtonElement|null=null;
+ const enterHint=input.getAttribute('enterkeyhint');
+ const keyboard=enterHint?.toLowerCase()==='search';
+ if(keyboard&&!labeled)return 'unavailable';
  if(operation!=='verify'){
   const controls=landmark.querySelectorAll<HTMLElement>('button,[role="button"],input[type="button"],input[type="submit"]');
   if(controls.length>24)return 'unavailable';
@@ -56,6 +60,7 @@ export function scriptedSiteSearch(expectedUrl:string,query:string,nonce:string,
    (node.getAttribute('aria-controls')===regionId||/^(?:search|find)$/i.test(
     (node.getAttribute('aria-label')??node.innerText??'').trim())));
   const bound=candidates.filter(node=>node.getAttribute('aria-controls')===regionId);
+  if(candidates.length&&!bound.length||keyboard&&candidates.length)return 'unavailable';
   if(bound.length>0){
    const candidate=bound[0];
    if(candidates.length!==1||bound.length!==1||!/^search$/i.test(candidate.innerText?.trim()??'')||!labeled||!(candidate instanceof HTMLButtonElement)||candidate.getAttribute('type')!=='button'||
@@ -73,10 +78,13 @@ export function scriptedSiteSearch(expectedUrl:string,query:string,nonce:string,
   const messages=region.querySelectorAll<HTMLElement>('p,[role="status"]');
   if(lists.length>12||messages.length>40)return undefined;
   const shownLists=Array.from(lists).filter(visible);
+  const explicitEmpty=/^(?:no (?:search )?results(?: found)?|0 (?:search )?results)[.!]?$/i;
+  const keyedEmpty=/^(?:no|0) (?:search )?results for\b/i;
   const empty=Array.from(messages).filter(node=>visible(node)&&!node.querySelector(privateOrInteractive)&&
-   /^(?:no (?:search )?results(?: found)?|0 (?:search )?results)[.!]?$/i.test(node.innerText.trim()));
-  if(shownLists.length>1||empty.length>1||shownLists.length&&empty.length)return undefined;
-  if(!shownLists.length)return empty.length?'empty':null;
+   (explicitEmpty.test(node.innerText.trim())||keyedEmpty.test(node.innerText.trim())&&queryEcho(node.innerText.trim())===wanted));
+  const headingEmpty=headings.some(heading=>keyedEmpty.test(heading)&&queryEcho(heading)===wanted);
+  if(shownLists.length>1||empty.length>1||shownLists.length&&(empty.length||headingEmpty))return undefined;
+  if(!shownLists.length)return empty.length||headingEmpty?'empty':null;
   const nodes=Array.from(shownLists[0].children);
   if(nodes.length>24)return undefined;
   if(!nodes.length)return null;
@@ -93,48 +101,51 @@ export function scriptedSiteSearch(expectedUrl:string,query:string,nonce:string,
  const headline=JSON.stringify(headings);
  // The isolated-world binding stores native object identity rather than
  // accepting a site-controlled ID as proof that another node is the same.
- type Proof={nonce:string;query:string;input:HTMLInputElement;region:HTMLElement;button:HTMLButtonElement|null;headline:string;label:string|null;
+ type Proof={nonce:string;query:string;input:HTMLInputElement;region:HTMLElement;landmark:Element;button:HTMLButtonElement|null;enterHint:string|null;headline:string;label:string|null;
   payload:string|null;lastCandidate:string|null;sent:boolean};
  const state=globalThis as typeof globalThis&{__browserAssistantScriptedSearch?:Proof};
  if(operation==='capture'){
-  if(input.value!==''||echoed.includes(wanted)||labeled&&
-   (queryEcho(label)===wanted||region.getAttribute('aria-busy')==='true'))return 'unavailable';
-  const payload=labeled?resultPayload():null;
+  if(input.value!==''||echoed.includes(wanted)||region.getAttribute('aria-busy')==='true'||labeled&&queryEcho(label)===wanted)return 'unavailable';
+  const payload=resultPayload();
   if(payload===undefined)return 'unavailable';
-  state.__browserAssistantScriptedSearch={nonce,query,input,region,button,headline,label,payload,lastCandidate:null,sent:false};
-  return button?'review_button':'ready';
+  state.__browserAssistantScriptedSearch={nonce,query,input,region,landmark,button,enterHint,headline,label,payload,lastCandidate:null,sent:false};
+  return button?'review_button':keyboard?'review_keyboard':'ready';
  }
  const proof=state.__browserAssistantScriptedSearch;
- if(!proof||proof.nonce!==nonce||proof.query!==query||proof.input!==input||proof.region!==region)return 'unavailable';
- if(operation==='dispatch'||operation==='dispatch_approved_button'){
-  if(proof.button!==button||!!button!==(operation==='dispatch_approved_button')||proof.sent||input.value!==''||proof.headline!==headline||proof.label!==label||echoed.includes(wanted)||
-   labeled&&(region.getAttribute('aria-busy')==='true'||proof.payload!==resultPayload()))return 'unavailable';
+ if(!proof||proof.nonce!==nonce||proof.query!==query||proof.input!==input||proof.region!==region||proof.landmark!==landmark)return 'unavailable';
+ if(operation!=='verify'){
+  const expected=button?'dispatch_approved_button':keyboard?'dispatch_approved_keyboard':'dispatch';
+  if(operation!==expected||proof.button!==button||proof.enterHint!==enterHint||proof.sent||input.value!==''||
+   proof.headline!==headline||proof.label!==label||echoed.includes(wanted)||region.getAttribute('aria-busy')==='true'||
+   proof.payload!==resultPayload())return 'unavailable';
   const set=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')?.set;
   if(!set)return 'unavailable';
   proof.sent=true;
   set.call(input,query);
-  // Do not also send input or Enter to a button-based site: either can fire
-  // an independent search. DOM setter + exactly one native activation.
+  // Exactly one event on the bound control. In particular, do not also
+  // send input, keyup, or submit. Sites requiring a trusted event report
+  // unverified and do not receive a second interaction.
   if(button)HTMLElement.prototype.click.call(button);
+  else if(keyboard)input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',bubbles:true,composed:true,cancelable:true}));
   else input.dispatchEvent(new Event('input',{bubbles:true,composed:true}));
   return 'dispatched';
  }
  if(!proof.sent||input.value!==query)return 'unavailable';
- if(proof.label!==null){
-  const payload=labeled?resultPayload():null;
-  const inconsistent=(message:string)=>payload==='empty'?
-   /^[1-9]\d* (?:search )?results for\b/i.test(message):
-   /^(?:no|0) (?:search )?results for\b/i.test(message);
-  if(!labeled||region.getAttribute('aria-busy')==='true'||queryEcho(label)!==wanted||inconsistent(label)||
-   echoed.some(value=>value!==wanted)||headings.some(inconsistent)||payload==null||payload===proof.payload){
-   proof.lastCandidate=null;
-   return 'pending';
-  }
-  if(proof.lastCandidate!==payload){
-   proof.lastCandidate=payload;
-   return 'pending';
-  }
- }else if(labeled||headline===proof.headline||!echoed.length||echoed.some(value=>value!==wanted))return 'pending';
+ const payload=resultPayload();
+ const inconsistent=(message:string)=>payload==='empty'?
+  /^[1-9]\d* (?:search )?results for\b/i.test(message):
+  /^(?:no|0) (?:search )?results for\b/i.test(message);
+ const queryAssociated=proof.label!==null?labeled&&queryEcho(label)===wanted&&!inconsistent(label):
+  !labeled&&headline!==proof.headline&&echoed.length>0;
+ if(!queryAssociated||region.getAttribute('aria-busy')==='true'||echoed.some(value=>value!==wanted)||
+  headings.some(inconsistent)||payload==null||payload===proof.payload){
+  proof.lastCandidate=null;
+  return 'pending';
+ }
+ if(proof.lastCandidate!==payload){
+  proof.lastCandidate=payload;
+  return 'pending';
+ }
  delete state.__browserAssistantScriptedSearch;
  return 'verified';
 }

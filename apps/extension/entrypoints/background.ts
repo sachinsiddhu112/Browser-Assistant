@@ -562,7 +562,7 @@ export default defineBackground(()=>{
   const g=s.guided!;
   const check=async()=>{
    const tab=await browser.tabs.get(s.tabId);
-   if(!tab.active||tab.windowId!==s.windowId||tab.url!==g.url||Date.now()>=g.expiresAt)
+   if(!tab.active||tab.windowId!==s.windowId||tab.url!==g.url||tab.pendingUrl||Date.now()>=g.expiresAt)
     throw new Error('The reviewed page changed.');
   };
   await check();
@@ -869,12 +869,21 @@ export default defineBackground(()=>{
        const count=await (async()=>{
         if(review.type==='profile'){
          const items=review.items.flatMap((item,i)=>values[i]===null?[]:[{...item,value:values[i]!}]);
-         const [r]=await browser.scripting.executeScript({target:document,func:inspectProfileForm,args:[items]});
-         return r?.documentId===g.documentId&&r.result?.kind==='profile-filled'?r.result.count:0;
+         const [r]=await browser.scripting.executeScript({target:document,func:inspectProfileForm,args:[items,'write',g.url]});
+         if(r?.documentId!==g.documentId||r.result?.kind!=='profile-filled'||r.result.count!==expected)return 0;
+         // The page may undo an earlier input in a later input handler, or swap
+         // the reviewed form without changing its route. Observe all exact
+         // reviewed nodes after the mutation, rather than trusting its count.
+         const confirmed=await boundGuidedSource(s);
+         const [check]=await browser.scripting.executeScript({target:confirmed,func:inspectProfileForm,args:[items,'verify',g.url]});
+         return check?.documentId===g.documentId&&check.result?.kind==='profile-verified'?check.result.count:0;
         }
         const items=review.items.flatMap((item,i)=>values[i]===null?[]:[{...item,value:values[i]!}]);
-        const [r]=await browser.scripting.executeScript({target:document,func:readGuidedViewport,args:[{type:'fill',items}]});
-        return r?.documentId===g.documentId&&r.result?.kind==='filled'?r.result.count:0;
+        const [r]=await browser.scripting.executeScript({target:document,func:readGuidedViewport,args:[{type:'fill',items,expectedHref:g.url}]});
+        if(r?.documentId!==g.documentId||r.result?.kind!=='filled'||r.result.count!==expected)return 0;
+        const confirmed=await boundGuidedSource(s);
+        const [check]=await browser.scripting.executeScript({target:confirmed,func:readGuidedViewport,args:[{type:'verify_fill',items,expectedHref:g.url}]});
+        return check?.documentId===g.documentId&&check.result?.kind==='fill-verified'?check.result.count:0;
        })();
        await boundGuidedSource(s);
        if(count!==expected)return await effect.fail();

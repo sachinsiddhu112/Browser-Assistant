@@ -12,14 +12,14 @@ function fixtures(){
   get value(){return this.#value}
   set value(value:string){this.#value=value}
   checkVisibility=visible.checkVisibility;getBoundingClientRect=visible.getBoundingClientRect;
-  getAttribute=(name:string)=>name==='aria-controls'?'results':null;
+  getAttribute=(name:string):string|null=>name==='aria-controls'?'results':null;
   closest=(selector:string)=>selector==='search,[role="search"]'?landmark:null;
   matches=()=>false;
   dispatchEvent=dispatch;
  }
  const heading={...visible,innerText:'Search documentation',closest:()=>null,querySelector:()=>null};
  const region={...visible,getAttribute:(_name:string)=>null as string|null,closest:(selector:string)=>selector==='main,[role="main"]'?{}:null,
-  contains:()=>false,matches:()=>true,querySelectorAll:(_selector:string)=>[heading]};
+  contains:()=>false,matches:()=>true,querySelectorAll:(selector:string)=>selector.startsWith('h1,')?[heading]:[]};
  const nodes={inputs:[new Input()],regions:[region]};
  vi.stubGlobal('location',new URL(url));
  vi.stubGlobal('HTMLInputElement',Input);
@@ -33,7 +33,8 @@ afterEach(()=>{
 });
 const probe=(operation:Parameters<typeof scriptedSiteSearch>[3])=>scriptedSiteSearch(url,query,nonce,operation);
 it('binds identities, emits exactly one input event and verifies freshly echoed exact results',()=>{
- const {dispatch,heading,nodes}=fixtures();
+ const {dispatch,heading,nodes,attributes,item}=labeledFixtures();
+ delete attributes['aria-label'];
  expect(probe('capture')).toBe('ready');
  expect(probe('dispatch')).toBe('dispatched');
  expect(probe('dispatch')).toBe('unavailable');
@@ -44,6 +45,10 @@ it('binds identities, emits exactly one input event and verifies freshly echoed 
  heading.innerText='Search results for different query';
  expect(probe('verify')).toBe('pending');
  heading.innerText='Search results for “C++ & React”';
+ expect(probe('verify')).toBe('pending');
+ expect(probe('verify')).toBe('pending');
+ item.innerText='Fresh source';
+ expect(probe('verify')).toBe('pending');
  expect(probe('verify')).toBe('verified');
  expect(probe('verify')).toBe('unavailable');
 });
@@ -88,8 +93,8 @@ function labeledFixtures(){
  let visibleLists=[list],messages:typeof heading[]=[];
  // The script runs in the isolated browser world; cast only this fake DOM API.
  region.querySelectorAll=((selector:string)=>selector==='ul,ol,[role="list"]'?visibleLists:
-  selector==='p,[role="status"]'?messages:[]) as typeof region.querySelectorAll;
- return {attributes,item,dispatch,landmark,Element,setLists:(count:number)=>{visibleLists=count===1?[list]:count===0?[]:[list,list]},
+  selector==='p,[role="status"]'?messages:selector.startsWith('h1,')?[heading]:[]) as typeof region.querySelectorAll;
+ return {attributes,item,dispatch,landmark,Element,nodes,heading,setLists:(count:number)=>{visibleLists=count===1?[list]:count===0?[]:[list,list]},
   showEmpty:()=>{visibleLists=[];messages=[{...heading,innerText:'No results'}]}};
 }
 it('requires a stable changed rendered list, not a fresh aria-label alone',()=>{
@@ -185,3 +190,41 @@ it.each(['replaced button','changed type','competing control','different label',
   expect(clicked).not.toHaveBeenCalled();
   expect(dispatch).not.toHaveBeenCalled();
  });
+
+function keyboardFixture(){
+ const f=labeledFixtures();
+ const input=f.nodes.inputs[0];
+ const readAttribute=input.getAttribute;
+ let hint='search';
+ input.getAttribute=name=>name==='enterkeyhint'?hint:readAttribute(name);
+ class Key {
+  constructor(public type:string,public init:KeyboardEventInit){}
+ }
+ vi.stubGlobal('KeyboardEvent',Key);
+ return {...f,changeHint:()=>{hint='go'}};
+}
+
+it('requires one-time review for the exact search-hinted Enter key and verifies settled results',()=>{
+ const {dispatch,attributes,item}=keyboardFixture();
+ expect(probe('capture')).toBe('review_keyboard');
+ expect(probe('dispatch')).toBe('unavailable');
+ expect(probe('dispatch_approved_button')).toBe('unavailable');
+ expect(dispatch).not.toHaveBeenCalled();
+ expect(probe('dispatch_approved_keyboard')).toBe('dispatched');
+ expect(probe('dispatch_approved_keyboard')).toBe('unavailable');
+ expect(dispatch).toHaveBeenCalledOnce();
+ expect(dispatch.mock.calls[0][0]).toMatchObject({type:'keydown',init:{key:'Enter'}});
+ attributes['aria-label']='Search results for '+query;
+ expect(probe('verify')).toBe('pending');
+ item.innerText='Current result';
+ expect(probe('verify')).toBe('pending');
+ expect(probe('verify')).toBe('verified');
+});
+
+it('does not dispatch if a search key hint changes while waiting for review',()=>{
+ const {dispatch,changeHint}=keyboardFixture();
+ expect(probe('capture')).toBe('review_keyboard');
+ changeHint();
+ expect(probe('dispatch_approved_keyboard')).toBe('unavailable');
+ expect(dispatch).not.toHaveBeenCalled();
+});

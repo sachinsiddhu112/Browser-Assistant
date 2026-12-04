@@ -1,5 +1,5 @@
 import {expect,it} from 'vitest';
-import {eligibleReadClause,eligibleReadSuccessor,eligibleReadSuccessors,promoteReadSuccessor,rearmEmptyRead,readResumeCheckpoint,readResumeCommand} from './session-read-resume';
+import {eligibleReadClause,eligibleReadSuccessor,eligibleReadSuccessors,nextReadSuccessor,promoteReadSuccessor,rearmEmptyRead,readResumeCheckpoint,readResumeCommand} from './session-read-resume';
 import {bindObjectiveAuthority,localObjectiveProposal} from '../agent/objective-authority';
 import {readOnlyContinuationObjective} from './read-only-continuation';
 
@@ -77,4 +77,31 @@ it('finds the same three-read chain from the canonical numbered local objective 
  const graph=bindObjectiveAuthority(localObjectiveProposal(goal)!,goal,()=> 'site-1');
  expect(graph.map(o=>o.authority.kind)).toEqual(['navigate','page_discovery','page_discovery','page_discovery']);
  expect(eligibleReadSuccessors(graph,graph[1]).map(r=>r.objective.id)).toEqual(['o3','o4']);
+});
+
+it('pins only explicitly separate siblings on the same verified page and skips verified sibling receipts',()=>{
+ const goal='Open https://example.com/notes in this tab; then find useEffect on this page; separately find cleanup on this page; separately find teardown on this page';
+ const graph=bindObjectiveAuthority(localObjectiveProposal(goal)!,goal,()=> 'site-1');
+ const [,first,second,third]=graph;
+ const steps=eligibleReadSuccessors(graph,first);
+ expect(steps.map(({objective,isolated,independentAfter})=>[objective.id,isolated.command,independentAfter])).toEqual([
+  [second.id,'find cleanup on this page',first.id],[third.id,'find teardown on this page',second.id],
+ ]);
+ const substitute={...second,input:{...second.input!,revision:2}};
+ expect(eligibleReadSuccessor([graph[0],first,substitute,third],first)).toBeUndefined();
+ const scope={taskId:crypto.randomUUID(),conversationId:crypto.randomUUID(),turnId:crypto.randomUUID(),savedAt:1,durable:true};
+ const [next,following]=steps.map(({objective,isolated,independentAfter},i)=>
+  ({...isolated,objectiveId:objective.id,independentAfter,fingerprint:String(i+1).repeat(64)}));
+ const row={...scope,...eligibleReadClause(first)!,objectiveId:first.id,fingerprint:'0'.repeat(64),next,following:[following]};
+ expect(readResumeCheckpoint(row,scope,100)?.row).toEqual(row);
+ expect(readResumeCheckpoint({...row,next:{...next,independentAfter:third.id}},scope,100)).toBeUndefined();
+ expect(nextReadSuccessor(row,graph,[])).toBeUndefined();
+ expect(nextReadSuccessor(row,graph,[graph[0].id])?.next).toEqual(next);
+ const selected=nextReadSuccessor(row,graph,[graph[0].id,second.id])!;
+ expect(selected).toEqual({next:following,following:[]});
+ expect(nextReadSuccessor(row,graph,[graph[0].id,second.id,third.id])).toBeUndefined();
+ expect(nextReadSuccessor(row,[...graph.slice(0,3),{...third,dependsOn:['o5']}],[graph[0].id,second.id])).toBeUndefined();
+ expect(promoteReadSuccessor(row,crypto.randomUUID(),first.id,following.fingerprint,selected)).toMatchObject({
+  objectiveId:third.id,command:following.command,savedAt:scope.savedAt,
+ });
 });

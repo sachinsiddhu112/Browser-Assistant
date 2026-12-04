@@ -2,7 +2,7 @@ import {MAX_SECTION_LINKS,SECTION_LINK_OPERATION} from './contracts';
 import {attemptIdentity,canTransition,DAY,JOURNAL_VERSION,MAX_ACTIONS,MAX_GRAPH_REVISIONS,MAX_INTERRUPTED_TASKS,MAX_TASKS,MAX_TASK_TURNS,RETENTION_DAYS,
  pendingAttempt,readOnlyContinuationOperations,taskCanExpire,validId,validObjectiveId,validReadFingerprint,validateReadIntentProof,matchesReadIntent,validateJournalEvent,validateObjectiveSpecs,
  type Attempt,type Conversation,type ContextJournal,type InterruptedTaskSummary,type Link,type Objective,
- type ObjectiveRevision,type ObjectiveSpec,type Receipt,type ReadOnlyContinuationCandidate,type Task,type TaskScope,type Turn,type TurnTaskRelation} from './contracts';
+ type ObjectiveRevision,type ObjectiveSpec,type Receipt,type ReadOnlyContinuationCandidate,type SavedReadPin,type Task,type TaskScope,type Turn,type TurnTaskRelation} from './contracts';
 
 const stores=['conversations','conversationTurns','turnTaskLinks','tasks','objectives','actionAttempts','actionReceipts','objectiveRevisions'] as const;
 type Store=typeof stores[number];
@@ -140,7 +140,7 @@ export function createIndexedJournal(factory:IDBFactory,name='browser-assistant-
   return rows.flat().filter(pendingAttempt).sort((a,b)=>a.createdAt-b.createdAt||a.id.localeCompare(b.id));
  }
  const objectiveId=(scope:TaskScope,local:string)=>scope.taskId+':'+local;
- function readOnlyEligibility(task:Task,rows:Objective[],attempts:Attempt[]){
+ function readOnlyEligibility(task:Task,rows:Objective[],attempts:Attempt[],pin?:Pick<SavedReadPin,'objectiveId'|'objectiveRevision'>){
   if(task.summaryClaim||task.readOnlyClaim||task.submissionClaim||!resumableStatuses.some(status=>status===task.status)||attempts.some(pendingAttempt))return;
   const active=rows.filter(o=>o.status!=='retired');
   const pending=active.filter(o=>o.status!=='verified');
@@ -151,8 +151,12 @@ export function createIndexedJournal(factory:IDBFactory,name='browser-assistant-
   const verified=new Set(active.filter(row=>row.status==='verified').map(row=>row.id));
   const ready=pending.filter(row=>validReadFingerprint(row.readFingerprint)&&(row.requirement==='summarize_page'||row.requirement==='list_items')&&
    row.dependsOn.every(id=>verified.has(id)));
-  if(ready.length!==1)return;
-  const objective=ready[0],requirement=objective.requirement;
+  // An exact active-turn pin may disambiguate parallel read siblings, but
+  // a manual history offer still needs one unique ready objective.
+  const objective=pin?ready.find(row=>row.id===task.id+':'+pin.objectiveId&&row.revision===pin.objectiveRevision):
+   ready.length===1?ready[0]:undefined;
+  if(!objective)return;
+  const requirement=objective.requirement;
   if(requirement!=='summarize_page'&&requirement!=='list_items')return;
   const local=(id:string)=>id.startsWith(task.id+':')?id.slice(task.id.length+1):'';
   const graph:ObjectiveSpec[]=[], ordered=new Set<string>();
@@ -240,7 +244,7 @@ export function createIndexedJournal(factory:IDBFactory,name='browser-assistant-
    if(!task||!validId(task.conversationId)||saved&&(saved.conversationId!==task.conversationId||saved.activeTurnId!==task.activeTurnId))
     throw error();
    const rows=await db.all('objectives','taskId',taskId);
-   const eligible=readOnlyEligibility(task,rows,await db.all('actionAttempts','taskId',taskId));
+   const eligible=readOnlyEligibility(task,rows,await db.all('actionAttempts','taskId',taskId),saved);
    const original=eligible&&rows.find(row=>row.id===taskId+':'+eligible.candidate.objectiveId);
    if(!eligible||eligible.candidate.requirement!==requirement||saved&&
       (eligible.candidate.objectiveId!==saved.objectiveId||eligible.candidate.objectiveRevision!==saved.objectiveRevision)||!original||!matchesReadIntent(original,proof)||

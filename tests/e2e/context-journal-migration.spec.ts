@@ -582,3 +582,46 @@ test('a protected three-read chain cannot skip, substitute, or replay a saved ob
   {id:'o4',prior:['o1','o2','o3'],status:'completed'},
  ],operations:['navigate','page_summary','page_summary','page_summary']});
 });
+
+test('exact active-turn read pins disambiguate ready siblings without authorizing a pending effect',async({page})=>{
+ const result=await page.evaluate(async(moduleUrl)=>{
+  const {createIndexedJournal}=await import(moduleUrl);
+  const journal:ContextJournal=createIndexedJournal(indexedDB,'independent-read-pins');
+  const origin={taskId:crypto.randomUUID(),conversationId:crypto.randomUUID(),turnId:crypto.randomUUID()};
+  const graph=[
+   {id:'o1',requirement:'navigate',dependsOn:[]},
+   {id:'o2',requirement:'summarize_page',dependsOn:['o1']},
+   {id:'o3',requirement:'summarize_page',dependsOn:['o1']},
+   {id:'o4',requirement:'send_prompt',dependsOn:['o3']},
+  ];
+  const denied=(p:Promise<unknown>)=>p.then(()=>false,()=>true);
+  await journal.begin(origin);
+  await journal.stageObjectives(origin,graph);
+  await journal.bindReadOnlyIntent(origin,'o2','2'.repeat(64));
+  await journal.bindReadOnlyIntent(origin,'o3','3'.repeat(64));
+  const navigate={taskId:origin.taskId,objectiveId:'o1',actionId:1,operation:'navigate',objectives:graph};
+  await journal.record(origin,{...navigate,phase:'dispatching'});
+  await journal.record(origin,{...navigate,phase:'verified',objectiveVerified:true});
+  await journal.finish(origin,'partial');
+  const claim=(fingerprint:string,pin?:{conversationId:string;activeTurnId:string;objectiveId:string;objectiveRevision:number})=>
+   journal.beginReadOnlyContinuation(origin.taskId,crypto.randomUUID(),'summarize_page',fingerprint.repeat(64),pin);
+  const pin={conversationId:origin.conversationId,activeTurnId:origin.turnId,objectiveId:'o2',objectiveRevision:1};
+  const refused=await Promise.all([
+   denied(claim('2')),denied(claim('3',pin)),denied(claim('2',{...pin,objectiveId:'o4'})),
+   denied(claim('2',{...pin,objectiveRevision:2})),denied(claim('2',{...pin,conversationId:crypto.randomUUID()})),
+  ]);
+  const read=await claim('2',pin);
+  const finishRead={taskId:origin.taskId,objectiveId:read.objectiveId,objectiveRevision:read.objectiveRevision,
+   actionId:read.previousActionId+1,operation:'page_summary',objectives:graph};
+  const sendDenied=await denied(journal.record(read.scope,{...finishRead,objectiveId:'o4',operation:'send_prompt',phase:'dispatching'}));
+  await journal.record(read.scope,{...finishRead,phase:'dispatching'});
+  await journal.record(read.scope,{...finishRead,phase:'verified',objectiveVerified:true});
+  await journal.finish(read.scope,'partial');
+  const staleDenied=await denied(claim('3',{...pin,objectiveId:'o3'}));
+  const next=await claim('3',{...pin,activeTurnId:read.scope.turnId,objectiveId:'o3'});
+  return {refused,sendDenied,staleDenied,prior:next.verifiedObjectiveIds,target:next.objectiveId,
+   receipts:(await journal.receipts(origin.taskId)).map(row=>row.operation)};
+ },journalModule);
+ expect(result).toEqual({refused:[true,true,true,true,true],sendDenied:true,staleDenied:true,prior:['o1','o2'],target:'o3',
+  receipts:['navigate','page_summary']});
+});

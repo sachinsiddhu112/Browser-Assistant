@@ -20,6 +20,8 @@ describe('bounded ordinal discovery',()=>{
   expect(new OrdinalDiscovery().inspect(scope,[...prefix,item(5)])).toBe('unavailable');
   const other=new OrdinalDiscovery();other.reserve(scope,prefix);
   expect(other.inspect({...scope,documentId:'other'},prefix)).toBe('changed');
+  const regrouped=new OrdinalDiscovery();regrouped.reserve(scope,prefix);
+  expect(regrouped.inspect(scope,[...prefix,item(4)].map(row=>({...row,groupId:'replacement'})))).toBe('changed');
   expect(new OrdinalDiscovery().inspect(scope,[...prefix,{...item(4),groupId:'g2'}])).toBe('ambiguous');
  });
  it('bounds repeated scrolls and elapsed time',()=>{

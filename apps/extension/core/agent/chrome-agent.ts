@@ -39,7 +39,7 @@ import {runBrowserAgent,type AgentRunResult,type DiscoveryScroll} from './runtim
 import {explicitSequence} from './explicit-sequence';
 import {conditionalReadIntent,confirmConditionalRead} from './conditional-read';
 import {bindExtractiveSummary,extractiveSummaryCandidates,extractiveSummaryFormat,extractiveSummaryPrompt} from './extractive-summary';
-import {bindObjectiveAuthority,exactExcerptFlowRequest,exactHeadingCompoundRequest,localObjectiveProposal,namedItemAuthority,possibleCompound,possibleModelObjectiveCompound,compoundSearchObjectives,summaryAuthority,type BoundObjective} from './objective-authority';
+import {bindObjectiveAuthority,exactExcerptFlowRequest,exactHeadingCompoundRequest,localObjectiveProposal,namedItemAuthority,possibleCompound,possibleModelObjectiveCompound,publicEffectReflowRequest,publicReflowCapabilities,compoundSearchObjectives,summaryAuthority,type BoundObjective} from './objective-authority';
 import {captureSectionEvidence,captureSectionLink} from './section-evidence';
 import {prepareCloudSummary,summarizeApprovedCloud} from './cloud-summary';
 import {repositoryComparisonScope} from './repository-intent';
@@ -58,7 +58,7 @@ import {rememberSessionRelationship,sessionSubmissionClaim,sessionReadClaim} fro
 import {expectedAfter,readyChanges,requestsUndo,resolveUndo,reversibleHistoryKey,reversibleKey,sameValue,TabChange,ReversibleTurn} from '../context/reversible';
 import {HISTORY_KEY,MAX_SECTION_LINKS,readOnlyContinuationOperations,type JournalEvent,type TaskScope,type TaskStatus} from '../context/contracts';
 import {checkedSite,groundedDestination,trustedDestination,rememberSite,SAVED_DESTINATIONS,verifiedNamedLanding,verifiedMailboxLanding,verifiedSiteRecords} from './site-resolver';
-import {eligibleReadClause,eligibleReadSuccessors,promoteReadSuccessor,rearmEmptyRead,readResumeCheckpoint,readResumeCommand,sessionReadResumeKey} from '../context/session-read-resume';
+import {eligibleReadClause,eligibleReadSuccessors,nextReadSuccessor,promoteReadSuccessor,rearmEmptyRead,readResumeCheckpoint,readResumeCommand,sessionReadResumeKey} from '../context/session-read-resume';
 import {correctedReadChain,proveReadIntent,readOnlyContinuationObjective,type ExplicitReadOnlySelection} from '../context/read-only-continuation';
 type NavigationOutcome={status:'verified'|'stale'|'uncertain'|'blocked';summary:string;question?:string;browserTabId?:number;
  code?:'NAVIGATION_NOT_DISPATCHED';
@@ -119,6 +119,9 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     {conversationId:options.chatId,turnId:options.previousTurnId,durable:durableHistory}):undefined;
   if(wantsSavedRead&&!savedRead)return {kind:'question',message:'I can’t verify a resumable read from the previous task. Ask for the specific read on the intended page. Nothing was repeated.'};
   if(savedRead)goal=savedRead.row.command;
+  const reflowCandidate=!savedRead&&!options.continueReadOnly&&!privateInferenceIntent(goal,options.incognito)&&publicEffectReflowRequest(goal);
+  const alreadyCompiled=reflowCandidate?localObjectiveProposal(goal):undefined;
+  const effectReflow=reflowCandidate&&!alreadyCompiled;
   const conditional=conditionalReadIntent(goal);
   if(conditional?.kind==='unsupported')return {kind:'result',private:true,
    message:'I can only check a condition about an exact rendered heading on the current page and quote its next one to four paragraphs. No action ran.'};
@@ -130,7 +133,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   // independently grounded current-document item. The browser still has
   // to bind, review and verify the exact selected target.
   const deterministicOrdinal=contextualOrdinal(goal);
-  const ordinalFallback=!deterministicOrdinal&&!returnAndSelect(goal);
+  const ordinalFallback=!effectReflow&&!deterministicOrdinal&&!returnAndSelect(goal);
   const semanticAnchor=ordinalFallback?semanticOrdinalAnchor(goal):undefined;
   let semanticOrdinal:ReturnType<typeof bindSemanticOrdinal>;
   let semanticOrdinalBytes:number|undefined;
@@ -190,18 +193,18 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    return {kind:'result',message:PAYMENT_BLOCKED};
   const closeTab=/^(?:please )?close (?:this|the current) tab[.!?]*$/i.test(goal.trim());
   const restoreSelection=returnAndSelect(goal);
-  const tabCapability=tabObjective(goal);
+  const tabCapability=effectReflow?undefined:tabObjective(goal);
   const freshSearchTask=isSelfContainedSearchTask(goal);
   const nameReference=freshSearchTask||semanticOrdinal?undefined:contextualItemPhrase(goal);
   const reference=freshSearchTask||restoreSelection?undefined:deterministicOrdinal??semanticOrdinal;
   const standaloneNamed=namedItemAuthority(goal);
-  const directDestination=nameReference||ownedGuide||reference||standaloneNamed?null:groundedDestination(goal);
+  const directDestination=effectReflow||nameReference||ownedGuide||reference||standaloneNamed?null:groundedDestination(goal);
   const repositoryScope=repositoryComparisonScope(goal);
   const repositoryPair=/^(?:please )?which of these two (?:observed )?repositories has more stars[.!?]*$/i.test(goal.trim());
   const quoteCompound=exactExcerptFlowRequest(goal);
   const headingCompound=exactHeadingCompoundRequest(goal)||quoteCompound;
-  const pageDiscovery=headingCompound?undefined:pageDiscoveryAuthority(goal);
-  const nativeScope=!headingCompound&&hasNativeSearchScope(goal)&&!pageDiscovery;
+  const pageDiscovery=headingCompound||effectReflow?undefined:pageDiscoveryAuthority(goal);
+  const nativeScope=!effectReflow&&!headingCompound&&hasNativeSearchScope(goal)&&!pageDiscovery;
   const namedGmailScan=gmailApplicationQuestion(goal);
   const mailCriteria=applicationEvidenceCriteria(namedGmailScan??directDestination?.follow??goal);
   const datedMailScan=!!mailCriteria;
@@ -217,10 +220,10 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   // Generic compound objectives never run for protected intent. Do not let
   // their unused proposal suppress the only eligible on-device planner.
   const orderedSequence=explicitSequence(goal);
-  const localCompound=!protectsInference&&possibleCompound(goal)?localObjectiveProposal(goal):undefined;
+  const localCompound=!protectsInference&&possibleCompound(goal)?alreadyCompiled??localObjectiveProposal(goal):undefined;
   if(orderedSequence&&!localCompound)return {kind:'result',
    message:'I couldn’t verify the full ordered request. Number the steps in order and use explicit actions. No step ran.'};
-  const standaloneSummary=localCompound||headingCompound?undefined:summaryAuthority(goal);
+  const standaloneSummary=effectReflow||localCompound||headingCompound?undefined:summaryAuthority(goal);
   const undo=requestsUndo(goal),draftFollowup=classifyDraftFollowup(goal);
   // An exact browser Back command is not a request to switch to a saved resource.
   const returnResource=!restoreSelection&&tabCapability?.operation!=='back'&&
@@ -230,7 +233,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   const draftStore=draftScope?new DraftContinuations(browser.storage.session):undefined;
   let retainedDraft:DraftRecord|undefined;
   let local:Awaited<ReturnType<typeof createLocalTaskModel>>|undefined;
-  if(!conditional&&!numberedTabRead&&reference?.scope!=='current'&&!savedRead&&!options.continueReadOnly&&!localCompound&&!standaloneNamed&&!datedMailScan&&!unreadMailReview&&!ambiguousMailReview&&!openedMailEvidence&&!nativeScope&&!pageDiscovery&&!undo&&!draftFollowup&&!restoreSelection&&!returnResource&&!tabCapability&&!closeTab&&!repositoryPair&&!standaloneSummary?.paragraphsOnly&&!ownedGuide&&(!directDestination?.savedOnly||!!directDestination.follow)&&await checkGuidedModel()==='available'){
+  if(!effectReflow&&!conditional&&!numberedTabRead&&reference?.scope!=='current'&&!savedRead&&!options.continueReadOnly&&!localCompound&&!standaloneNamed&&!datedMailScan&&!unreadMailReview&&!ambiguousMailReview&&!openedMailEvidence&&!nativeScope&&!pageDiscovery&&!undo&&!draftFollowup&&!restoreSelection&&!returnResource&&!tabCapability&&!closeTab&&!repositoryPair&&!standaloneSummary?.paragraphsOnly&&!ownedGuide&&(!directDestination?.savedOnly||!!directDestination.follow)&&await checkGuidedModel()==='available'){
    try{local=await createLocalTaskModel(agentPrompt+' '+dynamicAgentTaskPrompt,signal)}catch{signal.throwIfAborted()}
   }
   let cloudCalls=0,cloudRecoveries=0;
@@ -247,7 +250,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   let contextualItem:string|undefined;
   let contextFailure:{message:string;code:'INVALID_TARGET'|'BROWSER_CONTEXT_CHANGED'}|undefined;
   const requestedCount=presentedCount(goal);
-  const collectionChoices=options.incognito||freshSearchTask||restoreSelection||semanticOrdinal?[]:options.presented??[];
+  const collectionChoices=effectReflow||options.incognito||freshSearchTask||restoreSelection||semanticOrdinal?[]:options.presented??[];
   const actionChoices=collectionChoices.filter(c=>(reference??nameReference)?.action==='play'?c.kind==='video_results':
    /\b(?:result|search)\b/i.test(goal)?c.kind==='search_results':/\blink\b/i.test(goal)?c.kind==='visible_items':true);
   const saved=actionChoices.length===1?actionChoices[0]:undefined;
@@ -1533,10 +1536,12 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       return observation?.documentId===doc.documentIds[0]?observation.result:undefined;
      };
      const captured=await liveSearch('capture');
-     const reviewedButton=captured==='review_button'&&!authority.suggestions;
-     if(captured!=='ready'&&!reviewedButton)return await incomplete();
-     if(reviewedButton){
-      const approved=await options.reviewDraft({origin:new URL(from).origin,label:'Search button',text:authority.query,operation:'site_search'});
+     const reviewed=captured==='review_button'&&!authority.suggestions?'button':
+      captured==='review_keyboard'&&!authority.suggestions?'keyboard':undefined;
+     if(captured!=='ready'&&!reviewed)return await incomplete();
+     if(reviewed){
+      const approved=await options.reviewDraft({origin:new URL(from).origin,
+       label:reviewed==='button'?'Search button':'Press Enter in the website search box',text:authority.query,operation:'site_search'});
       signal.throwIfAborted();
       if(approved!==true){
        await finish(navVerified?'partial':'blocked');
@@ -1550,7 +1555,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       throw Error('Scripted search control changed');
      await same();signal.throwIfAborted();
      dispatched=true;
-     const launched=await liveSearch(reviewedButton?'dispatch_approved_button':'dispatch');
+     const launched=await liveSearch(reviewed==='button'?'dispatch_approved_button':reviewed==='keyboard'?'dispatch_approved_keyboard':'dispatch');
      // Only an explicit same-document refusal proves the effect did not fire.
      if(launched==='unavailable'){dispatched=false;throw Error('Scripted search preflight refused')}
      if(launched!=='dispatched')throw Error('Scripted search outcome unknown');
@@ -1987,7 +1992,42 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    }
    if(orderedSequence&&privateSurface())return {kind:'result',private:true,
     message:'Ordered actions aren’t available on this protected page. No step ran.'};
-   if(numberedTabRead&&!restart){
+   if(effectReflow){
+    const stop=()=>({kind:'result' as const,message:'I couldn’t verify every step of that ordered request. No step ran.'});
+    if(restart||protectsInference||privateSurface()||options.incognito)return stop();
+    const {id,url}=expected;
+    const blank=!url||url==='about:blank'||url==='chrome://newtab/';
+    if(!blank&&(!url||!replayableCatalogUrl(url)&&publicResearchUrl(url)!==url))return stop();
+    let interpreter:Awaited<ReturnType<typeof createLocalTaskModel>>|undefined;
+    try{
+     // Preserve the starting live document even if the provider response is
+     // delayed. Only the request itself is sent to the on-device model.
+     const check=AbortSignal.any([signal,AbortSignal.timeout(8_000)]);
+     const before=blank?undefined:await bindPageProof(adapter,same,id,check);
+     if(!blank&&!before||await checkGuidedModel()!=='available')return stop();
+     interpreter=await createLocalTaskModel(objectivePlanPrompt+' Copy every complete request instruction verbatim in written order; use one objective per instruction and omit only the transition words between them. Preserve explicit quantities and tab placement. Never supply selectors or decide what else to do.',check);
+     const input=parseObjectivePlanInput({mode:'objectives',version:1,goal,snapshot:{
+      surface:blank?'blank':'public',capabilities:publicReflowCapabilities,selectors:[]}});
+     const payload=JSON.stringify(input);
+     notePlannerRequest('on_device_objectives',new TextEncoder().encode(payload).byteLength);
+     const raw=await interpreter.prompt(payload,{signal:check,responseConstraint:objectivePlanFormat(input).schema});
+     check.throwIfAborted();
+     const proposal=parseObjectivePlanReply(JSON.parse(raw),input);
+     if(before&&!await bindPageProof(adapter,same,id,check,before))return stop();
+     await same();
+     const sites:string[]=[];
+     inferred=bindObjectiveAuthority(proposal.objectives,goal,destination=>{
+      const trusted=trustedDestination(destination,localSaved,verifiedInChat);
+      if(!trusted||publicResearchUrl(trusted.site.url)!==trusted.site.url||privateInferenceSurface(trusted.site.url))return;
+      sites.push(trusted.site.url);
+      return add(trusted.site,destination.reference,trusted.source==='saved'||trusted.source==='conversation');
+     },{allowPublicEffectReflow:true});
+     if(inferred.some(objective=>objective.authority.kind==='unsupported'))return stop();
+     for(const site of sites)await assertSiteAccess(site);
+     if(before&&!await bindPageProof(adapter,same,id,check,before))return stop();
+     searchScope=undefined;
+    }catch{signal.throwIfAborted();return stop()}finally{interpreter?.destroy()}
+   }else if(numberedTabRead&&!restart){
     if(options.incognito||protectsInference||privateSurface())return {kind:'result',message:'Switch-and-read is unavailable for protected tasks. No tab was switched.'};
     try{numberedTabProof=await checkNumberedTab(numberedTabRead.index);await same()}
     catch{numberedTabProof=undefined;signal.throwIfAborted()}
@@ -2214,7 +2254,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      // read, never substitute a new document for another consumer's input.
      return !!await bindLanding(journey.page.tabId,journey.page);
     },
-    focus:async(o,activeObjective,dependencyOutput,dependencyOutputs)=>{
+    focus:async(o,activeObjective,dependencyOutput,dependencyOutputs,deferredReadPending)=>{
      if(discoveryObjective!==activeObjective?.id){discovery=new OrdinalDiscovery();discoveryObjective=activeObjective?.id;pendingDiscovery=undefined;}
      focus=o;
      headingReadResource=(o?.authority.kind==='heading_paragraphs'||o?.authority.kind==='excerpt_summary')&&dependencyOutput?.outputKey==='read_page'?dependencyOutput:undefined;
@@ -2224,7 +2264,9 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      activeReadResource=o?.authority.kind==='summary'&&dependencyOutput&&dependencyOutput.outputKey!=='collection'?dependencyOutput:undefined;
      tabDependency=o?.authority.kind==='tab'&&dependencyOutput&&dependencyOutput.outputKey!=='collection'?dependencyOutput:undefined;
      dependencyCollection=dependencyOutput?.outputKey==='collection'?dependencyOutput.collection:undefined;
-     if(resumed||!bound||protectsInference||
+     // Keep the earliest missed read's checkpoint when separately requested
+     // siblings run. Their verified receipts will be skipped on continuation.
+     if(resumed||deferredReadPending||!bound||protectsInference||
        (activeObjective?.requirement!=='list_items'&&activeObjective?.requirement!=='summarize_page'))return;
      const intent=o??readOnlyContinuationObjective(goal,activeObjective.requirement);
      if(!intent)return;
@@ -2237,11 +2279,12 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       const proof=await proveReadIntent(browser.storage.session,browser.storage.local,taskId,intent,target,false);
       const steps=inferred?eligibleReadSuccessors(inferred,intent):[];
       const queue=[];
-      for(const {objective,isolated} of steps){
+      for(const {objective,isolated,independentAfter} of steps){
        const successorProof=await proveReadIntent(browser.storage.session,browser.storage.local,taskId,objective,target,!!journal);
        if(!successorProof||!await bindLanding(tab.id,target))break;
        if(journal&&durableScope)await journal.bindReadOnlyIntent(durableScope,objective.id,successorProof);
-       queue.push({...isolated,objectiveId:objective.id,objectiveRevision:1,fingerprint:successorProof.fingerprint});
+       queue.push({...isolated,objectiveId:objective.id,objectiveRevision:1,fingerprint:successorProof.fingerprint,
+        ...(independentAfter?{independentAfter}:{})});
       }
       if(proof&&await bindLanding(tab.id,target)){
        await browser.storage.session.set({[resumeKey]:{...isolated,taskId,conversationId:options.chatId,turnId:options.turnId,
@@ -2503,8 +2546,9 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      const named=focus?.authority.kind==='named_item'?focus.authority:undefined;
      if(named){
       if(!bound||protectsInference||privateSurface(context.observation))return {kind:'finish',status:'partial',message:'The intended document could not be verified.'};
-      const exact=resolveItem(items.filter(i=>i.collection==='content'&&(named.action==='play'?i.kind==='video':i.kind!=='video')&&
-       context.observation.elements.some(e=>e.id===i.id)),named.match??'title',named.title);
+      const eligible=items.filter(i=>i.collection==='content'&&(named.action==='play'?i.kind==='video':i.kind!=='video')&&
+       context.observation.elements.some(e=>e.id===i.id));
+      let exact=resolveItem(eligible,named.match??'title',named.title);
       const tab=await same(),doc=bound;
       if(named.action==='open'&&tab.url&&!googleResultsPage(tab.url)&&publicResearchUrl(tab.url)===tab.url){
        const [census]=await adapter.executeScript({target:doc,func:discoverRenderedExactLink,args:[tab.url,named.title,null,named.match??'title',true]});
@@ -2531,6 +2575,14 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
         return {kind:'scroll',direction:'down'};
        }
        if(row?.kind==='ambiguous')return {kind:'ask',message:named.match?'More than one item matches that description. Can you give its exact title?':'More than one item has that exact title. Can you specify its position or section?'};
+       // An explicitly linked rendered card description is local evidence,
+       // not an executable target. Resolve it back to an eligible observation
+       // ID and still require the ordinary description review and fresh census.
+       if(named.match==='description'&&row?.kind==='rendered'){
+        const witnessed=eligible.filter(item=>item.url===row.url);
+        if(witnessed.length!==1)return {kind:'ask',message:'The description does not identify one visible link. Can you give its exact title?'};
+        exact=witnessed;
+       }
        if(row?.kind==='offscreen'&&expanded?.count===2){
         contextFailure={message:'The matching link is still outside the viewport after the discovery limit. Nothing was opened.',code:'INVALID_TARGET'};
         return {kind:'finish',status:'partial',message:contextFailure.message};
@@ -3056,7 +3108,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        if(fresh?.documentId!==bound.documentIds[0]||fresh.result?.kind!=='rendered'||fresh.result.url!==item.url||
           expansion&&(!fresh.result.prefix||!preservesNamedPrefix(expansion.prefix,fresh.result.prefix)||
            fresh.result.expansionViewport!==expansion.viewportKey))
-        return status('The approved exact-title match changed or became ambiguous. No link opened.','blocked');
+        return status('The approved item match changed or became ambiguous. No link opened.','blocked');
       }
       if(restoredCatalog&&(!restoreSelection||!await restoredRankMatches(restoreSelection.position,tab,d.observation,item.id)))
        return status('The original item order changed. No item was opened.','blocked');
@@ -3490,15 +3542,15 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    if(resumed&&result.kind==='result'&&result.outcome?.status==='completed'){
     const remaining=originalStepsRemaining;
     if(remaining>0){
-     const next=savedRead?.row.next;
+     const selected=savedRead&&nextReadSuccessor(savedRead.row,resumed.objectives,resumed.verifiedObjectiveIds);
+     const next=selected?.next;
      let savedNext=false;
-     if(next&&savedRead&&options.turnId&&continuationDocumentId&&expected?.url&&
-        resumed.objectives.some(o=>o.id===next.objectiveId&&o.dependsOn.length===1&&o.dependsOn[0]===resumed.objectiveId)){
+     if(next&&selected&&savedRead&&options.turnId&&continuationDocumentId&&expected?.url){
       const intent=readOnlyContinuationObjective(next.command,next.requirement);
       const page=intent&&await bindLanding(expected.id,{tabId:expected.id,url:expected.url,documentId:continuationDocumentId});
       const proof=intent&&page&&await proveReadIntent(browser.storage.session,browser.storage.local,taskId,intent,
        {...page,windowId},false);
-      const checkpoint=proof&&promoteReadSuccessor(savedRead.row,options.turnId,resumed.objectiveId,proof.fingerprint);
+      const checkpoint=proof&&promoteReadSuccessor(savedRead.row,options.turnId,resumed.objectiveId,proof.fingerprint,selected);
       if(checkpoint){await browser.storage.session.set({[resumeKey]:checkpoint});savedNext=true}
      }
      return {...result,outcome:undefined,message:result.message+'\n\nThis read was verified. '+remaining+

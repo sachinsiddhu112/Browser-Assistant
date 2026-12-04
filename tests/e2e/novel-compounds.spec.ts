@@ -307,3 +307,42 @@ test('Run task opens one reviewed tab, verifies two zoom increments on that tab,
  await expect(f.page).toHaveURL(sourceUrl);
  expect(f.context.pages()).toHaveLength(before+1);
 });
+
+test('on-device source segmentation composes a public search, a dependent page read and mute',async({browserFixture:f})=>{
+ const search='Search Google for compiler design';
+ const read='find Handbook on this page';
+ const mute='mute this tab';
+ const command=search+', once you’re done with that, '+read+'; then '+mute+'.';
+ const url=google+'?q=compiler%20design';
+ await f.route(url,'<main><h1>Compiler Handbook</h1><p>Start with an abstract syntax tree.</p></main>');
+ await f.panel.evaluate(({search,read,mute,command})=>{
+  const state={calls:0,wrongPlacement:true};
+  Object.assign(globalThis,{effectReflowFixture:state});
+  Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{availability:async()=> 'available',
+   create:async()=>({destroy(){},prompt:async(raw:string)=>{
+    const input=JSON.parse(raw);
+    if(input.goal!==command||input.mode!=='objectives'||input.snapshot.selectors.length)throw Error('Unexpected model input');
+    state.calls++;
+    return JSON.stringify({decision:{version:1,objectives:[
+     {id:'o1',capability:'catalog_search',source:search,dependsOn:[],args:{query:'compiler design',placement:state.wrongPlacement?'new':'current'}},
+     {id:'o2',capability:'summarize_page',source:read,dependsOn:['o1'],args:{instruction:read}},
+     {id:'o3',capability:'tab',source:mute,dependsOn:['o2'],args:{operation:'mute',count:1}},
+    ]}});
+   }})}});
+ },{search,read,mute,command});
+ const tabs=f.context.pages().length;
+ await f.run(command);
+ await expect(f.panel.locator('.result-message')).toContainText('No step ran.');
+ expect(f.visits).toEqual([sourceUrl]);
+ expect(await tabState(f.worker,f.tabId)).toEqual({muted:false,zoom:1});
+ expect(f.context.pages()).toHaveLength(tabs);
+ await f.panel.evaluate(()=>(globalThis as any).effectReflowFixture.wrongPlacement=false);
+ await f.run(command);
+ await f.verified(3);
+ await expect(f.panel.locator('.result-message')).toContainText('Compiler Handbook');
+ await expect(f.page).toHaveURL(url);
+ expect(await tabState(f.worker,f.tabId)).toEqual({muted:true,zoom:1});
+ expect(f.visits).toEqual([sourceUrl,url]);
+ expect(f.context.pages()).toHaveLength(tabs);
+ expect(await f.panel.evaluate(()=>(globalThis as any).effectReflowFixture.calls)).toBe(2);
+});

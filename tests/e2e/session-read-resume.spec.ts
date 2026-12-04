@@ -128,3 +128,50 @@ for(const mode of ['temporary continuation','explicit durable history','later ef
    expect(visits).toEqual(['/start','/notes']);
   }finally{await context.close();await rm(dir,{recursive:true,force:true})}
  });
+
+for(const durable of [false,true])test('resume skips a verified independent sibling across reloads ('+(durable?'durable':'temporary')+')',async()=>{
+ const dir=await mkdtemp(resolve(tmpdir(),'assistant-sibling-recovery-'));
+ const extension=resolve('apps/extension/.output/chrome-mv3-test');
+ const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
+  args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ try{
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  const visits:string[]=[];
+  await context.route('https://example.com/**',route=>{
+   if(route.request().isNavigationRequest())visits.push(new URL(route.request().url()).pathname);
+   return route.fulfill({contentType:'text/html',body:'<main><h1>Cache policy</h1><p>Apply the published cache policy.</p></main>'});
+  });
+  const site=await context.newPage();await site.goto('https://example.com/start');
+  const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  const isolate=()=>panel.evaluate(()=>{
+   Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{availability:async()=> 'unavailable'}});
+   globalThis.fetch=async()=>{throw Error('Reading and continuation must not use a provider')};
+  });
+  await isolate();
+  if(durable)await panel.evaluate(key=>chrome.storage.local.set({[key]:true}),HISTORY_KEY);
+  const run=async(command:string)=>{
+   await panel.getByRole('textbox',{name:'Command'}).fill(command);
+   await site.bringToFront();
+   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  };
+  await run('Open https://example.com/notes in this tab; then find teardown on this page; separately find Cache policy on this page; separately find unsubscribe on this page');
+  await panel.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
+  await expect(panel.locator('.task-outcome summary')).toContainText('partially completed (2/4 verified)');
+  await expect(panel.locator('.result-message').last()).toContainText('Cache policy');
+
+  await site.evaluate(()=>{document.querySelector('main')!.innerHTML='<p>Teardown releases the resource.</p>'});
+  await panel.reload();await isolate();
+  await run('Retry only the failed step.');
+  await expect(panel.locator('.result-message').last()).toContainText('Teardown releases the resource.');
+  await expect(panel.locator('.result-message').last()).toContainText('1 saved step is still unfinished.');
+  await expect(panel.locator('.result-message').last()).toContainText('The next read is pinned to this document.');
+  await expect(panel.locator('.result-message').last()).not.toContainText('Cache policy');
+
+  await site.evaluate(()=>{document.querySelector('main')!.innerHTML='<p>Unsubscribe closes an active subscription.</p>'});
+  await panel.reload();await isolate();
+  await run('Continue the unfinished task without opening another tab.');
+  await expect(panel.locator('.result-message').last()).toContainText('Unsubscribe closes an active subscription.');
+  await expect(panel.locator('.task-outcome summary').last()).toContainText('Outcome: completed');
+  expect(visits).toEqual(['/start','/notes']);
+ }finally{await context.close();await rm(dir,{recursive:true,force:true})}
+});

@@ -213,7 +213,7 @@ function catalogQuery(clause:string){
  // Page and site locatives not matched by the local search grammar must
  // never silently become a public search. Inspect only outside literals.
  const maskedOperand=clauseMask(operand);
- if(maskedOperand===undefined||
+ if(maskedOperand===undefined||connector.test(maskedOperand)||
   /\b(?:on|in|within) (?:this|the current) (?:page|site|website|document)\b/i.test(maskedOperand)||
   /\b(?:and|or)\s+(?:also\s+)?(?:ask|open|visit|click|search|look up|list|show|read|summari[sz]e|play|draft|type|send|close|delete|mute|unmute|zoom)\b/i.test(maskedOperand))return;
  const closing=objectiveQuoteEnds[operand[0]];
@@ -261,6 +261,20 @@ function hasClosedOperand(source:string):boolean{
 const connector=/(?:^|[\s,;.!?])(?:and[, ]+)?(?:once (?:you(?:'|’)re done(?: with that)?|that(?:'|’)s done)|after you(?:'|’)ve done that|after you (?:finish|complete) (?:that|the first read|the previous step)|when you(?:'|’)re done(?: with that)?|with that (?:done|complete)|as a (?:next|final) step)(?=$|[\s,;.!?])/i;
 const punctuation=/^[\s,;.!?]*$/u;
 const readCapabilities=new Set(['summarize_page','list_items']);
+export const publicReflowCapabilities=['navigate','catalog_search','list_items','open_link','play_media','tab','summarize_page','unsupported'] as const;
+const publicEffects=new Set<string>(['navigate','catalog_search','open_link','play_media','tab']);
+const reflowAction=/\b(?:navigate|open|visit|view|search|look up|play|watch|mute|unmute|zoom|describe|summari[sz]e|find|locate|list|show|quote|overview|summary|what does)\b/gi;
+
+/** The local model may recover nonstandard instruction boundaries, including
+ * around public effects. Source-complete coverage and the normal authority
+ * binder are still mandatory. This is not a grant to infer new effects. */
+export function publicEffectReflowRequest(goal:string){
+ const masked=clauseMask(goal);
+ if(!masked||!connector.test(masked)||forbidden.test(goal)||sideEffects.test(goal)||
+    /\b(?:if|otherwise|or|unless|whenever|repeat|until)\b/i.test(masked))return false;
+ return /\b(?:navigate|open|visit|view|search|look up|play|watch|mute|unmute|zoom)\b/i.test(masked)&&
+  Array.from(masked.matchAll(reflowAction)).length>=2;
+}
 
 export function possibleModelObjectiveCompound(goal:string){
  const masked=clauseMask(goal);
@@ -268,8 +282,15 @@ export function possibleModelObjectiveCompound(goal:string){
   Array.from(masked.matchAll(/\b(?:describe|summari[sz]e|find|locate|list|show|quote|overview|summary|what does)\b/gi)).length>=2;
 }
 
-function modelObjectiveClauses(entries:readonly WireObjective[],goal:string):string[]|undefined{
- if(entries.length<2||entries.length>10||!possibleModelObjectiveCompound(goal)||entries.some(entry=>!readCapabilities.has(entry.capability)))return;
+function modelObjectiveClauses(entries:readonly WireObjective[],goal:string,effects:boolean):string[]|undefined{
+ if(entries.length<2||entries.length>10||
+    !(effects?publicEffectReflowRequest(goal):possibleModelObjectiveCompound(goal))||
+    entries.some(entry=>!readCapabilities.has(entry.capability)&&!(effects&&publicEffects.has(entry.capability))))return;
+ const seen=new Set<string>();
+ for(const {id,dependsOn} of entries){
+  if(seen.has(id)||new Set(dependsOn).size!==dependsOn.length||dependsOn.some(dep=>!seen.has(dep)))return;
+  seen.add(id);
+ }
  const masked=clauseMask(goal)!;
  const clauses:string[]=[];
  let end=0;
@@ -287,7 +308,7 @@ function modelObjectiveClauses(entries:readonly WireObjective[],goal:string):str
   if(!index){if(!punctuation.test(gap))return}
   else if(!gap)return;
   else if(!punctuation.test(gap)){
-   const match=connector.exec(gap);
+   const match=connector.exec(gap)??(effects?/^[\s,;.!?]*(?:and then|then|and|followed by|after that|afterwards)(?=$|[\s,;.!?])/i.exec(gap):null);
    if(!match||!punctuation.test(gap.slice(0,match.index)+gap.slice(match.index+match[0].length)))return;
   }
   clauses.push(trim(source));end=through;
@@ -297,13 +318,16 @@ function modelObjectiveClauses(entries:readonly WireObjective[],goal:string):str
 
 export function bindObjectiveAuthority(entries:readonly WireObjective[],goal:string,
  bindSite:(destination:NonNullable<ReturnType<typeof groundedDestination>>)=>string|undefined,
- options?:{allowModelReflow?:boolean}):BoundObjective[]{
- if(!options?.allowModelReflow||!possibleModelObjectiveCompound(goal))
+ options?:{allowModelReflow?:boolean;allowPublicEffectReflow?:boolean}):BoundObjective[]{
+ const effects=options?.allowPublicEffectReflow===true;
+ if(!effects&&(!options?.allowModelReflow||!possibleModelObjectiveCompound(goal)))
   return bindObjectiveEntries(entries,goal,bindSite,objectiveClauses(goal));
- const clauses=modelObjectiveClauses(entries,goal);
+ const clauses=modelObjectiveClauses(entries,goal,effects);
  if(clauses){
-  const rebuilt=bindObjectiveEntries(entries,goal,()=>undefined,clauses);
-  if(rebuilt.length===entries.length&&rebuilt.every(objective=>objective.authority.kind!=='unsupported'))return rebuilt;
+  const rebuilt=bindObjectiveEntries(entries,goal,effects?bindSite:()=>undefined,clauses);
+  if(rebuilt.length>=entries.length&&rebuilt.every(({authority})=>authority.kind!=='unsupported'&&
+     (!effects||authority.kind!=='tab'||['new','mute','unmute','zoom_in','zoom_out','zoom_reset','reset_zoom'].includes(authority.operation))))
+   return rebuilt;
  }
  // An incomplete or effectful reflow isn't authority to run even a prefix.
  return [{id:'o1',dependsOn:[],source:goal,requirement:'unverified_follow_up',authority:{kind:'unsupported'}}];

@@ -8,6 +8,25 @@ export async function discoverRenderedExactLink(expectedUrl:string,title:string,
  const needle=norm(title);
  if(!needle)return {kind:'not_dispatched'} as const;
  const excluded='form,nav,header,footer,[role="navigation"],[contenteditable],[role="dialog"],[role="log"],[hidden],[inert],[aria-hidden="true"],[data-private],[data-sensitive],[data-ad],[data-ad-slot],details:not([open])';
+ const cardSelector='article,li,[role="article"],[role="listitem"]';
+ const description=(link:HTMLAnchorElement)=>{
+  // Only an author-linked, same-card rendered description is evidence for the
+  // link. Never search neighboring cards or use hidden ARIA content in the
+  // assistant's local item criterion.
+  const id=link.getAttribute('aria-describedby')?.trim()??'';
+  const card=link.closest(cardSelector);
+  if(!card||!/^[A-Za-z][\w-]{0,63}$/.test(id))return;
+  const nodes=document.querySelectorAll<HTMLElement>('#'+id);
+  const node=nodes[0];
+  if(nodes.length!==1||node===link||node.contains(link)||link.contains(node)||node.closest(cardSelector)!==card||
+     node.closest(excluded)||node.matches('a,input,textarea,button')||
+     node.querySelector('a,input,textarea,button,'+excluded)||
+     !node.checkVisibility({checkOpacity:true,checkVisibilityCSS:true})||
+     node.getBoundingClientRect().width<=0||node.getBoundingClientRect().height<=0)return;
+  const text=node.innerText.trim();
+  if(!text||text.length>300)return;
+  return {node,text:norm(text)};
+ };
  const collect=()=>{
   const links=document.querySelectorAll<HTMLAnchorElement>('main a[href],article a[href],[role="main"] a[href]');
   if(links.length>1400)return;
@@ -17,16 +36,23 @@ export async function discoverRenderedExactLink(expectedUrl:string,title:string,
    if(!box.width||!box.height||style.visibility!=='visible'||style.opacity==='0')return [];
    const labelled=(link.getAttribute('aria-labelledby')??'').split(/\s+/).map(id=>document.getElementById(id)?.textContent??'').join(' ').trim();
    const label=norm((link.getAttribute('aria-label')||labelled||link.innerText||link.title).trim());
-   return label?[{link,label,href:link.href}]:[];
+   return label?[{link,label,href:link.href,description:mode==='description'?description(link):undefined}]:[];
   });
  };
  const rows=collect();
  if(!rows)return {kind:approved?'not_dispatched':'unavailable'} as const;
  const completePrefix=rows.length<=16;
+ const identities=globalThis as typeof globalThis&{__browserAssistantNamedLinkIdentity?:WeakMap<Element,string>};
+ const identity=identities.__browserAssistantNamedLinkIdentity??=new WeakMap<Element,string>();
+ const key=(node:Element)=>{
+  let id=identity.get(node);
+  if(!id){id=crypto.randomUUID();identity.set(node,id)}
+  return id;
+ };
  // A lazy expansion must preserve an ordered prefix of already rendered
  // public link identities. A recycler that replaces its anchors fails closed.
  const prefix=inventory?await Promise.all(rows.slice(0,16).map(async row=>{
-  const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(row.href+'\n'+row.label));
+  const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([key(row.link),row.href,row.label,row.description?.node?key(row.description.node):null,row.description?.text])));
   return Array.from(new Uint8Array(bytes),byte=>byte.toString(16).padStart(2,'0')).join('');
  })):undefined;
  if(location.href!==expectedUrl||document.visibilityState!=='visible'||document.querySelector('dialog[open],[aria-modal="true"]'))
@@ -35,7 +61,8 @@ export async function discoverRenderedExactLink(expectedUrl:string,title:string,
  // a prefix minted from a different census than the one now on the page.
  if(inventory){
   const after=collect();
-  if(!after||after.length!==rows.length||after.some((row,i)=>row.link!==rows[i].link||row.href!==rows[i].href||row.label!==rows[i].label))
+  if(!after||after.length!==rows.length||after.some((row,i)=>row.link!==rows[i].link||row.href!==rows[i].href||row.label!==rows[i].label||
+   row.description?.node!==rows[i].description?.node||row.description?.text!==rows[i].description?.text))
    return {kind:approved?'not_dispatched':'unavailable'} as const;
  }
  // Expand a nested list only if every eligible link points to the same
@@ -66,7 +93,9 @@ export async function discoverRenderedExactLink(expectedUrl:string,title:string,
  const canExpand=!!prefix?.length&&!!scroller&&!!expansionViewport&&room>8&&
   (!inOneContainer||!!rect&&(rect.top>=0&&rect.bottom<=innerHeight&&rect.left>=0&&rect.right<=innerWidth));
  const exact=rows.filter(row=>row.label===needle);
- const matches=exact.length||mode==='title'?exact:rows.filter(row=>(' '+row.label+' ').includes(' '+needle+' '));
+ const matches=exact.length||mode==='title'?exact:rows.filter(row=>
+  (' '+row.label+' ').includes(' '+needle+' ')||
+  row.description&&(' '+row.description.text+' ').includes(' '+needle+' '));
  if(approved&&!('url' in approved)){
   if(matches.length||!canExpand||!scroller||expansionViewport!==approved.viewportKey||approved.completePrefix&&(!completePrefix||rows.length!==approved.prefix.length)||
      !prefix||!approved.prefix.length||!approved.prefix.every((key,i)=>prefix[i]===key))return {kind:'not_dispatched'} as const;
