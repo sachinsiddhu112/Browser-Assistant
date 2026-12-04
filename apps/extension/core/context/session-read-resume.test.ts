@@ -174,3 +174,27 @@ it('rejects a substituted retry and any successor not identical to the stored qu
  expect(promoteReadSuccessor(row,turn,'o1','c'.repeat(64),{next:{...row.next,fingerprint:'c'.repeat(64)},following:[]})).toBeUndefined();
  expect(promoteReadSuccessor(row,turn,'o1',row.next.fingerprint,{next:row.next,following:[{...row.next,objectiveId:'o3'}]})).toBeUndefined();
 });
+
+
+it('pins an exact local paragraph read between lookups without enabling a summary or a browser effect',()=>{
+ const first=readOnlyContinuationObjective('Find cache on this page','summarize_page')!;
+ const paragraphs={...readOnlyContinuationObjective('Find the Storage limits heading and show the next two paragraphs','summarize_page')!,
+  id:'o2',dependsOn:['o1']};
+ expect(paragraphs.authority).toMatchObject({kind:'summary',heading:'Storage limits',count:2,paragraphsOnly:true});
+ const third={...readOnlyContinuationObjective('Find retry on this page','summarize_page')!,id:'o3',dependsOn:['o2']};
+ const chain=eligibleReadSuccessors([first,paragraphs,third],first);
+ expect(chain.map(step=>step.objective.id)).toEqual(['o2','o3']);
+ const scope={taskId:crypto.randomUUID(),conversationId:crypto.randomUUID(),turnId:crypto.randomUUID(),savedAt:10,durable:false};
+ const [next,following]=chain.map(({isolated,objective},i)=>({...isolated,objectiveId:objective.id,fingerprint:String(i+1).repeat(64)}));
+ const checkpoint={...scope,...eligibleReadClause(first)!,objectiveId:'o1',fingerprint:'a'.repeat(64),next,following:[following]};
+ expect(readResumeCheckpoint(checkpoint,scope,100)?.row).toEqual(checkpoint);
+ const promoted=promoteReadSuccessor(checkpoint,crypto.randomUUID(),'o1',next.fingerprint)!;
+ expect(promoted).toMatchObject({command:paragraphs.source,objectiveId:'o2',next:following,savedAt:10});
+ expect(promoteReadSuccessor(promoted,crypto.randomUUID(),'o2',following.fingerprint)).toMatchObject({objectiveId:'o3'});
+ for(const unsafe of [
+  readOnlyContinuationObjective('Summarize this page','summarize_page')!,
+  readOnlyContinuationObjective('List the first two links','list_items')!,
+ ])expect(eligibleReadSuccessor([first,{...unsafe,id:'o2',dependsOn:['o1']}],first)).toBeUndefined();
+ expect(readResumeCheckpoint({...checkpoint,next:{...next,command:'Summarize this page'}},scope,100)).toBeUndefined();
+ expect(rearmEmptyRead(promoted,crypto.randomUUID(),paragraphs)).toBeUndefined();
+});
