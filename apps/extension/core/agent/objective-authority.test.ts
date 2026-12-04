@@ -408,3 +408,22 @@ it('compiles a complete local read graph when one explicit page term is a verb, 
  expect(bindObjectiveAuthority([...proposal.slice(0,3),{...proposal[3],capability:'open_link'}],goal,()=> 'site-1').at(-1)?.authority.kind)
   .toBe('unsupported');
 });
+
+
+it.each(['you showed','you just showed me','just shown'])('binds conversational fresh-list references: %s',suffix=>{
+ const goal='Show the first four videos and play the last one '+suffix;
+ const proposal=localObjectiveProposal(goal);
+ expect(proposal).toBeDefined();
+ expect(bindObjectiveAuthority(proposal!,goal,()=>undefined)).toMatchObject([
+  {authority:{kind:'list',count:4}},
+  {authority:{kind:'item',action:'play',position:4},input:{objectiveId:'o1',outputKey:'collection'}},
+ ]);
+});
+it.each([
+ 'Show the first four videos and play the second one you showed earlier',
+ 'Show the first four videos and play the second video from the previous list',
+ 'Show the first four videos and play the second one I showed you',
+ 'Search YouTube for React; then play the second one you showed',
+])('does not substitute the current catalog for an older or unbound list: %s',goal=>{
+ expect(localObjectiveProposal(goal)).toBeUndefined();
+});
