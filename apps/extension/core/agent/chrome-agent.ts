@@ -908,18 +908,20 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    const destination='https://github.com/search?type=repositories&q='+encodeURIComponent(searchQuery);
    await assertSiteAccess(destination);
    signal.throwIfAborted();
-   repoQuery=searchQuery;
-   const opened=await adapter.navigateTab(tab.id,destination);
-   if(opened?.id!==tab.id||!await waitForTab(tab.id,raw=>{
-    const parsed=new URL(raw);
-    return parsed.origin==='https://github.com'&&parsed.pathname==='/search'&&
-     parsed.searchParams.getAll('q').length===1&&parsed.searchParams.get('q')===searchQuery&&parsed.searchParams.get('type')==='repositories';
-   }))return status('The repository search destination could not be verified.','uncertain');
+   repoQuery=searchQuery;landing.proof=undefined;
    try{
-    repoDocument=(await adapter.bindDocument({tabId:tab.id})).documentIds[0];
-    await same();
-   }catch{signal.throwIfAborted();return status('The repository search document could not be verified.','uncertain')}
-   return status('Opened verified public GitHub repository results.');
+    const opened=await adapter.navigateTab(tab.id,destination);
+    if(opened?.id!==tab.id||!await waitForTab(tab.id,raw=>{
+     const parsed=new URL(raw);
+     return parsed.origin==='https://github.com'&&parsed.pathname==='/search'&&
+      parsed.searchParams.getAll('q').length===1&&parsed.searchParams.get('q')===searchQuery&&parsed.searchParams.get('type')==='repositories';
+    },signal,true))return status('The repository search destination could not be verified.','uncertain');
+    const landed=await checkedLanding(tab.id);
+    if(!landed)return status('The repository search document could not be verified.','uncertain');
+    repoDocument=landed.documentId;
+    return {...status('Opened verified public GitHub repository results.'),browserTabId:tab.id};
+   }catch{return status('The repository search may have opened, but its result could not be verified. It was not repeated.','uncertain')}
+
   }
   const preferEditor=new TaskState(goal).required.includes('draft');
   let directCandidate:string|undefined;
@@ -2509,28 +2511,36 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       await same();signal.throwIfAborted();
       const {query,application,page,fingerprint}=pending.mail;
       const search={query,application};
-      const [moved]=await adapter.executeScript({target,func:mailboxPage,args:[tab.url,search,true,fingerprint]});
-      if(!moved?.result||moved.documentId!==pending.page.documentId)return status('The inbox page changed. No new page was requested.','blocked');
-      for(let i=0;i<38;i++){
-       signal.throwIfAborted();
-       const activeTab=await active();
-       if(activeTab.id!==tab.id||!activeTab.url||!privateMailbox(activeTab.url))break;
-       try{
-        const next=await adapter.bindDocument({tabId:tab.id});
-        const [capture]=await adapter.executeScript({target:next,func:mailboxPage,args:[activeTab.url,search]});
-        const after=await active();
-        if(after.id!==tab.id||after.url!==activeTab.url)continue;
-        if(capture?.documentId===next.documentIds[0]&&capture.result&&capture.result.page!==fingerprint){
-         expected=after;
-         return mailOutcome(capture.result,search,page+1,{tabId:tab.id,url:activeTab.url,documentId:next.documentIds[0]});
-        }
-       }catch(error){
+      const uncertain=()=>status('The inbox may have advanced, but the next page could not be verified. No click was retried.','uncertain');
+      try{
+       const [moved]=await adapter.executeScript({target,func:mailboxPage,args:[tab.url,search,true,fingerprint]});
+       if(moved?.documentId!==pending.page.documentId)return uncertain();
+       if(moved.result===null)return status('The inbox page changed. No new page was requested.','blocked');
+       if(!moved.result)return uncertain();
+       for(let i=0;i<38;i++){
         signal.throwIfAborted();
-        if(!(error instanceof Error)||!/(?:page changed during the safety check|frame was removed|No frame with id)/i.test(error.message))throw error;
+        const activeTab=await active();
+        if(activeTab.id!==tab.id||!activeTab.url||!sameApplicationMailbox(tab.url,activeTab.url))break;
+        try{
+         const next=await adapter.bindDocument(target);
+         const [capture]=await adapter.executeScript({target:next,func:mailboxPage,args:[activeTab.url,search]});
+         const after=await active();
+         if(after.id!==tab.id||after.url!==activeTab.url)continue;
+         if(capture?.documentId===pending.page.documentId&&capture.result&&capture.result.page!==fingerprint){
+          await adapter.bindDocument(target);
+          const latest=await active();
+          if(latest.id!==tab.id||latest.url!==after.url)return uncertain();
+          expected=latest;
+          return mailOutcome(capture.result,search,page+1,{tabId:tab.id,url:activeTab.url,documentId:pending.page.documentId});
+         }
+        }catch(error){
+         signal.throwIfAborted();
+         if(!(error instanceof Error)||!/(?:page changed during the safety check|frame was removed|No frame with id)/i.test(error.message))throw error;
+        }
+        await new Promise(resolve=>setTimeout(resolve,150));
        }
-       await new Promise(resolve=>setTimeout(resolve,150));
-      }
-      return status('The inbox may have advanced, but the next page could not be verified. No click was retried.','uncertain');
+      }catch{/* A page change after invocation never proves that the button wasn't clicked. */}
+      return uncertain();
      },
      wait:async ()=>{
       if(++waited>2)return status('The page is still loading. No further action was taken.','blocked');
