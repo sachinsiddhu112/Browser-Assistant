@@ -29,6 +29,7 @@ import {captureResponseEvidence} from './response-evidence';
 import {semanticPage,verifyDraft,scrollObservedRankedList,scrollObservedDocument} from './semantic-page';
 import {explicitDestinationSequence,TaskState} from './task-state';
 import {runBrowserAgent,type AgentRunResult,type DiscoveryScroll} from './runtime';
+import {explicitSequence} from './explicit-sequence';
 import {bindObjectiveAuthority,localObjectiveProposal,namedItemAuthority,possibleCompound,possibleModelObjectiveCompound,compoundSearchObjectives,summaryAuthority,type BoundObjective} from './objective-authority';
 import {captureSectionEvidence,captureSectionLink} from './section-evidence';
 import {prepareCloudSummary,summarizeApprovedCloud} from './cloud-summary';
@@ -48,7 +49,7 @@ import {rememberSessionRelationship,sessionSubmissionClaim,sessionReadClaim} fro
 import {expectedAfter,readyChanges,requestsUndo,resolveUndo,reversibleHistoryKey,reversibleKey,sameValue,TabChange,ReversibleTurn} from '../context/reversible';
 import {HISTORY_KEY,MAX_SECTION_LINKS,readOnlyContinuationOperations,type JournalEvent,type TaskScope,type TaskStatus} from '../context/contracts';
 import {checkedSite,groundedDestination,trustedDestination,rememberSite,SAVED_DESTINATIONS,verifiedNamedLanding,verifiedMailboxLanding,verifiedSiteRecords} from './site-resolver';
-import {eligibleReadClause,readResumeCheckpoint,readResumeCommand,sessionReadResumeKey} from '../context/session-read-resume';
+import {eligibleReadClause,rearmEmptyRead,readResumeCheckpoint,readResumeCommand,sessionReadResumeKey} from '../context/session-read-resume';
 import {correctedReadChain,proveReadIntent,readOnlyContinuationObjective,type ReadOnlySelection} from '../context/read-only-continuation';
 type NavigationOutcome={status:'verified'|'stale'|'uncertain'|'blocked';summary:string;question?:string;browserTabId?:number;
  code?:'NAVIGATION_NOT_DISPATCHED';
@@ -160,7 +161,10 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   const protectsInference=protectiveIntent!==undefined;
   // Generic compound objectives never run for protected intent. Do not let
   // their unused proposal suppress the only eligible on-device planner.
+  const orderedSequence=explicitSequence(goal);
   const localCompound=!protectsInference&&possibleCompound(goal)?localObjectiveProposal(goal):undefined;
+  if(orderedSequence&&!localCompound)return {kind:'result',
+   message:'I couldn’t verify the full ordered request. Number the steps in order and use explicit actions. No step ran.'};
   const standaloneSummary=localCompound?undefined:summaryAuthority(goal);
   const undo=requestsUndo(goal),draftFollowup=classifyDraftFollowup(goal);
   // An exact browser Back command is not a request to switch to a saved resource.
@@ -1631,8 +1635,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     await journal.beginReadOnlyContinuation(restart.taskId,options.turnId!,restart.requirement,restartProof,savedRead?.row.objectiveId):
     savedRead&&await sessionReadClaim(browser.storage.session,windowId,
      {taskId:restart.taskId,conversationId:options.chatId!,turnId:options.turnId!},
-     savedRead.row.turnId,savedRead.row.objectiveId,restart.requirement)):undefined;
-   if(resumed&&!journal)sessionContinuedFrom=savedRead?.row.turnId;
+     savedRead.row.receiptTurnId??savedRead.row.turnId,savedRead.row.objectiveId,restart.requirement)):undefined;
+   if(resumed&&!journal)sessionContinuedFrom=savedRead?.row.receiptTurnId??savedRead?.row.turnId;
    if(restart&&!resumed)throw Error('The saved objective could not be verified. Nothing was continued.');
    if(resumed){journalScope=resumed.scope;taskId=resumed.scope.taskId;inheritedVerified=resumed.verifiedObjectiveIds;journalStarted=true}
    else if(journal&&journalScope){await journal.begin(journalScope);journalStarted=true}
@@ -1678,6 +1682,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    let currentPresented:PresentedCollection|undefined;
    let dependencyCollection:PresentedCollection|undefined;
    const knownScope=new TaskState(goal,navigationTargets,{requiredNavigation:!!directCandidate||!!directDestination?.explicitSite,authorizedSearch:searchScope});
+   if(orderedSequence&&privateSurface())return {kind:'result',private:true,
+    message:'Ordered actions aren’t available on this protected page. No step ran.'};
    if(restoreSelection&&!restart){
     if(options.incognito||!options.chatId||protectsInference||!expected.url||privateSurface())return {kind:'result',message:'No eligible previous search resource is available. Nothing was opened.'};
     const doc=await adapter.bindDocument({tabId:expected.id});
@@ -1724,25 +1730,27 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    }
    else if(standaloneSummary&&!protectsInference&&!privateMailbox(expected.url??'')){
     inferred=[{id:'o1',requirement:'summarize_page',dependsOn:[],source:goal,authority:standaloneSummary}];
-   }else if(!tabCapability&&!requestedSource&&!mailToday&&!protectsInference&&!privateSurface()&&!reference&&!nameReference&&(!searchScope||compoundSearchObjectives(goal))&&!navigationTargets.length&&
+   }else if(!tabCapability&&!requestedSource&&!mailToday&&!protectsInference&&!privateSurface()&&!reference&&!nameReference&&(!searchScope||orderedSequence||compoundSearchObjectives(goal))&&!navigationTargets.length&&
     (localCompound||possibleCompound(goal)&&(!knownScope.required.length||knownScope.required.includes('unverified_follow_up'))||possibleModelObjectiveCompound(goal))){
     try{
-     const input=parseObjectivePlanInput({mode:'objectives',version:1,goal:maskCloudText(goal),
-      snapshot:{surface:expected.url?.startsWith('https:')?'public':'blank',
-       capabilities:['navigate','catalog_search','list_items','open_link','play_media','tab','draft','send_prompt','summarize_page','unsupported'],selectors:[]}});
      const localProposal=localCompound??localObjectiveProposal(goal);
      let proposal:ObjectivePlan|undefined;
-     if(!localProposal&&local){
-      let session:Awaited<ReturnType<typeof createLocalTaskModel>>|undefined;
-      try{
-       session=await createLocalTaskModel(objectivePlanPrompt,signal);
-       notePlannerRequest('on_device_objectives');
-       const raw=await session.prompt(JSON.stringify(input),{signal:AbortSignal.any([signal,AbortSignal.timeout(8_000)]),
-        responseConstraint:objectivePlanFormat(input).schema});
-       proposal=parseObjectivePlanReply(JSON.parse(raw),input);
-      }catch{signal.throwIfAborted()}finally{session?.destroy()}
+     if(!localProposal){
+      const input=parseObjectivePlanInput({mode:'objectives',version:1,goal:maskCloudText(goal),
+       snapshot:{surface:expected.url?.startsWith('https:')?'public':'blank',
+        capabilities:['navigate','catalog_search','list_items','open_link','play_media','tab','draft','send_prompt','summarize_page','unsupported'],selectors:[]}});
+      if(local){
+       let session:Awaited<ReturnType<typeof createLocalTaskModel>>|undefined;
+       try{
+        session=await createLocalTaskModel(objectivePlanPrompt,signal);
+        notePlannerRequest('on_device_objectives');
+        const raw=await session.prompt(JSON.stringify(input),{signal:AbortSignal.any([signal,AbortSignal.timeout(8_000)]),
+         responseConstraint:objectivePlanFormat(input).schema});
+        proposal=parseObjectivePlanReply(JSON.parse(raw),input);
+       }catch{signal.throwIfAborted()}finally{session?.destroy()}
+      }
+      if(!proposal)proposal=await proposeCloudObjectives(input,signal,notePlannerResponse,bytes=>notePlannerRequest('cloud_objectives',bytes));
      }
-     if(!localProposal&&!proposal)proposal=await proposeCloudObjectives(input,signal,notePlannerResponse,bytes=>notePlannerRequest('cloud_objectives',bytes));
      const candidatesToCheck:string[]=[];
      inferred=bindObjectiveAuthority(localProposal??proposal!.objectives,goal,destination=>{
       const trusted=trustedDestination(destination,localSaved,verifiedInChat);
@@ -1755,6 +1763,9 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      if(searchScope&&inferred.every(objective=>objective.authority.kind!=='unsupported'))searchScope=undefined;
     }catch{signal.throwIfAborted();inferred=undefined}
    }
+   if(orderedSequence&&(!inferred||localCompound?.length!==inferred.length||
+    inferred.some((objective,index)=>objective.authority.kind==='unsupported'||objective.source!==localCompound[index].source)))
+    return {kind:'result',message:'I couldn’t verify the full ordered request. No step ran.'};
    const plannedList=inferred?.find(o=>o.authority.kind==='list')?.authority;
    const listCount=plannedList?.kind==='list'?plannedList.count:requestedCount;
    // Continuation of a user-authorized list, not a planner-issued scroll.
@@ -1807,7 +1818,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    let pendingDiscovery:{scope:{tabId:number;documentId:string;url:string;position:number;kind:'video'|'search_result'|'content_link'};observationId:string}|undefined;
    let namedScroll:{objectiveId:string;observationId:string;tabId:number;documentId:string;sourceUrl:string;destination:string;title:string;mode:'title'|'description';direction:'up'|'down';viewportKey:string}|undefined;
    const namedScrolled=new Set<string>();
-   type NamedExpansion={tabId:number;url:string;documentId:string;prefix:readonly string[]};
+   type NamedExpansion={tabId:number;url:string;documentId:string;prefix:readonly string[];viewportKey:string};
    const namedExpansions=new Map<string,NamedExpansion>();
    let pendingNamedExpansion:{objectiveId:string;observationId:string;authority:{title:string;match?:'description'};scope:NamedExpansion}|undefined;
    const preservesNamedPrefix=(before:readonly string[],after:readonly string[])=>before.length>0&&before.every((key,index)=>key===after[index]);
@@ -2096,13 +2107,13 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        const row=census.result,expanded=namedExpansions.get(focus!.id);
        const prefix=row&&'prefix' in row?row.prefix:undefined;
        if(expanded&&(tab.id!==expanded.tabId||tab.url!==expanded.url||doc.documentIds[0]!==expanded.documentId||
-          !prefix||!preservesNamedPrefix(expanded.prefix,prefix))){
+          !prefix||!preservesNamedPrefix(expanded.prefix,prefix)||!row||!('expansionViewport' in row)||row.expansionViewport!==expanded.viewportKey)){
         contextFailure={message:'The earlier link identities changed during discovery. Nothing was opened.',code:'BROWSER_CONTEXT_CHANGED'};
         return {kind:'finish',status:'partial',message:contextFailure.message};
        }
-       if(!exact.length&&row?.kind==='missing'&&row.canExpand&&prefix?.length&&!expanded){
+       if(!exact.length&&row?.kind==='missing'&&row.canExpand&&row.expansionViewport&&prefix?.length&&!expanded){
         pendingNamedExpansion={objectiveId:focus!.id,observationId:context.observation.id,authority:named,
-         scope:{tabId:tab.id,url:tab.url,documentId:doc.documentIds[0],prefix}};
+         scope:{tabId:tab.id,url:tab.url,documentId:doc.documentIds[0],prefix,viewportKey:row.expansionViewport}};
         return {kind:'scroll',direction:'down'};
        }
        if(row?.kind==='ambiguous')return {kind:'ask',message:named.match?'More than one item matches that description. Can you give its exact title?':'More than one item has that exact title. Can you specify its position or section?'};
@@ -2599,7 +2610,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        const [fresh]=await adapter.executeScript({target:bound,func:discoverRenderedExactLink,args:[tab.url,focus.authority.title,null,focus.authority.match??'title',!!expansion]});
        await same();signal.throwIfAborted();
        if(fresh?.documentId!==bound.documentIds[0]||fresh.result?.kind!=='rendered'||fresh.result.url!==item.url||
-          expansion&&(!fresh.result.prefix||!preservesNamedPrefix(expansion.prefix,fresh.result.prefix)))
+          expansion&&(!fresh.result.prefix||!preservesNamedPrefix(expansion.prefix,fresh.result.prefix)||
+           fresh.result.expansionViewport!==expansion.viewportKey))
         return status('The approved exact-title match changed or became ambiguous. No link opened.','blocked');
       }
       if(restoredCatalog&&(!restoreSelection||!await restoredRankMatches(restoreSelection.position,tab,d.observation,item.id)))
@@ -2672,16 +2684,13 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
         tab.id!==scope.tabId||tab.url!==scope.url||bound.documentIds[0]!==scope.documentId||d.direction!=='down')
         return status('The rendered catalog changed. Nothing was scrolled.','blocked');
        const doc=await adapter.bindDocument(bound);
-       const [fresh]=await adapter.executeScript({target:doc,func:discoverRenderedExactLink,args:[scope.url,authority.title,null,authority.match??'title',true]});
        await same();signal.throwIfAborted();
-       if(fresh?.documentId!==scope.documentId||fresh.result?.kind!=='missing'||!fresh.result.canExpand||
-          !fresh.result.prefix||!preservesNamedPrefix(scope.prefix,fresh.result.prefix))
-        return status('The rendered catalog changed. Nothing was scrolled.','blocked');
        namedExpansions.set(objectiveId,scope);
        try{
-        const [move]=await adapter.executeScript({target:doc,func:scrollObservedDocument,args:[scope.url,'down']});
-        if(move?.documentId===scope.documentId&&move.result==='not_dispatched')return status('No room remained to expand the catalog. Nothing was scrolled.','blocked');
-        if(move?.documentId===scope.documentId&&move.result==='verified'){
+        const [move]=await adapter.executeScript({target:doc,func:discoverRenderedExactLink,
+         args:[scope.url,authority.title,{viewportKey:scope.viewportKey,prefix:scope.prefix},authority.match??'title',true]});
+        if(move?.documentId===scope.documentId&&move.result?.kind==='not_dispatched')return status('The rendered catalog changed or had no room to expand. Nothing was scrolled.','blocked');
+        if(move?.documentId===scope.documentId&&move.result?.kind==='verified'){
          await adapter.bindDocument(doc);await same();return status('Expanded the verified catalog once to look for the named item.');
         }
        }catch{/* Possible movement is never repeated. */}
@@ -3003,14 +3012,26 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      },
     },
    });
+   const originalStepsRemaining=resumed?resumed.objectives.length-resumed.verifiedObjectiveIds.length-1:0;
    if(journal&&journalScope){
     const taskStatus:TaskStatus=result.kind==='question'?'awaiting_clarification':result.kind==='handoff'?'partial':
-     result.outcome?.status==='completed'?'completed':result.outcome?.status==='uncertain'?'uncertain':
+     result.outcome?.status==='completed'?(originalStepsRemaining?'partial':'completed'):result.outcome?.status==='uncertain'?'uncertain':
      result.outcome?.status==='failed'?'blocked':'partial';
     await journal.finish(journalScope,taskStatus);
    }
+   if(savedRead&&resumed&&restartObjective&&options.turnId&&
+      result.kind==='result'&&result.outcome&&['failed','partially_completed'].includes(result.outcome.status)&&
+      !lastSessionDispatch&&!signal.aborted&&continuationDocumentId){
+    const retry=rearmEmptyRead(savedRead.row,options.turnId,restartObjective);
+    // Bind again before enabling a later explicit retry. This did not reach
+    // even a read receipt and no browser effect was reserved by this run.
+    const activePage=retry&&expected?.url&&await bindLanding(expected.id,{
+     tabId:expected.id,url:expected.url,documentId:continuationDocumentId,
+    });
+    if(retry&&activePage)await browser.storage.session.set({[resumeKey]:retry});
+   }
    if(resumed&&result.kind==='result'&&result.outcome?.status==='completed'){
-    const remaining=resumed.objectives.length-resumed.verifiedObjectiveIds.length-1;
+    const remaining=originalStepsRemaining;
     if(remaining>0){
      return {...result,outcome:undefined,message:result.message+'\n\nThis read was verified. '+remaining+
       (remaining===1?' saved step is':' saved steps are')+' still unfinished. Only an eligible read was authorized by this continuation.'};

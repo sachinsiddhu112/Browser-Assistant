@@ -3,7 +3,8 @@ import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
 
-for(const replaceDocument of [false,true])test('session read continuation '+(replaceDocument?'rejects same-URL replacement':'works after panel reload without repeating navigation'),async()=>{
+for(const mode of ['reload','replace','retry'] as const)test('session read continuation: '+mode,async()=>{
+ const replaceDocument=mode==='replace';
  const dir=await mkdtemp(resolve(tmpdir(),'assistant-read-resume-'));
  const extension=resolve('apps/extension/.output/chrome-mv3-test');
  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
@@ -33,14 +34,20 @@ for(const replaceDocument of [false,true])test('session read continuation '+(rep
   await expect(site).toHaveURL('https://example.com/notes');
   await expect(panel.locator('.task-outcome summary')).toContainText('partially completed');
   if(replaceDocument)await site.reload();
+  if(mode==='retry'){
+   await panel.reload();await isolate();
+   await run('Continue the unfinished task without opening another tab.');
+   await expect(panel.locator('.result-message').last()).toContainText('couldn’t verify matching content');
+   expect(visits).toEqual(['/start','/notes']);
+  }
   await site.evaluate(()=>{const p=document.createElement('p');p.textContent='useEffect cleans up the prior subscription.';document.querySelector('main')!.replaceChildren(p)});
   await panel.reload();await isolate();
-  await run('Continue the unfinished task without opening another tab.');
+  await run(mode==='retry'?'Retry only the failed step.':'Continue the unfinished task without opening another tab.');
   if(replaceDocument){
    await expect(panel.getByText('The saved page or document changed.',{exact:false})).toBeVisible();
    expect(visits).toEqual(['/start','/notes','/notes']);
   }else{
-   await expect(panel.locator('.result-message')).toContainText('useEffect cleans up the prior subscription');
+   await expect(panel.locator('.result-message').last()).toContainText('useEffect cleans up the prior subscription');
    expect(visits).toEqual(['/start','/notes']);
   }
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}

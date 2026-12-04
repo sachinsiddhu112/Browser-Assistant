@@ -10,12 +10,21 @@ const checkpointSchema=z.object({
  objectiveId:z.string().regex(/^o[1-9][0-9]?$/),requirement:z.enum(['summarize_page','list_items']),
  command:z.string().min(1).max(300),fingerprint:z.string().regex(/^[a-f0-9]{64}$/),
  savedAt:z.number().int().nonnegative(),durable:z.boolean(),
+ receiptTurnId:z.string().uuid().optional(),
 }).strict();
 export type SessionReadCheckpoint=z.infer<typeof checkpointSchema>;
 
 export function readResumeCommand(goal:string){
  return /^(?:please\s+)?(?:continue|resume) (?:the unfinished task|the remaining objectives|from where you stopped|where you left off)(?: without opening another tab)?[.!?]*$/i.test(goal.trim())||
-  /^(?:please\s+)?finish the remaining objectives(?: without opening another tab)?[.!?]*$/i.test(goal.trim());
+  /^(?:please\s+)?(?:finish the remaining objectives|retry only the failed step)(?: without opening another tab)?[.!?]*$/i.test(goal.trim());
+}
+
+/** One explicit retry of an effect-free current-document lookup. Do not
+ * roll expiry forward, or re-arm lists/section traversal that can mutate a
+ * viewport or navigate. Only the chat witness advances; receipts stay put. */
+export function rearmEmptyRead(row:SessionReadCheckpoint,turnId:string,request:BoundObjective){
+ if(row.receiptTurnId||request.authority.kind!=='page_discovery'||row.requirement!==request.requirement)return;
+ return checkpointSchema.parse({...row,receiptTurnId:row.turnId,turnId});
 }
 
 /** A short local copy of the exact already-authorized isolated read clause.

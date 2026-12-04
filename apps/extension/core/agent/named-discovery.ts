@@ -1,6 +1,7 @@
 /** Read-only census and one separately journaled reveal of an exact, rendered
  * link. This never clicks, fetches or grants permission to open the link. */
-export async function discoverRenderedExactLink(expectedUrl:string,title:string,approved?:{url:string;direction:'up'|'down';viewportKey:string}|null,mode:'title'|'description'='title',inventory=false){
+type ApprovedDiscovery={url:string;direction:'up'|'down';viewportKey:string}|{viewportKey:string;prefix:readonly string[]};
+export async function discoverRenderedExactLink(expectedUrl:string,title:string,approved?:ApprovedDiscovery|null,mode:'title'|'description'='title',inventory=false){
  if(location.href!==expectedUrl||location.protocol!=='https:'||document.visibilityState!=='visible'||
     document.querySelector('dialog[open],[aria-modal="true"]'))return {kind:'not_dispatched'} as const;
  const norm=(x:string)=>x.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
@@ -19,15 +20,54 @@ export async function discoverRenderedExactLink(expectedUrl:string,title:string,
  });
  // A lazy expansion must preserve an ordered prefix of already rendered
  // public link identities. A recycler that replaces its anchors fails closed.
- const prefix=inventory?await Promise.all(rows.slice(0,6).map(async row=>{
+ const prefix=inventory?await Promise.all(rows.slice(0,16).map(async row=>{
   const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(row.link.href+'\n'+row.label));
   return Array.from(new Uint8Array(bytes),byte=>byte.toString(16).padStart(2,'0')).join('');
  })):undefined;
- const canExpand=!!prefix?.length&&!!document.scrollingElement&&
-  document.scrollingElement.scrollHeight-scrollY-innerHeight>8;
+ if(location.href!==expectedUrl||document.visibilityState!=='visible'||document.querySelector('dialog[open],[aria-modal="true"]'))
+  return {kind:'not_dispatched'} as const;
+ // Expand a nested list only if every eligible link points to the same
+ // ordinary scroll container. Never select among competing content lists.
+ const autoContainer=(link:HTMLAnchorElement)=>{
+  for(let parent=link.parentElement;parent&&parent!==document.scrollingElement;parent=parent.parentElement){
+   if(['auto','scroll'].includes(getComputedStyle(parent).overflowY)&&parent.clientHeight>0&&parent.scrollHeight>parent.clientHeight+8)
+    return parent;
+  }
+ };
+ const nests=new Set(rows.map(row=>autoContainer(row.link)));
+ const nested=nests.size===1?[...nests][0]:undefined;
+ const inOneContainer=!!nested;
+ const root=document.scrollingElement;
+ const scroller=nests.size!==1?undefined:nested??root;
+ // A DOM position alone would let a replaced element inherit authorization.
+ const isolation=globalThis as typeof globalThis&{__browserAssistantDiscoveryViewports?:WeakMap<Element,string>};
+ const keys=isolation.__browserAssistantDiscoveryViewports??=new WeakMap<Element,string>();
+ let expansionViewport:string|undefined;
+ if(scroller){
+  if(scroller===root)expansionViewport='document';
+  else{
+   expansionViewport=keys.get(scroller);
+   if(!expansionViewport){expansionViewport='container:'+crypto.randomUUID();keys.set(scroller,expansionViewport)}
+  }
+ }
+ const room=scroller?scroller.scrollHeight-scroller.scrollTop-scroller.clientHeight:0;
+ const rect=nested?.getBoundingClientRect();
+ const canExpand=!!prefix?.length&&!!scroller&&!!expansionViewport&&room>8&&
+  (!inOneContainer||!!rect&&(rect.top>=0&&rect.bottom<=innerHeight&&rect.left>=0&&rect.right<=innerWidth));
  const exact=rows.filter(row=>row.label===needle);
  const matches=exact.length||mode==='title'?exact:rows.filter(row=>(' '+row.label+' ').includes(' '+needle+' '));
- if(matches.length!==1)return {kind:approved?'not_dispatched':matches.length?'ambiguous':'missing',prefix,canExpand} as const;
+ if(approved&&'prefix' in approved){
+  if(matches.length||!canExpand||!scroller||expansionViewport!==approved.viewportKey||
+     !prefix||!approved.prefix.length||!approved.prefix.every((key,i)=>prefix[i]===key))return {kind:'not_dispatched'} as const;
+  const before=scroller.scrollTop;
+  if(scroller===root){
+   scrollBy({top:Math.round(innerHeight*.78),behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
+  }else scroller.scrollBy({top:Math.round(scroller.clientHeight*.78),behavior:'instant'});
+  await new Promise<void>(resolve=>setTimeout(resolve,490));
+  return {kind:location.href===expectedUrl&&document.visibilityState==='visible'&&scroller.isConnected&&
+   scroller.scrollTop>before+1?'verified':'uncertain'} as const;
+ }
+ if(matches.length!==1)return {kind:approved?'not_dispatched':matches.length?'ambiguous':'missing',prefix,canExpand,expansionViewport} as const;
  const {link}=matches[0];
  let url:URL;
  try{url=new URL(link.href)}catch{return {kind:approved?'not_dispatched':'unavailable'} as const}
@@ -72,8 +112,8 @@ export async function discoverRenderedExactLink(expectedUrl:string,title:string,
  };
  const viewport=view(link);
  if(!viewport)return {kind:approved?'not_dispatched':'unavailable'} as const;
- if(!approved)return viewport.visible?{kind:'rendered',url:url.href,prefix,canExpand} as const:
-  {kind:'offscreen',url:url.href,direction:viewport.direction,viewportKey:viewport.viewportKey,prefix,canExpand} as const;
+ if(!approved)return viewport.visible?{kind:'rendered',url:url.href,prefix,canExpand,expansionViewport} as const:
+  {kind:'offscreen',url:url.href,direction:viewport.direction,viewportKey:viewport.viewportKey,prefix,canExpand,expansionViewport} as const;
  if(viewport.visible||url.href!==approved.url||viewport.direction!==approved.direction||viewport.viewportKey!==approved.viewportKey||
     !viewport.scroller||!Number.isFinite(viewport.delta)||Math.abs(viewport.delta)<1)return {kind:'not_dispatched'} as const;
  const before=viewport.scroller.scrollTop;

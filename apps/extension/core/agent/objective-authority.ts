@@ -1,5 +1,6 @@
 import {relativeSectionQuery} from './search-authority';
 import {pageDiscoveryAuthority} from './page-discovery';
+import {explicitSequence} from './explicit-sequence';
 import {objectiveClauseMask as clauseMask,objectiveQuoteEnds,type BrowserResourceOutput,type ObjectiveOutputReference} from '@browser-assistant/shared';
 import type {ObjectiveSpec} from './capabilities';
 
@@ -48,6 +49,8 @@ export function acceptsResourceOutput(o:BoundObjective,key:BrowserResourceOutput
 const forbidden=/\b(?:do not|don['’]t|never|instead|unless|except|password|passcode|otp|secret|token|credit card|api key|cvv)\b/i;
 const clauseBoundary=/\s*(?:;|,\s*(?:and\s+)?then\b|\b(?:and\s+then|then|followed\s+by|after\s+that|afterwards)\b)\s*|,\s*(?:and\s+)?(?=(?:please\s+)?(?:open|visit|search|look up|find|locate|list|show|play|draft|send|summari[sz]e|scroll|read)\b)/gi;
 function objectiveClauses(goal:string){
+ const sequence=explicitSequence(goal);
+ if(sequence)return sequence.kind==='invalid'?[]:sequence.sources.map(trim);
  const masked=clauseMask(goal);
  if(masked===undefined)return [];
  const boundaries=Array.from(masked.matchAll(clauseBoundary));
