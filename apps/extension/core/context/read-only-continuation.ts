@@ -22,6 +22,15 @@ export function readOnlyContinuationObjective(goal:string,requirement:ReadOnlyCo
  return {...base,requirement,authority:{kind:'list',count}};
 }
 
+/** Only these self-contained reads can be pinned as later saved steps.
+ * Paragraph extraction requires the already rendered section; no navigation,
+ * scroll, provider inference or content-derived effect is authorized. */
+export function purePinnedRead(objective:BoundObjective|undefined):boolean{
+ return objective?.requirement==='summarize_page'&&(objective.authority.kind==='page_discovery'||
+  objective.authority.kind==='summary'&&objective.authority.paragraphsOnly===true&&
+  !!objective.authority.heading&&!!objective.authority.count);
+}
+
 /** A corrected page can prepare one directly dependent read for explicit
  * continuation. Do not reconstruct an effect or choose among ambiguous reads. */
 export function correctedReadChild(graph:readonly BoundObjective[],producer:string):BoundObjective|undefined{
