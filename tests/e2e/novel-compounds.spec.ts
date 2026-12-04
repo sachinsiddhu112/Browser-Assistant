@@ -346,3 +346,41 @@ test('on-device source segmentation composes a public search, a dependent page r
  expect(f.context.pages()).toHaveLength(tabs);
  expect(await f.panel.evaluate(()=>(globalThis as any).effectReflowFixture.calls)).toBe(2);
 });
+
+test('on-device semantic interpretation consumes every authored numbered instruction before a browser effect',async({browserFixture:f})=>{
+ const first='Search Google for compiler design';
+ const second='Could you open the link listed at position two from this tab';
+ const third='Mute this tab';
+ const command='1. '+first+'\n2. '+second+'\n3. '+third;
+ const search=google+'?q=compiler%20design',target='https://example.com/second';
+ await f.route(search,'<main><div id="search"><a href="https://example.com/first"><h3>First result</h3></a><a href="'+target+'"><h3>Second result</h3></a></div></main>');
+ await f.route(target,'<main><h1>Verified second result</h1></main>');
+ await f.panel.evaluate(({first,second,third,command})=>{
+  const state={calls:0,omit:true};Object.assign(globalThis,{structuredSequenceFixture:state});
+  Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{availability:async()=> 'available',
+   create:async()=>({destroy(){},prompt:async(raw:string)=>{
+    const input=JSON.parse(raw);
+    if(input.goal!==command||input.mode!=='objectives'||input.snapshot.selectors.length)throw Error('Unexpected model input');
+    state.calls++;
+    const objectives=[
+     {id:'o1',capability:'catalog_search',dependsOn:[],source:first,args:{query:'compiler design',placement:'current'}},
+     {id:'o2',capability:'open_link',dependsOn:['o1'],source:second,args:{selector:null,reference:second,placement:'current'}},
+     {id:'o3',capability:'tab',dependsOn:['o2'],source:third,args:{operation:'mute',count:1}},
+    ];
+    return JSON.stringify({decision:{version:1,objectives:state.omit?objectives.slice(0,2):objectives}});
+   }})}});
+ },{first,second,third,command});
+ const tabs=f.context.pages().length;
+ await f.run(command);
+ await expect(f.panel.locator('.result-message')).toContainText('No step ran.');
+ expect(f.visits).toEqual([sourceUrl]);
+ expect(await tabState(f.worker,f.tabId)).toEqual({muted:false,zoom:1});
+ await f.panel.evaluate(()=>(globalThis as any).structuredSequenceFixture.omit=false);
+ await f.run(command);
+ await f.verified(3);
+ await expect(f.page).toHaveURL(target);
+ expect(await tabState(f.worker,f.tabId)).toEqual({muted:true,zoom:1});
+ expect(f.visits).toEqual([sourceUrl,search,target]);
+ expect(f.context.pages()).toHaveLength(tabs);
+ expect(await f.panel.evaluate(()=>(globalThis as any).structuredSequenceFixture.calls)).toBe(2);
+});

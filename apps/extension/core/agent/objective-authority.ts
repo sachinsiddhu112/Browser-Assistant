@@ -84,12 +84,21 @@ export function relatedSectionProducers(ordered:readonly BoundObjective[],placem
 
 const forbidden=/\b(?:do not|don['’]t|never|instead|unless|except|password|passcode|otp|secret|token|credit card|api key|cvv)\b/i;
 const clauseBoundary=/\s*(?:;|,\s*(?:and\s+)?then\b|\b(?:and\s+then|then|followed\s+by|after\s+that|afterwards)\b)\s*|,\s*(?:and\s+)?(?=(?:please\s+)?(?:open|visit|search|look up|find|locate|list|show|play|draft|send|summari[sz]e|scroll|read)\b)/gi;
-function objectiveClauses(goal:string){
+function rawObjectiveClauses(goal:string,sentences=false){
  const sequence=explicitSequence(goal);
  if(sequence)return sequence.kind==='invalid'?[]:sequence.sources.map(trim);
  const masked=clauseMask(goal);
  if(masked===undefined)return [];
  const boundaries=Array.from(masked.matchAll(clauseBoundary));
+ if(sentences){
+  // A sentence/newline boundary is eligible only before a new imperative.
+  // The quote mask prevents splitting literal operands, and a URL/domain
+  // period without following whitespace is never a sentence separator.
+  for(const boundary of masked.matchAll(/(?:[.!?][ \t]+|[\r\n]+)[ \t]*(?=(?:(?:please|could you|can you|would you|would you mind|I'd like you to|I would like you to)\s+)*(?:open|visit|view|search|look up|find|locate|list|show|describe|summari[sz]e|play|watch|mute|unmute|zoom|reset)\b)/gi)){
+   if(!boundaries.some(other=>boundary.index<other.index+other[0].length&&other.index<boundary.index+boundary[0].length))boundaries.push(boundary);
+  }
+  boundaries.sort((a,b)=>a.index-b.index);
+ }
  const clauses:{source:string;start:number}[]=[];
  const append=(from:number,end:number)=>{
   const raw=goal.slice(from,end);
@@ -123,6 +132,9 @@ function objectiveClauses(goal:string){
   from=end+(boundary?.[0].length??0);
  }
  return clauses.map(({source})=>source);
+}
+function objectiveClauses(goal:string){
+ return structuralPublicClauses(goal)??rawObjectiveClauses(goal);
 }
 export const possibleCompound=(goal:string)=>objectiveClauses(goal).length>1;
 export function compoundSearchObjectives(goal:string){
@@ -297,14 +309,38 @@ export const publicReflowCapabilities=['navigate','catalog_search','list_items',
 const publicEffects=new Set<string>(['navigate','catalog_search','open_link','play_media','tab']);
 const reflowAction=/\b(?:navigate|open|visit|view|search|look up|play|watch|mute|unmute|zoom|describe|summari[sz]e|find|locate|list|show|quote|overview|summary|what does)\b/gi;
 
+/** Recognize a sequence of independently grounded public instructions,
+ * not a catalog of full commands. An unrecognized clause never qualifies
+ * merely because a model might assign it a capability. */
+function structuralPublicClauses(goal:string):string[]|undefined{
+ const clauses=rawObjectiveClauses(goal,true);
+ if(clauses.length<2||clauses.length>10)return;
+ let effects=0;
+ for(const source of clauses){
+  const clause=stripPoliteness(source);
+  if(forbidden.test(source)||sideEffects.test(source))return;
+  const tab=tabObjective(clause);
+  const search=catalogAuthority(clause);
+  const ordinal=contextualOrdinal(clause)??semanticOrdinalAnchor(source);
+  const destination=reviewedResultClause.test(clause)?undefined:groundedDestination(clause);
+  if(tab&&compoundTabCount(tab)&&['new','mute','unmute','zoom_in','zoom_out','zoom_reset','reset_zoom'].includes(tab.operation)||
+     search?.namedEngine||ordinal||namedItemAuthority(clause)||reviewedResultClause.test(clause)||destination&&!destination.follow){
+   effects++;continue;
+  }
+  if(!pageDiscoveryAuthority(clause)&&!summaryAuthority(clause)&&!listAuthority(clause))return;
+ }
+ return effects?clauses:undefined;
+}
+
 /** The local model may recover nonstandard instruction boundaries, including
  * around public effects. Source-complete coverage and the normal authority
  * binder are still mandatory. This is not a grant to infer new effects. */
 export function publicEffectReflowRequest(goal:string){
  const masked=clauseMask(goal);
- if(!masked||!connector.test(masked)||forbidden.test(goal)||sideEffects.test(goal)||
+ if(!masked||forbidden.test(goal)||sideEffects.test(goal)||
     /\b(?:if|otherwise|or|unless|whenever|repeat|until)\b/i.test(masked))return false;
- return /\b(?:navigate|open|visit|view|search|look up|play|watch|mute|unmute|zoom)\b/i.test(masked)&&
+ return !!structuralPublicClauses(goal)||connector.test(masked)&&
+  /\b(?:navigate|open|visit|view|search|look up|play|watch|mute|unmute|zoom)\b/i.test(masked)&&
   Array.from(masked.matchAll(reflowAction)).length>=2;
 }
 
@@ -323,6 +359,14 @@ function modelObjectiveClauses(entries:readonly WireObjective[],goal:string,effe
   if(seen.has(id)||new Set(dependsOn).size!==dependsOn.length||dependsOn.some(dep=>!seen.has(dep)))return;
   seen.add(id);
  }
+ // Explicit source boundaries already supply the exact instruction spans.
+ // A model must account for every one, in order, including repeated text.
+ const structured=effects?structuralPublicClauses(goal):undefined;
+ if(structured){
+  if(entries.length!==structured.length||entries.some((entry,index)=>
+   trim(entry.source)!==structured[index]||entry.capability==='catalog_search'&&!catalogAuthority(stripPoliteness(structured[index]))?.namedEngine))return;
+  return structured;
+ }
  const masked=clauseMask(goal)!;
  const clauses:string[]=[];
  let end=0;
@@ -338,7 +382,7 @@ function modelObjectiveClauses(entries:readonly WireObjective[],goal:string,effe
    (masked[through-1]==='\u0000'&&masked[through]==='\u0000'))return;
   const gap=goal.slice(end,at);
   if(!index){if(!punctuation.test(gap))return}
-  else if(!gap)return;
+  else if(!gap||punctuation.test(gap)&&!/[;,!.?\r\n]/.test(gap)&&!/[.!?]$/.test(entries[index-1].source.trim()))return;
   else if(!punctuation.test(gap)){
    const match=connector.exec(gap)??(effects?/^[\s,;.!?]*(?:and then|then|and|followed by|after that|afterwards)(?=$|[\s,;.!?])/i.exec(gap):null);
    if(!match||!punctuation.test(gap.slice(0,match.index)+gap.slice(match.index+match[0].length)))return;
@@ -370,22 +414,24 @@ function bindObjectiveEntries(entries:readonly WireObjective[],goal:string,bindS
  if(!clauses.length)return entries.map(entry=>fallback(entry.source,entry.id,entry.dependsOn));
  let last:BoundObjective|undefined;
  let newTabs=0,lastClause=-1;
- const covered=new Set<string>();
+ const covered=new Set<number>();
+ const exactOrdered=entries.length===clauses.length&&entries.every((entry,index)=>trim(entry.source)===clauses[index]);
  const settingCounts=new Map<string,number>();
  const orderedBindings:BoundObjective[]=[];
- const bindings=entries.map((entry):BoundObjective=>{
+ const bindings=entries.map((entry,entryIndex):BoundObjective=>{
   const {id,capability,dependsOn}=entry,source=trim(entry.source);
   const args=entry.args as Record<string,unknown>;
   const base={id,dependsOn,source};
-  const matches=clauses.filter(part=>part===source||part.startsWith(source+' ')||source.startsWith(part+' '));
+  const matches=exactOrdered?[entryIndex]:clauses.flatMap((part,index)=>
+   part===source||part.startsWith(source+' ')||source.startsWith(part+' ')?[index]:[]);
   const done=(objective:BoundObjective)=>{last=objective;orderedBindings.push(objective);return objective};
   // An inferred action needs one identifiable user clause. Do not import
   // surrounding text or count the same source material as independent permissions.
   if(matches.length!==1||!goal.includes(entry.source)||forbidden.test(source)||covered.has(matches[0]))
    return done(fallback(source,id,dependsOn));
-  const rawClause=matches[0],clause=stripPoliteness(rawClause),sourceOrder=clauses.indexOf(rawClause);
+  const sourceOrder=matches[0],rawClause=clauses[sourceOrder],clause=stripPoliteness(rawClause);
   if(sourceOrder<=lastClause)throw Error('The proposed objectives changed the user’s operation order.');
-  lastClause=sourceOrder;covered.add(rawClause);
+  lastClause=sourceOrder;covered.add(sourceOrder);
   // A verb can be literal page text. Accept that distinction only for an
   // independently parsed local read whose complete clause and one-word
   // operand are copied from the user. Never reinterpret a joined effect.
@@ -508,7 +554,7 @@ function bindObjectiveEntries(entries:readonly WireObjective[],goal:string,bindS
 
   return done(fallback(clause,id,dependsOn));
  });
- const omitted=clauses.filter(part=>!covered.has(part));
+ const omitted=clauses.filter((_,index)=>!covered.has(index));
  if(omitted.length){
   const used=new Set(bindings.map(o=>o.id));
   const next=Array.from({length:10},(_,i)=>'o'+(i+1)).find(id=>!used.has(id));

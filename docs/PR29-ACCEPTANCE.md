@@ -208,6 +208,13 @@ The additional changes need exact-head CI. No live provider or account acceptanc
 - **Selective recovery (3):** Eligible same-document read chains now span the full ten-objective graph limit, rather than stopping after three reads. The checkpoint, correction pin creation and temporary relationship claim paths support the longer chain. Each successor still needs the original dependency receipt and fresh exact-document fingerprint; the 15-minute expiry is not extended by promotion. Added ten-objective unit coverage and five-read reload fixtures for both temporary and durable history.
 - This extends actual supported multi-step behavior. General cross-resource composition, arbitrary graph recovery and uncertain/write replay are not certified. Exact-head CI is required.
 
+### Phase 1 — source-complete interpretation of explicitly ordered public requests
+
+- The existing Run task public interpretation lane now handles independently grounded instructions separated by numbered/spoken markers, explicit transitions, semicolons, or sentence/newline boundaries. It no longer requires a particular conversational connective if the complete sequence is independently recognizable. Explicit structures are rechecked against every original clause in order; a missing or altered instruction blocks the entire plan. Deterministically compilable sequences retain the provider-free path.
+- Exact repeated authored clauses are bound by ordered occurrence rather than deduplicated by text. Unfamiliar ordinal phrasing can use the same semantic anchor in an explicitly structured compound request. Model proposals cannot split quoted operands or convert whitespace within an opaque search term into another operation.
+- Added unit regressions across distinct structures, altered/omitted proposals, literal operands, repeated reads, and a Run task Chromium regression with a rejected incomplete proposal followed by an accepted three-objective sequence. Exact-head CI is required.
+- This expands the generic source-validation path, not arbitrary language understanding. Unanchored meanings, private/effectful requests outside existing contracts and generalized conditional branching remain partial.
+
 ## Historical implementation notes
 
 ## First implementation batch

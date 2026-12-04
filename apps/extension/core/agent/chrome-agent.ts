@@ -230,7 +230,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   // their unused proposal suppress the only eligible on-device planner.
   const orderedSequence=explicitSequence(goal);
   const localCompound=!protectsInference&&possibleCompound(goal)?alreadyCompiled??localObjectiveProposal(goal):undefined;
-  if(orderedSequence&&!localCompound)return {kind:'result',
+  if(orderedSequence&&!localCompound&&!effectReflow)return {kind:'result',
    message:'I couldn’t verify the full ordered request. Number the steps in order and use explicit actions. No step ran.'};
   const standaloneSummary=effectReflow||localCompound||headingCompound?undefined:summaryAuthority(goal);
   const undo=requestsUndo(goal),draftFollowup=classifyDraftFollowup(goal);

@@ -1,5 +1,5 @@
 import {describe,expect,it} from 'vitest';
-import {bindObjectiveAuthority,localObjectiveProposal,namedItemAuthority,possibleCompound,summaryAuthority} from './objective-authority';
+import {bindObjectiveAuthority,localObjectiveProposal,namedItemAuthority,possibleCompound,publicEffectReflowRequest,summaryAuthority} from './objective-authority';
 
 const goal='Open GitHub in this tab; then search Google for JavaScript';
 const nav={id:'o1',capability:'navigate',dependsOn:[],source:'Open GitHub in this tab',args:{destination:'GitHub',placement:'current'}};
@@ -473,4 +473,53 @@ it('carries an explicit typed document witness through consecutive local lookups
   {type:'objective_output',objectiveId:'o2',revision:1,outputKey:'read_page'},
   {type:'objective_output',objectiveId:'o3',revision:1,outputKey:'read_page'},
  ]);
+});
+
+describe('source-complete semantic interpretation across explicit instruction structures',()=>{
+ const first='Search Google for React documentation';
+ const second='Could you open the link listed at position four from this tab';
+ const third='Mute this tab';
+ const entries=[
+  {id:'o1',capability:'catalog_search',dependsOn:[],source:first,args:{query:'React documentation',placement:'current'}},
+  {id:'o2',capability:'open_link',dependsOn:['o1'],source:second,args:{reference:second,placement:'current'}},
+  {id:'o3',capability:'tab',dependsOn:['o2'],source:third,args:{operation:'mute',count:1}},
+ ];
+ it.each([
+  first+'; '+second+'; '+third,
+  first+'. '+second+'. '+third+'.',
+  '1. '+first+'\n2. '+second+'\n3. '+third,
+ ])('interprets exact authored spans regardless of their explicit separator: %s',goal=>{
+  expect(publicEffectReflowRequest(goal)).toBe(true);
+  expect(bindObjectiveAuthority(entries,goal,()=>undefined,{allowPublicEffectReflow:true})).toMatchObject([
+   {authority:{kind:'search',query:'React documentation'}},
+   {authority:{kind:'item',position:4},input:{objectiveId:'o1',outputKey:'page'}},
+   {authority:{kind:'tab',operation:'mute'},input:{objectiveId:'o2',outputKey:'page'}},
+  ]);
+  for(const proposal of [entries.slice(0,2),[entries[0],entries[2],entries[1]],
+   [entries[0],{...entries[1],args:{reference:second,placement:'new'}},entries[2]]])
+   expect(bindObjectiveAuthority(proposal,goal,()=>undefined,{allowPublicEffectReflow:true})).toMatchObject([{authority:{kind:'unsupported'}}]);
+ });
+ it('does not infer sentence boundaries within a quoted search operand or drop an intervening qualifier',()=>{
+  const quoted='Search Google for "React documentation. Mute this tab"';
+  expect(publicEffectReflowRequest(quoted)).toBe(false);
+  const goal=first+'; '+second+' from yesterday; '+third;
+  expect(bindObjectiveAuthority(entries,goal,()=>undefined,{allowPublicEffectReflow:true})).toMatchObject([{authority:{kind:'unsupported'}}]);
+ });
+ it('preserves two distinct authored identical read steps rather than deduplicating them',()=>{
+  const read='Find cache on this page';
+  const goal=read+'; '+read+'; '+third;
+  const proposal=localObjectiveProposal(goal)!;
+  expect(proposal).toHaveLength(3);
+  expect(bindObjectiveAuthority(proposal,goal,()=>undefined)).toMatchObject([
+   {id:'o1',authority:{kind:'page_discovery',query:'cache'}},
+   {id:'o2',authority:{kind:'page_discovery',query:'cache'},input:{objectiveId:'o1',outputKey:'read_page'}},
+   {id:'o3',authority:{kind:'tab',operation:'mute'},input:{objectiveId:'o2',outputKey:'read_page'}},
+  ]);
+  expect(bindObjectiveAuthority(proposal.slice(1),goal,()=>undefined)).toMatchObject([{authority:{kind:'unsupported'}}]);
+ });
+ it('does not split an opaque search operand into an effect by dropping only whitespace',()=>{
+  const goal=first+' '+third+' and once you’re done with that, '+second;
+  const forged=[entries[0],{...entries[2],dependsOn:['o1']},{...entries[1],dependsOn:['o3']}];
+  expect(bindObjectiveAuthority(forged,goal,()=>undefined,{allowPublicEffectReflow:true})).toMatchObject([{authority:{kind:'unsupported'}}]);
+ });
 });
