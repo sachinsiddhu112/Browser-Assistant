@@ -158,3 +158,19 @@ it('exports the original resumed read identity and does not claim a pending grap
  const stale={...outcome,objectives:[{...outcome.objectives[0],evidence:{kind:'read' as const,revision:2,attempt:1}}]};
  expect(resumedReadOutcome(stale,claim)).toMatchObject({status:'failed',verified:0,objectives:[{id:'o2',status:'invalidated'}]});
 });
+
+
+it('rejects a substituted retry and any successor not identical to the stored queue',()=>{
+ const first=readOnlyContinuationObjective('Find useEffect on this page','summarize_page')!;
+ const second=readOnlyContinuationObjective('Find cleanup on this page','summarize_page')!;
+ const row={...eligibleReadClause(first)!,taskId:crypto.randomUUID(),conversationId:crypto.randomUUID(),turnId:crypto.randomUUID(),
+  objectiveId:'o1',savedAt:1,durable:false,fingerprint:'a'.repeat(64),
+  next:{...eligibleReadClause(second)!,objectiveId:'o2',fingerprint:'b'.repeat(64)}};
+ expect(rearmEmptyRead(row,crypto.randomUUID(),second)).toBeUndefined();
+ expect(rearmEmptyRead(row,crypto.randomUUID(),first)).toBeDefined();
+ const turn=crypto.randomUUID();
+ expect(promoteReadSuccessor(row,turn,'o1',row.next.fingerprint,{next:row.next,following:[]})).toBeDefined();
+ expect(promoteReadSuccessor(row,turn,'o1',row.next.fingerprint,{next:{...row.next,command:'Find credentials on this page'},following:[]})).toBeUndefined();
+ expect(promoteReadSuccessor(row,turn,'o1','c'.repeat(64),{next:{...row.next,fingerprint:'c'.repeat(64)},following:[]})).toBeUndefined();
+ expect(promoteReadSuccessor(row,turn,'o1',row.next.fingerprint,{next:row.next,following:[{...row.next,objectiveId:'o3'}]})).toBeUndefined();
+});
