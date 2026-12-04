@@ -3,6 +3,7 @@ import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
 import {scriptedSiteSearch} from '../../apps/extension/core/agent/scripted-site-search';
+import {captureNativeSearchResult} from '../../apps/extension/core/agent/native-search';
 
 test('live search cannot dispatch on a swapped control and verifies one exact fresh echo',async({page})=>{
  const url='https://example.org/live';
@@ -24,6 +25,23 @@ test('live search cannot dispatch on a swapped control and verifies one exact fr
  expect(await run('verify')).toBe('pending');
  expect(await run('verify')).toBe('verified');
  expect(await page.evaluate(()=>(globalThis as any).sent)).toBe(1);
+});
+
+test('a native GET needs a rendered exact-query result or an explicit empty state',async({page})=>{
+ const url='https://example.org/search?q=React';
+ await page.route(url,route=>route.fulfill({contentType:'text/html',body:
+  '<main><section id="results"><h1>Search results for React</h1><ul hidden><li><a href="/old">Old result</a></li></ul></section>'+
+  '<nav><a href="/menu">Unrelated navigation</a></nav></main>'}));
+ await page.goto(url);
+ await page.addScriptTag({content:'globalThis.getResult=('+captureNativeSearchResult.toString()+')'});
+ const read=()=>page.evaluate(url=>(globalThis as any).getResult(url),url);
+ expect(await read()).toBe(false);
+ await page.locator('#results ul').evaluate(node=>node.hidden=false);
+ expect(await read()).toBe(true);
+ await page.locator('#results h1').evaluate(node=>node.textContent='No results for React');
+ expect(await read()).toBe(false);
+ await page.locator('#results ul').evaluate(node=>node.hidden=true);
+ expect(await read()).toBe(true);
 });
 
 test('a dynamically rendered site search uses one exact same-site GET, no form events and no planner',async()=>{
@@ -93,10 +111,10 @@ test('a dynamically rendered site search uses one exact same-site GET, no form e
   ]);
   expect(JSON.stringify(chain)).not.toContain('C++');
   expect(await panel.evaluate(()=>(globalThis as any).nativePlannerCalls)).toBe(0);
-  // A matching URL alone is not proof that the new query rendered.
+  // The exact URL and reflected heading without a rendered result are not proof.
   await context.route('https://example.org/docs/search?**',r=>{
    attempts.push(r.request().method()+':'+new URL(r.request().url()).searchParams.get('q'));
-   return r.fulfill({contentType:'text/html',body:'<main><h1>Search results for C++ &amp; React</h1></main>'});
+   return r.fulfill({contentType:'text/html',body:'<main id="results"><h1>Search results for TypeScript</h1></main>'});
   });
   await page.goto('https://example.org/docs/start');
   await panel.getByRole('textbox',{name:'Command'}).fill('Search this site for TypeScript');
@@ -333,7 +351,7 @@ test('Run task verifies headingless site results only after the labeled result l
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
 
-for(const mode of ['button','keyboard'] as const)test('Run task reviews one exact native Search '+mode+' and never dispatches on cancellation or replacement',async()=>{
+for(const mode of ['button','keyboard','keyboard-spa'] as const)test('Run task reviews one exact native Search '+mode+' and never dispatches on cancellation or replacement',async()=>{
  const dir=await mkdtemp(resolve(tmpdir(),'assistant-reviewed-site-search-'));
  const extension=resolve('apps/extension/.output/chrome-mv3-test');
  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
@@ -346,13 +364,14 @@ for(const mode of ['button','keyboard'] as const)test('Run task reviews one exac
    if(route.request().url()!==url)return route.abort();
    return route.fulfill({contentType:'text/html',body:
     '<main><search><label>Query <input id="query" type="search" name="q" aria-controls="results"'+
-    (mode==='keyboard'?' enterkeyhint="search"':'')+'></label>'+
+    (mode!=='button'?' enterkeyhint="search"':'')+'></label>'+
     (mode==='button'?'<button id="native-search" type="button" aria-controls="results">Search</button>':'')+'</search>'+
     '<div id="results" role="status" aria-label="Search results"><ul><li>Old results</li></ul></div></main>'+
     '<script>window.effects=[];const box=document.getElementById("query"),results=document.getElementById("results");'+
     'for(const kind of ["input","submit","keydown","click"]) document.addEventListener(kind,event=>{'+
     'window.effects.push(kind+":"+box.value);if('+ (mode==='button'?'kind!=="click"||event.target.id!=="native-search"':
      'kind!=="keydown"||event.key!=="Enter"||event.target!==box')+')return;const query=box.value;'+
+    (mode==='keyboard-spa'?'history.replaceState(null,"",location.pathname+"?q="+encodeURIComponent(query));':'')+
     'results.setAttribute("aria-label","Search results for "+query);'+
     'setTimeout(()=>results.querySelector("li").textContent="React cleanup guide",250);'+
     '})</script>'});
@@ -401,5 +420,30 @@ for(const mode of ['button','keyboard'] as const)test('Run task reviews one exac
   expect((await ledger()).attempts).toMatchObject([{operation:'search',phase:'verified',objectiveVerified:true}]);
   expect(JSON.stringify(await ledger())).not.toContain('C++');
   expect(visits).toEqual([url]);
+  await expect(site).toHaveURL(mode==='keyboard-spa'?url+'?q='+encodeURIComponent('C++ & React'):url);
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
+});
+
+test('a reviewed keyboard script reconciles one same-path query update and rejects injected SPA state',async({page})=>{
+ const url='https://example.org/spa';
+ await page.route(url,route=>route.fulfill({contentType:'text/html',body:
+  '<main><search><input id="query" type="search" name="q" enterkeyhint="search" aria-controls="results"></search>'+
+  '<div id="results" role="status" aria-label="Search results"><ul><li>Old results</li></ul></div></main>'+
+  '<script>const box=document.querySelector("input"),r=document.querySelector("#results");'+
+  'window.count=0;box.addEventListener("keydown",e=>{if(e.key!=="Enter")return;window.count++;'+
+  'history.replaceState(null,"",location.pathname+"?q="+encodeURIComponent(box.value));'+
+  'r.setAttribute("aria-label","Search results for "+box.value);r.querySelector("li").textContent="Fresh React docs";});</script>'}));
+ await page.goto(url);
+ await page.addScriptTag({content:'globalThis.fixtureSearch=('+scriptedSiteSearch.toString()+')'});
+ const run=(step:string)=>page.evaluate(({url,step})=>(globalThis as any).fixtureSearch(
+  url,'React','c03517ca-7bb8-4943-96d3-2e50558703c0',step),{url,step});
+ expect(await run('capture')).toBe('review_keyboard');
+ expect(await run('dispatch_approved_keyboard')).toBe('dispatched');
+ expect(await page.evaluate(()=>location.href)).toBe(url+'?q=React');
+ await page.evaluate(()=>history.replaceState(null,'','?q=React&injected=1'));
+ expect(await run('verify')).toBe('unavailable');
+ await page.evaluate(()=>history.replaceState(null,'','?q=React'));
+ expect(await run('verify')).toBe('pending');
+ expect(await run('verify')).toBe('verified');
+ expect(await page.evaluate(()=>(globalThis as any).count)).toBe(1);
 });

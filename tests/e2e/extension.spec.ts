@@ -747,6 +747,38 @@ test('YouTube uses verified results after a URL rewrite and attempts only select
    return Object.entries(all).filter(([key])=>key.startsWith('assistant.session.'))
     .map(([,session])=>session.playbackEffects).filter(Boolean);
   })).toEqual([{navigate:'verified',play:'verified'}]);
+  const dispatchRows=()=>worker.evaluate(async()=>{
+   const all=await chrome.storage.session.get(null);
+   return Object.entries(all).find(([key])=>key.startsWith('assistant.dispatch.attempts.playback.'))?.[1]?.attempts;
+  });
+  const played=await dispatchRows();
+  expect(played).toEqual([
+   expect.objectContaining({objectiveId:'o1',operation:'reviewed_video_navigate',phase:'verified',objectiveVerified:true}),
+   expect.objectContaining({objectiveId:'o2',operation:'reviewed_media_play',phase:'verified',objectiveVerified:true}),
+  ]);
+  expect(JSON.stringify(played)).not.toMatch(/youtube\.com|Casa Tupka|abcdefghijk/);
+
+  // The reviewed result can also change within the same document after the
+  // initial choice handler checked it. Dispatch must recheck the live choice.
+  await input.fill('play '+song+' on youtbue,');
+  await site.bringToFront();
+  await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  await expect(choices.getByRole('button')).toHaveCount(1);
+  await worker.evaluate(query=>{
+   const execute=chrome.scripting.executeScript.bind(chrome.scripting);
+   let observations=0;
+   chrome.scripting.executeScript=(async (request:any)=>{
+    if(request.args?.length===1&&request.args[0]===query&&++observations===2)
+     await execute({target:request.target,func:()=>document.querySelector('a[title="Casa Tupka | Honey Singh"]')?.remove()});
+    return await execute(request);
+   }) as typeof chrome.scripting.executeScript;
+  },song);
+  await choices.getByRole('button').first().evaluate((el:HTMLButtonElement)=>el.click());
+  await expect(panel.getByRole('status')).toContainText('The reviewed video choice changed. No video was opened.');
+  expect(await dispatchRows()).toEqual([
+   expect.objectContaining({objectiveId:'o1',operation:'reviewed_video_navigate',phase:'not_dispatched'}),
+  ]);
+  expect(watchLoads).toBe(1);
 
   // A new document at the same result URL cannot inherit the old approval.
   await input.fill('play '+song+' on youtbue,');

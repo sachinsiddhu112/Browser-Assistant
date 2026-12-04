@@ -91,11 +91,20 @@ test('named navigation opens the right tab, reviews unknown sites and obeys bloc
   await expect(source).toHaveURL('https://example.org/');
   const attempts=async()=>await worker.evaluate(async()=>{
    const stored=await chrome.storage.session.get(null);
-   return Object.entries(stored).filter(([key])=>key.startsWith('assistant.dispatch.attempts.')).map(([,value])=>value);
+   const lanes=Object.entries(stored).filter(([key])=>key.startsWith('assistant.dispatch.attempts.'));
+   return {task:lanes.filter(([key])=>!key.startsWith('assistant.dispatch.attempts.site-lookup.')).map(([,value])=>value),
+    lookup:lanes.filter(([key])=>key.startsWith('assistant.dispatch.attempts.site-lookup.')).map(([,value])=>value)};
   });
-  await expect.poll(attempts).toEqual([expect.objectContaining({attempts:expect.arrayContaining([
-   expect.objectContaining({operation:'navigate',phase:'uncertain'}),
-  ])})]);
+  await expect.poll(attempts).toEqual({
+   task:[expect.objectContaining({attempts:expect.arrayContaining([
+    expect.objectContaining({operation:'navigate',phase:'uncertain'}),
+   ])})],
+   lookup:[expect.objectContaining({attempts:[
+    expect.objectContaining({operation:'site_lookup_open',phase:'verified',objectiveVerified:true}),
+    expect.objectContaining({operation:'site_lookup_close',phase:'verified',objectiveVerified:true}),
+   ]})],
+  });
+  expect(JSON.stringify((await attempts()).lookup)).not.toMatch(/Fixtureworks|https:|example\.com/);
   expect(context.pages()).toHaveLength(total);
 
   await worker.evaluate(()=>chrome.storage.local.set({'assistant.blockedOrigins':['https://mail.google.com']}));

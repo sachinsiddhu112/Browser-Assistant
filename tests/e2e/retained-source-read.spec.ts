@@ -1,0 +1,120 @@
+import {chromium,expect,test} from '@playwright/test';
+import {mkdtemp,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {resolve} from 'node:path';
+
+async function setup(tabFixture:(path:string)=>string){
+ const dir=await mkdtemp(resolve(tmpdir(),'assistant-retained-source-read-'));
+ const extension=resolve('apps/extension/.output/chrome-mv3-test');
+ const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
+  args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ try{
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  await context.route('https://example.com/**',route=>route.fulfill({contentType:'text/html',
+   body:tabFixture(new URL(route.request().url()).pathname)}));
+  const panel=await context.newPage();
+  await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  await panel.evaluate(()=>{
+   Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{availability:async()=> 'unavailable'}});
+   globalThis.fetch=async()=>{throw Error('Retained source selection and these reads must stay local')};
+  });
+  return {
+   context,panel,
+   result:panel.locator('.result-message'),outcome:panel.locator('.task-outcome summary'),
+   open:async(path:string)=>{const page=await context.newPage();await page.goto('https://example.com'+path);return page},
+   run:async(page:typeof panel,goal:string)=>{
+    await panel.getByRole('textbox',{name:'Command'}).fill(goal);
+    await page.bringToFront();await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+   },
+   active:()=>worker.evaluate(async()=>(await chrome.tabs.query({active:true,currentWindow:true}))[0]?.url),
+   cleanup:async()=>{await context.close();await rm(dir,{recursive:true,force:true})},
+  };
+ }catch(error){await context.close();await rm(dir,{recursive:true,force:true});throw error}
+}
+
+test('a retained source publishes the exact page for a separate verified read, without reopening either document',async()=>{
+ const s=await setup(path=>path==='/catalog'?
+  '<main><h1>Catalog source indexes</h1><a href="/article">First article</a><a href="/guide">Second guide</a></main>':
+  '<main><h1>Wrong source indexes</h1></main>');
+ try{
+  const catalog=await s.open('/catalog');
+  const navs:string[]=[];
+  catalog.on('framenavigated',frame=>{if(frame===catalog.mainFrame())navs.push(frame.url())});
+  const opened=s.context.waitForEvent('page');
+  await s.run(catalog,'Open the first item on this page in a new tab');
+  const article=await opened;
+  await expect(article).toHaveURL('https://example.com/article');
+  await expect(s.result).toContainText('Opened First article');
+  const other=await s.open('/other');
+  const count=s.context.pages().length;
+  await s.panel.evaluate(()=>{
+   const update=chrome.tabs.update.bind(chrome.tabs);
+   const counts={switched:0};
+   Object.assign(globalThis,{retainedSwitches:counts});
+   chrome.tabs.update=(async(tabId:number,props:chrome.tabs.UpdateProperties)=>{
+    const value=await update(tabId,props);
+    if(props.active&&!props.url){counts.switched++;throw Error('Activation response lost')}
+    return value;
+   }) as typeof chrome.tabs.update;
+  });
+  await s.run(article,'Return to the original source tab and find indexes on this page');
+  await expect(s.result).toContainText('Catalog source indexes');
+  await expect(s.result).not.toContainText('Wrong source indexes');
+  await expect(s.outcome).toContainText('completed (2/2 verified)');
+  await expect.poll(s.active).toBe('https://example.com/catalog');
+  await expect(article).toHaveURL('https://example.com/article');
+  await expect(other).toHaveURL('https://example.com/other');
+  expect(s.context.pages()).toHaveLength(count);
+  expect(navs).toEqual([]);
+  expect(await s.panel.evaluate(()=>(globalThis as typeof globalThis&{retainedSwitches:{switched:number}}).retainedSwitches.switched)).toBe(1);
+
+  await catalog.reload();
+  await s.run(article,'Return to the page I came from and list the first two links');
+  await expect(s.result).toContainText('I couldn’t verify the original page again.');
+  await expect.poll(s.active).toBe('https://example.com/article');
+  expect(await s.panel.evaluate(()=>(globalThis as typeof globalThis&{retainedSwitches:{switched:number}}).retainedSwitches.switched)).toBe(1);
+ }finally{await s.cleanup()}
+});
+
+test('historical return-and-read uses the chosen document, and cancel or same-URL replacement cannot execute a stale choice',async()=>{
+ const s=await setup(path=>{
+  const name=path==='/alpha'?'Alpha':path==='/beta'?'Beta':'Unrelated';
+  return '<title>'+name+' reference</title><main><h1>'+name+' reference</h1><a href="/guide">'+name+' guide</a><a href="/tutorial">'+name+' tutorial</a></main>';
+ });
+ try{
+  const [alpha,beta,current]=await Promise.all([s.open('/start'),s.open('/start'),s.open('/start')]);
+  for(const [page,path] of [[alpha,'alpha'],[beta,'beta']] as const){
+   await s.run(page,'Open https://example.com/'+path+' in this tab');
+   const review=s.panel.getByRole('region',{name:'Website access review'});
+   await review.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
+   await expect(page).toHaveURL('https://example.com/'+path);
+   await expect(s.result).toContainText('Opened the verified website');
+  }
+  const goal='Return to a previous website and list the first two links';
+  const choices=s.panel.getByRole('region',{name:'Choose an earlier page'});
+  const select=(name:RegExp)=>choices.getByRole('button',{name}).evaluate((button:HTMLButtonElement)=>button.click());
+  await s.run(current,goal);
+  await expect(choices.getByRole('button',{name:/Alpha reference/})).toBeEnabled();
+  await expect(choices.getByRole('button',{name:/Beta reference/})).toBeEnabled();
+  await select(/Cancel/);
+  await expect(s.panel.getByText('No earlier page was chosen. No tab was switched.')).toBeVisible();
+  await expect.poll(s.active).toBe('https://example.com/start');
+
+  await s.run(current,goal);
+  await select(/Alpha reference/);
+  await expect(s.result).toContainText('Alpha guide');
+  await expect(s.result).toContainText('Alpha tutorial');
+  await expect(s.result).not.toContainText('Beta guide');
+  await expect(s.outcome).toContainText('completed (2/2 verified)');
+  await expect.poll(s.active).toBe('https://example.com/alpha');
+
+  await s.run(current,goal);
+  await expect(choices.getByRole('button',{name:/Beta reference/})).toBeEnabled();
+  await beta.reload();
+  await select(/Beta reference/);
+  await expect(s.result).toContainText('No tab was switched');
+  await expect.poll(s.active).toBe('https://example.com/start');
+  await expect(alpha).toHaveURL('https://example.com/alpha');
+  await expect(beta).toHaveURL('https://example.com/beta');
+ }finally{await s.cleanup()}
+});

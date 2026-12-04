@@ -151,3 +151,79 @@ for(const discovery of [false,true])test('a corrected destination saves its veri
   expect(visits).toEqual(['/start','/notes']);
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
+
+for(const mode of ['temporary','durable','replaced-document'] as const)test('use corrected result pins revised reads without replaying navigation: '+mode,async()=>{
+ const dir=await mkdtemp(resolve(tmpdir(),'assistant-corrected-continuation-'));
+ const extension=resolve('apps/extension/.output/chrome-mv3-test');
+ const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
+  args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ try{
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  if(mode==='durable')await worker.evaluate(()=>chrome.storage.local.set({'assistant.context.durableHistory':true}));
+  const visits:string[]=[];
+  await context.route('https://example.com/**',r=>{
+   if(r.request().isNavigationRequest())visits.push(new URL(r.request().url()).pathname);
+   return r.fulfill({contentType:'text/html',body:'<main><h1>Documentation</h1><p>Cache policy for updates.</p></main>'});
+  });
+  const site=await context.newPage();await site.goto('https://example.com/start');
+  const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  const isolate=()=>panel.evaluate(()=>{
+   Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{availability:async()=> 'unavailable'}});
+   globalThis.fetch=async()=>{throw Error('Unexpected planner call')};
+  });
+  await isolate();
+  await panel.evaluate(()=>{
+   const g=globalThis as any,get=chrome.tabs.get.bind(chrome.tabs);
+   chrome.tabs.get=async id=>{
+    const tab=await get(id);
+    if(g.pauseSource&&tab.url==='https://example.com/start'){
+     g.pauseSource=false;return {...tab,status:'loading'};
+    }
+    return tab;
+   };
+  });
+  const run=async(command:string)=>{
+   await panel.getByRole('textbox',{name:'Command'}).fill(command);
+   await site.bringToFront();await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  };
+  await run('1. Open https://example.com/notes in this tab; 2. Find Documentation on this page; 3. Find Cache policy on this page; 4. Mute this tab');
+  await panel.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>{
+   (globalThis as any).pauseSource=true;button.click();
+  });
+  const retry=panel.getByRole('button',{name:'Retry objective o1'});
+  await expect(retry).toBeVisible();
+  await expect(site).toHaveURL('https://example.com/start');
+  await retry.evaluate((button:HTMLButtonElement)=>button.click());
+  await expect(site).toHaveURL('https://example.com/notes');
+  await expect(panel.locator('.task-outcome summary')).toContainText('partially completed (1/4 verified)');
+  if(mode==='replaced-document')await site.reload();
+  await panel.reload();await isolate();
+  await run('Use the corrected result and continue without opening another tab.');
+  if(mode==='replaced-document'){
+   await expect(panel.getByText('The saved page or document changed.',{exact:false})).toBeVisible();
+   expect(visits).toEqual(['/start','/notes','/notes']);
+  }else{
+   await expect(panel.locator('.result-message').last()).toContainText('Documentation');
+   await expect(panel.locator('.result-message').last()).toContainText('The next read is pinned to this document.');
+   await panel.evaluate(()=>{
+    Object.defineProperty(navigator.clipboard,'writeText',{configurable:true,value:async(value:string)=>{
+     Object.assign(window,{resumedDiagnosticReport:value});
+    }});
+   });
+   await panel.locator('.execution-log summary').click();
+   await panel.getByRole('button',{name:'Copy diagnostic report'}).click();
+   await expect(panel.getByText('Copied.',{exact:true})).toBeVisible();
+   const copied=await panel.evaluate(()=>(window as Window & {resumedDiagnosticReport:string}).resumedDiagnosticReport);
+   expect(JSON.parse(copied).events.filter((row:{stage:string})=>row.stage==='completion')).toEqual([
+    expect.objectContaining({objectiveId:'o2',objectiveRevision:2,terminalReason:'partial'}),
+   ]);
+   expect(copied).not.toContain('Documentation');
+   await panel.reload();await isolate();
+   await run('Continue the unfinished task.');
+   await expect(panel.locator('.result-message').last()).toContainText('Cache policy for updates.');
+   await expect(panel.locator('.result-message').last()).toContainText('1 saved step is still unfinished.');
+   expect(visits).toEqual(['/start','/notes']);
+  }
+  expect(await worker.evaluate(async()=>Boolean((await chrome.tabs.query({url:'https://example.com/notes'}))[0].mutedInfo?.muted))).toBe(false);
+ }finally{await context.close();await rm(dir,{recursive:true,force:true})}
+});

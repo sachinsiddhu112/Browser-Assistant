@@ -289,3 +289,6 @@ Conversational current-catalog rank requests now bind action, target kind, rank 
 ### PR #29 effect reconciliation and bounded verification
 
 A verified adjacent Gmail page can settle delayed pagination without replaying the click. The original uncertain fixture remains intact. The response path checks explicit observable criteria without equating length with quality. The same batch adds counted pinned zoom, reviewed catalog Load More, revision-bound read resumption, and verifiable legacy router predecessors and effects. See [the acceptance matrix](PR29-ACCEPTANCE.md#delayed-effects-response-criteria-and-safe-expansion) for the exact limits and evidence.
+
+
+The PR #29 cutoff-batch implementation, tests, and open architecture boundaries are tracked in the [submission-cutoff acceptance register](PR29-ACCEPTANCE.md#submission-cutoff-implementation-register). Use the exact draft head’s CI and keep controlled fixtures, measured benchmark outcomes, and live acceptance separate.

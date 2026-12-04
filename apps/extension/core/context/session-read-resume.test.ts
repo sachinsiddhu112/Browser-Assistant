@@ -1,7 +1,11 @@
 import {expect,it} from 'vitest';
-import {eligibleReadClause,eligibleReadSuccessor,eligibleReadSuccessors,nextReadSuccessor,promoteReadSuccessor,rearmEmptyRead,readResumeCheckpoint,readResumeCommand} from './session-read-resume';
+import {correctedResumeCommand,eligibleReadClause,eligibleReadSuccessor,eligibleReadSuccessors,nextReadSuccessor,promoteReadSuccessor,
+ rearmEmptyRead,readResumeCheckpoint,readResumeCommand,resumedReadDiagnostic,resumedReadOutcome} from './session-read-resume';
 import {bindObjectiveAuthority,localObjectiveProposal} from '../agent/objective-authority';
-import {readOnlyContinuationObjective} from './read-only-continuation';
+import {correctedReadChain,readOnlyContinuationObjective} from './read-only-continuation';
+import type {ReadOnlyContinuation} from './contracts';
+import type {Diagnostic} from '../agent/diagnostics';
+import type {TaskOutcomeReport} from '../agent/outcomes';
 
 it('recognizes bounded explicit resume, not an instruction with a new effect',()=>{
  expect(readResumeCommand('Continue from where you stopped without opening another tab.')).toBe(true);
@@ -104,4 +108,53 @@ it('pins only explicitly separate siblings on the same verified page and skips v
  expect(promoteReadSuccessor(row,crypto.randomUUID(),first.id,following.fingerprint,selected)).toMatchObject({
   objectiveId:third.id,command:following.command,savedAt:scope.savedAt,
  });
+});
+
+it('recognizes corrected-result continuation and retains the correct revised read chain without its later effect',()=>{
+ const command='Use the corrected result and continue without opening another tab.';
+ expect(correctedResumeCommand(command)).toBe(true);
+ expect(readResumeCommand(command)).toBe(true);
+ expect(readResumeCommand('Use the corrected result and continue and click Submit.')).toBe(false);
+ const goal='1. Open https://example.com/notes in this tab; 2. Find Documentation on this page; 3. Find Cache policy on this page; 4. Mute this tab';
+ const graph=bindObjectiveAuthority(localObjectiveProposal(goal)!,goal,()=> 'site-1');
+ const chain=correctedReadChain(graph,'o1');
+ expect(chain.map(step=>step.id)).toEqual(['o2','o3']);
+ const scope={taskId:crypto.randomUUID(),conversationId:crypto.randomUUID(),turnId:crypto.randomUUID(),savedAt:100,durable:true};
+ const [second,third]=chain.map((step,index)=>({...eligibleReadClause(step)!,objectiveId:step.id,objectiveRevision:2,fingerprint:String(index+2).repeat(64)}));
+ const checkpoint={...scope,...second,corrected:true as const,journalTurnId:crypto.randomUUID(),next:third};
+ expect(readResumeCheckpoint(checkpoint,scope,200)?.row).toEqual(checkpoint);
+ expect(readResumeCheckpoint({...checkpoint,corrected:undefined},scope,200)).toBeUndefined();
+ expect(readResumeCheckpoint({...checkpoint,durable:false},{...scope,durable:false},200)).toBeUndefined();
+ const newTurn=crypto.randomUUID();
+ const next=nextReadSuccessor(checkpoint,graph,['o1'])!;
+ expect(promoteReadSuccessor(checkpoint,newTurn,'o2',third.fingerprint,next)).toEqual({
+  ...scope,...third,turnId:newTurn,corrected:true,
+ });
+});
+
+it('exports the original resumed read identity and does not claim a pending graph tail completed',()=>{
+ const taskId=crypto.randomUUID();
+ const claim:ReadOnlyContinuation={scope:{taskId,conversationId:crypto.randomUUID(),turnId:crypto.randomUUID()},
+  objectiveId:'o2',objectiveRevision:2,requirement:'summarize_page',previousActionId:4,verifiedObjectiveIds:['o1'],
+  objectives:[{id:'o1',requirement:'navigate',dependsOn:[]},{id:'o2',requirement:'summarize_page',dependsOn:['o1']},
+   {id:'o3',requirement:'tab',dependsOn:['o2']}]};
+ const completion:Diagnostic={taskId,actionId:5,stage:'completion',action:'finish',provider:'deterministic',recovery:0,
+  terminalReason:'verified',verification:'verified'};
+ expect(resumedReadDiagnostic(completion,claim)).toMatchObject({
+  taskId,actionId:5,objectiveId:'o2',objectiveRevision:2,terminalReason:'partial',verification:'verified',
+ });
+ expect(resumedReadDiagnostic(completion,{...claim,verifiedObjectiveIds:['o1','o3']}).terminalReason).toBe('verified');
+ const cloud:Diagnostic={...completion,stage:'execution',action:'summarize_page',objectiveId:'o1',objectiveRevision:1,
+  processorRequest:'cloud_summary',verification:'not_attempted',terminalReason:undefined};
+ expect(resumedReadDiagnostic(cloud,claim)).toMatchObject({objectiveId:'o2',objectiveRevision:2,processorRequest:'cloud_summary'});
+ const unrelated={...completion,taskId:crypto.randomUUID()};
+ expect(resumedReadDiagnostic(unrelated,claim)).toBe(unrelated);
+ const outcome:TaskOutcomeReport={status:'completed',required:1,verified:1,objectives:[{id:'o1',status:'verified',
+  dependsOn:[],revision:1,label:'Read',requirement:'observed_page_summarized',mandatory:true,checks:1,
+  evidence:{kind:'read',observationId:'observation',revision:1,attempt:1},
+ }]};
+ expect(resumedReadOutcome(outcome,claim).objectives[0]).toMatchObject({id:'o2',revision:2,
+  evidence:{kind:'read',revision:2,observationId:'observation'}});
+ const stale={...outcome,objectives:[{...outcome.objectives[0],evidence:{kind:'read' as const,revision:2,attempt:1}}]};
+ expect(resumedReadOutcome(stale,claim)).toMatchObject({status:'failed',verified:0,objectives:[{id:'o2',status:'invalidated'}]});
 });

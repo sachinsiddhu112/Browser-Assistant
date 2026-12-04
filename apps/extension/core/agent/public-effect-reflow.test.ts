@@ -49,6 +49,28 @@ describe('source-complete local interpretation of public effects',()=>{
   expect(bind(plan(),search+' "once you’re done with that, '+read+'; then '+mute+'"'))
    .toMatchObject([{authority:{kind:'unsupported'}}]);
  });
+ it('never turns authored site-native search into a public operand, even if echoed verbatim',()=>{
+  const native=search.replace('Google','this website');
+  const command=goal.replace(search,native);
+  // The native request does not authorize sending the phrase to any public engine.
+  const first={...plan()[0],source:native,args:{query:'this website for compiler design',placement:'current'}};
+  expect(bind([first,...plan().slice(1)],command)).toMatchObject([{authority:{kind:'unsupported'}}]);
+  expect(localObjectiveProposal(native+'; then '+mute)).toBeUndefined();
+  // Explicitly quoted locatives are still public literal search operands.
+  const literal='Search Google for “search this website”';
+  expect(localObjectiveProposal(literal+'; then '+mute)?.[0].args).toMatchObject({query:'search this website'});
+ });
+ it('keeps an explicit document operand local and rejects ambiguous engine in semantic reflow',()=>{
+  const document='Search this page for compiler design';
+  const proposed={...plan()[0],source:document,args:{query:'this page for compiler design',placement:'current'}};
+  expect(bind([proposed,...plan().slice(1)],goal.replace(search,document))).toMatchObject([{authority:{kind:'unsupported'}}]);
+  const ordinary=document+'; then '+mute;
+  expect(localObjectiveProposal(ordinary)?.[0].capability).toBe('summarize_page');
+  const unspecified='Search for compiler design';
+  expect(bind([{...plan()[0],source:unspecified},...plan().slice(1)],goal.replace(search,unspecified)))
+   .toMatchObject([{authority:{kind:'unsupported'}}]);
+  expect(localObjectiveProposal(unspecified+'; then '+mute)?.[0].capability).toBe('catalog_search');
+ });
  it('preserves zero-model compilation for ordinary deterministic boundaries',()=>{
   const ordinary=search+'; then '+read+'; then '+mute;
   expect(publicEffectReflowRequest(ordinary)).toBe(false);

@@ -6,9 +6,14 @@ export type ConditionalRead={
  predicate:{kind:'exact_rendered_heading';scope:'current_main_document';heading:string};
  consequent:{kind:'quote_section_paragraphs';count:number};
 };
-type ConditionalIntent=ConditionalRead|{kind:'unsupported'};
+export type ConditionalSetting={
+ kind:'conditional_setting';
+ predicate:ConditionalRead['predicate'];
+ consequent:{kind:'tab_setting';operation:'mute'|'unmute'};
+};
+type ConditionalIntent=ConditionalRead|ConditionalSetting|{kind:'unsupported'};
 const introductory=/^(?:if|unless|provided that|in case|depending on|only if)\b/i;
-const additional=/^when\b[^,]+,\s*(?:then\s+)?(?:open|click|send|read|show|quote|summari[sz]e|list)\b|\bonly if\b|(?:;|,\s*then)\s*(?:if|unless|provided that)\b/i;
+const additional=/^when\b[^,]+,\s*(?:then\s+)?(?:open|click|send|read|show|quote|summari[sz]e|list|mute|unmute)\b|\bonly if\b|(?:;|,\s*then)\s*(?:if|unless|provided that)\b/i;
 const amount='(one|two|three|four|[1-4])';
 const leadingAction=new RegExp('^(?:show|quote) (?:me )?the next '+amount+' paragraphs?$', 'i');
 const invertedAction=new RegExp('^(?:show|quote) (?:me )?the next '+amount+' paragraphs? under (?:the )?heading (.+?) only if that heading is (?:visible|rendered) on (?:this|the current) page$', 'i');
@@ -30,22 +35,29 @@ export function conditionalReadIntent(goal:string):ConditionalIntent|undefined{
  const masked=objectiveClauseMask(command);
  if(!introductory.test(command)&&!additional.test(masked??command))return;
  if(masked===undefined)return {kind:'unsupported'};
- let heading:string|undefined,value:string|undefined;
+ let heading:string|undefined,value:string|undefined,setting:'mute'|'unmute'|undefined;
  const inverted=invertedAction.exec(command);
  if(inverted){heading=literalHeading(inverted[2]);value=inverted[1]}
  else{
   // The predicate delimiter must be outside the user's literal heading.
   const delimiter=masked.indexOf(',');
-  const action=delimiter>=0?leadingAction.exec(command.slice(delimiter+1).trim()):null;
+  const follow=delimiter>=0?command.slice(delimiter+1).trim():'';
+  const action=leadingAction.exec(follow);
+  const tabSetting=/^(mute|unmute) (?:this|the current) tab$/i.exec(follow);
   const condition=delimiter>=0?command.slice(0,delimiter).trim():'';
   const first=/^if (?:the )?heading\s+(.+?)\s+is (?:visible|rendered) on (?:this|the current) page$/i.exec(condition);
   const second=/^if (?:this|the current) page has (?:a|the) (?:visible|rendered) heading (?:called|titled|named)\s+(.+)$/i.exec(condition);
-  if(action&&(first||second)){heading=literalHeading((first??second)![1]);value=action[1]}
+  if((action||tabSetting)&&(first||second)){
+   heading=literalHeading((first??second)![1]);value=action?.[1];
+   setting=tabSetting?.[1].toLowerCase() as typeof setting;
+  }
  }
- if(!heading||!value)return {kind:'unsupported'};
+ if(!heading)return {kind:'unsupported'};
+ const predicate={kind:'exact_rendered_heading' as const,scope:'current_main_document' as const,heading};
+ if(setting)return {kind:'conditional_setting',predicate,consequent:{kind:'tab_setting',operation:setting}};
+ if(!value)return {kind:'unsupported'};
  const count=Number(value)||['one','two','three','four'].indexOf(value.toLowerCase())+1;
- return {kind:'conditional_read',predicate:{kind:'exact_rendered_heading',scope:'current_main_document',heading},
-  consequent:{kind:'quote_section_paragraphs',count}};
+ return {kind:'conditional_read',predicate,consequent:{kind:'quote_section_paragraphs',count}};
 }
 
 export type ConditionalReadResult=

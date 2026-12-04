@@ -23,7 +23,8 @@ export const SubmittedTurnEvidence=z.object({
 export type SubmittedTurnEvidence=z.infer<typeof SubmittedTurnEvidence>;
 export const ObjectiveOutputReference=z.object({type:z.literal('objective_output'),objectiveId,revision:z.number().int().positive(),outputKey:z.enum(['collection','tab','page','playback_page','read_page'])}).strict();
 export type ObjectiveOutputReference=z.infer<typeof ObjectiveOutputReference>;
-const PageReadEvidence=z.object({kind:z.enum(['page_match','exact_heading','paragraphs','bound_paragraphs','extractive_summary','section_summary','page_summary','tab_headings']),count:z.number().int().min(1).max(16),topicKey:hash.optional()}).strict();
+const PageReadEvidence=z.object({kind:z.enum(['page_match','exact_heading','paragraphs','bound_paragraphs','extractive_summary','section_summary','page_summary','tab_headings']),count:z.number().int().min(1).max(16),topicKey:hash.optional(),contentKey:hash.optional()}).strict()
+ .refine(read=>!read.contentKey||read.kind==='section_summary'&&!!read.topicKey,{message:'A section fingerprint requires a verified named section'});
 const base=z.object({taskId:uuid,objectiveId,revision:z.number().int().positive(),actionId:z.number().int().positive(),
  observationId:z.string().min(1).max(200)});
 export const BrowserResourceOutput=z.discriminatedUnion('outputKey',[

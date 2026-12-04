@@ -1,5 +1,5 @@
 import {assertTabOriginAllowed} from '../../core/blocked-origins';
-import {assertSiteAccess,pageTarget} from '../../core/page-access';
+import {assertSiteAccess} from '../../core/page-access';
 import React,{useEffect,useRef,useState} from 'react';
 import {discoverResearchSources,parseResearch,publicResearchUrl,readResearchPage,researchSnapshot,validateResearchSources,type ResearchSource} from '../../core/research';
 import {parseGuidedDecision} from '../../core/guided-contract';
@@ -19,32 +19,6 @@ async function captureSearch(dispatch:ResearchDispatch,landing:SearchLanding){
 }
 type Answer={id:string;answer:string;question?:boolean;sources:ResearchSource[];skipped:number};
 
-async function waitLoaded(id:number,url:string,signal:AbortSignal){
- for(let i=0;i<70;i++){
-  signal.throwIfAborted();
-  const tab=await browser.tabs.get(id);
-  if(tab.status==='complete'&&tab.url&&tab.url!=='about:blank'){
-   if(tab.url!==url)throw new Error('A page redirected away from its approved address.');
-   return tab;
-  }
-  await new Promise(resolve=>setTimeout(resolve,140));
- }
- throw new Error('A page did not finish loading.');
-}
-export async function openVerified(url:string,windowId:number,active:boolean,signal:AbortSignal){
- await assertSiteAccess(url);
- signal.throwIfAborted();
- const tab=await browser.tabs.create({windowId,active,url:'about:blank'});
- if(tab.id===undefined)throw new Error('Could not open a research tab.');
- const id=tab.id;
- signal.throwIfAborted();
- await assertSiteAccess(url);
- await browser.tabs.update(id,{url});
- const verified=await waitLoaded(id,url,signal);
- await assertTabOriginAllowed(verified,true);
- if(verified.incognito)throw new Error('Research is unavailable in incognito tabs.');
- return id;
-}
 function captureResult(raw:unknown,url:string){
  if(!raw||typeof raw!=='object')return null;
  const r=raw as {url?:unknown;title?:unknown;text?:unknown};

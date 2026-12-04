@@ -1,3 +1,5 @@
+import {gmailApplicationDateQuery} from './gmail-native-narrowing';
+
 export const MAIL_ORIGIN='https://mail.google.com';
 export function privateMailbox(raw:string){
  try{return new URL(raw).origin===MAIL_ORIGIN}catch{return false}
@@ -143,7 +145,7 @@ export function applicationMailboxAdvance(source:string,current:string,page:numb
  const from=new URL(source),to=new URL(current),base=/^(\/mail\/(?:u\/\d+\/)?)(?:page[1-9]\d*)?$/.exec(from.pathname)?.[1];
  if(base&&from.origin===to.origin&&!from.search&&!to.search&&
   ((!from.hash&&!to.hash&&to.pathname===base+'page'+(page+1))||
-   (to.pathname===base&&from.pathname===base&&/^#(?:inbox|all)(?:\/p[1-9]\d*)?$/.test(from.hash)&&
+   (to.pathname===base&&from.pathname===base&&/^#(?:inbox|all|search\/[^/]+)(?:\/p[1-9]\d*)?$/.test(from.hash)&&
     to.hash===from.hash.replace(/\/p[1-9]\d*$/,'')+'/p'+(page+1))))return 'exact_next_route' as const;
  return sameApplicationMailbox(source,current)?'same_document' as const:undefined;
 }
@@ -152,6 +154,7 @@ export function applicationMailboxAdvance(source:string,current:string,page:numb
 export type VisibleApplicationReview={
  windowId:number;tabId:number;documentId:string;url:string;date:string;fingerprint:string;
  limit:1|2|3;previewEmployers:readonly string[];
+ dateSearch?:{source:string;nonce:string};
  previewCoverage?:{scanned:number;pages:number;ambiguous:number;uninspected:number;moreOrEarlier:boolean};
  targets?:readonly {pageUrl:string;review:UnreadReview}[];
 };
@@ -166,9 +169,22 @@ export function applicationReviewLabel(review:UnreadReview,pageUrl:string){
 /** Only a uniquely observed, canonical route can be revisited. Some Gmail
  * paginators merely swap the DOM while keeping the URL; earlier snapshots on
  * that route must not become authority to revisit an inferred page. */
+/** No arbitrary historical private query can become a body-review target.
+ * Only a canonical Gmail inbox/all list or the exact just-derived date query
+ * is eligible; the caller also binds a rendered shortlist and its document. */
+function reviewableApplicationPage(url:string,today?:string){
+ const match=/^https:\/\/mail\.google\.com\/mail\/u\/\d+\/#(?:inbox|all|search\/([^/]+))(?:\/p[1-9]\d*)?$/i.exec(url);
+ if(!match)return false;
+ if(!match[1])return true;
+ try{
+  if(!today)return false;
+  const query=decodeURIComponent(match[1].replaceAll('+',' '));
+  return query===gmailApplicationDateQuery(today,query.startsWith('in:inbox ')?'inbox':'all');
+ }catch{return false}
+}
 export function verifiedApplicationReviewTargets(
  pages:readonly {url:string;fingerprint:string;routeBound?:boolean;reviews:readonly UnreadReview[]}[],
- current:{url:string;fingerprint:string},limit=3,
+ current:{url:string;fingerprint:string;date?:string},limit=3,
 ){
  const counts=new Map<string,number>(),threadCounts=new Map<string,number>();
  for(const page of pages){
@@ -177,7 +193,7 @@ export function verifiedApplicationReviewTargets(
  }
  const targets:{pageUrl:string;review:UnreadReview}[]=[];
  for(const page of pages){
-  if(!/^https:\/\/mail\.google\.com\/mail\/u\/\d+\/#(?:inbox|all)(?:\/p[1-9]\d*)?$/i.test(page.url)||
+  if(!reviewableApplicationPage(page.url,current.date)||
      !sameApplicationMailbox(current.url,page.url)||
      (page.url===current.url?page.fingerprint!==current.fingerprint:
        !page.routeBound||counts.get(page.url)!==1))continue;
@@ -214,14 +230,28 @@ export function reconcilesApplicationPage(previous:ApplicationEvidence,current:A
 }
 /** Read rendered Gmail rows or an explicitly requested already opened message. Match structured dates and conservative
  * receipt language; never guess from the sender when the employer is unclear. */
-export function captureApplicationEvidence(expectedUrl:string,today:string,advanceFrom?:string|null,openedMessage:boolean|'visible-thread'=false,reviewedSubject?:string|null,progressive?:ProgressiveApplicationReview|null,reviewedSender?:string|null):ApplicationEvidence|null{
+export function captureApplicationEvidence(expectedUrl:string,today:string,advanceFrom?:string|null,openedMessage:boolean|'visible-thread'=false,reviewedSubject?:string|null,progressive?:ProgressiveApplicationReview|null,reviewedSender?:string|null,verifiedDateQuery?:string|null):ApplicationEvidence|null{
  if(location.origin!=='https://mail.google.com'||location.href!==expectedUrl||!/^\d{4}-\d{2}-\d{2}$/.test(today))return null;
  const visibleThread=openedMessage==='visible-thread';
  if(reviewedSubject!=null&&(openedMessage!==true||!reviewedSubject||reviewedSubject.length>160))return null;
  if(reviewedSender!=null&&(openedMessage!==true||!reviewedSubject||!reviewedSender||reviewedSender.length>80))return null;
- if(openedMessage&&(advanceFrom!=null||!/^https:\/\/mail\.google\.com\/mail\/u\/\d+\/#(?:inbox|all)\/[a-z0-9_-]{8,120}$/i.test(expectedUrl)))return null;
- if(progressive&&(openedMessage||advanceFrom!=null||!Number.isInteger(progressive.limit)||progressive.limit<1||progressive.limit>3||
-    !/^https:\/\/mail\.google\.com\/mail\/u\/\d+\/#(?:inbox|all)(?:\/p[1-9]\d*)?$/i.test(expectedUrl)))return null;
+ // This isolated script also runs without imports. Explicit search-query
+ // binding is passed only from the current reviewed local task, not inferred
+ // from arbitrary private routes or stored history.
+ const listRoute=/^https:\/\/mail\.google\.com\/mail\/u\/\d+\/#(?:inbox|all|search\/([^/]+))(?:\/p[1-9]\d*)?$/i;
+ const threadRoute=/^https:\/\/mail\.google\.com\/mail\/u\/\d+\/#(?:inbox|all|search\/([^/]+))\/[a-z0-9_-]{8,120}$/i;
+ if(openedMessage||progressive){
+  const match=(openedMessage?threadRoute:listRoute).exec(expectedUrl);
+  if(!match||openedMessage&&advanceFrom!=null||progressive&&
+     (openedMessage||advanceFrom!=null||!Number.isInteger(progressive.limit)||progressive.limit<1||progressive.limit>3))return null;
+  if(match[1]){
+   // Keep search results private and eligible only in the supplied account
+   // and date scope, including when the approval is resumed from the UI.
+   if(openedMessage&&(!reviewedSubject||openedMessage!==true)||
+      !/^(?:in:inbox )?after:\d{4}\/\d{2}\/\d{2} before:\d{4}\/\d{2}\/\d{2}$/.test(verifiedDateQuery??''))return null;
+   try{if(decodeURIComponent(match[1].replaceAll('+',' '))!==verifiedDateQuery)return null}catch{return null}
+  }
+ }
  const main=document.querySelector('main,[role="main"]');
  if(!main)return null;
  const visible=(el:Element)=>{

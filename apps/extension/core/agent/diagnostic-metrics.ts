@@ -57,7 +57,7 @@ export function diagnosticMetrics(events:readonly Event[]){
    cloudPlanning:durations(events.filter(e=>e.stage==='planning'&&e.provider==='cloud')),
    invocation:durations(terminalAttempts.filter(e=>e.dispatchState!=='dispatching')),
   },
-  discovery:{scroll:discovery('scroll'),loadMore:discovery('load_more')},
+  discovery:{scroll:discovery('scroll'),loadMore:discovery('load_more'),catalogPage:discovery('catalog_page')},
   retainedAuthorizationStops:events.filter(e=>e.stage==='authorization'&&e.verification==='stopped').length,
   retainedVerificationStops:events.filter(e=>e.stage==='verification'&&e.verification==='stopped').length,
   retainedPlannerRequestEvents:{cloud:measuredPublic.length,onDevice:measuredLocal.length},

@@ -60,3 +60,65 @@ test('Run task distinguishes a matched heading, bounded negative and unknown wit
   expect(await panel.evaluate(()=>(globalThis as any).conditionalFixture)).toEqual({local:0,cloud:0});
  }finally{await context.close();await rm(temp,{recursive:true,force:true})}
 });
+
+test('one explicit conditional mute consumes the same verified rendered heading before writing',async()=>{
+ const directory=await mkdtemp(resolve(tmpdir(),'assistant-conditional-setting-'));
+ const extension=resolve('apps/extension/.output/chrome-mv3-test');
+ const context=await chromium.launchPersistentContext(directory,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
+  args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ try{
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  const url='https://example.org/manual';
+  await context.route(url,route=>route.fulfill({contentType:'text/html',body:'<main><h2 id="predicate">Install</h2></main>'}));
+  const page=await context.newPage();await page.goto(url);
+  const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  const tabId=await worker.evaluate(async url=>(await chrome.tabs.query({url}))[0].id!,url);
+  const muted=()=>worker.evaluate(async tabId=>(await chrome.tabs.get(tabId)).mutedInfo?.muted??false,tabId);
+  await panel.evaluate(()=>{
+   const state={reads:0,displaced:false,mutate:false,local:0,cloud:0,writes:0};
+   Object.assign(globalThis,{conditionalSettingFixture:state});
+   Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{availability:async()=> 'available',
+    create:async()=>{state.local++;throw Error('Conditional settings must not use a model')}}});
+   globalThis.fetch=async()=>{state.cloud++;throw Error('Conditional settings must not use cloud')};
+   const execute=chrome.scripting.executeScript.bind(chrome.scripting);
+   chrome.scripting.executeScript=(async (details:chrome.scripting.ScriptInjection)=>{
+    if(details.args?.[1]==='Install'&&details.args[4]===0&&details.args[5]===true&&++state.reads===3&&state.mutate){
+     state.displaced=true;
+     await execute({target:details.target,func:()=>{
+      const node=document.querySelector('#predicate');
+      if(node)node.replaceWith(node.cloneNode(true));
+     }});
+    }
+    return execute(details);
+   }) as typeof chrome.scripting.executeScript;
+   const update=chrome.tabs.update.bind(chrome.tabs);
+   chrome.tabs.update=(async (tabId:number,properties:chrome.tabs.UpdateProperties)=>{
+    if(properties.muted!==undefined)state.writes++;
+    return update(tabId,properties);
+   }) as typeof chrome.tabs.update;
+  });
+  const tabs=context.pages().length;
+  const run=async(heading:string,operation:string)=>{
+   await panel.getByRole('textbox',{name:'Command'}).fill('If this page has a rendered heading titled “'+heading+'”, '+operation+' this tab.');
+   await page.bringToFront();await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  };
+  const message=panel.locator('.result-message'),outcome=panel.locator('.task-outcome summary');
+  await run('Missing','mute');
+  await expect(message).toContainText('I skipped the tab setting.');
+  expect(await muted()).toBe(false);
+  await run('Install','mute');
+  await expect(outcome).toContainText('completed (2/2 verified)');
+  expect(await muted()).toBe(true);
+  await panel.evaluate(()=>{
+   const state=(globalThis as any).conditionalSettingFixture;state.reads=0;state.mutate=true;
+  });
+  await run('Install','unmute');
+  await expect(message).toContainText('conditional heading changed');
+  await expect(outcome).toContainText('partially completed (1/2 verified)');
+  expect(await muted()).toBe(true);
+  await expect(page).toHaveURL(url);
+  expect(context.pages()).toHaveLength(tabs);
+  expect(await panel.evaluate(()=>(globalThis as any).conditionalSettingFixture)).toMatchObject(
+   {displaced:true,reads:3,writes:1,local:0,cloud:0});
+ }finally{await context.close();await rm(directory,{recursive:true,force:true})}
+});

@@ -1,11 +1,17 @@
 import {describe,expect,it} from 'vitest';
 import {chatKey} from '../working-chat';
-import {navigationProvenanceKey,rememberNavigation,resolveNavigationSource,returnAndSelect,restorableSearch,restorationSite,witnessedCatalog,verifiesCatalogRank,type PublicCatalogSource} from './navigation-provenance';
+import {navigationProvenanceKey,matchesNavigationSourceScope,rememberNavigation,resolveNavigationSource,returnAndSelect,restorableSearch,restorationSite,witnessedCatalog,verifiesCatalogRank,type PublicCatalogSource} from './navigation-provenance';
 import type {BoundItem} from '../agent/item-catalog';
 describe('verified search restoration',()=>{
  it('parses a return followed by an explicit ordinal, never arbitrary effects',()=>{
   expect(returnAndSelect('No go back and open third one')).toMatchObject({action:'open',position:3,placement:'current'});
-  expect(returnAndSelect('Return to the previous video results and play the second video')).toMatchObject({action:'play',position:2});
+  expect(returnAndSelect('Return to the previous video results and play the second video')).toMatchObject({action:'play',position:2,sourceScope:'youtube'});
+  const watch=returnAndSelect('Return to the earlier YouTube results and play the second video');
+  expect(watch).toMatchObject({action:'play',position:2,sourceScope:'youtube'});
+  expect(matchesNavigationSourceScope({engine:'youtube',url:'https://www.youtube.com/results?search_query=loop'},watch?.sourceScope)).toBe(true);
+  expect(matchesNavigationSourceScope({engine:'google',url:'https://www.google.com/search?q=loop'},watch?.sourceScope)).toBe(false);
+  expect(matchesNavigationSourceScope({engine:'page',sourceKey:'b'.repeat(64),sourceTabId:7,sourceDocumentId:'old'},
+   returnAndSelect('Go back to the search results and open the second item')?.sourceScope)).toBe(false);
   for(const command of ['Do not go back and open third one','Go back and delete the third one','Go back and open third one and send a message'])expect(returnAndSelect(command)).toBeUndefined();
  });
  it('binds restoration to the exact same conversation, tab and destination document',async()=>{

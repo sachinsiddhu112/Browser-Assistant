@@ -47,6 +47,24 @@ test('rank evidence excludes clipped rows and a replacement viewport cannot inhe
  expect(await page.evaluate(()=>scrollY)).toBe(0);
 });
 
+test('unranked catalog identity follows its DOM group, not its ordinal among observed groups',async({page})=>{
+ const url=origin+'/unranked-list-identity';
+ await page.route(url,route=>route.fulfill({contentType:'text/html',body:
+  '<main><ul id="current"><li><a href="/intro">Introduction</a></li></ul></main>'}));
+ await page.goto(url);
+ await page.addScriptTag({content:'globalThis.captureGroup=('+semanticPage.toString()+')'});
+ const capture=(id:string)=>page.evaluate(({url,id})=>(globalThis as any).captureGroup(url,{kind:'observe',id}),{url,id});
+ const group=(await capture('initial')).items[0].groupId;
+ await page.locator('main').evaluate(main=>main.insertAdjacentHTML('afterbegin','<ul><li><a href="/separate">Separate group</a></li></ul>'));
+ const reordered=(await capture('separate')).items;
+ expect(reordered[1].groupId).toBe(group);
+ expect(reordered[0].groupId).not.toBe(group);
+ await page.locator('#current').evaluate(node=>node.replaceWith(node.cloneNode(true)));
+ const replaced=(await capture('replaced')).items;
+ expect(replaced[1]).toMatchObject({title:'Introduction',url:origin+'/intro'});
+ expect(replaced[1].groupId).not.toBe(group);
+});
+
 test('unknown ranks in a clipped catalog do not inherit visible list positions',async({page})=>{
  const url=origin+'/catalog-ranks';
  await page.route(url,route=>route.fulfill({contentType:'text/html',body:fixture(origin)}));

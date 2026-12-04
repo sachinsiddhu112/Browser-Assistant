@@ -1,5 +1,6 @@
 import {relativeSectionQuery} from './search-authority';
 import {pageDiscoveryAuthority} from './page-discovery';
+import {hasNativeSearchScope} from './native-search';
 import {explicitSequence} from './explicit-sequence';
 import {objectiveClauseMask as clauseMask,objectiveQuoteEnds,type BrowserResourceOutput,type ObjectiveOutputReference} from '@browser-assistant/shared';
 import type {ObjectiveSpec} from './capabilities';
@@ -14,7 +15,7 @@ type SourceAuthority=
  | {kind:'navigate';destination:NonNullable<ReturnType<typeof groundedDestination>>}
  | {kind:'restore_search'}
  | {kind:'activate_numbered_tab';index:number}
- | {kind:'search';query:string;placement:'new'|'current';engine:'google'|'youtube';section?:{producer:string;heading:string}}
+ | {kind:'search';query:string;placement:'new'|'current';engine:'google'|'youtube';section?:{producer:string;heading:string;targetTabProducer?:string}}
  | {kind:'item';action:'open'|'play';position:number;placement:'new'|'current'}
  | {kind:'named_item';action:'open'|'play';title:string;match?:'description';placement:'new'|'current'}
  | {kind:'reviewed_search_item';placement:'new'|'current'}
@@ -69,7 +70,8 @@ function objectiveClauses(goal:string){
   const start=from+raw.indexOf(source);
   const previous=clauses.at(-1);
   const tab=previous&&tabObjective(stripPoliteness(previous.source));
-  if(previous&&(tab&&tab.operation==='new'&&tab.count===1&&/^(?:search|look up)\b/i.test(stripPoliteness(source))||
+  if(previous&&(tab&&tab.operation==='new'&&tab.count===1&&/^(?:search|look up)\b/i.test(stripPoliteness(source))&&
+   !relativeSectionQuery(catalogQuery(stripPoliteness(source))?.query??'')||
    /^(?:find|locate) (?:the )?section\b/i.test(stripPoliteness(previous.source))&&/^summari[sz]e it\b/i.test(stripPoliteness(source)))){
    previous.source=goal.slice(previous.start,start+source.length);
   }else clauses.push({source,start});
@@ -201,7 +203,9 @@ export function exactExcerptFlowRequest(goal:string){
 function catalogQuery(clause:string){
  if(pageDiscoveryAuthority(clause))return;
  const masked=clauseMask(clause);
- if(masked===undefined)return;
+ // Site-native scope is never a public operand. Check the source clause
+ // even when a model supplied its full words as a purported Google query.
+ if(masked===undefined||hasNativeSearchScope(masked))return;
  const targetPlacement=/\s+(?:in|on)\s+(?:a |the )?(?:new|another|separate|same|current|this|existing) tab\s*$/i.exec(masked);
  const body=clause.slice(0,targetPlacement?.index??clause.length).trim();
  // Generic "find" might refer to the visible page; only an explicitly
@@ -219,7 +223,7 @@ function catalogQuery(clause:string){
  const closing=objectiveQuoteEnds[operand[0]];
  const query=closing&&operand.endsWith(closing)?operand.slice(1,-1):operand;
  if(!query.trim()||query.length>200||/@|https?:|[\r\n]/i.test(query))return;
- return {query,operand,engine:named&&/^you ?tube$/i.test(named[1])?'youtube' as const:'google' as const,
+ return {query,operand,namedEngine:!!named,engine:named&&/^you ?tube$/i.test(named[1])?'youtube' as const:'google' as const,
   placement:targetPlacement?requestedTab(targetPlacement[0],'current'):'current' as const};
 }
 
@@ -296,7 +300,7 @@ function modelObjectiveClauses(entries:readonly WireObjective[],goal:string,effe
  let end=0;
  for(const [index,entry] of entries.entries()){
   const source=entry.source.trim();
-  if(!source)return;
+  if(!source||effects&&entry.capability==='catalog_search'&&!catalogAuthority(stripPoliteness(trim(source)))?.namedEngine)return;
   const at=goal.indexOf(source);
   if(at<end||goal.indexOf(source,at+1)!==-1)return;
   const through=at+source.length;
@@ -340,12 +344,13 @@ function bindObjectiveEntries(entries:readonly WireObjective[],goal:string,bindS
  let newTabs=0,lastClause=-1;
  const covered=new Set<string>();
  const settingCounts=new Map<string,number>();
+ const verifiedOrder:BoundObjective[]=[];
  const bindings=entries.map((entry):BoundObjective=>{
   const {id,capability,dependsOn}=entry,source=trim(entry.source);
   const args=entry.args as Record<string,unknown>;
   const base={id,dependsOn,source};
   const matches=clauses.filter(part=>part===source||part.startsWith(source+' ')||source.startsWith(part+' '));
-  const done=(objective:BoundObjective)=>{last=objective;return objective};
+  const done=(objective:BoundObjective)=>{last=objective;verifiedOrder.push(objective);return objective};
   // An inferred action needs one identifiable user clause. Do not import
   // surrounding text or count the same source material as independent permissions.
   if(matches.length!==1||!goal.includes(entry.source)||forbidden.test(source)||covered.has(matches[0]))
@@ -380,14 +385,21 @@ function bindObjectiveEntries(entries:readonly WireObjective[],goal:string,bindS
     if(search.placement==='new')newTabs++;
     const {query,engine,placement}=search;
     if(search.operand===query&&relativeSectionQuery(query)){
-     const topic=last?.authority.kind==='summary'&&!last.authority.paragraphsOnly?last.authority.heading:undefined;
+     // A standalone allocation after the named read can be the distinct
+     // destination. Consume both typed producers, never the new tab's page
+     // or an older summary in place of the source.
+     const target=last?.authority.kind==='tab'&&last.authority.operation==='new'&&placement==='current'?last:undefined;
+     const producer=target?verifiedOrder.at(-2):last;
+     const topic=producer?.authority.kind==='summary'&&!producer.authority.paragraphsOnly?producer.authority.heading:undefined;
      // Only the user-supplied heading is used in the public search. Never
      // derive query text from the page, model output or summary content.
-     if(!last||!topic||engine!=='youtube'||!dependsOn.includes(last.id)||
+     if(!producer||!topic||engine!=='youtube'||!dependsOn.includes((target??producer).id)||
         !/^[\p{L}\p{N}][\p{L}\p{N} .+#-]{0,63}$/u.test(topic))return done(fallback(clause,id,dependsOn));
-     const resource={type:'objective_output' as const,objectiveId:last.id,revision:1,outputKey:'read_page' as const};
+     const resource={type:'objective_output' as const,objectiveId:producer.id,revision:1,outputKey:'read_page' as const};
+     const destinationTab=target?{type:'objective_output' as const,objectiveId:target.id,revision:1,outputKey:'tab' as const}:undefined;
      return done({...base,input:resource,requirement:'catalog_search',
-      authority:{kind:'search',query:topic+' tutorials',placement,engine,section:{producer:last.id,heading:topic}}});
+      authority:{kind:'search',query:topic+' tutorials',placement,engine,section:{producer:producer.id,heading:topic,...(target?{targetTabProducer:target.id}:{})}},
+      ...(destinationTab?{additionalInputs:[destinationTab]}:{})});
     }
     return done({...base,requirement:'catalog_search',authority:{kind:'search',query,placement,engine}});
    }
@@ -503,8 +515,9 @@ function bindObjectiveEntries(entries:readonly WireObjective[],goal:string,bindS
   // A presented collection can retain the producing page as a separate
   // prerequisite, but only if no navigation intervened before the list.
   const listSource=collection?bindings[priorIndex-1]:undefined;
-  const additionalInputs:ObjectiveOutputReference[]=listSource&&resourceOutputKind(listSource)==='page'?
-   [{type:'objective_output',objectiveId:listSource.id,revision:1,outputKey:'page'}]:[];
+  const additionalInputs:ObjectiveOutputReference[]=[...(item.additionalInputs??[]),
+   ...(listSource&&resourceOutputKind(listSource)==='page'?
+    [{type:'objective_output' as const,objectiveId:listSource.id,revision:1,outputKey:'page' as const}]:[])];
   for(const ref of additionalInputs)if(!dependsOn.includes(ref.objectiveId))dependsOn.push(ref.objectiveId);
   return {...item,dependsOn,...(input?{input}:{}),...(additionalInputs.length?{additionalInputs}:{})};
  });

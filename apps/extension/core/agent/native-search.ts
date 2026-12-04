@@ -53,8 +53,9 @@ export function captureNativeSearchRoute(expectedUrl:string,query:string):Native
  return routes.length>1?{status:'unavailable'}:routes[0]??{status:'pending'};
 }
 
-/** Confirm an exact query, not a stale result header left by a SPA.
- * A generic result/count header needs a rendered search field echo. */
+/** Verify a reached GET document, not an exact-query reflection by itself.
+ * Accept a unique result neighborhood with rendered result links, or an
+ * explicit empty-result state. Generic result labels also need a query echo. */
 export function captureNativeSearchResult(expectedUrl:string){
  if(location.href!==expectedUrl)return false;
  const params=[...new URL(expectedUrl).searchParams];
@@ -63,26 +64,58 @@ export function captureNativeSearchResult(expectedUrl:string){
  const normalize=(value:string)=>value.normalize('NFKC').replace(/\s+/gu,' ').trim();
  const wanted=normalize(query);
  if(!wanted)return false;
- const visible=(node:HTMLElement)=>node.checkVisibility({checkOpacity:true,checkVisibilityCSS:true})&&
-  !node.closest('[hidden],[inert],[aria-hidden="true"],[role="dialog"],[data-private],[data-sensitive]');
+ const excluded='[hidden],[inert],[aria-hidden="true"],[role="dialog"],[role="log"],[data-private],[data-sensitive],aside,nav,header,footer,form,[contenteditable]';
+ const visible=(node:HTMLElement)=>node.checkVisibility({checkOpacity:true,checkVisibilityCSS:true})&&!node.closest(excluded);
+ const roots='section,[role="region"],main,[role="main"]';
  const markers=document.querySelectorAll<HTMLElement>('main h1,main h2,[role="main"] h1,[role="main"] h2,main [role="status"]');
  if(markers.length>80)return false;
- const labels=Array.from(markers).filter(visible).map(node=>normalize(node.innerText.slice(0,240)));
- const echoed=labels.flatMap(label=>{
-  const match=/^(?:(?:search results|results|no (?:search )?results|[0-9]+ (?:search )?results) for)\s+(.+)$/i.exec(label);
+ const labels=Array.from(markers).filter(node=>visible(node)&&!node.querySelector(excluded)).flatMap(node=>{
+  const label=normalize(node.innerText.slice(0,240));
+  const match=/^(search results|results|no (?:search )?results|[0-9]+ (?:search )?results)(?: for (.+))?[.!:]?$/i.exec(label);
   if(!match)return [];
-  const value=match[1].trim();
-  return [value.replace(/^(?:"(.+)"|“(.+)”|'(.+)')$/,(_all,a,b,c)=>a??b??c)];
+  const root=node.closest<HTMLElement>(roots);
+  if(!root||!visible(root)||root.getAttribute('aria-busy')==='true')return [];
+  const echo=match[2]?.replace(/^(?:"(.+)"|“(.+)”|'(.+)')$/,(_all,a,b,c)=>a??b??c);
+  return [{root,echo,empty:/^(?:no|0) (?:search )?results$/i.test(match[1])}];
  });
- // A conflicting explicit query is never rescued by a matching field.
- if(echoed.length)return echoed.every(value=>value===wanted);
- if(!labels.some(label=>/^(?:search results|results|no (?:search )?results|[0-9]+ (?:search )?results)[.!:]?$/i.test(label)))return false;
- const fields=document.querySelectorAll<HTMLInputElement>('input[type="search"],:is(search,[role="search"]) input[type="text"]');
- if(fields.length>20)return false;
- const matching=Array.from(fields).filter(field=>field.name===name&&visible(field));
- return matching.length===1&&normalize(matching[0].value)===wanted;
+ if(!labels.length||labels.some(row=>row.echo!==undefined&&row.echo!==wanted))return false;
+ const root=labels[0].root;
+ if(labels.some(row=>row.root!==root||row.empty!==labels[0].empty))return false;
+ if(!labels.some(row=>row.echo===wanted)){
+  const fields=document.querySelectorAll<HTMLInputElement>('input[type="search"],:is(search,[role="search"]) input[type="text"]');
+  if(fields.length>20)return false;
+  const matching=Array.from(fields).filter(field=>field.name===name&&field.checkVisibility({checkOpacity:true,checkVisibilityCSS:true})&&
+   !field.closest('[hidden],[inert],[aria-hidden="true"],[role="dialog"],[role="log"],[data-private],[data-sensitive]'));
+  if(matching.length!==1||normalize(matching[0].value)!==wanted)return false;
+ }
+ const links=root.querySelectorAll<HTMLAnchorElement>('a[href]');
+ if(links.length>180)return false;
+ const explicitlyNamed=/(?:^|[-_])(?:search[-_])?results?(?:$|[-_])/i.test(root.id)||
+   /^search results\b/i.test(root.getAttribute('aria-label')??'');
+ const payload=Array.from(links).some(link=>{
+  if(!visible(link)||!normalize(link.innerText)||link.hasAttribute('download')||
+     !explicitlyNamed&&!link.closest('li,[role="listitem"],article'))return false;
+  try{
+   const destination=new URL(link.href,expectedUrl);
+   return destination.protocol==='https:'&&!destination.username&&!destination.password&&
+    destination.href!==expectedUrl&&destination.pathname!==location.pathname;
+  }catch{return false}
+ });
+ return labels[0].empty?!payload:payload;
 }
 
+/** An approved native scripted search may reflect its exact query as the
+ * sole parameter on the original path without replacing the document. This
+ * does not authorize navigation to the URL, and excludes arbitrary SPA routes. */
+export function isScriptedSearchRoute(source:string,actual:string,query:string){
+ if(actual===source)return true;
+ try{
+  const from=new URL(source),to=new URL(actual);
+  return from.protocol==='https:'&&to.origin===from.origin&&to.pathname===from.pathname&&
+   !from.search&&!from.hash&&!to.hash&&!to.username&&!to.password&&to.searchParams.size===1&&
+   [...to.searchParams].some(([name,value])=>['q','query','search','keyword','term'].includes(name)&&value===query);
+ }catch{return false}
+}
 
 /** Passive bounded observation of a progressively rendered search interface.
  * Null is terminal (e.g. ambiguous route, or a lost document binding).

@@ -1,0 +1,53 @@
+import {expect,it} from 'vitest';
+import {eligibleRetainedSource,retainedSourceReadGraph,retainedSourceReadIntent} from './retained-source-read';
+import {ObjectiveOutputStore} from './objective-output-store';
+import {sameNavigationSource,type NavigationSource} from '../context/navigation-provenance';
+
+it('binds an explicit read to its own producer without importing a tab or page address from the request',()=>{
+ const intent=retainedSourceReadIntent('Please return to the original source tab, then find indexes on this page');
+ expect(intent).toMatchObject({kind:'provenance',scope:'page',source:'Please return to the original source tab',
+  read:{authority:{kind:'page_discovery',query:'indexes'}}});
+ expect(retainedSourceReadIntent('Return to the page we came from and list the first two links')).toMatchObject({
+  kind:'provenance',read:{authority:{kind:'list',count:2}}});
+ expect(retainedSourceReadIntent('Return to the earlier documentation tab and list the first two links')).toMatchObject({
+  kind:'historical',target:'the earlier documentation tab',read:{authority:{kind:'list',count:2}}});
+ expect(retainedSourceReadIntent('Return to the video results I came from and find closures on this page')).toMatchObject({
+  kind:'provenance',scope:'video'});
+ for(const goal of ['Return to the original source tab and send an email','Return to the original source tab and search Google for React in this tab',
+  'Return to the original source tab and list the first two links and open the second one',
+  'Return to the original source tab and find indexes on this page; mute the tab'])
+  expect(retainedSourceReadIntent(goal)).toBeUndefined();
+ if(!intent)throw Error('No verified intent');
+ const graph=retainedSourceReadGraph(intent,'c1');
+ const [producer,consumer]=graph;
+ expect(producer).toMatchObject({requirement:'navigate',target:'c1',authority:{kind:'restore_search'}});
+ expect(consumer).toMatchObject({dependsOn:['o1'],input:{type:'objective_output',objectiveId:'o1',revision:1,outputKey:'page'}});
+ const taskId=crypto.randomUUID(),store=new ObjectiveOutputStore(taskId,graph);
+ const verified=new Set(['o1']),ref=consumer.input!;
+ expect(store.resolve('o2',ref,verified)).toBeUndefined();
+ const page={tabId:3,windowId:2,documentId:'retained-document',sourceKey:'a'.repeat(64)};
+ store.publish({taskId,objectiveId:'o1',revision:1,actionId:1,observationId:'fresh',outputKey:'page',page},verified);
+ expect(store.resolve('o2',{...ref,revision:2},verified)).toBeUndefined();
+ expect(store.resolve('o2',ref,verified)).toMatchObject({page});
+});
+
+it('demands the retained source, exact action provenance and correct scope, never a reopen address',()=>{
+ const receipt={taskId:crypto.randomUUID(),objectiveId:'o2',actionId:2,createdAt:123,operation:'open_link' as const,
+  placement:'new' as const,rank:2,itemKey:'a'.repeat(64),objectiveRevision:1};
+ const source={engine:'page',sourceKey:'b'.repeat(64),sourceTabId:7,sourceDocumentId:'original',receipt} satisfies NavigationSource;
+ expect(eligibleRetainedSource(source,'page')).toBe(true);
+ expect(eligibleRetainedSource(source,'video')).toBe(false);
+ expect(eligibleRetainedSource({...source,receipt:undefined},'page')).toBe(false);
+ expect(eligibleRetainedSource({engine:'google',url:'https://www.google.com/search?q=react',receipt},'results')).toBe(false);
+ expect(eligibleRetainedSource({engine:'youtube',url:'https://www.youtube.com/results?search_query=react',sourceTabId:7,sourceDocumentId:'original',receipt},'video')).toBe(true);
+ expect(sameNavigationSource(source,structuredClone(source))).toBe(true);
+ for(const changed of [
+  {...source,sourceKey:'c'.repeat(64)},
+  {...source,sourceDocumentId:'replacement'},
+  {...source,sourceTabId:8},
+  {...source,receipt:{...receipt,objectiveRevision:2}},
+  {...source,receipt:{...receipt,actionId:3}},
+  {...source,receipt:{...receipt,taskId:crypto.randomUUID()}},
+  {...source,receipt:undefined},
+ ])expect(sameNavigationSource(source,changed)).toBe(false);
+});

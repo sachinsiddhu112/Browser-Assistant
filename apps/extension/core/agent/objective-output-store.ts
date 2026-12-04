@@ -37,6 +37,12 @@ export class ObjectiveOutputStore{
    const headingComparison=objective.authority.kind==='heading_comparison';
    const paragraphs=objective.authority.kind==='heading_paragraphs'?objective.authority:undefined;
    const extraction=objective.authority.kind==='excerpt_summary'?objective.authority:undefined;
+   const section=objective.authority.kind==='search'?objective.authority.section:undefined;
+   const refs=objectiveInputs(objective);
+   if(section&&(refs.length!==(section.targetTabProducer?2:1)||
+     !refs.some(ref=>ref.outputKey==='read_page'&&ref.objectiveId===section.producer)||
+     section.targetTabProducer&&!refs.some(ref=>ref.outputKey==='tab'&&ref.objectiveId===section.targetTabProducer)))
+    throw Error('A related search requires its exact section and distinct destination receipts');
    if((paragraphs||extraction)&&(objectiveInputs(objective).length!==1||objective.dependsOn.length!==1))
     throw Error('A dependent read requires one exact source receipt');
    if(headingComparison&&(objectiveInputs(objective).length!==2||objective.dependsOn.length!==2))
@@ -45,7 +51,6 @@ export class ObjectiveOutputStore{
     const ref=ObjectiveOutputReference.parse(input),producer=graph.find(item=>item.id===ref.objectiveId);
     const allowed=ref.outputKey==='collection'?objective.authority.kind==='item'&&producer?.requirement==='list_items':
      !!producer&&resourceOutputKind(producer)===ref.outputKey&&acceptsResourceOutput(objective,ref.outputKey);
-    const section=objective.authority.kind==='search'?objective.authority.section:undefined;
     const matchesSectionSource=!section||ref.outputKey!=='read_page'||section.producer===ref.objectiveId&&
      producer?.authority.kind==='summary'&&!producer.authority.paragraphsOnly&&producer.authority.heading===section.heading;
     const matchesHeading=!paragraphs||ref.outputKey==='read_page'&&paragraphs.producer===ref.objectiveId&&
@@ -53,7 +58,8 @@ export class ObjectiveOutputStore{
     const matchesExcerpt=!extraction||ref.outputKey==='read_page'&&extraction.producer===ref.objectiveId&&
      (producer?.authority.kind==='quoted_section'||producer?.authority.kind==='heading_paragraphs')&&
      producer.authority.heading===extraction.heading&&producer.authority.count===extraction.paragraphCount;
-    if(!allowed||!matchesSectionSource||!matchesHeading||!matchesExcerpt||headingComparison!==(producer?.authority.kind==='tab_headings')||
+    if(!allowed||!matchesSectionSource||section?.targetTabProducer&&ref.outputKey==='tab'&&
+      !producer?.dependsOn.includes(section.producer)||!matchesHeading||!matchesExcerpt||headingComparison!==(producer?.authority.kind==='tab_headings')||
      !objective.dependsOn.includes(ref.objectiveId)||!this.revisions.has(ref.objectiveId)||ref.revision!==1||
      declared.has(ref.objectiveId+':'+ref.outputKey))throw Error('Invalid declared objective input');
     declared.add(ref.objectiveId+':'+ref.outputKey);

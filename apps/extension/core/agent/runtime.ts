@@ -19,7 +19,7 @@ import {evaluateOutcomes,outcomeReport,type OutcomeCheck,type PromptResponseChec
 
 export class InvalidAgentDecision extends Error {}
 type AuxiliaryDispatch='verified'|'not_dispatched'|'uncertain';
-export type DiscoveryScroll=(dispatch:()=>Promise<AuxiliaryDispatch>)=>Promise<AuxiliaryDispatch>;
+export type DiscoveryScroll=(dispatch:()=>Promise<AuxiliaryDispatch>,kind?:'catalog_page')=>Promise<AuxiliaryDispatch>;
 type ListRead={observationId:string;titles:readonly string[];positions?:readonly number[];collection?:ChatNote['collection']};
 type ListVerification={
  expectedCount:number;requiresSearch:boolean;
@@ -77,7 +77,7 @@ type Input={
  actualProvider?():PlannerProvider;
  authorizedSearch?:PublicSearchAuthority;
  requiredNavigation?:boolean;
- mailApplications?(signal:AbortSignal,advance:(dispatch:()=>Promise<MailPageDispatch>)=>Promise<MailPageDispatch>):Promise<{message:string;complete:boolean;verified:boolean;visibleReview?:VisibleApplicationReview}>;
+ mailApplications?(signal:AbortSignal,advance:(dispatch:()=>Promise<MailPageDispatch>,kind?:MailDispatchKind)=>Promise<MailPageDispatch>):Promise<{message:string;complete:boolean;verified:boolean;visibleReview?:VisibleApplicationReview}>;
  navigationPlacement?:'new'|'current';
  deterministicPlan?(context:AgentContext):AgentDecision|undefined|Promise<AgentDecision|undefined>;
  ordinalDiscovery?:boolean;
@@ -97,6 +97,7 @@ type Input={
 type OutcomeContinuation={message:string;outcome:TaskOutcomeReport;collection?:ChatNote['collection'];recheckOutcome?:RecheckOutcome;reconcileOutcome?:RecheckOutcome};
 export type RecheckOutcome=(signal:AbortSignal)=>Promise<OutcomeContinuation>;
 export type CorrectOutcome=(objectiveIds:readonly string[],signal:AbortSignal)=>Promise<OutcomeContinuation>;
+type MailDispatchKind='mail_page_advance'|'mail_native_search';
 type MailPageDispatch='verified'|'not_dispatched'|'uncertain';
 type CorrectedPageOutput=Extract<VerifiedObjectiveOutput,{outputKey:'page'}>;
 export type AgentRunResult=
@@ -159,18 +160,19 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
  // evidence that the list or summary itself was verified.
  const scrollCounts=new Map<string,number>();
  let uncertainScroll:string|undefined;
- const discoveryScroll=(objectiveId:string,loadMore=false):DiscoveryScroll=>async dispatch=>{
-  if(!input.journal||!input.taskId||independentReadGate||uncertainScroll||state.current?.id!==objectiveId||
+ const discoveryScroll=(objectiveId:string,loadMore=false):DiscoveryScroll=>async (dispatch,kind)=>{
+  if(!input.journal||!input.taskId||independentReadGate||uncertainScroll||state.current?.id!==objectiveId||kind&&!loadMore||
     (loadMore?state.active!=='open_link':state.active!=='list_items'&&state.active!=='summarize_page')||
     (scrollCounts.get(objectiveId)??0)>=(loadMore?1:2))
    return 'not_dispatched';
   input.signal.throwIfAborted();
   scrollCounts.set(objectiveId,(scrollCounts.get(objectiveId)??0)+1);
-  const event={taskId:input.taskId,actionId:++sequence,objectiveId,operation:loadMore?'expand' as const:'discovery_scroll' as const,
+  const action=kind==='catalog_page'?'navigate' as const:loadMore?'expand' as const:'scroll' as const;
+  const event={taskId:input.taskId,actionId:++sequence,objectiveId,operation:kind==='catalog_page'?'navigate' as const:loadMore?'expand' as const:'discovery_scroll' as const,
    objectives:state.objectives.map(({id,requirement,dependsOn})=>({id,requirement,dependsOn}))};
   await input.journal({...event,phase:'dispatching'});
-  const discoveryKind=loadMore?'load_more':'scroll';
-  emit({action:loadMore?'expand':'scroll',stage:'execution',dispatchState:'dispatching',verification:'not_attempted',discoveryKind},'deterministic');
+  const discoveryKind=kind==='catalog_page'?'catalog_page':loadMore?'load_more':'scroll';
+  emit({action,stage:'execution',dispatchState:'dispatching',verification:'not_attempted',discoveryKind},'deterministic');
   let phase:AuxiliaryDispatch='not_dispatched';
   let invocationStarted:number|undefined,invocationMs:number|undefined;
   try{
@@ -184,7 +186,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    try{await input.journal({...event,phase})}
    catch(error){if(phase!=='not_dispatched')uncertainScroll=objectiveId;throw error}
    await input.checkpoint({history,inFlight:phase==='uncertain'});
-   emit({action:loadMore?'expand':'scroll',stage:'execution',dispatchState:phase,discoveryKind,
+   emit({action,stage:'execution',dispatchState:phase,discoveryKind,
     ...(invocationMs===undefined?{}:{durationMs:invocationMs}),sideEffect:phase==='verified'?'confirmed':phase==='uncertain'?'possible':'none',
     verification:phase==='verified'?'verified':phase==='uncertain'?'uncertain':'stopped'},'deterministic');
   }
@@ -546,11 +548,18 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   await input.focus?.(activeBound,state.current,dependencyOutput,dependencyOutputs,!!independentReadGate);
   if(input.modelObjectives&&state.active==='unverified_follow_up')return result(state.partial()!,'OUTCOME_UNVERIFIED');
   if(state.active==='open_link'&&activeBound?.authority.kind==='named_item'&&input.discoverMore){
-   const expansion=await input.discoverMore(observation,input.signal,discoveryScroll(activeBound.id,true));
+   const reserve=discoveryScroll(activeBound.id,true);
+   let catalogPage=false;
+   const expansion=await input.discoverMore(observation,input.signal,(dispatch,kind)=>{
+    if(kind==='catalog_page')catalogPage=true;
+    return reserve(dispatch,kind);
+   });
    input.signal.throwIfAborted();
    if(expansion==='verified')continue; // Observe and resolve the new item independently.
-   if(expansion==='not_dispatched')return result('Load more was not run. Nothing was opened.','INVALID_TARGET');
-   if(expansion==='uncertain')return result('Load more may have run, but the result order could not be verified. It was not repeated and nothing was opened.','RECONCILIATION_REQUIRED');
+   if(expansion==='not_dispatched')return result('Catalog expansion was not run. No item was opened.','INVALID_TARGET');
+   if(expansion==='uncertain')return result(catalogPage?
+    'The catalog may have changed, but the next result set could not be verified. No item was opened and the action was not repeated.':
+    'Load more may have run, but the result order could not be verified. It was not repeated and nothing was opened.','RECONCILIATION_REQUIRED');
   }
   const sectionCandidate=state.active==='summarize_page'&&!independentReadGate?await input.prepareSectionNavigation?.(observation,input.signal):undefined;
   input.signal.throwIfAborted();
@@ -664,12 +673,12 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   if(state.active==='mail_applications'&&input.mailApplications){
    deterministic=true;
    const objectiveId=state.current!.id;
-   let mail,uncertainPage=false,advances=0;
-   const advance=async(dispatch:()=>Promise<MailPageDispatch>):Promise<MailPageDispatch>=>{
-    if(!input.journal||!input.taskId||advances>=2||uncertainPage)return 'not_dispatched';
+   let mail,uncertainPage=false,advances=0,nativeSearch=false;
+   const advance=async(dispatch:()=>Promise<MailPageDispatch>,operation:MailDispatchKind='mail_page_advance'):Promise<MailPageDispatch>=>{
+    if(!input.journal||!input.taskId||uncertainPage||(operation==='mail_native_search'?nativeSearch:advances>=2))return 'not_dispatched';
     input.signal.throwIfAborted();
-    advances++;
-    const event={taskId:input.taskId,actionId:++sequence,objectiveId,operation:'mail_page_advance',
+    if(operation==='mail_native_search')nativeSearch=true;else advances++;
+    const event={taskId:input.taskId,actionId:++sequence,objectiveId,operation,
      objectives:state.objectives.map(({id,requirement,dependsOn})=>({id,requirement,dependsOn}))};
     await input.journal({...event,phase:'dispatching'});
     emit({action:'mail_applications',stage:'execution',dispatchState:'dispatching',verification:'not_attempted'});

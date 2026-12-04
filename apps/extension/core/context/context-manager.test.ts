@@ -190,3 +190,32 @@ it('treats a list produced and consumed in the same command as fresh even with o
  expect(resolveStructuredTurnIntent(chat,command)).toMatchObject({relationship:'new_task',reference:{scope:'task_output'}});
  expect(scopedWorkingContext(chat,command,{now}).collections).toEqual([]);
 });
+
+it('keeps retained-source reads out of working history and does not use read terms to pick a historical tab',async()=>{
+ const id1=crypto.randomUUID(),id2=crypto.randomUUID();
+ const original=append(freshChat(),'Open React documentation',{kind:'result',result:'Page opened',resourceId:id1});
+ const chat=append(original,'Open closures guide',{kind:'result',result:'Page opened',resourceId:id2});
+ const history=async()=>{throw Error('A navigation-source read must not touch historical task storage')};
+ expect((await resolveRunTaskContext(chat,'Return to the original source tab and find closures on this page',{},history)).resolved)
+  .toEqual({status:'none',intent:'reference_previous_page',candidates:[]});
+ expect(resolveWorkingContext(chat,'Return to the React documentation tab and find closures on this page'))
+  .toMatchObject({status:'selected',turn:{note:{resourceId:id1}}});
+ expect(resolveWorkingContext(chat,'Return to the Redis documentation tab and find closures on this page').status).toBe('none');
+ expect(resolveWorkingContext(chat,'Return to a previous website and find closures on this page').status).toBe('ambiguous');
+ expect(resolveWorkingContext(chat,'Return to a previous website and find closures on this page',{selectedByUser:original.turns[0].id}))
+  .toMatchObject({status:'selected',turn:{note:{resourceId:id1}}});
+});
+
+it('classifies exact saved-read continuations without loading unrelated history or a pending clarification',async()=>{
+ const earlier=append(freshChat(),'Show TypeScript results',{kind:'result',result:'Found results',collection:collection(7,'doc')});
+ const chat=append(earlier,'Continue ChatGPT',{kind:'question',result:'Should I use the draft?'});
+ let queries=0;
+ for(const input of ['Retry only the failed step.','Use the corrected result and continue.','Continue the unfinished task without opening another tab.']){
+  expect(resolveStructuredTurnIntent(chat,input)).toMatchObject({relationship:'continue_task',reference:{scope:'current_page'}});
+  const scoped=await resolveRunTaskContext(chat,input,{now},async()=>{queries++;return undefined});
+  expect(scoped.resolved).toEqual({status:'none',intent:'continue_task',candidates:[]});
+  expect(scoped.local).toBeUndefined();
+  expect(scoped.continuity).toBeUndefined();
+ }
+ expect(queries).toBe(0);
+});

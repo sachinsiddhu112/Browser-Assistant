@@ -747,6 +747,48 @@ describe('private mailbox pagination dispatch accounting',()=>{
   expect(input.decide).not.toHaveBeenCalled();
   expect(dispatch).toHaveBeenCalledTimes(2);
  });
+ it('reserves one Gmail native search separately from pagination and cannot promote its receipt to a completed scan',async()=>{
+  const {input}=fixture([]);
+  const events:JournalEvent[]=[];
+  const dispatch=vi.fn(async()=>{
+   expect(events.at(-1)).toMatchObject({operation:'mail_native_search',phase:'dispatching',objectiveId:'o2'});
+   return 'verified' as const;
+  });
+  const paginate=vi.fn(async()=> 'verified' as const);
+  const result=await runBrowserAgent({...input,taskId:crypto.randomUUID(),standaloneNavigation:true,
+   deterministicPlan:()=>({kind:'navigate',candidate:'site-1'}),journal:async event=>{events.push(event)},
+   mailApplications:async(_signal,advance)=>{
+    expect(await advance(dispatch,'mail_native_search')).toBe('verified');
+    expect(await advance(dispatch,'mail_native_search')).toBe('not_dispatched');
+    expect(await advance(paginate)).toBe('verified');
+    expect(await advance(paginate)).toBe('verified');
+    return {message:'Private date search left unverified mail rows',complete:false,verified:true};
+   }});
+  expect(result).toMatchObject({private:true,outcome:{status:'partially_completed',verified:1}});
+  expect(events.filter(row=>row.operation==='mail_native_search').map(row=>row.phase)).toEqual(['dispatching','verified']);
+  expect(events.some(row=>row.operation==='mail_native_search'&&row.objectiveVerified)).toBe(false);
+  expect(events.some(row=>row.operation==='mail_applications'&&row.phase==='verified')).toBe(false);
+  expect(dispatch).toHaveBeenCalledOnce();
+  expect(paginate).toHaveBeenCalledTimes(2);
+ });
+ it('stops before paging when the Gmail native search may have run without verified results',async()=>{
+  const {input}=fixture([]);
+  const events:JournalEvent[]=[];
+  const dispatch=vi.fn(async()=> 'uncertain' as const);
+  const notCalled=vi.fn(async()=> 'verified' as const);
+  const result=await runBrowserAgent({...input,taskId:crypto.randomUUID(),standaloneNavigation:true,
+   deterministicPlan:()=>({kind:'navigate',candidate:'site-1'}),journal:async event=>{events.push(event)},
+   mailApplications:async(_signal,advance)=>{
+    expect(await advance(dispatch,'mail_native_search')).toBe('uncertain');
+    expect(await advance(notCalled,'mail_native_search')).toBe('not_dispatched');
+    expect(await advance(notCalled)).toBe('not_dispatched');
+    return {message:'Unverified Gmail date search',complete:false,verified:false};
+   }});
+  expect(result).toMatchObject({private:true,outcome:{status:'uncertain'}});
+  expect(events.filter(row=>row.operation==='mail_native_search').map(row=>row.phase)).toEqual(['dispatching','uncertain']);
+  expect(dispatch).toHaveBeenCalledOnce();
+  expect(notCalled).not.toHaveBeenCalled();
+ });
  it('does not retry or claim completeness after a possible unverified click',async()=>{
   const {input}=fixture([]);
   const events:JournalEvent[]=[];
@@ -1036,4 +1078,32 @@ it('allows separately requested reads on verified page evidence after a miss but
   outcome:{status:'partially_completed',verified:3,required:5}});
  expect(outcome.message).toContain('Cache rules verified.');
  expect(outcome.message).toContain('Refresh verified.');
+});
+
+it.each(['verified','uncertain'] as const)('accounts for catalog page navigation without claiming the item is open (%s)',async phase=>{
+ const {input}=fixture([]);
+ const events:JournalEvent[]=[];
+ const move=vi.fn(async()=>{
+  expect(events.at(-1)).toMatchObject({operation:'navigate',phase:'dispatching',objectiveId:'o1'});
+  return phase;
+ });
+ let attempted=false;
+ const result=await runBrowserAgent({...input,goal:'Open the link titled Fault tolerance',taskId:'catalog-page-lookup',
+  modelObjectives:[{id:'o1',requirement:'open_link',dependsOn:[],source:'Open the link titled Fault tolerance',
+   authority:{kind:'named_item',action:'open',title:'Fault tolerance',placement:'current'}}],
+  journal:async event=>{events.push(event)},
+  discoverMore:async(_observation,_signal,reserve)=>{
+   if(attempted)return;
+   attempted=true;
+   const outcome=await reserve(move,'catalog_page');
+   expect(await reserve(move,'catalog_page')).toBe('not_dispatched');
+   return outcome;
+  },deterministicPlan:()=>({kind:'finish',status:'partial',message:'Requested link was not found.'})});
+ expect(move).toHaveBeenCalledTimes(1);
+ expect(events).toMatchObject([{operation:'navigate',phase:'dispatching'},{operation:'navigate',phase}]);
+ expect(events.some(row=>row.objectiveVerified)).toBe(false);
+ expect(result).toMatchObject({kind:'result'});
+ if(result.kind==='result')expect(result.outcome?.status).not.toBe('completed');
+ expect(input.tools.open_link).not.toHaveBeenCalled();
+ expect(input.decide).not.toHaveBeenCalled();
 });

@@ -1,5 +1,5 @@
 import {afterEach,expect,it,vi} from 'vitest';
-import {awaitNativeSearchObservation,captureNativeSearchResult,captureNativeSearchRoute,nativeSearchAuthority} from './native-search';
+import {awaitNativeSearchObservation,captureNativeSearchResult,captureNativeSearchRoute,isScriptedSearchRoute,nativeSearchAuthority} from './native-search';
 import {publicSearchAuthority} from './search-authority';
 
 const url='https://example.org/docs';
@@ -18,7 +18,7 @@ it('refuses additional effects and leaves explicit document and public requests 
  expect(publicSearchAuthority('Search Google for React',undefined,true)?.engine).toBe('google');
 });
 
-function fixtures(forms:{path?:string;method?:string;controls?:'extra'|'submit-override';landmark?:boolean;inputType?:string;onkeydown?:boolean}[],heading='Search results for C++ & React',page=url,fields:string[]=[]){
+function fixtures(forms:{path?:string;method?:string;controls?:'extra'|'submit-override';landmark?:boolean;inputType?:string;onkeydown?:boolean}[],heading='Search results for C++ & React',page=url,fields:string[]=[],payload:readonly string[]=['/docs/result']){
  class Input {
   type:string;name='q';disabled=false;readOnly=false;
   constructor(type='search',private onkeydown=false){this.type=type;}
@@ -32,11 +32,15 @@ function fixtures(forms:{path?:string;method?:string;controls?:'extra'|'submit-o
  vi.stubGlobal('HTMLInputElement',Input);
  vi.stubGlobal('HTMLButtonElement',Button);
  vi.stubGlobal('location',new URL(page));
+ const root={id:'results',checkVisibility:()=>true,closest:()=>null,getAttribute:()=>null,
+  querySelectorAll:()=>payload.map(href=>({href:new URL(href,page).href,innerText:'Rendered result',
+   checkVisibility:()=>true,closest:()=>null,hasAttribute:()=>false}))};
  vi.stubGlobal('document',{querySelectorAll:(selector:string)=>selector==='form'?forms.map(form=>({
   action:new URL(form.path??'/docs/search',url).href, method:form.method??'get',target:'',
   checkVisibility:()=>true,closest:(selector:string)=>selector.startsWith('search')&&form.landmark?{}:null,hasAttribute:(name:string)=>name==='action',
   elements:[new Input(form.inputType,form.onkeydown),new Button(form.controls==='submit-override'),...(form.controls==='extra'?[{}]:[])],
- })): selector.startsWith('input[type="search"]')?fields.map(value=>({...new Input(),value})): [{innerText:heading,checkVisibility:()=>true,closest:()=>null}]});
+ })): selector.startsWith('input[type="search"]')?fields.map(value=>({...new Input(),value})): [{innerText:heading,checkVisibility:()=>true,querySelector:()=>null,
+  closest:(selector:string)=>selector.startsWith('section,')?root:null}]});
 }
 
 it('reads one eligible same-origin route and encodes the exact query as a single value',()=>{
@@ -85,7 +89,10 @@ it('requires the exact reached query and rejects stale or ambiguous rendered evi
  fixtures([],undefined,reached);expect(captureNativeSearchResult(reached)).toBe(true);
  expect(captureNativeSearchResult(url+'?q=React')).toBe(false);
  fixtures([],'Document details',reached);expect(captureNativeSearchResult(reached)).toBe(false);
- fixtures([],'No results for “C++ & React”',reached);expect(captureNativeSearchResult(reached)).toBe(true);
+ fixtures([],'No results for “C++ & React”',reached,[],[]);expect(captureNativeSearchResult(reached)).toBe(true);
+ fixtures([],'No results for “C++ & React”',reached);expect(captureNativeSearchResult(reached)).toBe(false);
+ fixtures([],undefined,reached,[],[]);expect(captureNativeSearchResult(reached)).toBe(false);
+ fixtures([],undefined,reached,[],['#fragment']);expect(captureNativeSearchResult(reached)).toBe(false);
  fixtures([],'Search results for React',reached,['C++ & React']);expect(captureNativeSearchResult(reached)).toBe(false);
  fixtures([],'5 search results',reached,['C++ & React']);expect(captureNativeSearchResult(reached)).toBe(true);
  fixtures([],'5 search results',reached,['C++ & React','Unrelated']);expect(captureNativeSearchResult(reached)).toBe(false);
@@ -98,4 +105,12 @@ it('grounds site suggestions without granting public search or selection',()=>{
  expect(publicSearchAuthority(goal,undefined,true)).toBeUndefined();
  expect(nativeSearchAuthority('Show suggestions for React and select the first on this site')).toBeUndefined();
  expect(nativeSearchAuthority('Search this site for C++ & React')).toEqual({query:'C++ & React'});
+});
+
+it('accepts only the single exact query on an otherwise unchanged public SPA route',()=>{
+ expect(isScriptedSearchRoute(url,url+'?q=C%2B%2B%20%26%20React','C++ & React')).toBe(true);
+ for(const candidate of [url+'?q=other',url+'?q=React&sort=top',url+'?q=React&q=React',
+  url+'?q=React#fragment','https://example.org/other?q=React','https://example.com/docs?q=React','https://a@example.org/docs?q=React']){
+  expect(isScriptedSearchRoute(url,candidate,'React')).toBe(false);
+ }
 });

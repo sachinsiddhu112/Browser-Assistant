@@ -86,3 +86,30 @@ it('recognizes the latest continuation and preserves all inherited verified rece
   objectiveId:'o3',previousActionId:2,verifiedObjectiveIds:['o1','o2'],
  });
 });
+
+it('uses only new corrected revisions for dependent temporary-history reads and keeps unrelated receipts',async()=>{
+ const scope={conversationId:crypto.randomUUID(),turnId:crypto.randomUUID(),taskId:crypto.randomUUID()};
+ const data:Record<string,unknown>={[chatKey(1)]:{id:scope.conversationId}};
+ const storage={get:async(key:string|string[])=>Object.fromEntries((Array.isArray(key)?key:[key]).map(k=>[k,data[k]])),
+  set:async(values:Record<string,unknown>)=>{Object.assign(data,structuredClone(values))}};
+ const event:JournalEvent={taskId:scope.taskId,actionId:1,objectiveId:'o1',operation:'navigate',phase:'not_dispatched',
+  objectives:[
+   {id:'o1',requirement:'navigate',dependsOn:[]},{id:'o2',requirement:'summarize_page',dependsOn:['o1']},
+   {id:'o3',requirement:'summarize_page',dependsOn:['o2']},{id:'o4',requirement:'summarize_page',dependsOn:[]},
+  ]};
+ await rememberSessionRelationship(storage,1,scope,event);
+ await rememberSessionRelationship(storage,1,scope,{...event,actionId:2,objectiveId:'o4',operation:'page_summary',phase:'verified',objectiveVerified:true});
+ const retry:JournalEvent={...event,actionId:3,objectiveRevision:2,phase:'dispatching'};
+ await expect(rememberSessionRelationship(storage,1,scope,{...retry,objectiveRevision:3},undefined,true)).rejects.toThrow();
+ await rememberSessionRelationship(storage,1,scope,retry,undefined,true);
+ const next={...scope,turnId:crypto.randomUUID()};
+ expect(await sessionReadClaim(storage,1,next,scope.turnId,'o2','summarize_page',2)).toBeUndefined();
+ await rememberSessionRelationship(storage,1,scope,{...retry,phase:'verified',objectiveVerified:true},undefined,true);
+ const reader=await sessionRelationshipReader(storage,1,scope.conversationId);
+ expect((await reader.listObjectives(scope)).map(o=>[o.revision,o.status])).toEqual([[2,'verified'],[2,'pending'],[2,'pending'],[1,'verified']]);
+ expect(await sessionReadClaim(storage,1,next,scope.turnId,'o2','summarize_page',1)).toBeUndefined();
+ expect(await sessionReadClaim(storage,1,next,scope.turnId,'o3','summarize_page',2)).toBeUndefined();
+ expect(await sessionReadClaim(storage,1,next,scope.turnId,'o2','summarize_page',2)).toMatchObject({
+  objectiveRevision:2,previousActionId:3,verifiedObjectiveIds:['o1','o4'],
+ });
+});

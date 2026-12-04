@@ -27,6 +27,7 @@ import {WebsiteAccess} from './website-access';
 import {BUNDLED_VOICES,createResultSpeech,installedResultVoices,readVoicePreference} from '../../core/result-speech';
 import {createBundledVoice} from '../../core/bundled-voice';
 import {discoverResearchSources,validateResearchSources} from '../../core/research';
+import {SiteLookupDispatch} from '../../core/site-lookup-dispatch';
 import {ResearchCards,useResearch} from './research-ui';
 import {ApplicationCards,SavedDetails,useApplication} from './application-ui';
 import './style.css';
@@ -113,34 +114,20 @@ function App(){
    .finally(()=>setPending(false));
  }
  const [siteChoices,setSiteChoices]=useState<{name:string;options:{label:string;site:SiteIntent}[];source:{id:number;url?:string}}|null>(null);
- async function chooseSiteForPlan(name:string,tabMode:TabPlacement,signal:AbortSignal,onLookupDispatched:()=>void):Promise<SiteIntent>{
-  let temporary:number|undefined;
+ async function chooseSiteForPlan(name:string,tabMode:TabPlacement,signal:AbortSignal,onLookupDispatched:()=>void,conversationId?:string,turnId?:string):Promise<SiteIntent>{
   const [source]=await browser.tabs.query({active:true,windowId:windowRef.current});
   if(source?.id===undefined)throw new Error('Select the tab you want to start from.');
   await assertTabOriginAllowed(source,tabMode==='current');
-  const url='https://www.google.com/search?q='+encodeURIComponent(name+' official website');
-  await assertSiteAccess(url);
+  const dispatch=new SiteLookupDispatch({id:source.id,windowId:source.windowId,url:source.url},name+' official website',
+   conversationId&&turnId?{conversationId,turnId}:undefined);
   const options:{label:string;site:SiteIntent}[]=[];
   try{
-   signal.throwIfAborted();
-   onLookupDispatched();
-   temporary=(await browser.tabs.create({windowId:source.windowId,active:false,url})).id;
-   if(temporary===undefined)throw new Error('Could not start website lookup.');
-   let result:unknown;
-   for(let attempt=0;attempt<60;attempt++){
-    signal.throwIfAborted();
-    const tab=await browser.tabs.get(temporary);
-    await assertTabOriginAllowed(tab);
-    const landed=tab.url?new URL(tab.url):null;
-    if(tab.status==='complete'&&landed?.origin==='https://www.google.com'&&landed.pathname==='/search'&&
-     landed.searchParams.get('q')===name+' official website'){
-     const [capture]=await browser.scripting.executeScript({target:await pageTarget({tabId:temporary}),func:discoverResearchSources});
-     result=capture?.result;break;
-    }
-    if(tab.status==='complete'&&tab.url&&tab.url!=='about:blank'&&tab.url!==url)
-     throw new Error('Website lookup redirected. Paste the official address instead.');
-    await new Promise(resolve=>setTimeout(resolve,160));
-   }
+   const lookup=await dispatch.open(signal,tabMode==='current',onLookupDispatched);
+   const target=await dispatch.target(lookup);
+   const [capture]=await browser.scripting.executeScript({target,func:discoverResearchSources});
+   await dispatch.target(lookup);
+   if(capture?.documentId!==lookup.documentId)throw Error('The address lookup document changed.');
+   const result=capture.result;
    const seen=new Set<string>();
    for(const item of validateResearchSources(result)){
     const site=parseSiteIntent('Open '+item.url+' in '+(tabMode==='current'?'the same':'a new')+' tab');
@@ -149,15 +136,7 @@ function App(){
     seen.add(site.origin);options.push({label:item.title,site});
     if(options.length===4)break;
    }
-  }finally{
-   if(temporary!==undefined){
-    await browser.tabs.remove(temporary).catch(async()=>{
-     // A manually closed lookup tab is also safe; an unconfirmed cleanup isn't.
-     const tabs=await browser.tabs.query({windowId:source.windowId});
-     if(tabs.some(tab=>tab.id===temporary))throw new Error('The lookup tab could not be closed.');
-    });
-   }
-  }
+  }finally{await dispatch.close()}
   signal.throwIfAborted();
   if(!options.length)throw new Error('I couldn’t verify an address for '+name+'. Paste the official URL to open it.');
   return new Promise<SiteIntent>((resolve,reject)=>{
@@ -530,7 +509,7 @@ function App(){
    const result=await runChromeAgent({windowId:window.id,goal,signal,incognito:window.incognito,continueReadOnly,visibleMailReview:visibleReview,
     chatId:past?.id,turnId:chatTurn.current,targetResource,previousTurnId:past?.turns.at(-1)?.id,previous:scope?.local,progress:setAgentProgress,
     diagnostic:event=>setExecutionLog(items=>[...items.slice(-79),{...event,referenceScope:interpreted?.reference.scope,taskRelationship:referenceIntent,clientContractVersion:1}]),
-    selectSite:(name,placement,onLookupDispatched)=>withApproval(()=>chooseSiteForPlan(name,placement,signal,onLookupDispatched)),
+    selectSite:(name,placement,onLookupDispatched)=>withApproval(()=>chooseSiteForPlan(name,placement,signal,onLookupDispatched,past?.id,chatTurn.current)),
     selectItem:items=>withApproval(()=>pickItem(items,signal)),
     reviewSite:(site,permission,remember,discover)=>withApproval(()=>reviewPlanSite(site,permission,signal,remember,discover)),
     reviewDraft:draft=>withApproval(()=>approveComposer(draft,signal)),

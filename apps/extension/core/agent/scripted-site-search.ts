@@ -8,7 +8,7 @@ export type ScriptedSearchStatus='ready'|'review_button'|'review_keyboard'|'disp
  * control requires separate review. No form submit, arbitrary selector, page
  * code, navigation, or follow-up attempt after possible dispatch. */
 export function scriptedSiteSearch(expectedUrl:string,query:string,nonce:string,operation:ScriptedSearchOperation):ScriptedSearchStatus{
- if(location.href!==expectedUrl||location.protocol!=='https:'||document.visibilityState!=='visible'||
+ if((operation!=='verify'&&location.href!==expectedUrl)||location.protocol!=='https:'||document.visibilityState!=='visible'||
   !query.trim()||query.length>120||/[@<>;\u0000-\u001f]|https?:/i.test(query)||!/^[a-f\d-]{36}$/i.test(nonce))return 'unavailable';
  const privateOrInteractive='form,[contenteditable],dialog,[role="dialog"],[aria-modal="true"],[role="log"],[data-private],[data-sensitive],[hidden],[inert],[aria-hidden="true"]';
  if(document.querySelector('dialog[open],[aria-modal="true"]'))return 'unavailable';
@@ -102,13 +102,20 @@ export function scriptedSiteSearch(expectedUrl:string,query:string,nonce:string,
  // The isolated-world binding stores native object identity rather than
  // accepting a site-controlled ID as proof that another node is the same.
  type Proof={nonce:string;query:string;input:HTMLInputElement;region:HTMLElement;landmark:Element;button:HTMLButtonElement|null;enterHint:string|null;headline:string;label:string|null;
-  payload:string|null;lastCandidate:string|null;sent:boolean};
+  payload:string|null;lastCandidate:string|null;sent:boolean;resultRoute?:string;sourceUrl:string};
  const state=globalThis as typeof globalThis&{__browserAssistantScriptedSearch?:Proof};
  if(operation==='capture'){
   if(input.value!==''||echoed.includes(wanted)||region.getAttribute('aria-busy')==='true'||labeled&&queryEcho(label)===wanted)return 'unavailable';
   const payload=resultPayload();
   if(payload===undefined)return 'unavailable';
-  state.__browserAssistantScriptedSearch={nonce,query,input,region,landmark,button,enterHint,headline,label,payload,lastCandidate:null,sent:false};
+  const source=new URL(expectedUrl);
+  let resultRoute:string|undefined;
+  if((button||keyboard)&&!source.search&&!source.hash){
+   source.searchParams.set(input.name,query);
+   resultRoute=source.href;
+  }
+  state.__browserAssistantScriptedSearch={nonce,query,input,region,landmark,button,enterHint,headline,label,payload,
+   lastCandidate:null,sent:false,sourceUrl:expectedUrl,resultRoute};
   return button?'review_button':keyboard?'review_keyboard':'ready';
  }
  const proof=state.__browserAssistantScriptedSearch;
@@ -130,7 +137,16 @@ export function scriptedSiteSearch(expectedUrl:string,query:string,nonce:string,
   else input.dispatchEvent(new Event('input',{bubbles:true,composed:true}));
   return 'dispatched';
  }
- if(!proof.sent||input.value!==query)return 'unavailable';
+ if(!proof.sent||proof.sourceUrl!==expectedUrl||input.value!==query)return 'unavailable';
+ if(location.href!==expectedUrl){
+  // Compare decoded parameter values, not URL encoding details. Use the exact
+  // original input parameter name, origin, path, and single authorized value.
+  if(!proof.resultRoute)return 'unavailable';
+  const intended=new URL(proof.resultRoute),actual=new URL(location.href);
+  if(actual.origin!==intended.origin||actual.pathname!==intended.pathname||actual.username||actual.password||
+     actual.hash||actual.searchParams.size!==1||actual.searchParams.get(proof.input.name)!==query||
+     intended.searchParams.get(proof.input.name)!==query)return 'unavailable';
+ }
  const payload=resultPayload();
  const inconsistent=(message:string)=>payload==='empty'?
   /^[1-9]\d* (?:search )?results for\b/i.test(message):
@@ -142,8 +158,9 @@ export function scriptedSiteSearch(expectedUrl:string,query:string,nonce:string,
   proof.lastCandidate=null;
   return 'pending';
  }
- if(proof.lastCandidate!==payload){
-  proof.lastCandidate=payload;
+ const candidate=JSON.stringify([location.href,payload]);
+ if(proof.lastCandidate!==candidate){
+  proof.lastCandidate=candidate;
   return 'pending';
  }
  delete state.__browserAssistantScriptedSearch;

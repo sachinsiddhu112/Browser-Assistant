@@ -175,3 +175,63 @@ for(const durable of [false,true])test('resume skips a verified independent sibl
   expect(visits).toEqual(['/start','/notes']);
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
+
+test('resume the pinned read when a side-panel reload interrupts its pre-dispatch observation',async()=>{
+ const dir=await mkdtemp(resolve(tmpdir(),'assistant-interrupted-read-'));
+ const extension=resolve('apps/extension/.output/chrome-mv3-test');
+ const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
+  args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ try{
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  await worker.evaluate(key=>chrome.storage.local.set({[key]:true}),HISTORY_KEY);
+  const visits:string[]=[];
+  await context.route('https://example.com/**',route=>{
+   if(route.request().isNavigationRequest())visits.push(new URL(route.request().url()).pathname);
+   return route.fulfill({contentType:'text/html',body:'<main><p>The local cache keeps a verified copy.</p></main>'});
+  });
+  const site=await context.newPage();await site.goto('https://example.com/start');
+  const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  const isolate=()=>panel.evaluate(()=>{
+   Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{availability:async()=> 'unavailable'}});
+   globalThis.fetch=async()=>{throw Error('Read continuation must stay local')};
+  });
+  await isolate();
+  await panel.evaluate(()=>{
+   const execute=chrome.scripting.executeScript.bind(chrome.scripting);
+   chrome.scripting.executeScript=(async (injection:chrome.scripting.ScriptInjection)=>{
+    if(injection.args?.[0]==='https://example.com/notes'&&injection.args?.[1]==='local cache'){
+     document.body.dataset.heldRead='true';
+     return await new Promise(()=>{});
+    }
+    return await execute(injection);
+   }) as typeof execute;
+  });
+  const run=async(command:string)=>{
+   await panel.getByRole('textbox',{name:'Command'}).fill(command);
+   await site.bringToFront();await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  };
+  await run('Open https://example.com/notes in this tab and then find local cache on this page');
+  await panel.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
+  await expect(site).toHaveURL('https://example.com/notes');
+  await expect(panel.locator('body')).toHaveAttribute('data-held-read','true');
+
+  await panel.reload();await isolate();
+  await expect.poll(()=>panel.evaluate(async()=>{
+   const request=indexedDB.open('browser-assistant-context-v1');
+   const db=await new Promise<IDBDatabase>((resolve,reject)=>{
+    request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);
+   });
+   try{
+    const tx=db.transaction(['tasks','actionAttempts']);
+    const all=(name:string)=>new Promise<any[]>((resolve,reject)=>{
+     const req=tx.objectStore(name).getAll();req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);
+    });
+    const [tasks,attempts]=await Promise.all([all('tasks'),all('actionAttempts')]);
+    return {tasks:tasks.map(row=>row.status),attempts:attempts.map(row=>[row.operation,row.status])};
+   }finally{db.close()}
+  })).toEqual({tasks:['running'],attempts:[['navigate','verified']]});
+  await run('Continue from where you stopped.');
+  await expect(panel.locator('.result-message').last()).toContainText('The local cache keeps a verified copy.');
+  expect(visits).toEqual(['/start','/notes']);
+ }finally{await context.close();await rm(dir,{recursive:true,force:true})}
+});

@@ -2,7 +2,9 @@ import {z} from 'zod';
 import {contextText} from '../working-chat';
 import {readOnlyContinuationObjective,type ReadOnlySelection} from './read-only-continuation';
 import {objectiveInputs,type BoundObjective} from '../agent/objective-authority';
-import type {ObjectiveSpec} from './contracts';
+import type {ObjectiveSpec,ReadOnlyContinuation} from './contracts';
+import type {Diagnostic} from '../agent/diagnostics';
+import {outcomeReport,type TaskOutcomeReport} from '../agent/outcomes';
 
 export const sessionReadResumeKey=(windowId:number)=>'assistant.context.readResume.'+windowId;
 const lifetime=15*60*1000;
@@ -15,14 +17,19 @@ const readSchema=z.object({
 const checkpointSchema=readSchema.extend({
  taskId:z.string().uuid(),conversationId:z.string().uuid(),turnId:z.string().uuid(),
  savedAt:z.number().int().nonnegative(),durable:z.boolean(),
+ corrected:z.literal(true).optional(),journalTurnId:z.string().uuid().optional(),
  receiptTurnId:z.string().uuid().optional(),
  next:readSchema.optional(),
  following:z.array(readSchema).min(1).max(1).optional(),
 }).strict();
 export type SessionReadCheckpoint=z.infer<typeof checkpointSchema>;
 
+export const correctedResumeCommand=(goal:string)=>
+ /^(?:please\s+)?use the corrected result and continue(?: without opening another tab)?[.!?]*$/i.test(goal.trim());
+
 export function readResumeCommand(goal:string){
- return /^(?:please\s+)?(?:continue|resume) (?:the unfinished task|the remaining objectives|from where you stopped|where you left off)(?: without opening another tab)?[.!?]*$/i.test(goal.trim())||
+ return correctedResumeCommand(goal)||
+  /^(?:please\s+)?(?:continue|resume) (?:the unfinished task|the remaining objectives|from where you stopped|where you left off)(?: without opening another tab)?[.!?]*$/i.test(goal.trim())||
   /^(?:please\s+)?(?:finish the remaining objectives|retry only the failed step)(?: without opening another tab)?[.!?]*$/i.test(goal.trim());
 }
 
@@ -31,7 +38,8 @@ export function readResumeCommand(goal:string){
  * viewport or navigate. Only the chat witness advances; receipts stay put. */
 export function rearmEmptyRead(row:SessionReadCheckpoint,turnId:string,request:BoundObjective){
  if(row.receiptTurnId||request.authority.kind!=='page_discovery'||row.requirement!==request.requirement)return;
- return checkpointSchema.parse({...row,receiptTurnId:row.turnId,turnId});
+ const {journalTurnId:_,...original}=row;
+ return checkpointSchema.parse({...original,receiptTurnId:row.turnId,turnId});
 }
 
 const sameVerifiedPageInput=(current:BoundObjective,next:BoundObjective)=>{
@@ -104,7 +112,7 @@ export function promoteReadSuccessor(row:SessionReadCheckpoint,turnId:string,ver
     readOnlyContinuationObjective(next.command,next.requirement)?.authority.kind!=='page_discovery')return;
  const {independentAfter:_,...promoted}=next;
  return checkpointSchema.parse({...promoted,taskId:row.taskId,conversationId:row.conversationId,turnId,
-  savedAt:row.savedAt,durable:row.durable,
+  savedAt:row.savedAt,durable:row.durable,...(row.corrected?{corrected:row.corrected}:{}),
   ...(following.length?{next:following[0]}:{}),...(following.length>1?{following:following.slice(1)}:{})});
 }
 
@@ -126,7 +134,7 @@ export function readResumeCheckpoint(raw:unknown,scope:{conversationId?:string;t
  const row=checked.data;
  const queue=[...(row.next?[row.next]:[]),...(row.following??[])];
  const ids=new Set([row.objectiveId,...queue.map(step=>step.objectiveId)]);
- if(row.independentAfter||row.following&&!row.next||ids.size!==queue.length+1||
+ if(row.independentAfter||row.journalTurnId&&(!row.durable||!row.corrected)||row.following&&!row.next||ids.size!==queue.length+1||
   queue.some((step,index)=>step.independentAfter&&step.independentAfter!==(queue[index-1]?.objectiveId??row.objectiveId)))return;
  if(scope.conversationId!==row.conversationId||scope.turnId!==row.turnId||scope.durable!==row.durable||
    row.savedAt>now||now-row.savedAt>lifetime||contextText(row.command)!==row.command||
@@ -135,4 +143,29 @@ export function readResumeCheckpoint(raw:unknown,scope:{conversationId?:string;t
     readOnlyContinuationObjective(step.command,step.requirement)?.authority.kind!=='page_discovery'))return;
  const selection:ReadOnlySelection={taskId:row.taskId,requirement:row.requirement};
  return {row,selection};
+}
+
+const isolatedReadId='o1';
+export function originalReadObjective(claim:ReadOnlyContinuation){
+ return {objectiveId:claim.objectiveId,objectiveRevision:claim.objectiveRevision};
+}
+
+/** The isolated executor uses one local slot. Export only the original
+ * receipt-backed task identity, never claiming all saved steps from that slot. */
+export function resumedReadDiagnostic(event:Diagnostic,claim:ReadOnlyContinuation):Diagnostic{
+ if(event.taskId!==claim.scope.taskId||
+    event.objectiveId!==isolatedReadId&&!(event.objectiveId===undefined&&event.stage==='completion'))return event;
+ const workRemains=claim.objectives.length>claim.verifiedObjectiveIds.length+1;
+ return {...event,...originalReadObjective(claim),
+  ...(workRemains&&event.terminalReason==='verified'?{terminalReason:'partial' as const}:{})};
+}
+
+export function resumedReadOutcome(report:TaskOutcomeReport,claim:ReadOnlyContinuation):TaskOutcomeReport{
+ const [row]=report.objectives;
+ if(report.objectives.length!==1||row.id!==isolatedReadId)return report;
+ const revision=claim.objectiveRevision,evidence=row.evidence;
+ if(evidence?.kind==='read'&&evidence.revision!==row.revision)
+  return outcomeReport([{...row,id:claim.objectiveId,revision,status:'invalidated',code:'DEPENDENCY_INVALIDATED',evidence:undefined}]);
+ return {...report,objectives:[{...row,id:claim.objectiveId,revision,
+  ...(evidence?.kind==='read'?{evidence:{...evidence,revision}}:{})}]};
 }

@@ -411,3 +411,69 @@ test('a verified public section feeds only the user-supplied topic to YouTube',a
   expect(await panel.evaluate(()=>(globalThis as any).relatedFixture)).toMatchObject({local:[{count:2}],cloud:0});
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
+
+test('a verified public section and separately allocated tab both gate a related search',async()=>{
+ const dir=await mkdtemp(resolve(tmpdir(),'assistant-related-tab-'));
+ const extension=resolve('apps/extension/.output/chrome-mv3-test');
+ const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
+  args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ try{
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  const docs='https://example.com/manual';
+  await context.route(docs,r=>r.fulfill({contentType:'text/html',body:
+   '<main><h1>Manual</h1><h2>Storage limits</h2><p>Accounts have ten slots.</p><p>Expired slots are reusable.</p></main>'}));
+  const queries:string[]=[];
+  await context.route('https://www.youtube.com/results?**',r=>{
+   queries.push(new URL(r.request().url()).searchParams.get('search_query')??'');
+   return r.fulfill({contentType:'text/html',body:'<main><h1>Tutorials</h1></main>'});
+  });
+  const source=await context.newPage();await source.goto(docs);
+  const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  const sourceTabId=await worker.evaluate(async url=>(await chrome.tabs.query({url}))[0].id!,docs);
+  await panel.evaluate(sourceTabId=>{
+   const state={cloud:0,mutate:false,allocations:0,summaries:0,planning:0};
+   Object.assign(globalThis,{relatedTabFixture:state});
+   globalThis.fetch=async()=>{state.cloud++;throw Error('Unexpected cloud inference')};
+   Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{availability:async()=> 'available',
+    create:async()=>({destroy(){},prompt:async(raw:string)=>{
+     const input=JSON.parse(raw);
+     if(input.instruction!=='Summarize the visible document'){state.planning++;throw Error('Unexpected planner call')}
+     state.summaries++;
+     return JSON.stringify({points:['Accounts have ten slots.','Expired slots are reusable.']});
+    }})}});
+   const create=chrome.tabs.create.bind(chrome.tabs);
+   chrome.tabs.create=(async (properties:chrome.tabs.CreateProperties)=>{
+    state.allocations++;
+    const tab=await create(properties);
+    if(state.mutate){
+     await chrome.scripting.executeScript({target:{tabId:sourceTabId},func:()=>{
+      document.querySelector('h2 + p')!.textContent='The source changed in the background.';
+     }});
+    }
+    return tab;
+   }) as typeof chrome.tabs.create;
+  },sourceTabId);
+  const run=async()=>{
+   await panel.getByRole('textbox',{name:'Command'}).fill(
+    'Summarize the section about Storage limits in two points; then open a new tab; then search YouTube for tutorials about that section in this tab');
+   await source.bringToFront();await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  };
+  const first=context.waitForEvent('page');
+  await run();
+  const destination=await first;
+  await expect(destination).toHaveURL('https://www.youtube.com/results?search_query=Storage%20limits%20tutorials');
+  await expect(panel.locator('.task-outcome summary')).toContainText('completed (3/3 verified)');
+  await expect(source).toHaveURL(docs);
+  expect(queries).toEqual(['Storage limits tutorials']);
+  await panel.evaluate(()=>(globalThis as any).relatedTabFixture.mutate=true);
+  const second=context.waitForEvent('page');
+  await run();
+  const untouched=await second;
+  await expect(panel.locator('.task-outcome summary')).toContainText('partially completed (2/3 verified)');
+  await expect(untouched).not.toHaveURL(/youtube/);
+  await expect(source.getByText('The source changed in the background.')).toHaveCount(1);
+  expect(queries).toEqual(['Storage limits tutorials']);
+  expect(await panel.evaluate(()=>(globalThis as any).relatedTabFixture)).toMatchObject(
+   {allocations:2,summaries:2,planning:0,cloud:0});
+ }finally{await context.close();await rm(dir,{recursive:true,force:true})}
+});

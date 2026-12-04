@@ -24,7 +24,8 @@ const sameChat=(raw:unknown,id:string)=>!!raw&&typeof raw==='object'&&'id' in ra
 
 /** Reference metadata only, written after the mandatory session dispatch ledger
  * validates the event. No commands, arguments, approvals or page content. */
-export async function rememberSessionRelationship(storage:Storage,windowId:number,scope:TaskScope,event:JournalEvent,continuedFrom?:string){
+export async function rememberSessionRelationship(storage:Storage,windowId:number,scope:TaskScope,event:JournalEvent,
+ continuedFrom?:string,corrected=false){
  validateJournalEvent(scope,event);
  const key=sessionRelationshipsKey(windowId),ck=chatKey(windowId);
  const stored=await storage.get([key,ck]);
@@ -37,13 +38,23 @@ export async function rememberSessionRelationship(storage:Storage,windowId:numbe
  if(continuedFrom&&!origin)return;
  if(origin&&JSON.stringify(origin.objectives.map(({id,requirement,dependsOn})=>({id,requirement,dependsOn})))!==JSON.stringify(event.objectives))throw Error('The continued objective graph changed.');
  const previous=prior??origin;
+ const oldObjective=prior?.objectives.find(o=>o.id===event.objectiveId);
+ const amended=new Set<string>();
+ if(corrected&&event.phase==='dispatching'){
+  if(!event.objectiveId||!oldObjective||oldObjective.status==='needs_review'||event.objectiveRevision!==oldObjective.revision+1||
+     JSON.stringify(prior!.objectives.map(({id,requirement,dependsOn})=>({id,requirement,dependsOn})))!==JSON.stringify(event.objectives))
+   throw Error('The objective correction no longer matches this turn.');
+  amended.add(event.objectiveId);
+  for(const spec of event.objectives)if(spec.dependsOn.some(dep=>amended.has(dep)))amended.add(spec.id);
+ }
  const current=event.objectives.map(spec=>{
   const old=previous?.objectives.find(o=>o.id===spec.id);
   const active=event.objectiveId===spec.id;
-  const revision=active?event.objectiveRevision??1:old?.revision??1;
+  const revision=active?event.objectiveRevision??1:(old?.revision??1)+Number(amended.has(spec.id));
   const status=active&&event.phase==='verified'&&event.objectiveVerified===true?'verified':
    active&&(event.phase==='uncertain'||event.phase==='dispatching')?'needs_review':
-   old?.revision===revision&&old.status==='verified'?'verified':'pending';
+   !active&&amended.has(spec.id)?old?.status==='verified'||old?.status==='needs_review'?'needs_review':'pending':
+   old?.revision===revision&&(!active||old.status==='verified')?old.status:'pending';
   return {...spec,dependsOn:[...spec.dependsOn],revision,status};
  });
  const receipts=prior?.receipts??[];
@@ -52,6 +63,7 @@ export async function rememberSessionRelationship(storage:Storage,windowId:numbe
    revision:event.objectiveRevision??1,operation:event.operation,createdAt:Date.now()}].slice(-48):receipts;
  const next=row.parse({...scope,createdAt:prior?.createdAt??Date.now(),objectives:current,receipts:nextReceipts,lastActionId:Math.max(previous?.lastActionId??0,event.actionId),...(continuedFrom?{continuedFrom}:{})});
  await storage.set({[key]:[...all.filter(r=>r!==prior),next].slice(-24)});
+ return next;
 }
 export async function sessionRelationshipReader(storage:Storage,windowId:number,conversationId:string):Promise<ContextRelationshipReader>{
  const key=sessionRelationshipsKey(windowId),ck=chatKey(windowId),stored=await storage.get([key,ck]);

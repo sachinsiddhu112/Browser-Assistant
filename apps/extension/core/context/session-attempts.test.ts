@@ -144,3 +144,34 @@ it('requires verified tab-scoped preparation and preserves it when an attempted 
  expect(interruptedGuidedAttempts(ledger.snapshot(),scope.taskId,'router')?.attempts.map(row=>[row.operation,row.phase]))
   .toEqual([['router_zoom_settings','verified'],['router_zoom','uncertain']]);
 });
+
+it('records reviewed playback only after verified navigation, and preserves proved navigation across interruption',()=>{
+ const ledger=new SessionAttempts(scope);
+ const graph=[{id:'o1',requirement:'reviewed_video_navigate',dependsOn:[]},{id:'o2',requirement:'reviewed_media_play',dependsOn:['o1']}];
+ const first=attempt({operation:'reviewed_video_navigate',objectives:graph});
+ const play=attempt({actionId:2,objectiveId:'o2',operation:'reviewed_media_play',objectives:graph});
+ expect(()=>ledger.record(play)).toThrow(/required objective/);
+ ledger.record(first);
+ ledger.record({...first,phase:'verified',objectiveVerified:true});
+ ledger.record(play);
+ const snapshot=ledger.snapshot();
+ expect(interruptedGuidedAttempts({...snapshot,attempts:[snapshot.attempts[1]]},scope.taskId,'playback')).toBeUndefined();
+ expect(interruptedGuidedAttempts(snapshot,scope.taskId,'router')).toBeUndefined();
+ expect(interruptedGuidedAttempts({...snapshot,attempts:[snapshot.attempts[0],snapshot.attempts[0],snapshot.attempts[1]]},scope.taskId,'playback')).toBeUndefined();
+ expect(interruptedGuidedAttempts({...snapshot,attempts:[snapshot.attempts[1],snapshot.attempts[0]]},scope.taskId,'playback')).toBeUndefined();
+ expect(interruptedGuidedAttempts(snapshot,scope.taskId,'playback')?.attempts).toEqual([
+  expect.objectContaining({operation:'reviewed_video_navigate',phase:'verified',objectiveVerified:true}),
+  expect.objectContaining({operation:'reviewed_media_play',phase:'uncertain'}),
+ ]);
+});
+
+it('limits the Gmail date search to one aux effect, including later revisions',()=>{
+ const ledger=new SessionAttempts(scope);
+ const first=attempt({operation:'mail_native_search',objectives:[{...objective,requirement:'mail_applications'}]});
+ expect(()=>ledger.record({...first,objectives:[objective]})).toThrow(/scope/);
+ ledger.record(first);
+ expect(()=>ledger.record({...first,phase:'verified',objectiveVerified:true})).toThrow(/scope/);
+ ledger.record({...first,phase:'verified'});
+ expect(()=>ledger.record({...first,actionId:2,objectiveRevision:2})).toThrow(/limit/);
+ expect(ledger.snapshot().attempts).toHaveLength(1);
+});

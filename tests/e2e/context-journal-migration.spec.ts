@@ -625,3 +625,63 @@ test('exact active-turn read pins disambiguate ready siblings without authorizin
  expect(result).toEqual({refused:[true,true,true,true,true],sendDenied:true,staleDenied:true,prior:['o1','o2'],target:'o3',
   receipts:['navigate','page_summary']});
 });
+
+test('reclaims an interrupted pre-dispatch read only with exact live-document proof and verified ancestor receipts',async({page})=>{
+ const name='interrupted-preflight-read';
+ const first=await page.evaluate(async({url,name})=>{
+  const {createIndexedJournal}=await import(url);
+  const journal:ContextJournal=createIndexedJournal(indexedDB,name);
+  const graph=[
+   {id:'o1',requirement:'navigate',dependsOn:[]},
+   {id:'o2',requirement:'summarize_page',dependsOn:['o1']},
+   {id:'o3',requirement:'tab',dependsOn:['o1']},
+  ];
+  const sessions=[];
+  for(const mode of ['safe','pending','missing-receipt']){
+   const scope={taskId:crypto.randomUUID(),conversationId:crypto.randomUUID(),turnId:crypto.randomUUID()};
+   await journal.begin(scope);await journal.stageObjectives(scope,graph);
+   const dispatch={taskId:scope.taskId,actionId:1,objectiveId:'o1',operation:'navigate',objectives:graph};
+   await journal.record(scope,{...dispatch,phase:'dispatching'});
+   await journal.record(scope,{...dispatch,phase:'verified',objectiveVerified:true});
+   await journal.bindReadOnlyIntent(scope,'o2',{fingerprint:'1'.repeat(64),restart:{epoch:'2'.repeat(64),fingerprint:'3'.repeat(64)}});
+   if(mode==='pending')await journal.record(scope,{...dispatch,actionId:2,objectiveId:'o3',operation:'tab',phase:'dispatching'});
+   if(mode==='missing-receipt'){
+    const open=indexedDB.open(name);
+    const db=await new Promise<IDBDatabase>((resolve,reject)=>{open.onsuccess=()=>resolve(open.result);open.onerror=()=>reject(open.error)});
+    try{
+     const tx=db.transaction('actionReceipts','readwrite');
+     tx.objectStore('actionReceipts').delete(scope.taskId+':1');
+     await new Promise<void>((resolve,reject)=>{tx.oncomplete=()=>resolve();tx.onerror=()=>reject(tx.error)});
+    }finally{db.close()}
+   }
+   // No terminal status: the pane was interrupted after the checkpoint and
+   // before dispatch of its pending read.
+   sessions.push(scope);
+  }
+  return {sessions,graph};
+ },{url:journalModule,name});
+ await page.reload();
+ const result=await page.evaluate(async({url,name,first})=>{
+  const {createIndexedJournal}=await import(url);
+  const journal:ContextJournal=createIndexedJournal(indexedDB,name);
+  const [safe,pending,missing]=first.sessions;
+  const denied=(p:Promise<unknown>)=>p.then(()=>false,()=>true);
+  const claim=(scope:typeof safe,live=true,pinned=true)=>journal.beginReadOnlyContinuation(scope.taskId,crypto.randomUUID(),'summarize_page',
+   live?'1'.repeat(64):{fingerprint:'5'.repeat(64),restart:{epoch:'4'.repeat(64),fingerprint:'3'.repeat(64)}},
+   pinned?{conversationId:scope.conversationId,activeTurnId:scope.turnId,objectiveId:'o2',objectiveRevision:1}:undefined);
+  const refused=await Promise.all([denied(claim(safe,false)),denied(claim(safe,true,false)),denied(claim(pending)),denied(claim(missing))]);
+  const visible=(await journal.recentInterrupted()).find(row=>row.taskId===safe.taskId);
+  const resumed=await claim(safe);
+  const staleDenied=await denied(claim(safe));
+  const effect={taskId:safe.taskId,actionId:2,objectiveId:'o2',objectiveRevision:1,operation:'page_summary',objectives:first.graph};
+  const tabDenied=await denied(journal.record(resumed.scope,{...effect,objectiveId:'o3',operation:'tab',phase:'dispatching'}));
+  await journal.record(resumed.scope,{...effect,phase:'dispatching'});
+  await journal.record(resumed.scope,{...effect,phase:'verified',objectiveVerified:true});
+  await journal.finish(resumed.scope,'completed');
+  return {refused,staleDenied,tabDenied,genericHistoryOffered:!!visible?.readOnlyContinuation,
+   verified:resumed.verifiedObjectiveIds,status:(await journal.recent(safe.conversationId)).find(task=>task.id===safe.taskId)?.status,
+   receipts:(await journal.receipts(safe.taskId)).map(row=>row.operation)};
+ },{url:journalModule,name,first});
+ expect(result).toEqual({refused:[true,true,true,true],staleDenied:true,tabDenied:true,genericHistoryOffered:false,
+  verified:['o1'],status:'partial',receipts:['navigate','page_summary']});
+});

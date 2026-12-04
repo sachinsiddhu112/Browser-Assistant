@@ -12,6 +12,7 @@ export function semanticPage(expectedUrl:string,request:PageRequest){
   baAgentObservation?:ObservationRegistry;
   baVerifiedEditor?:HTMLElement;
   baRankedGroups?:{ids:WeakMap<Element,RankedGroup>;next:number};
+  baRenderedGroups?:{ids:WeakMap<Element,string>;next:number};
   baPendingDraft?:{id:string;element:string;node:HTMLElement};
   baDraftAnchor?:{id:string;element:string;node:HTMLElement};
  };
@@ -205,6 +206,7 @@ export function semanticPage(expectedUrl:string,request:PageRequest){
    ranked.set(entry.group,scopes);
   }
   const rankedGroups=host.baRankedGroups??={ids:new WeakMap(),next:0};
+  const renderedGroups=host.baRenderedGroups??={ids:new WeakMap(),next:0};
   const items=Array.from(map).flatMap(([id,entry])=>{
    if(entry.kind!=='link'||!entry.target||!entry.group)return [];
    const {group,logicalRank}=entry;
@@ -221,7 +223,17 @@ export function semanticPage(expectedUrl:string,request:PageRequest){
       groupId='ranked-'+(++rankedGroups.next);
       rankedGroups.ids.set(group,{id:groupId,viewport});
      }
-    }else groupId='g'+(groups.size+1);
+    }else{
+     // A group ID belongs to its exact DOM group for this document, not
+     // the current viewport's order of discovery. Identical replacements
+     // and reparenting to another list cannot inherit its ordinal binding.
+     groupId=renderedGroups.ids.get(group);
+     if(!groupId){
+      if(renderedGroups.next>=512)return [];
+      groupId='g'+(++renderedGroups.next);
+      renderedGroups.ids.set(group,groupId);
+     }
+    }
     groups.set(group,groupId);
    }
    return [{id,title:entry.label,url:entry.target,groupId,collection:entry.collection??'content',

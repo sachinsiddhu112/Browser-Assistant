@@ -1,6 +1,6 @@
 import {sessionReadResumeKey} from '../core/context/session-read-resume';
 import {readRouterReturn,routerReturnKey,routerReturnWitness} from '../core/context/router-return';
-import {applicationDispatchKey,guidedSessionAttemptsKey,interruptedGuidedAttempts,researchDispatchKey,routerSessionAttemptsKey,SessionAttempts,sessionAttemptsKey,type GuidedEffect,type RouterEffect} from '../core/context/session-attempts';
+import {applicationDispatchKey,guidedSessionAttemptsKey,interruptedGuidedAttempts,playbackDispatchKey,playbackEffects,researchDispatchKey,routerSessionAttemptsKey,SessionAttempts,sessionAttemptsKey,siteLookupDispatchKey,type GuidedEffect,type RouterEffect} from '../core/context/session-attempts';
 import type {JournalEvent} from '../core/context/contracts';
 import {privateMailbox} from '../core/private-mail';
 import {assertOriginAllowed,assertTabOriginAllowed,readBlockedOrigins,UNKNOWN_HISTORY,BLOCKED_ORIGINS_KEY} from '../core/blocked-origins';
@@ -69,7 +69,18 @@ export default defineBackground(()=>{
   return browser.tabs.sendMessage(tabId,{...message,expectedOrigin:new URL(url).origin},{documentId});
  }
  async function step<T>(s:Session,fn:()=>Promise<T>):Promise<T>{return serial(async()=>{const c=await read(s.windowId!);if(c?.id!==s.id||terminal(c))throw new Error('Task stopped');const taskTab=await browser.tabs.get(c.tabId);await assertTabOriginAllowed(taskTab);if(taskTab.windowId!==s.windowId)throw new Error('The browser tab moved to another window. Start again.');return fn()})}
- async function finish(s:Session,phase:'success'|'error'|'needs-input',message:string,verified?:VerifiedOutcome[]){await serial(async()=>{const c=await read(s.windowId!);if(c?.id===s.id&&!terminal(c))await write({...c,phase,message,playbackEffects:settlePlaybackEffects(c.playbackEffects),...(verified?{verified}:{}),videoApproval:undefined,guided:undefined,draft:undefined,review:undefined})})}
+ const playbackAttempts=new Map<number,{id:string;ledger:SessionAttempts}>();
+ const playbackUncertain='The reviewed video action may have run, but could not be verified. Check YouTube; nothing was replayed.';
+ function finishPlaybackLedger(s:Session){
+  const windowId=s.windowId!,entry=playbackAttempts.get(windowId);
+  if(entry?.id!==s.id)return {};
+  return {[playbackDispatchKey(windowId)]:entry.ledger.interrupt()};
+ }
+ async function finish(s:Session,phase:'success'|'error'|'needs-input',message:string,verified?:VerifiedOutcome[]){await serial(async()=>{
+  const c=await read(s.windowId!);
+  if(c?.id===s.id&&!terminal(c))await write({...c,phase,message,playbackEffects:settlePlaybackEffects(c.playbackEffects),
+   ...(verified?{verified}:{}),videoApproval:undefined,guided:undefined,draft:undefined,review:undefined},finishPlaybackLedger(c));
+ })}
  async function waitFor<T>(s:Session,fn:()=>Promise<T|undefined>,polls=40):Promise<T>{for(let i=0;i<polls;i++){const r=await step(s,fn);if(r!==undefined)return r;await new Promise(r=>setTimeout(r,250))}throw new Error('Timed out verifying browser state')}
  const routerAttempts=new Map<number,{id:string;ledger:SessionAttempts}>();
  const routerUncertain='The browser action may have run, but I couldn’t verify it. Nothing was replayed. Check Chrome before trying again.';
@@ -436,15 +447,23 @@ export default defineBackground(()=>{
   throw new Error('Unsupported action');
  }catch(e){await done('error',e instanceof Error?e.message:'Task failed')}
  }
- async function playVideo(s:Session,url:string,sourceUrl:string,sourceDocument:string,title?:string){
-  // The caller consumed approval. Sealing each slot in trusted session state
-  // before the Chrome API call prevents retries when the IPC result is lost.
+ async function playVideo(s:Session,url:string,sourceUrl:string,sourceDocument:string,title:string,verifySelected:()=>Promise<unknown>){
+  // The caller consumed the one-shot review. Reserve navigation and playback
+  // separately in the session ledger, with playback depending on verified
+  // arrival at the authorized video. Keep the existing UI session statuses.
+  const windowId=s.windowId!;
+  const ledger=new SessionAttempts({taskId:s.id,conversationId:s.id,turnId:s.turnId??s.id});
+  const objectives=playbackEffects.map((requirement,index)=>({id:'o'+(index+1),requirement,dependsOn:index?['o1']:[]}));
   async function account(operation:'navigate'|'play',phase:'dispatching'|'not_dispatched'|'verified'){
    const current=await read(s.windowId!);
    if(current?.id!==s.id||terminal(current)||
       (phase==='dispatching'?!!current.playbackEffects?.[operation]:current.playbackEffects?.[operation]!=='dispatching'))
     throw new Error('The reviewed playback action was already attempted or stopped.');
-   await write({...current,playbackEffects:{...current.playbackEffects,[operation]:phase}});
+   const actionId=operation==='navigate'?1:2;
+   ledger.record({taskId:s.id,actionId,objectiveId:'o'+actionId,operation:playbackEffects[actionId-1],phase,objectives,
+    ...(phase==='verified'?{objectiveVerified:true as const}:{})});
+   playbackAttempts.set(windowId,{id:s.id,ledger});
+   await write({...current,playbackEffects:{...current.playbackEffects,[operation]:phase}},{[playbackDispatchKey(windowId)]:ledger.snapshot()});
   }
   try{
    if(!allowedNavigation(url))throw new Error('Navigation denied');
@@ -452,20 +471,25 @@ export default defineBackground(()=>{
    await step(s,async()=>{
     const assertSource=async()=>{
      const tab=await browser.tabs.get(s.tabId);
-     if(!tab.active||tab.windowId!==s.windowId||
+     if(!tab.active||tab.windowId!==s.windowId||tab.pendingUrl||
        tab.url!==sourceUrl&&!sameYouTubeDestination(tab.url,sourceUrl))throw new Error('The source page changed before playback.');
      await pageTarget({tabId:s.tabId,documentIds:[sourceDocument]});
     };
     await assertSource();await assertSiteAccess(url);
     await account('navigate','dispatching');
-    try{await assertSource()}catch(error){await account('navigate','not_dispatched');throw error}
-    await browser.tabs.update(s.tabId,{url});
+    try{
+     await assertSiteAccess(url);
+     await verifySelected();
+     await assertSource();
+    }catch(error){await account('navigate','not_dispatched');throw error}
+    try{await browser.tabs.update(s.tabId,{url})}catch{/* Independently verify the exact landing, never repeat this navigation. */}
    });
    let documentId:string|undefined,lastTime:number|undefined,attempted=false;
    try{
     const result=await waitFor(s,async()=>{
      const tab=await browser.tabs.get(s.tabId);
-     if(!tab.active)throw new Error('The active tab changed');
+     if(!tab.active||tab.windowId!==s.windowId)throw new Error('The active tab changed');
+     if(tab.pendingUrl)return;
      if(!sameYouTubeDestination(tab.url,url)){
       if(documentId)throw new Error('The video page changed during playback verification.');
       return;
@@ -473,8 +497,10 @@ export default defineBackground(()=>{
      const bound=await pageTarget({tabId:s.tabId,...(documentId?{documentIds:[documentId]}:{})});
      const [probe]=await browser.scripting.executeScript({target:bound,func:inspectYouTubePlayer,args:[id,false]});
      if(probe?.documentId!==bound.documentIds[0]||!probe.result||probe.result.state==='changed')return;
+     await pageTarget(bound);
      const latest=await browser.tabs.get(s.tabId);
-     if(!latest.active||!sameYouTubeDestination(latest.url,url))throw new Error('The video page changed during playback verification.');
+     if(!latest.active||latest.windowId!==s.windowId||latest.pendingUrl||!sameYouTubeDestination(latest.url,url))
+      throw new Error('The video page changed during playback verification.');
      if(!documentId){
       documentId=bound.documentIds[0];
       await account('navigate','verified');
@@ -485,11 +511,12 @@ export default defineBackground(()=>{
       attempted=true;
       try{await pageTarget(bound)}catch(error){await account('play','not_dispatched');throw error}
       const fresh=await browser.tabs.get(s.tabId);
-      if(!fresh.active||!sameYouTubeDestination(fresh.url,url)){
+      if(!fresh.active||fresh.windowId!==s.windowId||fresh.pendingUrl||!sameYouTubeDestination(fresh.url,url)){
        await account('play','not_dispatched');
        throw new Error('The video page changed before playback.');
       }
-      const [effect]=await browser.scripting.executeScript({target:bound,func:inspectYouTubePlayer,args:[id,true]});
+      const effects=await browser.scripting.executeScript({target:bound,func:inspectYouTubePlayer,args:[id,true]}).catch(()=>[]);
+      const [effect]=effects;
       if(effect?.documentId===documentId&&effect.result?.state==='blocked')return 'blocked';
       // Never retry after sending Chrome the media call, even if no result
       // arrived. Subsequent probes are strictly read-only.
@@ -515,7 +542,7 @@ export default defineBackground(()=>{
   }catch(e){
    const current=await read(s.windowId!);
    const possible=current?.id===s.id&&possiblePlaybackEffect(current.playbackEffects);
-   await finish(s,'error',possible?'The reviewed video action may have run, but could not be verified. Check YouTube; nothing was replayed.':
+   await finish(s,'error',possible?playbackUncertain:
     e instanceof Error?e.message:'Could not open the selected video');
   }
  }
@@ -542,7 +569,7 @@ export default defineBackground(()=>{
   const {ledger}=entry,objectiveId='o'+actionId;
   const event={taskId:s.id,actionId,objectiveId,operation,objectives:[{id:objectiveId,requirement:operation,dependsOn:[]}]};
   const record=async(value:Session,phase:JournalEvent['phase'])=>{
-   ledger.record({...event,phase});
+   ledger.record({...event,phase,...(phase==='verified'?{objectiveVerified:true as const}:{})});
    return await write(value,{[guidedSessionAttemptsKey(windowId)]:ledger.snapshot()});
   };
   const active=await record({...s,...next,phase:'acting',message,review:undefined,draft:undefined},'dispatching');
@@ -579,7 +606,7 @@ export default defineBackground(()=>{
   if(index===undefined?!links.some(matches):!links[index]||!matches(links[index]))
    throw new Error('The selected item changed or is no longer visible.');
   const tab=await browser.tabs.get(s.tabId);
-  if(!tab.active||tab.windowId!==s.windowId||tab.url!==g.url)throw new Error('The active page changed before opening the link.');
+  if(!tab.active||tab.windowId!==s.windowId||tab.url!==g.url||tab.pendingUrl||Date.now()>=g.expiresAt)throw new Error('The active page changed before opening the link.');
   await assertSiteAccess(item.url);
   return links;
  }
@@ -589,20 +616,23 @@ export default defineBackground(()=>{
    guided:{...g,followed:continueAfter||g.followed,steps:g.steps+1,visited:[...(g.visited??[g.url]),item.url]}});
   let selected=effect.active;
   try{
-   await boundGuidedSource(s);await recheckLink(s,item,index);
    const origin=new URL(item.url).origin;
    if((tabMode==='new'||origin!==new URL(g.url).origin)&&!await browser.permissions.contains({origins:[origin+'/*']}))
     throw new Error('Chrome no longer grants access to the reviewed destination.');
+   const source=await browser.tabs.get(s.tabId);
    await boundGuidedSource(s);
+   await recheckLink(s,item,index);
    if(tabMode==='new'){
-    const source=await browser.tabs.get(s.tabId);
-    if(!source.active||source.url!==g.url||source.windowId!==s.windowId)throw Error('The reviewed page changed.');
     effect.issue();
     const opened=await browser.tabs.create({windowId:s.windowId,index:source.index+1,active:true,url:item.url});
-    if(opened.id===undefined||opened.windowId!==s.windowId)throw new Error('Could not verify the new tab.');
+    if(opened.id===undefined||opened.id===s.tabId||opened.windowId!==s.windowId||opened.incognito!==source.incognito)
+     throw new Error('Could not verify the new tab.');
     selected=await write({...selected,tabId:opened.id});
    }else{
-    effect.issue();await browser.tabs.update(s.tabId,{url:item.url});
+    effect.issue();
+    // The current tab is already pinned. If Chrome loses the acknowledgment,
+    // independently inspect the exact landing; never repeat the navigation.
+    try{await browser.tabs.update(s.tabId,{url:item.url})}catch{/* Reconcile using the original tab only. */}
    }
   }catch{return await effect.fail()}
   setTimeout(()=>{void verifyReviewedLink(selected,item.url,item.label,continueAfter,tabMode,effect).catch(console.error)},0);
@@ -616,14 +646,16 @@ export default defineBackground(()=>{
    const fresh=await waitFor(s,async()=>{
     if(Date.now()>=g.expiresAt)throw new Error('Time limit elapsed');
     const t=await browser.tabs.get(s.tabId);
-    if(!t.active)throw new Error('Active tab changed');
-    if(t.status!=='complete'||t.url===g.url)return;
+    if(!t.active||t.windowId!==s.windowId)throw new Error('Active tab changed');
+    if(t.status!=='complete'||t.pendingUrl||t.url===g.url)return;
     if(t.url!==url)throw new Error('The site redirected');
-    if(!continueAfter)return true as const;
-    const fresh=await guidedCapture({tabId:s.tabId},url);
-    if(fresh.documentId===g.documentId)return;
+    const landing=await pageTarget({tabId:s.tabId});
+    if(landing.documentIds[0]===g.documentId)return;
+    const fresh=continueAfter?await guidedCapture(landing,url):true as const;
     const after=await browser.tabs.get(s.tabId);
-    if(!after.active||after.url!==url||after.status!=='complete')throw new Error('Page changed while reading it');
+    if(!after.active||after.windowId!==s.windowId||after.url!==url||after.pendingUrl||after.status!=='complete')
+     throw new Error('Page changed while reading it');
+    if(fresh!==true&&fresh.documentId!==landing.documentIds[0])throw new Error('The destination document changed.');
     return fresh;
    });
    if(fresh===true){
@@ -651,6 +683,13 @@ export default defineBackground(()=>{
     // Review data can survive idle worker restarts; approval re-checks the live document and expiry.
     if(s.phase==='waiting-confirmation')continue;
     const routerKey=s.windowId===undefined?undefined:routerSessionAttemptsKey(s.windowId);
+    const playbackKey=s.windowId===undefined?undefined:playbackDispatchKey(s.windowId);
+    const interruptedPlayback=playbackKey?interruptedGuidedAttempts(all[playbackKey],s.id,'playback'):undefined;
+    if(playbackKey&&interruptedPlayback){
+     await write({...s,phase:'error',videoApproval:undefined,message:playbackUncertain,playbackEffects:settlePlaybackEffects(s.playbackEffects)},
+      {[playbackKey]:interruptedPlayback});
+     continue;
+    }
     const interruptedRouter=routerKey?interruptedGuidedAttempts(all[routerKey],s.id,'router'):undefined;
     if(routerKey&&interruptedRouter){
      await write({...s,phase:'error',videoApproval:undefined,message:routerUncertain},{[routerKey]:interruptedRouter});
@@ -679,7 +718,7 @@ export default defineBackground(()=>{
   const blocked:unknown=changes[BLOCKED_ORIGINS_KEY]?.newValue;
   void resources.invalidate(p=>!Array.isArray(blocked)||blocked.includes(p.origin),'invalidated').catch(()=>{});
  });
- browser.windows.onRemoved.addListener(windowId=>{guidedAttempts.delete(windowId);routerAttempts.delete(windowId);void serial(async()=>{await browser.storage.session.remove([taskKey(windowId),chatKey(windowId),sessionAttemptsKey(windowId),guidedSessionAttemptsKey(windowId),routerSessionAttemptsKey(windowId),sessionRelationshipsKey(windowId),navigationProvenanceKey(windowId),sessionReadResumeKey(windowId),routerReturnKey(windowId),researchDispatchKey(windowId),applicationDispatchKey(windowId)]);await resources.clear(windowId)}).catch(()=>{})});
+ browser.windows.onRemoved.addListener(windowId=>{guidedAttempts.delete(windowId);routerAttempts.delete(windowId);playbackAttempts.delete(windowId);void serial(async()=>{await browser.storage.session.remove([taskKey(windowId),chatKey(windowId),sessionAttemptsKey(windowId),guidedSessionAttemptsKey(windowId),routerSessionAttemptsKey(windowId),sessionRelationshipsKey(windowId),navigationProvenanceKey(windowId),sessionReadResumeKey(windowId),routerReturnKey(windowId),researchDispatchKey(windowId),applicationDispatchKey(windowId),playbackDispatchKey(windowId),siteLookupDispatchKey(windowId)]);await resources.clear(windowId)}).catch(()=>{})});
  // Chrome's automatic side-panel toggle intentionally skips the activeTab grant.
  // Use the normal action click, then open the panel during that same gesture.
  const canOpenPanel=typeof browser.sidePanel.open==='function';
@@ -708,10 +747,10 @@ export default defineBackground(()=>{
      throw new Error('Temporary chat context is unavailable in incognito.');
     }
     if(req.type==='CHAT_RESET'){
-    guidedAttempts.delete(windowId);routerAttempts.delete(windowId);
+    guidedAttempts.delete(windowId);routerAttempts.delete(windowId);playbackAttempts.delete(windowId);
      const before=await readChat(windowId);
      await new DraftContinuations(browser.storage.session).clear(windowId+':'+before.id);
-     await browser.storage.session.remove([chatKey(windowId),taskKey(windowId),reversibleKey(windowId),reversibleHistoryKey(windowId),sessionAttemptsKey(windowId),guidedSessionAttemptsKey(windowId),routerSessionAttemptsKey(windowId),sessionRelationshipsKey(windowId),navigationProvenanceKey(windowId),sessionReadResumeKey(windowId),routerReturnKey(windowId),researchDispatchKey(windowId),applicationDispatchKey(windowId)]);
+     await browser.storage.session.remove([chatKey(windowId),taskKey(windowId),reversibleKey(windowId),reversibleHistoryKey(windowId),sessionAttemptsKey(windowId),guidedSessionAttemptsKey(windowId),routerSessionAttemptsKey(windowId),sessionRelationshipsKey(windowId),navigationProvenanceKey(windowId),sessionReadResumeKey(windowId),routerReturnKey(windowId),researchDispatchKey(windowId),applicationDispatchKey(windowId),playbackDispatchKey(windowId),siteLookupDispatchKey(windowId)]);
      await resources.clear(windowId);
      return {chat:freshChat()};
     }
@@ -774,7 +813,7 @@ export default defineBackground(()=>{
     const accounting=guidedAttempts.get(windowId);
     if(!terminal(s)&&accounting?.id===s.id&&accounting.ledger.snapshot().attempts.some(row=>row.phase==='dispatching'))
      return write({...cancel(s),message:'Stopped by user. '+guidedEffectFailure},{[guidedSessionAttemptsKey(windowId)]:accounting.ledger.interrupt()});
-    return write(cancel(s));
+    return write(cancel(s),finishPlaybackLedger(s));
    }
    if(req.type==='SHOW_OVERLAY'){const tab=await activeTab(windowId);await inject(tab);const s=await read(windowId);if(s?.tabId===tab)await browser.tabs.sendMessage(tab,{type:'STATE',phase:s.phase}).catch(()=>{});return s}
    if(req.type==='START'&&parseFormIntent(req.command)){
@@ -898,8 +937,9 @@ export default defineBackground(()=>{
      await recheckLink(s,item);
      if(review.play){
       if(item.kind!=='youtube_video'||!allowedNavigation(item.url))return failure('Playback is not supported for this item.');
+      if(review.tab==='new')return failure('This reviewed playback cannot open in another tab. No video was opened.');
       const next=await write({...s,...clear,phase:'acting',message:'Opening the reviewed video'});
-      setTimeout(()=>{void playVideo(next,item.url,g.url,g.documentId,item.label).catch(console.error)},0);
+      setTimeout(()=>{void playVideo(next,item.url,g.url,g.documentId,item.label,()=>recheckLink(s,item)).catch(console.error)},0);
       return next;
      }
      return await openBoundLink(s,item,review.continueAfter===true,review.tab??'current');
@@ -959,7 +999,8 @@ export default defineBackground(()=>{
      if(continueAfter&&privateMailbox(link.url))throw new Error('For privacy, open Gmail and request a local inbox preview separately.');
      if(continueAfter&&(g.steps>=MAX_GUIDED_STEPS-1||!explicitNextGoal(g.goal??'',decision.after)))
       throw new Error('No further link was authorized in this request.');
-     const tabMode=decision.type==='play_link'?'current':requestedTab(g.goal??'',decision.tab);
+     const tabMode=requestedTab(g.goal??'',decision.type==='play_link'?undefined:decision.tab);
+     if(decision.type==='play_link'&&tabMode==='new')return stop('This reviewed playback cannot open in another tab. No video was opened.');
      if(decision.type==='open_link'&&clearNavigationReference(g.goal??'',decision.reference,decision.link,g.links)){
       const origin=new URL(link.url).origin;
       if((tabMode==='current'&&origin===new URL(g.url).origin)||await browser.permissions.contains({origins:[origin+'/*']})){
@@ -983,8 +1024,8 @@ export default defineBackground(()=>{
     }
     const choice=approval.choices.find(c=>c.id===req.videoId);
     if(!choice)throw new Error('That video was not offered for this task');
-    try{
-     if(!approval.documentId)throw new Error('Missing search document');
+    const verifySelected=async()=>{
+     if(!approval.documentId||approval.expiresAt<=Date.now())throw new Error('The reviewed video choice expired.');
      const target=await pageTarget({tabId:s.tabId,documentIds:[approval.documentId]});
      const query=new URL(approval.sourceUrl).searchParams.get('search_query');
      if(!query)throw new Error('No approved search');
@@ -992,13 +1033,14 @@ export default defineBackground(()=>{
      const latest=await browser.tabs.get(s.tabId);
      if(current?.documentId!==approval.documentId||!current.result?.some(row=>row.id===choice.id&&row.title===choice.title)||
         latest.windowId!==s.windowId||!latest.active||!sameYouTubeDestination(latest.url,approval.sourceUrl))
-      throw new Error('Choice changed');
-    }catch{
+      throw new Error('The reviewed video choice changed. No video was opened.');
+    };
+    try{await verifySelected()}catch{
      return write({...s,videoApproval:undefined,phase:'error',message:'The reviewed video choice changed. No video was opened.'});
     }
     const next=await write({...s,videoApproval:undefined,phase:'acting',message:'Opening the selected video'});
     const url='https://www.youtube.com/watch?v='+req.videoId;
-    setTimeout(()=>{void playVideo(next,url,approval.sourceUrl,approval.documentId!,choice.title).catch(console.error)},0);
+    setTimeout(()=>{void playVideo(next,url,approval.sourceUrl,approval.documentId!,choice.title,verifySelected).catch(console.error)},0);
     return next;
    }
    const old=await read(windowId);if(old&&!terminal(old))throw new Error('Stop the current task first');

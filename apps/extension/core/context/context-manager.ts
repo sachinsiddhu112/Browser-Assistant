@@ -8,7 +8,9 @@ import {readyChanges,type ReversibleTurn} from './reversible';
 import {groundedDestination} from '../agent/site-resolver';
 import {publicSearchAuthority} from '../agent/search-authority';
 import {returnAndSelect} from './navigation-provenance';
+import {retainedSourceReadIntent} from '../agent/retained-source-read';
 import type {ContextJournal,TurnTaskRelation} from './contracts';
+import {readResumeCommand} from './session-read-resume';
 
 type WorkingTurn=WorkingChat['turns'][number];
 export type TurnIntent=TurnIntentKind;
@@ -49,12 +51,13 @@ function selfContainedPresentation(input:string){
 }
 
 export function classifyWorkingTurn(chat:WorkingChat,input:string):TurnIntent{
+ if(readResumeCommand(input))return 'continue_task';
  if(/\b(?:undo|revert|reverse)\b/i.test(input))return 'undo_action';
  if(/\b(?:open (?:a|two|three|[0-9]+) new tabs?|search (?:google|youtube) for)\b/i.test(input)&&!previous.test(input))return 'new_task';
  // A fresh, explicitly grounded search creates its own collection. An ordinal
  // in a later clause cannot make that new collection a historical reference.
  if(currentRankReference(input)||semanticOrdinalAnchor(input)||isSelfContainedSearchTask(input)||selfContainedPresentation(input))return 'new_task';
- if(returnAndSelect(input))return 'reference_previous_page';
+ if(returnAndSelect(input)||retainedSourceReadIntent(input))return 'reference_previous_page';
  if(ownedGuideReference(input))return 'reference_previous_page';
  if(contextualOrdinal(input)||contextualItemPhrase(input)||itemSelection.test(input)&&itemReference.test(input)||/\b(?:the|that) (?:result|link|video) you (?:showed|found|listed)\b/i.test(input))return 'reference_previous_item';
  if(pendingQuestion(chat)&&(pendingAnswer.test(input)||/^(?:the|a|an)\s+[\p{L}\p{N} -]{2,70}[.!]?$/iu.test(input.trim()))&&!(/\b(?:new tab|new search|instead|then|open|search|click|scroll|send|undo|show|summari[sz]e)\b/i.test(input)))return 'clarification_answer';
@@ -72,6 +75,7 @@ export function resolveStructuredTurnIntent(chat:WorkingChat,input:string):Struc
  const ordinal=contextualOrdinal(input);
  const scope=relationship==='new_task'?(isSelfContainedSearchTask(input)||selfContainedPresentation(input)?'task_output':
   ordinal?.scope==='current'||semanticOrdinalAnchor(input)||currentPage.test(input)?'current_page':'none'):
+  relationship==='continue_task'&&readResumeCommand(input)?'current_page':
   relationship==='reference_previous_page'?'previous_resource':
   relationship==='reference_previous_item'?(ordinal?.scope==='user_presented'?'user_presented':
    ordinal?.scope==='current'||currentPage.test(input)?'current_page':
@@ -101,16 +105,21 @@ function relatedTurns(chat:WorkingChat,selected:WorkingTurn){
 
 export function resolveWorkingContext(chat:WorkingChat,input:string,options:WorkingContextOptions={}):WorkingContextResolution{
  const {relationship:intent}=resolveStructuredTurnIntent(chat,input);
- if(returnAndSelect(input))return {status:'none',intent,candidates:[]};
+ const retained=retainedSourceReadIntent(input);
+ // Exact saved-read continuation uses a signed Run task checkpoint, not unrelated history.
+ if(readResumeCommand(input)||returnAndSelect(input)||retained?.kind==='provenance')return {status:'none',intent,candidates:[]};
  if(intent==='new_task'||intent==='undo_action')return {status:'none',intent,candidates:[]};
- const query=terms(input),current=currentPage.test(input),historic=previous.test(input);
+ const reference=retained?.kind==='historical'?retained.target:input;
+ const query=terms(reference).filter(term=>retained?.kind!=='historical'||!['page','tab','site','website','original'].includes(term));
+ const current=currentPage.test(reference),historic=previous.test(reference);
  const question=pendingQuestion(chat);
  const latest=chat.turns.at(-1);
  const eligible=chat.turns.flatMap((turn)=>{
   const collection=usableCollection(turn.note?.collection,options,current);
   const samePage=turn.note?.page?.tabId===options.tabId&&!!options.documentId&&turn.note?.page?.documentId===options.documentId;
-  const evidence=[...terms(turn.input),...terms(turn.note?.result??'')];
+  const evidence=retained?.kind==='historical'?terms(turn.input):[...terms(turn.input),...terms(turn.note?.result??'')];
   const matches=query.filter(word=>evidence.includes(word)).length;
+  if(retained?.kind==='historical'&&(!turn.note?.resourceId||matches!==query.length))return [];
   const earlier=historic||matches>0;
   if(intent==='clarification_answer'&&(!question||turn.id!==question.id&&turn.resumes!==question.id||turn.note?.kind!=='question'))return [];
   if(intent==='reference_previous_item'&&(!collection||!earlier&&!current&&turn.id!==latest?.id))return [];
@@ -184,7 +193,8 @@ const executionRelation=new Set<TurnTaskRelation>(['originated','continued','cor
 export async function resolveRunTaskContext(chat:WorkingChat,input:string,options:WorkingContextOptions={},
  history?:()=>Promise<ContextRelationshipReader|undefined>){
  let initial=resolveWorkingContext(chat,input,options);
- if(!history||initial.intent==='new_task'||initial.intent==='undo_action')return workingProjection(initial);
+ if(!history||initial.intent==='new_task'||initial.intent==='undo_action'||readResumeCommand(input)||
+    retainedSourceReadIntent(input)?.kind==='provenance')return workingProjection(initial);
  try{
   const repository=await history();
   if(!repository)return workingProjection(initial);

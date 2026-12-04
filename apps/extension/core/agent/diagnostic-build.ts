@@ -38,7 +38,7 @@ const diagnosticEvent=z.object({
  referenceScope:optional(z.enum(['none','current_page','historical_collection','previous_resource','task_output','user_presented','unresolved'])),
  requestedPosition:optional(count),
  observedItemCount:optional(count),
- discoveryKind:optional(z.enum(['scroll','load_more'])),
+ discoveryKind:optional(z.enum(['scroll','load_more','catalog_page'])),
  taskRelationship:optional(TurnIntentKind),
  plannerRequest:optional(z.enum(['cloud_step','cloud_objectives','on_device_step','on_device_objectives'])),
  processorRequest:optional(z.enum(['cloud_summary','on_device_summary'])),

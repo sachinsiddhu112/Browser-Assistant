@@ -9,7 +9,8 @@ export function pageDiscoveryAuthority(goal:string){
  const prefix=/^(?:please\s+)?(?:on|in|within) (?:the )?(?:current|this) (?:page|tab|document)[, ]+(?:search(?: for)?|find|locate|look for)\s+(.+)$/i.exec(clean);
  const suffix=/^(?:please\s+)?(?:search(?: for)?|find|locate|look for)\s+(.+?)\s+(?:on|in|within) (?:the )?(?:current|this) (?:page|tab|document)$/i.exec(clean);
  const browserFind=/^(?:please\s+)?(?:find|locate|look for)\s+(.+?)\s+(?:in|within) (?:the )?(?:current|this) (?:website|site)$/i.exec(clean);
- const query=(prefix?.[1]??suffix?.[1]??browserFind?.[1])?.trim();
+ const objectScope=/^(?:please )?(?:search|look up) (?:this|the current) (?:page|document|tab) for (.+)$/i.exec(clean);
+ const query=(prefix?.[1]??suffix?.[1]??browserFind?.[1]??objectScope?.[1])?.trim();
  if(!query||query.length>120||/[@<>\r\n;]|https?:|\b(?:and then|then|and (?:open|click|play|search|find|summari[sz]e|navigate))\b/i.test(query))return;
  return {query};
 }

@@ -24,13 +24,17 @@ export function restorableSearch(raw:string){
  }catch{return undefined}
 }
 export function returnAndSelect(goal:string){
- const match=/^(?:(?:no|okay|ok|please)[, ]+)*(?:go back|return)(?: to (?:the )?(?:previous |earlier )?(?:(?:search |video )?results|page|catalog))?(?:,?\s+(?:and(?: then)?|then)\s+|[;,]\s*)(.+)$/i.exec(goal.trim());
+ const match=/^(?:(?:no|okay|ok|please)[, ]+)*(?:go back|return|switch back)(?: to (?:the )?(?:previous |earlier )?((?:(?:google|youtube|you tube) )?(?:search |video )?results|page|catalog))?(?:,?\s+(?:and(?: then)?|then)\s+|[;,]\s*)(.+)$/i.exec(goal.trim());
  if(!match)return;
- const item=contextualOrdinal(match[1]);
+ const item=contextualOrdinal(match[2]);
  if(!item||typeof item.position!=='number'||item.scope&&item.scope!=='current'||item.position>12)return;
- const placement=requestedTab(match[1],'current');
+ const placement=requestedTab(match[2],'current');
  if(item.action==='play'&&placement!=='current')return;
- return {source:match[1],action:item.action,position:item.position,placement};
+ const sourceLabel=match[1]?.toLowerCase()??'';
+ if(/^google video /.test(sourceLabel))return;
+ const sourceScope=/^you ?tube\b/.test(sourceLabel)||/^video /.test(sourceLabel)?'youtube' as const:
+  /^google\b/.test(sourceLabel)?'google' as const:/^search /.test(sourceLabel)?'public_search' as const:undefined;
+ return {source:match[2],action:item.action,position:item.position,placement,...(sourceScope?{sourceScope}:{})};
 }
 const fingerprint=z.string().regex(/^[0-9a-f]{64}$/);
 const ranks=z.array(fingerprint).min(1).max(12).refine(keys=>new Set(keys).size===keys.length);
@@ -57,6 +61,27 @@ type GeneralSource={engine:'page';sourceKey:string;sourceTabId:number;sourceDocu
 export type PublicCatalogSource={engine:'public_catalog';url:string;rankKeys:readonly string[];sourceDocumentId:string};
 type BoundNavigationReceipt=NavigationReceipt&Pick<Row,'taskId'|'objectiveId'|'actionId'|'createdAt'>;
 export type NavigationSource=(SearchSource|GeneralSource|PublicCatalogSource)&{receipt?:BoundNavigationReceipt};
+export function matchesNavigationSourceScope(source:NavigationSource,scope:NonNullable<ReturnType<typeof returnAndSelect>>['sourceScope']){
+ return !scope||(scope==='public_search'?source.engine==='google'||source.engine==='youtube':source.engine===scope);
+}
+/** Compare the entire structural witness, not only a matching destination
+ * address. A new record for another source or another action is not the
+ * provenance originally authorized for this turn. */
+export function sameNavigationSource(a:NavigationSource,b:NavigationSource){
+ if(a.engine!==b.engine||a.sourceDocumentId!==b.sourceDocumentId)return false;
+ if(a.engine==='page'){
+  if(b.engine!=='page'||a.sourceTabId!==b.sourceTabId||a.sourceKey!==b.sourceKey)return false;
+ }else if(a.engine==='public_catalog'){
+  if(b.engine!=='public_catalog'||a.url!==b.url||a.rankKeys.length!==b.rankKeys.length||
+     a.rankKeys.some((key,index)=>key!==b.rankKeys[index]))return false;
+ }else if(b.engine==='page'||b.engine==='public_catalog'||a.url!==b.url||a.sourceTabId!==b.sourceTabId)return false;
+ const x=a.receipt,y=b.receipt;
+ if(!x||!y)return x===y;
+ return x.taskId===y.taskId&&x.objectiveId===y.objectiveId&&x.objectiveRevision===y.objectiveRevision&&
+  x.actionId===y.actionId&&x.createdAt===y.createdAt&&x.operation===y.operation&&
+  x.placement===y.placement&&x.rank===y.rank&&x.itemKey===y.itemKey;
+}
+
 export function restorablePublicPage(raw:string){
  return publicResearchUrl(raw)===raw&&!privateInferenceSurface(raw)?raw:undefined;
 }
