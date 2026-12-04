@@ -247,3 +247,5 @@ Runtime diagnostics now separate planner requests and deterministic decisions, t
 
 
 Return-and-select now consumes the same typed page proof as other dependent actions. The recorded item-navigation destination must be the actual pinned landing or verified playback document, never a later replacement at the same URL. The public catalog fixture also rejects returning to a retained tab that was reloaded at the same URL.
+
+Exact CI on `0c9f962` verified the earlier describe-page, lazy-video, Gmail and dispatch regressions (109 of 110 fixtures passed). The remaining fixture correctly rejected the reloaded catalog but expected the old search-only wording. The refusal now identifies the original page and says that no item was opened; the fixture still requires no navigation or tab creation.

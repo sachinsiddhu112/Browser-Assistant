@@ -50,7 +50,8 @@ test('returns to the retained ordinary public source tab and selects the request
   await source.reload();
   const openedCount=context.pages().length;
   await run(laterItem,'Return to the previous page and open the third item');
-  await expect(panel.locator('.result-message')).toContainText('previous search results');
+  await expect(panel.locator('.result-message')).toContainText('I couldn’t verify the original page again.');
+  await expect(panel.locator('.result-message')).toContainText('No item was opened.');
   await expect(source).toHaveURL('https://example.com/catalog');
   await expect(laterItem).toHaveURL('https://example.com/first');
   expect(context.pages()).toHaveLength(openedCount);

@@ -1494,7 +1494,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     const source=await resolveNavigationSource(browser.storage.session,windowId,options.chatId,{tabId:current.id,url:current.url!,documentId:doc.documentIds[0]});
     if(!source||restoreSelection.action==='play'&&source.engine!=='youtube')return {kind:'result',message:'I couldn’t verify the previous search results for this page. Return to the source page manually; nothing was opened.'};
     const site=await checkedReturnSite(source);
-    if(!site)return {kind:'result',message:'The saved search destination is not eligible.'};
+    if(!site)return {kind:'result',message:'I couldn’t verify the original page again. It may have changed or closed. No item was opened.'};
     await assertSiteAccess(site.url);await same();
     const candidate=add(site,'Previously verified source page',false);
     inferred=[{id:'o1',requirement:'navigate',dependsOn:[],target:candidate,source:goal,authority:{kind:'restore_search'}},
