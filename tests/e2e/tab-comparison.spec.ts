@@ -38,11 +38,17 @@ test('one Run task compares verified headings across two public tabs without swi
   const unrelated=await context.newPage();await unrelated.goto('https://example.net/unrelated');
   const leftIndex=await worker.evaluate(async()=>(await chrome.tabs.query({currentWindow:true})).find(tab=>tab.url==='https://example.com/guide')!.index+1);
   await panel.getByRole('textbox',{name:'Command'}).fill('Compare headings in tabs '+leftIndex+' and '+index);
-  await unrelated.bringToFront();await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  await unrelated.bringToFront();
+  // The third tab deliberately has no host grant. Chrome still exposes its
+  // tab ID, but not its URL, to the extension's background worker.
+  const activeTab=()=>worker.evaluate(async()=>(await chrome.tabs.query({active:true,currentWindow:true}))[0]?.id);
+  const unrelatedId=await activeTab();expect(typeof unrelatedId).toBe('number');
+  await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
   await expect(result).toContainText('Only in tab '+leftIndex+': Browser guide');
   await expect(result).toContainText('Only in tab '+index+': Server guide');
   await expect(result).not.toContainText('Unrelated active tab');
-  await expect.poll(()=>worker.evaluate(async()=>(await chrome.tabs.query({active:true,currentWindow:true}))[0].url)).toBe('https://example.net/unrelated');
+  await expect.poll(activeTab).toBe(unrelatedId);
+  await expect(unrelated).toHaveURL('https://example.net/unrelated');
   await expect(current).toHaveURL('https://example.com/guide');await expect(other).toHaveURL('https://example.org/guide');
   expect(context.pages()).toHaveLength(tabsBefore+1);
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
