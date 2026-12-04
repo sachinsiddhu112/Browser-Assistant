@@ -367,9 +367,12 @@ for(const mode of ['button','keyboard','keyboard-spa'] as const)test('Run task r
     (mode!=='button'?' enterkeyhint="search"':'')+'></label>'+
     (mode==='button'?'<button id="native-search" type="button" aria-controls="results">Search</button>':'')+'</search>'+
     '<div id="results" role="status" aria-label="Search results"><ul><li>Old results</li></ul></div></main>'+
-    '<script>window.effects=[];const box=document.getElementById("query"),results=document.getElementById("results");'+
+    '<script>window.effects=[];const results=document.getElementById("results");'+
+    // The synthetic page delegates to its currently mounted input. Another
+    // Run task may freshly review a replacement after the earlier approval
+    // refused it; a handler closed over the old node would model a broken site.
     'for(const kind of ["input","submit","keydown","click"]) document.addEventListener(kind,event=>{'+
-    'window.effects.push(kind+":"+box.value);if('+ (mode==='button'?'kind!=="click"||event.target.id!=="native-search"':
+    'const box=document.getElementById("query");window.effects.push(kind+":"+box.value);if('+ (mode==='button'?'kind!=="click"||event.target.id!=="native-search"':
      'kind!=="keydown"||event.key!=="Enter"||event.target!==box')+')return;const query=box.value;'+
     (mode==='keyboard-spa'?'history.replaceState(null,"",location.pathname+"?q="+encodeURIComponent(query));':'')+
     'results.setAttribute("aria-label","Search results for "+query);'+

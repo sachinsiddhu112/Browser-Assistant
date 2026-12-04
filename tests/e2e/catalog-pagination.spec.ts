@@ -77,7 +77,12 @@ test('Run task opens one reviewed next catalog page, then only its verified item
   await expect(site).toHaveURL(origin+'/fault-guide');
   await expect(panel.locator('.task-outcome summary')).toContainText('completed (1/1 verified)');
   expect(await receipts()).toMatchObject([
-   {operation:'navigate',phase:'verified'},{operation:'open_link',phase:'verified',objectiveVerified:true}]);
+   {operation:'navigate',phase:'verified',objectiveId:'o1'},
+   {operation:'resolve_item',phase:'verified',objectiveId:'o1'},
+   {operation:'open_link',phase:'verified',objectiveId:'o1',objectiveVerified:true}]);
+  const completed=await receipts();
+  expect(new Set(completed.map((row:{actionId:number})=>row.actionId)).size).toBe(3);
+  expect(completed.slice(0,2).every((row:{objectiveVerified?:boolean})=>!row.objectiveVerified)).toBe(true);
   await site.goto(origin+'/catalog-bad');
   await request();await approve();
   await expect(site).toHaveURL(origin+'/catalog-bad/page/2');
