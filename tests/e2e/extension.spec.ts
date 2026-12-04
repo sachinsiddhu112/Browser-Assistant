@@ -117,7 +117,9 @@ test('extension local navigation and scrolling',async()=>{
   const lost=await send('START',{command:'Open a new tab'});
   expect(lost.ok).toBe(true);
   await expect.poll(async()=>(await send('GET_STATE')).session?.message).toContain('Nothing was replayed');
-  expect(context.pages()).toHaveLength(count+1);
+  // Chrome can report the dispatch outcome before Playwright attaches the
+  // just-created tab target. Wait for the very same exact effect count.
+  await expect.poll(()=>context.pages().length).toBe(count+1);
   const evidence=await worker.evaluate(async()=>{
    const all=await chrome.storage.session.get(null);
    return {calls:(globalThis as any).lostCreateCalls,
