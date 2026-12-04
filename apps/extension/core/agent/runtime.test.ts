@@ -1107,3 +1107,29 @@ it.each(['verified','uncertain'] as const)('accounts for catalog page navigation
  expect(input.tools.open_link).not.toHaveBeenCalled();
  expect(input.decide).not.toHaveBeenCalled();
 });
+
+
+it.each(['document','rank'] as const)('does not credit a mismatched typed list %s before opening an item',async mode=>{
+ const {input}=fixture([]);
+ const page={tabId:1,windowId:1,documentId:'original',sourceKey:'a'.repeat(64)};
+ const result=await runBrowserAgent({...input,goal:'Search Google for React; then list the first two results; then open the second result',
+  modelObjectives:[
+   {id:'o1',requirement:'catalog_search',dependsOn:[],source:'Search Google for React',authority:{kind:'search',engine:'google',query:'React',placement:'current'}},
+   {id:'o2',requirement:'list_items',dependsOn:['o1'],source:'list the first two results',authority:{kind:'list',count:2},
+    input:{type:'objective_output',objectiveId:'o1',revision:1,outputKey:'page'}},
+   {id:'o3',requirement:'open_link',dependsOn:['o2','o1'],source:'open the second result',authority:{kind:'item',action:'open',position:2,placement:'current'},
+    input:{type:'objective_output',objectiveId:'o2',revision:1,outputKey:'collection'},
+    additionalInputs:[{type:'objective_output',objectiveId:'o1',revision:1,outputKey:'page'}]},
+  ],captureResourceOutput:async()=>({outputKey:'page',page}),validateResourceOutput:async()=>true,
+  listOutcome:{expectedCount:2,requiresSearch:true,verify:async obs=>({
+   observationId:obs.id,titles:['First','Second'],positions:[1,2],
+   collection:{id:crypto.randomUUID(),kind:'search_results',tabId:1,documentId:mode==='document'?'replacement':'original',
+    sourceKey:page.sourceKey,createdAt:Date.now(),items:[
+     {id:crypto.randomUUID(),identity:'b'.repeat(64),position:1},
+     {id:crypto.randomUUID(),identity:'c'.repeat(64),position:mode==='rank'?3:2},
+    ]},
+  })}});
+ expect(input.tools.search).toHaveBeenCalledTimes(1);
+ expect(input.tools.open_link).not.toHaveBeenCalled();
+ expect(result).toMatchObject({outcome:{status:'partially_completed',verified:1,required:3}});
+});
