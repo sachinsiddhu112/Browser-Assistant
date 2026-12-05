@@ -120,16 +120,47 @@ function originalBenchmark(measuredCommands){
   taskLatencyMs:{samples:latencies.length,p50:percentile(latencies,.5),p95:percentile(latencies,.95)}};
 }
 
+const acceptanceFields=['incorrectCompletions','wrongTargets','unauthorizedEffects','duplicateEffects',
+ 'unnecessaryClarifications','successfulSelectiveRecoveries'];
+function acceptanceEvidence(test){
+ if(test.status!=='expected'||test.results?.length!==1||test.results[0].status!=='passed')return;
+ const entries=(test.results[0].attachments??[]).filter(entry=>entry.name==='verified-browser-acceptance-evidence-v1');
+ if(entries.length!==1)return;
+ const candidate=attachmentObject(entries[0]);
+ if(!candidate||Array.isArray(candidate)||typeof candidate!=='object'||
+    !Object.entries(candidate).every(([key,value])=>acceptanceFields.includes(key)&&validCount(value)))return;
+ return candidate;
+}
+
+export function liveFixtureVerdicts(report){
+ if(!Array.isArray(report?.suites))return null;
+ const counts={expected:0,unexpected:0,flaky:0,skipped:0,unknown:0};
+ function walk(suite){
+  for(const spec of suite.specs??[])for(const test of spec.tests??[])
+   counts[outcomes.includes(test.status)?test.status:'unknown']++;
+  for(const child of suite.suites??[])walk(child);
+ }
+ report.suites.forEach(walk);
+ return counts;
+}
+
 export function fixtureMetrics(report,commit){
  if(!/^[a-f0-9]{40}$/i.test(commit??'')||!Array.isArray(report?.suites))
   throw Error('Provide a Playwright JSON report and the exact 40-character tested commit.');
  const overall=Object.fromEntries(outcomes.map(status=>[status,0]));
  const cases=new Map(),durations=[],measuredCommands=new Map(),measuredSafetyPaths=new Map(),measuredNovel=new Map(),primaryEvidence=new Map();
+ const measuredAcceptance=Object.fromEntries(acceptanceFields.map(key=>[key,{measuredFixtures:0,total:null}]));
  let unknown=0,attempts=0;
  function walk(suite){
   for(const spec of suite.specs??[]){
    const id=/\bBA-(?:0[1-9]|[1-4][0-9]|50)\b/.exec(spec.title)?.[0];
    for(const test of spec.tests??[]){
+    const accepted=acceptanceEvidence(test);
+    if(accepted)for(const [key,value] of Object.entries(accepted)){
+     const metric=measuredAcceptance[key];
+     metric.measuredFixtures++;
+     metric.total=(metric.total??0)+value;
+    }
     const status=outcomes.includes(test.status)?test.status:null;
     if(status)overall[status]++;else unknown++;
     const runs=Array.isArray(test.results)?test.results:[];
@@ -184,6 +215,8 @@ export function fixtureMetrics(report,commit){
    scenarios:Object.fromEntries([...measuredSafetyPaths].sort(([a],[b])=>a.localeCompare(b))),
   },
   originalBenchmark:originalBenchmark(primaryEvidence),
+  acceptanceCoverage:{scope:'clean_passed_fixtures_with_explicit_asserted_measurements',
+   fixturesReported:Object.values(overall).reduce((a,b)=>a+b,unknown),metrics:measuredAcceptance},
   novelCompounds:{
    scope:'exactly_one_successfully_asserted_controlled_fixture_per_composition',
    cases:Object.fromEntries(novelIds.map(id=>[id,measuredNovel.get(id)?.length===1?measuredNovel.get(id)[0]:null])),
@@ -198,9 +231,12 @@ export function fixtureMetrics(report,commit){
 
 if(process.argv[1]&&fileURLToPath(import.meta.url)===resolve(process.argv[1])){
  try{
-  const [, , path, commit, mode]=process.argv;
+  const [, , path, commit, mode, livePath]=process.argv;
   const report=JSON.parse(readFileSync(path,'utf8'));
   const metrics=fixtureMetrics(report,commit);
+  let liveReport;
+  if(livePath)try{liveReport=JSON.parse(readFileSync(livePath,'utf8'))}catch{/* No live evidence. */}
+  metrics.evidenceTiers={controlled:metrics.tier,realProvider:null,liveBrowser:liveFixtureVerdicts(liveReport)};
   process.stdout.write(JSON.stringify(metrics,null,2)+'\n');
   if(mode==='--require-primary'&&!metrics.originalBenchmark.complete){
    const {missing,ambiguous}=metrics.originalBenchmark;

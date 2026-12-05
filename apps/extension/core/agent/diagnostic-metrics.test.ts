@@ -115,3 +115,16 @@ it('does not credit duplicate reservations or a reservation after the terminal p
  expect(report.metrics).toMatchObject({repeatedReservationIdentities:1,reservationAfterTerminal:1,
   conflictingDispatchAttempts:2,dispatchAttempts:{verified:1,uncertain:0,not_dispatched:0,dispatching:0}});
 });
+
+it('separates end-to-end, deterministic invocation and authorization evidence',()=>{
+ const taskId='12345678-1234-1234-1234-1234567890ab';
+ const base={provider:'deterministic',action:'tab',recovery:0,taskId} as const;
+ const report=diagnosticBuildReport('1.0',null,[
+  {...base,stage:'planning',verification:'not_attempted',planningMode:'deterministic',candidateCount:0},
+  {...base,stage:'execution',verification:'not_attempted',dispatchState:'dispatching',actionId:1,authorization:'admitted'},
+  {...base,stage:'execution',verification:'verified',dispatchState:'verified',actionId:1,durationMs:18},
+  {...base,stage:'completion',verification:'not_attempted',endToEndMs:121},
+ ]);
+ expect(report.metrics).toMatchObject({endToEndMs:121,maxCandidates:0,authorizationEvidence:{admitted:1,blocked:0},
+  timingMs:{deterministicInvocation:{samples:1,p95:18}}});
+});

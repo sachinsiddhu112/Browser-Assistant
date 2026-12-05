@@ -355,6 +355,7 @@ function App(){
   if(continueReadOnly)setContinueReadOnly(undefined);
   const controller=new AbortController(),signal=controller.signal;
   guidedAbort.current=controller;
+  const runStarted=performance.now();
   setGuiding(true);setAgentProgress('');setExecutionLog([]);setTaskOutcome(null);clearOutcomeActions();setDiagnosticCopy('');setError('');setIntentQuestion('');setSession(null);setMailAnswer(null);setDraftNotice('');
   if(speakingEnabled)offlineVoice.arm();
   speaker.cancel();speechArmed.current=true;lastSpoken.current=answer?.id??'';ignoredSession.current=session?.id??'';setSpeechNotice('');
@@ -591,7 +592,11 @@ function App(){
    else if(!signal.aborted)setError(e instanceof Error?e.message:'The browser task stopped.');
   }finally{
    clearTimeout(deadline);
-   if(guidedAbort.current===controller){guidedAbort.current=null;setGuiding(false)}
+   if(guidedAbort.current===controller){
+    setExecutionLog(events=>[...events.slice(-79),{provider:'deterministic',action:'finish',stage:'completion',
+     verification:'not_attempted',recovery:0,endToEndMs:Math.round(performance.now()-runStarted)}]);
+    guidedAbort.current=null;setGuiding(false);
+   }
   }
  }
  async function checkOutcome(operation:'response'|'submission'|'correction',objectiveId?:string){

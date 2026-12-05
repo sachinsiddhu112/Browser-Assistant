@@ -158,6 +158,8 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
  const emit=(event:Omit<Diagnostic,'provider'|'recovery'>,provider?:PlannerProvider)=>{
   const id=event.objectiveId??state.current?.id;
   input.diagnostic?.({provider:provider??(deterministic?'deterministic':input.actualProvider?.()??input.provider??'on-device'),
+   ...(event.stage==='authorization'&&event.verification==='stopped'?{authorization:'blocked' as const}:
+    event.dispatchState==='dispatching'?{authorization:'admitted' as const}:{}),
    recovery:budget.total,taskId:input.taskId,actionId:sequence,objective:state.active??state.objective,objectiveId:id,
    ...(id?{objectiveRevision:outcomeOverrides.get(id)?.revision??1}:{}),providerDecisions,deterministicDecisions,...event});
  };
@@ -789,7 +791,8 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   input.signal.throwIfAborted();
   correlationId=deterministic?undefined:input.correlation?.();
   const itemAuthority=input.modelObjectives?.find(o=>o.id===state.current?.id)?.authority;
-   emit({action:decision.kind,stage:'planning',verification:'not_attempted',correlationId,inferenceReason,durationMs:Math.round(performance.now()-plannerStarted),observedItemCount:observation.items?.length,requestedPosition:itemAuthority?.kind==='item'?itemAuthority.position:input.authorizedSearch?.result?.position});
+   emit({action:decision.kind,stage:'planning',verification:'not_attempted',correlationId,inferenceReason,planningMode:deterministic?'deterministic':input.actualProvider?.()??input.provider??'on-device',
+    candidateCount:candidates.length,durationMs:Math.round(performance.now()-plannerStarted),observedItemCount:observation.items?.length,requestedPosition:itemAuthority?.kind==='item'?itemAuthority.position:input.authorizedSearch?.result?.position});
   if(sent&&decision.kind!=='finish'&&decision.kind!=='wait')return result('Prompt submission verified. No further action ran.');
   if(decision.kind==='ask'){
    if(/\?\s*$/.test(decision.message)&&!/^\s*(?:(?:please|can you|could you|would you)\s+)*(?:write|draft|compose|generate|create|tell me|explain|summari[sz]e)\b/i.test(decision.message)){
@@ -897,10 +900,11 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
     await setupJournal({...event,phase:'dispatching'});
     emit({action:kind,stage:'execution',verification:'not_attempted',dispatchState:'dispatching',objectiveId},'deterministic');
     let phase:AuxiliaryDispatch='not_dispatched';
+    const started=performance.now();
     try{if(!input.signal.aborted){phase='uncertain';phase=await effect()}}
     finally{
      await setupJournal({...event,phase});
-     emit({action:kind,stage:'verification',objectiveId,dispatchState:phase,
+     emit({action:kind,stage:'execution',objectiveId,dispatchState:phase,durationMs:elapsed(started),
       verification:phase==='verified'?'verified':phase==='uncertain'?'uncertain':'stopped',
       sideEffect:phase==='verified'?'confirmed':phase==='uncertain'?'possible':'none'},'deterministic');
      sequence++;

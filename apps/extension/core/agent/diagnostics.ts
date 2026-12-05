@@ -31,10 +31,14 @@ export type Diagnostic={
  requestedCount?:number;
  verifiedCount?:number;
  durationMs?:number;
+ endToEndMs?:number;
  objectiveRevision?:number;
  referenceScope?:'none'|'current_page'|'historical_collection'|'previous_resource'|'task_output'|'user_presented'|'unresolved';
  requestedPosition?:number;
  observedItemCount?:number;
+ candidateCount?:number;
+ planningMode?:'deterministic'|'on-device'|'cloud';
+ authorization?:'admitted'|'blocked';
  discoveryKind?:'scroll'|'load_more'|'catalog_page';
  taskRelationship?:TurnIntentKind;
  plannerRequest?:'cloud_step'|'cloud_objectives'|'on_device_step'|'on_device_objectives';

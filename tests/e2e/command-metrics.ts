@@ -25,3 +25,10 @@ export function attachSafetyPath(info:TestInfo,path:SafetyPath,outcome:'partial'
   contentType:'application/json',body:JSON.stringify({path,outcome,...counts}),
  });
 }
+
+type AcceptanceCounts=Partial<Record<'incorrectCompletions'|'wrongTargets'|'unauthorizedEffects'|
+ 'duplicateEffects'|'unnecessaryClarifications'|'successfulSelectiveRecoveries',number>>;
+
+export function attachAcceptanceEvidence(info:TestInfo,counts:AcceptanceCounts){
+ return info.attach('verified-browser-acceptance-evidence-v1',{contentType:'application/json',body:JSON.stringify(counts)});
+}

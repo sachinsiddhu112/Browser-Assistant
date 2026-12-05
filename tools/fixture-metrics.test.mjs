@@ -165,3 +165,21 @@ test('preserves duplicate primary evidence across runs and excludes flaky or une
  assert.equal(result.measuredCases,1);
  assert.equal(result.fullyVerifiedRate,null);
 });
+
+test('reports measured acceptance coverage without assigning zero to uninstrumented metrics',()=>{
+ const attach=(body)=>({name:'verified-browser-acceptance-evidence-v1',contentType:'application/json',
+  body:Buffer.from(JSON.stringify(body)).toString('base64')});
+ const pass=(attachments)=>({status:'passed',attachments});
+ const fixtures=[
+  {status:'expected',results:[pass([attach({wrongTargets:0,successfulSelectiveRecoveries:1})])]},
+  {status:'expected',results:[pass([attach({wrongTargets:0,rawPage:'must not leave the fixture'})])]},
+  {status:'flaky',results:[{status:'failed'},pass([attach({duplicateEffects:0})])]},
+  {status:'expected',results:[pass([attach({wrongTargets:0}),attach({wrongTargets:0})])]},
+ ];
+ const output=fixtureMetrics({suites:[{specs:[{title:'Coverage',tests:fixtures}]}]},'a'.repeat(40));
+ assert.equal(output.acceptanceCoverage.fixturesReported,4);
+ assert.deepEqual(output.acceptanceCoverage.metrics.wrongTargets,{measuredFixtures:1,total:0});
+ assert.deepEqual(output.acceptanceCoverage.metrics.successfulSelectiveRecoveries,{measuredFixtures:1,total:1});
+ assert.deepEqual(output.acceptanceCoverage.metrics.duplicateEffects,{measuredFixtures:0,total:null});
+ assert.doesNotMatch(JSON.stringify(output),/must not leave/);
+});

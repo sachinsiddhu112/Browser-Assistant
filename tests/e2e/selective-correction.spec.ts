@@ -1,9 +1,10 @@
+import {attachAcceptanceEvidence} from './command-metrics';
 import {test,expect,chromium} from '@playwright/test';
 import {resolve} from 'node:path';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 
-test('BA-41: retrying one approved destination does not replay an independent verified navigation',async()=>{
+test('BA-41: retrying one approved destination does not replay an independent verified navigation',async({},testInfo)=>{
  const path=await mkdtemp(resolve(tmpdir(),'assistant-correction-'));
  const extension=resolve('apps/extension/.output/chrome-mv3-test');
  const context=await chromium.launchPersistentContext(path,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
@@ -75,6 +76,7 @@ test('BA-41: retrying one approved destination does not replay an independent ve
    }finally{db.close()}
   })).toEqual({links:['corrected','originated'],objectives:[['o1',1,'verified'],['o2',2,'verified']],
    receipts:[['o1',1,'originated'],['o2',2,'corrected']]});
+  await attachAcceptanceEvidence(testInfo,{incorrectCompletions:0,duplicateEffects:0,successfulSelectiveRecoveries:1});
  }finally{await context.close();await rm(path,{recursive:true,force:true})}
 });
 

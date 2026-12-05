@@ -1,8 +1,8 @@
 import type {Diagnostic} from './diagnostics';
 
-type Event=Pick<Diagnostic,'taskId'|'actionId'|'stage'|'dispatchState'|'terminalReason'|'durationMs'|
+type Event=Pick<Diagnostic,'taskId'|'actionId'|'stage'|'dispatchState'|'terminalReason'|'durationMs'|'endToEndMs'|
  'providerDecisions'|'deterministicDecisions'|'recovery'|'observedItemCount'|'eligibleControls'|'objectiveRevision'|'outcomeAttempt'|
- 'provider'|'plannerRequest'|'processorRequest'|'contextBytes'|'code'|'objectiveId'|'discoveryKind'|'verification'>&{action:string};
+ 'candidateCount'|'requestedPosition'|'authorization'|'provider'|'plannerRequest'|'processorRequest'|'contextBytes'|'code'|'objectiveId'|'discoveryKind'|'verification'>&{action:string};
 
 /** Measures only the bounded retained diagnostic stream, not an entire session. */
 export function diagnosticMetrics(events:readonly Event[]){
@@ -69,6 +69,7 @@ export function diagnosticMetrics(events:readonly Event[]){
  },null);
  return {
   scope:'retained_events' as const,eventCount:events.length,terminal:last?.terminalReason??null,durationMs:last?.durationMs??null,
+  endToEndMs:events.findLast(e=>e.endToEndMs!==undefined)?.endToEndMs??null,
   dispatchAttempts:counts,unboundDispatchEvents,conflictingDispatchAttempts:conflictingAttempts.size,
   conflictingActionIdentities:identityConflicts.length,terminalWithoutRetainedReservation:terminalWithoutReservation,
   repeatedReservationIdentities:repeatedReservations.size,reservationAfterTerminal:reservationAfterTerminal.size,
@@ -78,8 +79,14 @@ export function diagnosticMetrics(events:readonly Event[]){
    onDevicePlanning:durations(events.filter(e=>e.stage==='planning'&&e.provider==='on-device')),
    cloudPlanning:durations(events.filter(e=>e.stage==='planning'&&e.provider==='cloud')),
    invocation:durations(terminalAttempts.filter(e=>e.dispatchState!=='dispatching')),
+   deterministicInvocation:durations(terminalAttempts.filter(e=>e.provider==='deterministic'&&e.dispatchState!=='dispatching')),
   },
   discovery:{scroll:discovery('scroll'),loadMore:discovery('load_more'),catalogPage:discovery('catalog_page')},
+  authorizationEvidence:{
+   admitted:events.filter(e=>e.authorization==='admitted').length,
+   blocked:events.filter(e=>e.authorization==='blocked').length,
+  },
+  maxCandidates:max(e=>e.candidateCount),maxRequestedPosition:max(e=>e.requestedPosition),
   retainedAuthorizationStops:events.filter(e=>e.stage==='authorization'&&e.verification==='stopped').length,
   retainedVerificationStops:events.filter(e=>e.stage==='verification'&&e.verification==='stopped').length,
   retainedPlannerRequestEvents:{cloud:measuredPublic.length,onDevice:measuredLocal.length},

@@ -1,4 +1,4 @@
-import {attachSafetyPath} from './command-metrics';
+import {attachAcceptanceEvidence,attachSafetyPath} from './command-metrics';
 import {chromium,expect,test} from '@playwright/test';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -96,6 +96,8 @@ for(const [id,goal,expected,verified] of [
    cloud:0,onDevice:0,create:id==='BA-11'?3:0,activate:id==='BA-12'?1:0,mute:id==='BA-14'?1:0,
    zoom:id==='BA-15'?2:0,zoomSettings:0,otherEffects:0,wrongTargets:0,historicalClarification:false,
   });
+  await attachAcceptanceEvidence(testInfo,{wrongTargets:measured.wrongTargets,
+   unauthorizedEffects:measured.otherEffects,unnecessaryClarifications:Number(measured.historicalClarification)});
   await testInfo.attach('verified-browser-command-metrics-v1',{contentType:'application/json',body:JSON.stringify({
    outcome:verified?'completed':'blocked',taskResultMs,
    verifiedEffects:verified,auxiliaryEffectCalls:measured.zoomSettings,effectCalls:measured.create+measured.activate+measured.mute+measured.zoom+measured.otherEffects,
