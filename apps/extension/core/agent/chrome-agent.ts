@@ -1731,7 +1731,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       const before=await (operation==='verify'?resultTab():same());
       signal.throwIfAborted();
       const [observation]=authority.suggestions?
-       await adapter.executeScript({target:doc,func:scriptedSiteSuggestions,args:[from,authority.query,nonce,operation,authority.selection]}):
+       await adapter.executeScript({target:doc,func:scriptedSiteSuggestions,args:[from,authority.query,nonce,operation,authority.selection??null]}):
        await adapter.executeScript({target:doc,func:scriptedSiteSearch,args:[from,authority.query,nonce,operation]});
       const after=await resultTab();signal.throwIfAborted();
       if(observation?.documentId!==doc.documentIds[0])return;
@@ -1780,7 +1780,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       await record(searchId,'verified');verified=true;
       const observeChoice=async(operation:'inspect_option'|'recheck_option')=>{
        await assertSiteAccess(from);await same();await adapter.bindDocument(doc);signal.throwIfAborted();
-       const [row]=await adapter.executeScript({target:doc,func:scriptedSiteSuggestions,args:[from,authority.query,nonce,operation,authority.selection]});
+       const [row]=await adapter.executeScript({target:doc,func:scriptedSiteSuggestions,args:[from,authority.query,nonce,operation,authority.selection??null]});
        await same();await adapter.bindDocument(doc);signal.throwIfAborted();
        return row?.documentId===doc.documentIds[0]&&typeof row.result==='object'?row.result.url:undefined;
       };

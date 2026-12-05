@@ -4,7 +4,7 @@ import type {ScriptedSearchOperation,ScriptedSearchStatus} from './scripted-site
  * suggestions. It opens only the verified widget's native input path.
  * For explicit selection it can bind one exact rendered suggestion link.
  * Navigation is reviewed and dispatched independently by the caller. */
-export function scriptedSiteSuggestions(expectedUrl:string,query:string,nonce:string,operation:ScriptedSearchOperation|'inspect_option'|'recheck_option',selection?:string):ScriptedSearchStatus|{url:string}{
+export function scriptedSiteSuggestions(expectedUrl:string,query:string,nonce:string,operation:ScriptedSearchOperation|'inspect_option'|'recheck_option',selection?:string|null):ScriptedSearchStatus|{url:string}{
  if(location.href!==expectedUrl||location.protocol!=='https:'||document.visibilityState!=='visible'||
     !query||query.length>120||/[@<>;\u0000-\u001f]|https?:/i.test(query)||!/^[a-f\d-]{36}$/i.test(nonce))return 'unavailable';
  const unsafe='form,[contenteditable],dialog,[role="dialog"],[aria-modal="true"],[role="log"],[data-private],[data-sensitive]';

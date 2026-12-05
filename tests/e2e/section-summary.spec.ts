@@ -281,7 +281,7 @@ test('resumes the exact summary after reloading the side panel, not a changed to
    Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{availability:async()=> 'available',
     create:async()=>({destroy(){},prompt:async()=>{
      state.calls++;
-     return JSON.stringify({points:bad?['One point only']:['Open a connection','Close the connection']});
+     return JSON.stringify({points:bad?['One point only']:['Start a connection','Close the connection']});
     }})}});
   },bad);
   const command=panel.getByRole('textbox',{name:'Command'});
