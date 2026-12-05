@@ -80,9 +80,12 @@ export function captureSectionEvidence(expectedUrl:string,heading:string|number,
    }
    if(label&&label.length<=200)eligible.push({node,label,isRegion:true});
   }
+  const queryWords=[...new Set(phrase.split(' ').filter(word=>!['a','the','for','of','with','and','on','in','to'].includes(word)))];
   const ranked=eligible.map(candidate=>{
    const key=normalized(candidate.label),words=terms(key);
-   const rank=key===needle?3:words===phrase?2:(' '+words+' ').includes(' '+phrase+' ')?1:0;
+   const wordSet=new Set(words.split(' '));
+   const rank=key===needle?4:words===phrase?3:(' '+words+' ').includes(' '+phrase+' ')?2:
+    queryWords.length>=2&&queryWords.length<=8&&queryWords.every(word=>wordSet.has(word))?1:0;
    return {...candidate,rank,words};
   });
   const best=Math.max(0,...ranked.map(candidate=>candidate.rank));

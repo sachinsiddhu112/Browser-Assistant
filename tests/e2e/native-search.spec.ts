@@ -159,7 +159,7 @@ test('current-page useEffect search does not issue a public or native search',as
   for(const [index,url] of pages.entries()){
    await source.goto(url);
    const tabCount=context.pages().length;
-   await panel.getByRole('textbox',{name:'Command'}).fill('Search for useEffect on the current page');
+   await panel.getByRole('textbox',{name:'Command'}).fill(index?'On current page search for useEffect react hook.':'Search for useEffect on the current page');
    await source.bringToFront();
    await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
    await expect(panel.locator('.result-message')).toContainText(index?'useEffect cleanup':'useEffect lifecycle');
@@ -256,16 +256,17 @@ test('Run task displays explicit site suggestions without selecting, submitting 
   args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
  try{
   const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
-  const url='https://example.org/site-suggestions',visits:string[]=[];
+  const url='https://example.org/site-suggestions',visits:string[]=[],destination='https://example.org/guide';
   await context.route(/^https:/,route=>{
    if(route.request().isNavigationRequest())visits.push(route.request().url());
+   if(route.request().url()===destination)return route.fulfill({contentType:'text/html',body:'<main><h1>Guide</h1></main>'});
    if(route.request().url()!==url)return route.abort();
    return route.fulfill({contentType:'text/html',body:
     '<main><search><label>Search docs <input id="query" type="search" name="q" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="suggestions"></label></search>'+
     '<ul id="suggestions" role="listbox" aria-label="Search suggestions" hidden></ul></main>'+
     '<script>window.effects=[];const box=document.getElementById("query"),list=document.getElementById("suggestions");'+
     'for(const kind of ["input","submit","keydown","click"]) document.addEventListener(kind,()=>{'+
-    'window.effects.push(kind);if(kind==="input"){setTimeout(()=>{list.innerHTML=\'<li role="option">Documentation result</li>\';'+
+    'window.effects.push(kind);if(kind==="input"){setTimeout(()=>{list.innerHTML=\'<li role="option"><a href="/guide">Documentation result</a></li>\';'+
     'list.setAttribute("aria-label","Search suggestions for "+box.value);list.hidden=false;box.setAttribute("aria-expanded","true");},120)}})</script>'});
   });
   const site=await context.newPage();await site.goto(url);
@@ -290,6 +291,24 @@ test('Run task displays explicit site suggestions without selecting, submitting 
   await expect(panel.locator('.result-message')).toContainText('No unambiguous site search was available');
   expect(await site.evaluate(()=>(window as any).effects)).toEqual([]);
   expect(visits).toEqual([url,url]);
+
+  const select='Select the suggestion titled "Documentation result" for "C++ & React" on this site';
+  const review=panel.getByRole('region',{name:'Website access review'});
+  const approve=()=>review.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
+  await run(select);
+  await expect(review).toBeVisible();
+  await site.evaluate(()=>{const original=document.querySelector('[role="option"]')!;original.replaceWith(original.cloneNode(true))});
+  await approve();
+  await expect(panel.locator('.result-message')).toContainText('suggestion changed during review');
+  await expect(site).toHaveURL(url);
+
+  await site.reload();
+  await run(select);
+  await expect(review).toBeVisible();
+  await approve();
+  await expect(site).toHaveURL(destination);
+  await expect(panel.locator('.result-message')).toContainText('Opened the verified suggestion');
+  expect(visits).toEqual([url,url,url,destination]);
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
 

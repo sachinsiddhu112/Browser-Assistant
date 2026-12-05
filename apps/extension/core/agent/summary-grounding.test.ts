@@ -1,5 +1,5 @@
 import {describe,expect,it} from 'vitest';
-import {countedSummaryGrounded} from './summary-grounding';
+import {bindCountedSummaryEvidence,countedSummaryGrounded} from './summary-grounding';
 
 const evidence=['Start by opening a connection.','End by closing the connection.',
  'React runs setup after a commit.','The queue supports 10 concurrent jobs.'];
@@ -29,4 +29,11 @@ it('preserves signed values instead of treating a negative source as positive ev
  expect(countedSummaryGrounded(['Minimum temperature is 10 degrees.'],source)).toBe(false);
  expect(countedSummaryGrounded(['Maximum temperature is 20 degrees.'],source)).toBe(true);
  expect(countedSummaryGrounded(['Maximum temperature is -20 degrees.'],source)).toBe(false);
+});
+
+
+it('binds point support to source indices and rejects reversed polarity',()=>{
+ const excerpts=['The server rejects unsigned requests.','Clients must not reuse expired tokens.'];
+ expect(bindCountedSummaryEvidence(['The server rejects unsigned requests.','Clients must not reuse expired tokens.'],excerpts)).toEqual([[0],[1]]);
+ expect(countedSummaryGrounded(['Clients must reuse expired tokens.'],excerpts)).toBe(false);
 });

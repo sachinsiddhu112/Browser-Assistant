@@ -94,7 +94,7 @@ it('settles a lost activation acknowledgment through one actual-state check and 
  expect(result).toMatchObject({kind:'result',outcome:{status:'completed',verified:2,required:2}});
  expect('message' in result&&result.message).toContain('Original catalog indexes');
  expect(f.activate).toHaveBeenCalledExactlyOnceWith(f.source.tabId);
- expect(f.reads).toEqual([f.source.tabId]);
+ expect(f.reads).toEqual([f.source.tabId,f.source.tabId]);
 });
 
 it('stops if the source document changes after reservation, before invocation',async()=>{
@@ -121,7 +121,7 @@ it('uses only the selected identity from this conversation’s resource registry
  const result=await f.run();
  expect(result).toMatchObject({kind:'result',outcome:{status:'completed',verified:2,required:2}});
  expect(f.activate).toHaveBeenCalledExactlyOnceWith(f.source.tabId);
- expect(f.reads).toEqual([f.source.tabId]);
+ expect(f.reads).toEqual([f.source.tabId,f.source.tabId]);
 
  const foreign=await setup('lost-reply','foreign');
  expect(await foreign.run()).toMatchObject({kind:'result',message:expect.stringMatching(/No tab was switched/)});
@@ -137,7 +137,7 @@ it('consumes two separately verified reads on a selected historical document, sw
  expect(result).toMatchObject({kind:'result',outcome:{status:'completed',verified:3,required:3}});
  expect('message' in result&&result.message).toMatch(/indexes[\s\S]+retries/);
  expect(f.activate).toHaveBeenCalledExactlyOnceWith(f.source.tabId);
- expect(f.reads).toEqual([f.source.tabId,f.source.tabId]);
+ expect(f.reads).toEqual(Array(4).fill(f.source.tabId));
  const foreign=await setup('lost-reply','foreign',goal);
  await foreign.run();
  expect(foreign.activate).not.toHaveBeenCalled();

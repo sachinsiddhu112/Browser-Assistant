@@ -12,19 +12,38 @@ const fields=(text:string)=>{
  return new Set([...words,...numbers]);
 };
 
-export function countedSummaryGrounded(points:readonly string[],excerpts:readonly string[]){
+const polarity=(value:string)=>/\b(?:no|not|never|without|cannot|can't|doesn't|don't|won't|isn't|aren't|mustn't|forbidden|disabled|unsupported)\b/i.test(value.normalize('NFKC').replace(/’/g,"'"));
+
+const lexicalMatch=(row:Set<string>,word:string)=>{
+ if(row.has(word))return true;
+ if(!/^[a-z]{4,}$/.test(word))return false;
+ const root=word.endsWith('e')?word.slice(0,-1):word;
+ return row.has(root+'ing')||row.has(root+'ed')||row.has(word+'s');
+};
+
+export function bindCountedSummaryEvidence(points:readonly string[],excerpts:readonly string[]){
  if(!points.length||points.length>8||!excerpts.length||excerpts.length>16||
-  points.some(p=>!p||p.length>220)||excerpts.some(e=>!e||e.length>450))return false;
+  points.some(p=>!p||p.length>220)||excerpts.some(e=>!e||e.length>450))return;
  const evidence=excerpts.map(fields);
- return points.every(point=>{
+ const bindings:number[][]=[];
+ for(const point of points){
   // Check each independently written assertion against a single source
   // excerpt. Unrelated snippets can't combine to supply missing numbers.
   const clauses=point.split(/(?<=[.!?;])\s+/u);
-  return clauses.every(clause=>{
+  const sources:number[]=[];
+  for(const clause of clauses){
    const terms=[...fields(clause)],numbers=terms.filter(t=>numeric.test(t)),words=terms.filter(t=>!numeric.test(t));
-   const required=Math.max(1,Math.ceil(words.length/3));
-   return words.length>0&&evidence.some(row=>numbers.every(n=>row.has(n))&&
-    words.filter(word=>row.has(word)).length>=required);
-  });
- });
+   const required=Math.max(1,Math.ceil(words.length*2/3));
+   const source=words.length?evidence.findIndex((row,index)=>polarity(clause)===polarity(excerpts[index])&&
+    numbers.every(n=>row.has(n))&&words.filter(word=>lexicalMatch(row,word)).length>=required):-1;
+   if(source<0)return;
+   sources.push(source);
+  }
+  bindings.push([...new Set(sources)]);
+ }
+ return bindings;
+}
+
+export function countedSummaryGrounded(points:readonly string[],excerpts:readonly string[]){
+ return !!bindCountedSummaryEvidence(points,excerpts);
 }

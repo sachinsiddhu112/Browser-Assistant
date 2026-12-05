@@ -62,8 +62,9 @@ export const ObjectiveInput=z.discriminatedUnion('type',[
 ]);
 export type ObjectiveInput=z.infer<typeof ObjectiveInput>;
 
-const PageReadEvidence=z.object({kind:z.enum(['page_match','exact_heading','paragraphs','bound_paragraphs','extractive_summary','section_summary','page_summary','tab_headings']),count:z.number().int().min(1).max(16),topicKey:hash.optional(),contentKey:hash.optional(),sectionPosition:z.number().int().min(1).max(4).optional()}).strict()
+const PageReadEvidence=z.object({kind:z.enum(['page_match','exact_heading','paragraphs','bound_paragraphs','extractive_summary','section_summary','page_summary','tab_headings']),count:z.number().int().min(1).max(16),topicKey:hash.optional(),contentKey:hash.optional(),supportKey:hash.optional(),sectionPosition:z.number().int().min(1).max(4).optional()}).strict()
  .refine(read=>(!read.contentKey||read.kind==='section_summary'&&!!read.topicKey)&&
+  (!read.supportKey||['section_summary','page_summary','extractive_summary'].includes(read.kind))&&
   (read.sectionPosition===undefined||read.kind==='section_summary'&&!!read.topicKey&&!!read.contentKey),
  {message:'A section fingerprint requires verified section evidence'});
 const base=z.object({taskId:uuid,objectiveId,revision:z.number().int().positive(),actionId:z.number().int().positive(),

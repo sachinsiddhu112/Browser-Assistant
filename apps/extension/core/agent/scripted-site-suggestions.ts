@@ -2,8 +2,9 @@ import type {ScriptedSearchOperation,ScriptedSearchStatus} from './scripted-site
 
 /** Fixed isolated-world adapter for an explicit request to display site
  * suggestions. It opens only the verified widget's native input path.
- * It cannot submit a form or select, read out, or navigate to a suggestion. */
-export function scriptedSiteSuggestions(expectedUrl:string,query:string,nonce:string,operation:ScriptedSearchOperation):ScriptedSearchStatus{
+ * For explicit selection it can bind one exact rendered suggestion link.
+ * Navigation is reviewed and dispatched independently by the caller. */
+export function scriptedSiteSuggestions(expectedUrl:string,query:string,nonce:string,operation:ScriptedSearchOperation|'inspect_option'|'recheck_option',selection?:string):ScriptedSearchStatus|{url:string}{
  if(location.href!==expectedUrl||location.protocol!=='https:'||document.visibilityState!=='visible'||
     !query||query.length>120||/[@<>;\u0000-\u001f]|https?:/i.test(query)||!/^[a-f\d-]{36}$/i.test(nonce))return 'unavailable';
  const unsafe='form,[contenteditable],dialog,[role="dialog"],[aria-modal="true"],[role="log"],[data-private],[data-sensitive]';
@@ -36,7 +37,7 @@ export function scriptedSiteSuggestions(expectedUrl:string,query:string,nonce:st
  const echo=/^(?:search suggestions|suggestions|autocomplete suggestions) for (.+)$/i.exec(label)?.[1]
    .replace(/^(?:"(.+)"|“(.+)”|'(.+)')$/,(_all,a,b,c)=>a??b??c);
  const wanted=normalize(query);
- type Proof={nonce:string;input:HTMLInputElement;region:HTMLElement;sent:boolean};
+ type Proof={nonce:string;input:HTMLInputElement;region:HTMLElement;sent:boolean;verified?:boolean;option?:HTMLElement;link?:HTMLAnchorElement;url?:string};
  const state=globalThis as typeof globalThis&{__browserAssistantSiteSuggestions?:Proof};
  if(operation==='capture'){
   if(input.value!==''||input.getAttribute('aria-expanded')!=='false'||renderedChoices.length||echo===wanted)return 'unavailable';
@@ -56,6 +57,23 @@ export function scriptedSiteSuggestions(expectedUrl:string,query:string,nonce:st
  }
  if(!proof.sent||input.value!==query)return 'unavailable';
  if(!isOpen||!visible(region)||!renderedChoices.length||echo!==wanted)return 'pending';
- delete state.__browserAssistantSiteSuggestions;
+ if(operation==='inspect_option'||operation==='recheck_option'){
+  if(!proof.verified||!selection)return 'unavailable';
+  const matches=renderedChoices.filter(choice=>choice.closest('[role="listbox"]')===region&&
+   normalize(choice.innerText)===normalize(selection));
+  if(matches.length!==1)return 'unavailable';
+  const option=matches[0],links=option.matches('a[href]')?[option as HTMLAnchorElement]:Array.from(option.querySelectorAll<HTMLAnchorElement>('a[href]'));
+  if(links.length!==1||!visible(links[0]))return 'unavailable';
+  const link=links[0];
+  if(link.hasAttribute('download')||link.target&&link.target!=='_self')return 'unavailable';
+  const url=new URL(link.href);
+  if(url.origin!==location.origin||url.href===location.href||url.search||url.hash||url.username||url.password)return 'unavailable';
+  if(operation==='inspect_option'){proof.option=option;proof.link=link;proof.url=url.href}
+  if(proof.option!==option||proof.link!==link||proof.url!==url.href)return 'unavailable';
+  return {url:url.href};
+ }
+ if(operation!=='verify')return 'unavailable';
+ proof.verified=true;
+ if(!selection)delete state.__browserAssistantSiteSuggestions;
  return 'verified';
 }

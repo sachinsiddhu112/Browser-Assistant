@@ -48,7 +48,7 @@ import {bindObjectiveAuthority,exactExcerptFlowRequest,exactHeadingCompoundReque
 import {captureSectionEvidence,type SectionEvidence,captureSectionLink} from './section-evidence';
 import {sectionContentKey,readVerifiedSection,verifyInactiveSection} from './section-source-proof';
 import {prepareCloudSummary,summarizeApprovedCloud} from './cloud-summary';
-import {countedSummaryGrounded} from './summary-grounding';
+import {bindCountedSummaryEvidence} from './summary-grounding';
 import {repositoryComparisonScope} from './repository-intent';
 import {captureRepositoryEvidence} from './repository-evidence';
 import {bindPlannerReply,decideWithCloud,proposeCloudObjectives} from './planner';
@@ -1385,7 +1385,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        if(fresh?.status!=='verified'||fresh.headingWitness!==second.headingWitness||fresh.heading!==second.heading||
           JSON.stringify(fresh.excerpts)!==JSON.stringify(second.excerpts))return;
        return read('Extractive summary (sentences quoted from the verified paragraphs):\n\n'+points.map(p=>'- '+p).join('\n'),
-        tab.id,url,doc,{kind:'extractive_summary',count:heading.count});
+        tab.id,url,doc,{kind:'extractive_summary',count:heading.count,supportKey:await referenceKey(JSON.stringify([paragraphKey,points]))});
       }
       return read('Visible paragraphs under “'+second.heading+'”:\n\n'+second.excerpts.join('\n\n'),tab.id,url,doc,
        {kind:'bound_paragraphs',count,topicKey:paragraphKey});
@@ -1400,6 +1400,9 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       await same();checkSignal.throwIfAborted();
       await adapter.bindDocument(doc);await same();
       if(entry?.documentId!==doc.documentIds[0]||entry.result?.status!=='verified')return;
+      const [fresh]=await adapter.executeScript({target:doc,func:capturePageDiscovery,args:[tab.url,focus.authority.query]});
+      await adapter.bindDocument(doc);await same();checkSignal.throwIfAborted();
+      if(fresh?.documentId!==doc.documentIds[0]||JSON.stringify(fresh.result)!==JSON.stringify(entry.result))return;
       const matches=entry.result.matches;
       return read('Matching rendered content on the current page (no web search or navigation):\n\n'+matches.map(m=>'- '+m.label+' ['+m.kind+'; matched: '+m.terms.join(', ')+']').join('\n'),
        tab.id,tab.url,doc,{kind:'page_match',count:matches.length});
@@ -1516,9 +1519,11 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        const value:unknown=JSON.parse(result);
        if(!objectRecord(value)||Object.keys(value).length!==1||!Array.isArray(value.points)||value.points.length!==count||
         !value.points.every((point:unknown)=>typeof point==='string'&&point.trim().length>0&&point.length<=220&&!/[\r\n]/.test(point))||
-        new Set(value.points.map((point:string)=>point.trim().toLowerCase())).size!==count||
-        !countedSummaryGrounded(value.points as string[],excerpts))return undefined;
-       return read(prefix+value.points.map((point:string,index:number)=>(index+1)+'. '+point.trim()).join('\n'),tab.id,url,checked,{kind,count,...sectionProof});
+        new Set(value.points.map((point:string)=>point.trim().toLowerCase())).size!==count)return undefined;
+       const support=bindCountedSummaryEvidence(value.points as string[],excerpts);
+       if(!support)return undefined;
+       const supportKey=await referenceKey(JSON.stringify([excerpts,value.points,support]));
+       return read(prefix+value.points.map((point:string,index:number)=>(index+1)+'. '+point.trim()).join('\n'),tab.id,url,checked,{kind,count,supportKey,...sectionProof});
       }
       return result.trim()?read(prefix+result.trim().slice(0,1800),tab.id,url,checked,{kind,...sectionProof,count:excerpts.length}):undefined;
      }catch{checkSignal.throwIfAborted();return undefined}finally{summarizer?.destroy()}
@@ -1649,16 +1654,18 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    if(follow&&(!start||!restorablePublicPage(start.url)))return {kind:'result',message:'I couldn’t verify the requested website. No site search was sent.'};
    const objectives=start?[{id:'o1',requirement:'navigate',dependsOn:[]},{id:'o2',requirement:'search',dependsOn:['o1']}]:
     [{id:'o1',requirement:'search',dependsOn:[]}];
-   const searchId=start?'o2':'o1';
+   const searchId=start?'o2':'o1',optionId=start?'o3':'o2';
+   if(authority.selection)objectives.push({id:optionId,requirement:'navigate',dependsOn:[searchId]});
    const record=async(objectiveId:string,phase:JournalEvent['phase'])=>{
     const nav=start&&objectiveId==='o1';
-    const update:JournalEvent={taskId,actionId:start&&!nav?2:1,objectiveId,operation:nav?'navigate':'search',objectives,phase,
+    const update:JournalEvent={taskId,actionId:objectiveId===optionId?(start?3:2):start&&!nav?2:1,objectiveId,operation:nav||objectiveId===optionId?'navigate':'search',objectives,phase,
      ...(phase==='verified'?{objectiveVerified:true as const}:{})};
     await recordSessionAttempt(update);
     if(journal&&journalScope)await journal.record(journalScope,update);
    };
    let staged=false,navVerified=false,navDispatched=false,navReserved=false,navSettled=false;
    let reserved=false,dispatched=false,verified=false;
+   let optionReserved=false,optionDispatched=false;
    const stage=async()=>{
     if(staged)return;
     if(journal&&journalScope){await journal.begin(journalScope);staged=true;await journal.stageObjectives(journalScope,objectives)}
@@ -1723,7 +1730,9 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      const liveSearch=async(operation:ScriptedSearchOperation)=>{
       const before=await (operation==='verify'?resultTab():same());
       signal.throwIfAborted();
-      const [observation]=await adapter.executeScript({target:doc,func:authority.suggestions?scriptedSiteSuggestions:scriptedSiteSearch,args:[from,authority.query,nonce,operation]});
+      const [observation]=authority.suggestions?
+       await adapter.executeScript({target:doc,func:scriptedSiteSuggestions,args:[from,authority.query,nonce,operation,authority.selection]}):
+       await adapter.executeScript({target:doc,func:scriptedSiteSearch,args:[from,authority.query,nonce,operation]});
       const after=await resultTab();signal.throwIfAborted();
       if(observation?.documentId!==doc.documentIds[0])return;
       if(operation==='verify'){
@@ -1767,6 +1776,33 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      },signal);
      if(!evidence||!verifiedRoute)throw Error('Scripted search results unverified');
      expected=verifiedRoute;
+     if(authority.selection){
+      await record(searchId,'verified');verified=true;
+      const observeChoice=async(operation:'inspect_option'|'recheck_option')=>{
+       await assertSiteAccess(from);await same();await adapter.bindDocument(doc);signal.throwIfAborted();
+       const [row]=await adapter.executeScript({target:doc,func:scriptedSiteSuggestions,args:[from,authority.query,nonce,operation,authority.selection]});
+       await same();await adapter.bindDocument(doc);signal.throwIfAborted();
+       return row?.documentId===doc.documentIds[0]&&typeof row.result==='object'?row.result.url:undefined;
+      };
+      const url=await observeChoice('inspect_option');
+      const site=url&&publicResearchUrl(url)===url?checkedSite(url,'current'):undefined;
+      if(!site){await finish('partial');return {kind:'result',message:'Suggestions appeared, but the requested title did not identify one eligible link.'}}
+      try{if(await options.reviewSite(site,false,false,false)==='search')throw Error('Alternative destination refused')}
+      catch{signal.throwIfAborted();await finish('partial');return {kind:'result',message:'Suggestions appeared. The requested link was not approved.'}}
+      if(await observeChoice('recheck_option')!==url){
+       await finish('partial');return {kind:'result',message:'The requested suggestion changed during review. No link opened.'};
+      }
+      await record(optionId,'dispatching');optionReserved=true;
+      if(await observeChoice('recheck_option')!==url)throw Error('Suggestion changed before dispatch');
+      optionDispatched=true;
+      const reached=await adapter.navigateTab(tab.id,url!);
+      if(reached?.id!==tab.id||!await waitForTab(tab.id,landed=>landed===url,signal,true)||!landing.proof)
+       throw Error('Suggestion destination unverified');
+      await record(optionId,'verified');optionReserved=false;
+      await finish('completed');
+      return {kind:'result',message:'Opened the verified suggestion “'+authority.selection+'” on this website.',
+       resourceId:await rememberReachedResource()};
+     }
     }else{
      const target=new URL(destination),source=new URL(from);
      if(target.origin!==source.origin||target.href===from||target.searchParams.size!==1)return await incomplete();
@@ -1799,6 +1835,12 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     return destination?{kind:'result',message:'Verified the search results page on this website.',resourceId:await rememberReachedResource()}:
      {kind:'result',message:authority.suggestions?'Verified fresh search suggestions on this website. Nothing was selected.':'Verified the live search results on this website.'};
    }catch{
+    if(optionReserved)await record(optionId,optionDispatched?'uncertain':'not_dispatched').catch(()=>{});
+    if(verified&&authority.selection){
+     await finish(optionDispatched?'uncertain':'partial');signal.throwIfAborted();
+     return {kind:'result',message:optionDispatched?'The suggestion may have opened. Its destination could not be verified.':
+      'Suggestions appeared, but the requested link could not be verified before opening.'};
+    }
     if(navReserved&&!navSettled)await record('o1',navDispatched?'uncertain':'not_dispatched').catch(()=>{});
     if(reserved&&!verified)await record(searchId,dispatched?'uncertain':'not_dispatched').catch(()=>{});
     const uncertain=dispatched||navReserved&&!navSettled&&navDispatched;

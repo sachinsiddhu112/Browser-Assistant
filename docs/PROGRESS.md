@@ -324,3 +324,5 @@ The existing tool registry schedules ready actions, bounded observation, or expl
 - PR #29 Phase 5 historical public pages can be selected by recorded identity or title, and reviewed reopening supports closed or navigated-away tabs with exact landing verification.
 
 - PR #29 Phase 6 adds current-page observed attribute ranking and bounded descriptive matching under existing verified catalog dispatch and review.
+
+- PR #29 Phase 7 adds reviewed exact website-suggestion selection and stronger typed summary evidence, with search and current-document discovery remaining separate.

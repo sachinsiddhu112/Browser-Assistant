@@ -8,12 +8,13 @@ export function nativeSearchAuthority(goal:string){
  if(/^(?:please )?search (?:google|you tube|youtube) for\b/i.test(clean))return;
  const site='(?:the )?(?:current|this) (?:web\\s?site|site)';
  const suggestion=new RegExp('^(?:please )?show (?:me )?(?:search )?(?:suggestions|autocomplete) for (.+?) (?:in|on|within) '+site+'$','i').exec(clean);
- const query=(suggestion?.[1]??new RegExp('^(?:please )?(?:search(?: for)?|look up) (.+?) (?:in|on|within) '+site+'$','i').exec(clean)?.[1]??
+ const selection=new RegExp('^(?:please )?select (?:the )?suggestion (?:named|titled) "([^"]{1,100})" for "([^"]{1,120})" (?:in|on|within) '+site+'$','i').exec(clean);
+ const query=(selection?.[2]??suggestion?.[1]??new RegExp('^(?:please )?(?:search(?: for)?|look up) (.+?) (?:in|on|within) '+site+'$','i').exec(clean)?.[1]??
   new RegExp('^(?:please )?(?:in|on|within) '+site+'[, ]+(?:search(?: for)?|look up) (.+)$','i').exec(clean)?.[1]??
   /^(?:please )?search (?:this|the current) (?:web\s?site|site) for (.+)$/i.exec(clean)?.[1])?.trim();
  if(!query||query.length>120||/[@<>\r\n;]|https?:|\b(?:not|never|unless|except|and then|then|and (?:open|click|play|search|find|summari[sz]e|navigate|send|submit)|password|otp|secret|api key|payment|account|login)\b/i.test(clean))return;
  if(suggestion&&/\b(?:and|or)\s+(?:select|choose|pick|click|open|press|submit)\b/i.test(query))return;
- return {query,...(suggestion?{suggestions:true as const}:{})};
+ return {query,...(suggestion||selection?{suggestions:true as const}:{}),...(selection?{selection:selection[1].trim()}:{})};
 }
 
 export type NativeSearchRoute={status:'ready';url:string}|{status:'pending'|'unavailable'};
