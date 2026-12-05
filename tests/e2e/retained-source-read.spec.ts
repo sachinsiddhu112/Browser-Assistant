@@ -276,7 +276,8 @@ test('live public smoke reopens the verified Example Domain page after closing i
   await s.run(original,'Open '+url+' in this tab');
   await approve();
   await expect(s.result).toContainText('Opened the verified website');
-  await expect(original.getByRole('heading',{name:'Example Domain'})).toBeVisible();
+  await expect(original).toHaveTitle('Example Domain');
+  await expect(original.locator('body')).toContainText('documentation examples');
   await original.close();
 
   const current=await s.context.newPage();
@@ -287,7 +288,8 @@ test('live public smoke reopens the verified Example Domain page after closing i
   await approve();
   const restored=await opening;
   await expect(restored).toHaveURL(url);
-  await expect(restored.getByRole('heading',{name:'Example Domain'})).toBeVisible();
+  await expect(restored).toHaveTitle('Example Domain');
+  await expect(restored.locator('body')).toContainText('documentation examples');
   await expect(s.outcome).toContainText('completed (1/1 verified)');
   await expect(current).toHaveURL('https://example.org/');
  }finally{await s.cleanup()}

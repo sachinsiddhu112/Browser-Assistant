@@ -3452,7 +3452,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
          expected=reached;
          landing.proof=await bindLanding(page.tabId,page);
          if(!landing.proof)return status('The selected document changed. No read ran.',needsSwitch?'uncertain':'blocked');
-         return {...status(needsSwitch?'Returned to the verified earlier page.':'The verified earlier page was already active.'),browserTabId:page.tabId};
+         return {...status(boundHistoricalReturn?'Returned to the verified page.':needsSwitch?'Returned to the verified earlier page.':'The verified earlier page was already active.'),browserTabId:page.tabId};
         }catch{signal.throwIfAborted();return status('The selected page could not be verified. No read ran and no switch was repeated.',needsSwitch?'uncertain':'blocked')}
        }
        if(!options.chatId||options.incognito||protectsInference||privateSurface()||d.candidate!==focus.target||!bound)return status('The previous search source is not eligible.','blocked');
