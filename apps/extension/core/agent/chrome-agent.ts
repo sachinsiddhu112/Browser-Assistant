@@ -850,7 +850,13 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      ...(correctNavigation?{code:'NAVIGATION_NOT_DISPATCHED' as const,correctNavigation}:{})};
    }
    landing.proof=undefined;
+   const original=site.tab==='current'&&tab.url&&tab.url!==site.url&&publicResearchUrl(tab.url)===tab.url&&
+    publicResearchUrl(site.url)===site.url&&!protectsInference&&permission?
+    await bindLanding(tab.id).catch(()=>undefined):undefined;
+   await same();signal.throwIfAborted();
+   let dispatched=false;
    try{
+    dispatched=true;
     const next=site.tab==='current'?await adapter.navigateTab(tab.id,site.url):
      await adapter.createTab(windowId,site.url);
     const verify=(target:string,landed:string)=>verifiedMailboxLanding(target,landed)||
@@ -878,7 +884,24 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     }
     await rememberReachedResource();
     return {...status('Verified destination opened.'),browserTabId:next.id};
-   }catch{signal.throwIfAborted();return status('Navigation may have occurred, but the destination could not be verified. It was not retried.','uncertain')}
+   }catch{
+    signal.throwIfAborted();
+    if(dispatched&&original){
+     // The invocation may have reached Chrome. Only observe the same tab,
+     // exact approved address and a genuinely new document.
+     const deadline=AbortSignal.any([signal,AbortSignal.timeout(1800)]);
+     try{
+      if(await waitForTab(original.tabId,url=>url===site.url,deadline,true)){
+       const proof=await checkedLanding(original.tabId);
+       if(proof&&proof.documentId!==original.documentId){
+        await rememberReachedResource();
+        return {...status('Verified the approved destination after the navigation reply was lost.'),browserTabId:proof.tabId};
+       }
+      }
+     }catch{signal.throwIfAborted()}
+    }
+    return status('Navigation may have occurred, but the destination could not be verified. It was not retried.','uncertain');
+   }
   }
   async function discoverSite(ref:string,nameKey:string,tab:TabPlacement,follow:string|undefined,onFound:(site:SiteIntent)=>NavigationOutcome|Promise<NavigationOutcome>):Promise<NavigationOutcome>{
    if(!protectsInference&&!discoveries.has(nameKey)){

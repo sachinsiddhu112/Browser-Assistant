@@ -105,3 +105,16 @@ it('normalizes unverified dependency claims even in a direct completion report',
  expect(report.objectives[1].evidence).toEqual(rows[1].evidence);
  expect(report.status).not.toBe('completed');
 });
+
+it('labels missing or stale receipts as uncertain and keeps independent verified work',()=>{
+ const base={label:'Read',requirement:'observed_page_summarized' as const,dependsOn:[],mandatory:true,
+  status:'verified' as const,revision:2,checks:1};
+ const report=outcomeReport([
+  {...base,id:'o1',evidence:{kind:'read',revision:1,attempt:1}},
+  {...base,id:'o2',evidence:{kind:'read',revision:2,attempt:1}},
+  {...base,id:'o3',dependsOn:['o1'],evidence:{kind:'action',actionId:2,observationId:'observation'}},
+ ]);
+ expect(report).toMatchObject({status:'uncertain',verified:1,required:3});
+ expect(report.objectives.map(row=>row.status)).toEqual(['uncertain','verified','invalidated']);
+ expect(outcomeReport(report.objectives,true)).toMatchObject({status:'accepted_by_user',verified:1,required:3});
+});

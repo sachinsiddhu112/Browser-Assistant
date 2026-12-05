@@ -560,7 +560,7 @@ function App(){
     },
    });
    if(result.kind==='handoff')return;
-   if(result.kind==='question')setIntentQuestion(result.message);
+   if(result.kind==='question'){setIntentQuestion(result.message);setTaskOutcome(result.outcome??null)}
    else {mailReviewGate.current=result.visibleReview;setMailAnswer({id:crypto.randomUUID(),text:result.message,visibleReview:result.visibleReview});setTaskOutcome(result.outcome??null);responseRecheck.current=result.recheckOutcome;submissionRecheck.current=result.reconcileOutcome;
     objectiveCorrection.current=result.correctOutcome}
    const pending=past?pendingQuestion(past):undefined;
@@ -832,7 +832,7 @@ function App(){
     {responseRecheck.current&&['partially_completed','uncertain'].includes(taskOutcome.status)&&
      <button type="button" className="quiet" disabled={guiding} onClick={()=>void checkOutcome('response')}>Recheck response</button>}
     {submissionRecheck.current&&<button type="button" className="quiet" disabled={guiding} onClick={()=>void checkOutcome('submission')}>Check submission</button>}
-    {['partially_completed','awaiting_user_review','uncertain'].includes(taskOutcome.status)&&
+    {['partially_completed','awaiting_user_review','needs_clarification','uncertain'].includes(taskOutcome.status)&&
      <button type="button" className="quiet" disabled={guiding} onClick={()=>{clearOutcomeActions();setTaskOutcome(outcomeReport(taskOutcome.objectives,true))}}>Accept current result</button>}
    </details>}
    {!!session?.verifiedSteps&&<p className="muted helper">{session.verifiedSteps} verified browser {session.verifiedSteps===1?'step':'steps'}{phase==='error'?'. The next step did not finish.':'.'}</p>}

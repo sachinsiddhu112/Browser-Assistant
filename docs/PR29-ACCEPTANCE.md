@@ -41,6 +41,12 @@ Section discovery accepts rendered headings and landmarks, including bounded reo
 
 The extension first uses date-qualified rendered rows and deterministic body evidence. For an already expanded or individually approved message that remains unresolved, it can ask Chrome’s on-device model to identify an application receipt and its employer from bounded excerpts. It verifies the returned excerpt indices, explicit hiring-organization field and receipt wording, and rereads the original account, thread and evidence before using the result. Unsupported or conflicting claims remain unresolved. A model cannot authorize opening messages or changing mailbox state. Coverage remains limited to inspected rows, pages and bodies.
 
+## Original Phase 9 — Completion and selective recovery
+
+Objective reports require valid evidence for verified claims, including the current revision for read evidence. Invalidated dependencies cannot contribute to a completed result, and a clarification can preserve already verified objectives. Accepting an incomplete result does not change the verified count.
+
+An exact reviewed current-tab navigation can be reconciled after a lost Chrome acknowledgement by observing the same tab and a fresh document at the approved public address. This path does not navigate again. Pending read continuation, corrected dependency binding, and transcript verification retain their existing guards. Uncertain external writes remain ineligible for replay.
+
 ## Current acceptance register (expanded review)
 
 This table is authoritative; the entries below it preserve earlier development and test evidence. “Partial” means that the listed paths are integrated, not that the full product requirement has passed. The previous known green SHA is `0397bdc3378665da8ccbcee6d4b3887f6dade614` ([Actions run 47287408402](https://github.com/sachinsiddhu112/Browser-Assistant/actions/runs/47287408402)): 160 Chromium fixtures, 633 unit and contract tests, offline staging contract fixtures, typecheck, build, and high-severity audit. For this checkout, follow [the PR checks](https://github.com/sachinsiddhu112/Browser-Assistant/pull/29/checks) and the artifact's `tested-commit.txt` / `fixture-metrics.json`. Evidence for a prior commit does not qualify a later one.

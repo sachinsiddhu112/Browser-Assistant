@@ -105,7 +105,7 @@ type CorrectedPageOutput=Extract<VerifiedObjectiveOutput,{outputKey:'page'}>;
 export type AgentRunResult=
  |{kind:'handoff';message?:never}
  |{kind:'result';message:string;private?:true;visibleReview?:VisibleApplicationReview;outcome?:TaskOutcomeReport;collection?:ChatNote['collection'];recheckOutcome?:RecheckOutcome;reconcileOutcome?:RecheckOutcome;correctOutcome?:CorrectOutcome}
- |{kind:'question';message:string;mail?:NonNullable<ChatNote['mail']>;page?:NonNullable<ChatNote['page']>};
+ |{kind:'question';message:string;outcome?:TaskOutcomeReport;mail?:NonNullable<ChatNote['mail']>;page?:NonNullable<ChatNote['page']>};
 export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
  const tools=new ExecutableToolRegistry(input.tools);
  const tabPlan=input.modelObjectives?.length?input.modelObjectives.flatMap(o=>o.authority.kind==='tab'?[{operation:o.authority.operation,count:1}]:[]):input.tabObjective?[input.tabObjective]:authorizedTabPlan(input.goal);
@@ -793,7 +793,9 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    if(/\?\s*$/.test(decision.message)&&!/^\s*(?:(?:please|can you|could you|would you)\s+)*(?:write|draft|compose|generate|create|tell me|explain|summari[sz]e)\b/i.test(decision.message)){
     state.complete('partial');
     emit({action:'ask',stage:'completion',verification:'stopped',terminalReason:'partial',durationMs:elapsed(startedAt)});
-    return {kind:'question' as const,message:decision.message};
+    const objective=state.current;
+    if(objective)outcomeOverrides.set(objective.id,{status:'needs_clarification',message:decision.message});
+    return {kind:'question' as const,message:decision.message,...(objective?{outcome:currentReport()}:{})};
    }
    if(!recover('ask','validation','INVALID_TARGET','That is not a question for the user. Draft the intended prompt or report what is unsupported.'))break;
    continue;
