@@ -264,3 +264,15 @@ it('keeps competing same-topic references ambiguous and ignores a stale selectio
  expect(resolveWorkingContext(chat,command,{now}).status).toBe('ambiguous');
  expect(resolveWorkingContext(chat,command,{now:now+6*60_000,selectedByUser:first.turns[0].id}).status).toBe('none');
 });
+
+it('filters an indirect reading reference to earlier resources with verified read evidence',()=>{
+ const resourceId=crypto.randomUUID();
+ const read=append(freshChat(),'Find indexes on this documentation page',{
+  kind:'result',result:'Found indexes',resourceId,objectiveKinds:['page_task'],outcomeKinds:[{kind:'action',status:'verified'}],
+ });
+ const chat=append(read,'Open another documentation page',{
+  kind:'result',result:'Opened the page',resourceId:crypto.randomUUID(),objectiveKinds:['navigation'],outcomeKinds:[{kind:'action',status:'verified'}],
+ });
+ const resolved=resolveWorkingContext(chat,'Return to the documentation page we were reading before; then find retries on this page',{now});
+ expect(resolved).toMatchObject({status:'selected',turn:{note:{resourceId}}});
+});

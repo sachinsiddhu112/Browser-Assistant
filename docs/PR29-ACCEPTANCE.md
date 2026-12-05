@@ -15,7 +15,7 @@ The [capability execution matrix](PR29-DETERMINISTIC-EXECUTION.md) maps the Run 
 - Run task resolves topic-qualified earlier collections against the authored topic before loading history. Same-topic collections remain ambiguous, and an unmatched topic cannot authorize a different list or a replacement search.
 - A qualified reference carries the verified collection and structural continuity only. The selected item still has to reconcile with the live source document and stable collection identity.
 - Earlier-list choices show availability, public hostname, time, size and a bounded description where eligible. The one-shot picker accepts an available numbered or uniquely named option and expires after five minutes. A new side panel requires a fresh request.
-- Evidence is tracked in the PR's exact-commit checks. General indirect semantic reference resolution and arbitrary mixed-resource context graphs remain open. Live acceptance requires an authorized isolated browser and matching provider environment.
+- Evidence is tracked in the PR's exact-commit checks. Supported indirect read references require a verified earlier read. A retained read followed by an authorized public search in another tab can target the original tab for a final mute setting using its verified page receipt. On reload, an interrupted picker explicitly asks for a fresh request and grants no selection authority. Live acceptance requires an authorized isolated browser and matching provider environment.
 
 ## Current acceptance register (expanded review)
 

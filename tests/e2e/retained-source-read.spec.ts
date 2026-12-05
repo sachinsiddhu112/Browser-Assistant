@@ -125,5 +125,46 @@ test('historical return-and-read uses the chosen document, and cancel or same-UR
   await expect(s.result).not.toContainText('Beta retry details.');
   await expect(s.outcome).toContainText('completed (3/3 verified)');
   await expect.poll(s.active).toBe('https://example.com/alpha');
+
+  await s.run(current,goal);
+  await expect(choices.getByRole('button',{name:/Alpha reference/})).toBeEnabled();
+  await s.panel.reload();
+  await expect(s.panel.getByText('The earlier-reference choice was interrupted.',{exact:false})).toBeVisible();
+  await expect(choices).toHaveCount(0);
+  await expect(current).toHaveURL('https://example.com/start');
+ }finally{await s.cleanup()}
+});
+
+test('a retained document stays the setting target after a verified search in another tab',async()=>{
+ const s=await setup(path=>path==='/catalog'?
+  '<main><h1>Catalog</h1><a href="/article">First article</a><h2>Storage limits</h2><p>Accounts have ten slots.</p><p>Expired slots are reusable.</p></main>':
+  '<main><h1>Article</h1></main>');
+ try{
+  await s.context.route('https://www.youtube.com/results?**',route=>route.fulfill({contentType:'text/html',body:'<main>Tutorials</main>'}));
+  const catalog=await s.open('/catalog');
+  const opening=s.context.waitForEvent('page');
+  await s.run(catalog,'Open the first item on this page in a new tab');
+  const article=await opening;
+  await expect(article).toHaveURL('https://example.com/article');
+  await expect(s.result).toContainText('Opened First article');
+
+  await s.panel.evaluate(()=>{
+   Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{availability:async()=> 'available',
+    create:async()=>({destroy(){},prompt:async(raw:string)=>{
+     if(JSON.parse(raw).instruction!=='Summarize the visible document')throw Error('Unexpected inference');
+     return JSON.stringify({points:['Accounts have ten slots.','Expired slots are reusable.']});
+    }})}});
+  });
+  const search=s.context.waitForEvent('page');
+  await s.run(article,'Return to the original source tab, summarize the section about Storage limits in two points; then search YouTube for tutorials about that section in a new tab; then mute the original tab.');
+  const destination=await search;
+  await expect(destination).toHaveURL('https://www.youtube.com/results?search_query=Storage%20limits%20tutorials');
+  await expect(s.outcome).toContainText('completed (4/4 verified)');
+  await expect.poll(s.active).toBe(destination.url());
+  const settings=await s.panel.evaluate(async urls=>{
+   const tabs=await chrome.tabs.query({currentWindow:true});
+   return urls.map(url=>tabs.find(tab=>tab.url===url)?.mutedInfo?.muted??false);
+  },[catalog.url(),article.url(),destination.url()]);
+  expect(settings).toEqual([true,false,false]);
  }finally{await s.cleanup()}
 });

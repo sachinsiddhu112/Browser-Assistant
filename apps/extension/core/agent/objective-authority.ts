@@ -28,7 +28,7 @@ type SourceAuthority=
  | {kind:'repository_open'}
  | {kind:'tab_headings'}
  | {kind:'heading_comparison'}
- | {kind:'tab';operation:TabObjective['operation'];requiresVerifiedResource?:true}
+ | {kind:'tab';operation:TabObjective['operation'];requiresVerifiedResource?:true;originalResource?:true}
  | {kind:'draft'}
  | {kind:'summary';count?:number;heading?:string;sectionPosition?:number;paragraphsOnly?:true}
  | {kind:'page_discovery';query:string}

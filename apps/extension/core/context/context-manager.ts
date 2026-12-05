@@ -119,7 +119,9 @@ export function resolveWorkingContext(chat:WorkingChat,input:string,options:Work
  const reference=retained?.kind==='historical'?retained.target:input;
  const topic=qualifier?termTokens(qualifier.topic):[];
  if(qualifier&&!topic.length)return {status:'none',intent,candidates:[]};
- const query=terms(reference).filter(term=>retained?.kind!=='historical'||!['page','tab','site','website','original'].includes(term));
+ const priorRead=retained?.kind==='historical'&&/\b(?:we|i) (?:were|was) reading (?:before|earlier)\b/i.test(reference);
+ const query=terms(reference).filter(term=>retained?.kind!=='historical'||
+  !['page','tab','site','website','original',...(priorRead?['were','was','reading']:[])].includes(term));
  const named=namedItemIntent(input);
  const current=qualifier?false:named?.kind==='bound'?structuredReference.scope==='current_page':currentPage.test(reference);
  const historic=structuredReference.scope==='historical_collection'||previous.test(reference);
@@ -137,6 +139,8 @@ export function resolveWorkingContext(chat:WorkingChat,input:string,options:Work
   const evidence=retained?.kind==='historical'?terms(turn.input):[...terms(turn.input),...terms(turn.note?.result??'')];
   const matches=query.filter(word=>evidence.includes(word)).length;
   if(retained?.kind==='historical'&&(!turn.note?.resourceId||matches!==query.length))return [];
+  if(priorRead&&(!turn.note?.objectiveKinds?.includes('page_task')||
+     !turn.note.outcomeKinds?.some(outcome=>outcome.status==='verified')))return [];
   const earlier=historic||matches>0;
   if(intent==='clarification_answer'&&(!question||turn.id!==question.id&&turn.resumes!==question.id||turn.note?.kind!=='question'))return [];
   if(intent==='reference_previous_item'&&(!collection||!earlier&&!current&&turn.id!==latest?.id))return [];

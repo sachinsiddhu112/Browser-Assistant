@@ -15,7 +15,7 @@ Phase 1 item interpretation now normalizes action, label or description, page or
 
 Phase 2 schedules typed inputs as active resources, inactive sources, or independent reads, and revalidates them before a browser effect. Undo and response observation use receipts tied to the original change or send. Corrected read inputs resolve against current producer revisions while retaining verified independent prerequisites. Section-derived public searches still require approval of the exact query.
 
-Phase 4 now grounds supported topic-qualified prior-list references before looking up history. The reference picker accepts explicit choices, shows live availability, and releases expired choices without dispatch.
+Phase 4 now grounds supported topic-qualified prior-list references before looking up history. The reference picker accepts explicit choices, shows live availability, and releases expired or interrupted choices without dispatch. A retained document can remain the exact target of a final mute after a typed search opens another tab.
 
 ## 0.11.0 — Adaptive ordered plans and local inbox lookup
 

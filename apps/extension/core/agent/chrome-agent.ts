@@ -1066,6 +1066,22 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    };
   let verifiedSearchSection:Extract<VerifiedObjectiveOutput,{outputKey:'read_page'}>|undefined;
   let verifiedSearchTab:Extract<VerifiedObjectiveOutput,{outputKey:'tab'}>|undefined;
+  async function originalSettingsTab(output:Extract<VerifiedObjectiveOutput,{outputKey:'page'}>){
+   try{
+    const page=output.page;
+    if(options.incognito||protectsInference||page.windowId!==windowId||(await same()).id===page.tabId)return;
+    const tab=await adapter.getTab(page.tabId),url=tab.url;
+    if(tab.id!==page.tabId||tab.windowId!==windowId||tab.active||tab.pendingUrl||tab.status!=='complete'||
+       !url||publicResearchUrl(url)!==url||privateInferenceSurface(url)||page.sourceKey!==await referenceKey(url)||
+       !await canReadPublicSection(url))return;
+    const doc=await adapter.bindDocument({tabId:page.tabId,documentIds:[page.documentId]});
+    const fresh=await adapter.getTab(page.tabId);
+    await same();
+    if(doc.tabId===page.tabId&&doc.documentIds.length===1&&doc.documentIds[0]===page.documentId&&
+       fresh.id===page.tabId&&fresh.windowId===windowId&&fresh.url===url&&!fresh.active&&!fresh.pendingUrl&&fresh.status==='complete')
+     return {...fresh,id:page.tabId,url};
+   }catch{signal.throwIfAborted()}
+  }
   async function canReadPublicSection(url:string){
    await assertTabOriginAllowed({url},true);
    await assertSiteAccess(url);
@@ -2491,6 +2507,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
      }
      const operation=inferred?.find(o=>o.id===consumerId)?.authority;
      const separate=operation?.kind==='search'?operation.section:undefined;
+     if(role==='inactive_source'&&operation?.kind==='tab'&&operation.originalResource&&output.outputKey==='page')
+      return !!await originalSettingsTab(output);
      if(role==='inactive_source'&&separate?.targetTabProducer&&output.outputKey==='read_page'&&output.objectiveId===separate.producer){
       const target=await same();
       // The second typed input is independently resolved as the actual
@@ -3818,6 +3836,25 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       const tab=await same();
       signal.throwIfAborted();
       const dependency=tabDependency;
+      if(focus?.authority.kind==='tab'&&focus.authority.originalResource){
+       if(dependency?.outputKey!=='page'||d.operation!==focus.authority.operation||
+          (d.operation!=='mute'&&d.operation!=='unmute'))return status('The original tab is not verified. Nothing changed.','blocked');
+       const before=await originalSettingsTab(dependency);
+       if(!before)return status('The original tab changed. Nothing changed.','blocked');
+       signal.throwIfAborted();
+       const afterValue=d.operation==='mute';
+       try{
+        await adapter.setMuted(before.id,afterValue);
+        const after=await originalSettingsTab(dependency);
+        if(after?.mutedInfo?.muted===afterValue){
+         const previous=before.mutedInfo?.muted;
+         await captureChange(typeof previous==='boolean'?{tabId:before.id,url:before.url,documentId:dependency.page.documentId,
+          property:'muted',before:previous,after:afterValue}:null).catch(()=>{});
+         return status(afterValue?'Original tab muted':'Original tab unmuted');
+        }
+       }catch{signal.throwIfAborted()}
+       return status('The original tab setting could not be verified. It was not repeated.','uncertain');
+      }
       const valid=()=>dependency?resourceOutputIsCurrent(dependency):same().then(()=>true);
       const conditionalMatch=async()=>{
        if(!conditionalSetting)return true;

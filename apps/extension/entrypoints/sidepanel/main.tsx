@@ -436,7 +436,9 @@ function App(){
      setIntentQuestion('Which earlier result list do you mean? Name the search or open the result list again.');
      return;
     }
+    await noteChat({kind:'result',result:'The earlier-reference choice was interrupted. Run the original request again to get fresh choices.'});
     const selection=await withApproval(()=>pickReference(choices,signal));
+    await noteChat({kind:'result',result:selection?'A reference was chosen. Any interrupted work requires a fresh request.':'The earlier-reference choice ended. No action ran.'});
     signal.throwIfAborted();
     if(!selection){setIntentQuestion('No earlier list was chosen. No action ran.');return;}
     const stored=await browser.storage.session.get(chatKey(window.id));
@@ -492,7 +494,9 @@ function App(){
     if(!choices.some(choice=>choice.available)){
      setIntentQuestion('Which earlier page do you mean? Name it or open its tab first. No tab was switched.');return;
     }
+    await noteChat({kind:'result',result:'The earlier-reference choice was interrupted. Run the original request again to get fresh choices.'});
     const selection=await withApproval(()=>pickReference(choices,signal));
+    await noteChat({kind:'result',result:selection?'A reference was chosen. Any interrupted work requires a fresh request.':'The earlier-reference choice ended. No action ran.'});
     signal.throwIfAborted();
     if(!selection){setIntentQuestion('No earlier page was chosen. No tab was switched.');return;}
     const stored=WorkingChat.safeParse((await browser.storage.session.get(chatKey(window.id)))[chatKey(window.id)]);

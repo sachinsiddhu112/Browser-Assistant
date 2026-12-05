@@ -222,6 +222,11 @@ export class ObjectiveOutputStore{
    if(pages.length!==2||pages[0].windowId!==pages[1].windowId||pages[0].tabId===pages[1].tabId)return;
    return inputs.map(output=>({output,role:'independent_read'}));
   }
+  if(authority.kind==='tab'&&authority.originalResource){
+   const [output]=inputs;
+   if(inputs.length!==1||output?.outputKey!=='page')return;
+   return [{output,role:'inactive_source'}];
+  }
   const section=authority.kind==='search'?authority.section:undefined;
   const isolated=section?.targetTabProducer;
   const source=isolated&&inputs.find(output=>output.objectiveId===section.producer);

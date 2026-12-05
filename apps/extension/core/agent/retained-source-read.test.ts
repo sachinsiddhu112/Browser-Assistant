@@ -76,3 +76,13 @@ it('extends the selected historical page into a bounded graph without changing s
   'Return to the earlier documentation tab; then list the first two links; then open GitHub',
  ])expect(retainedSourceReadIntent(command)).toBeUndefined();
 });
+
+it('binds a final original-tab setting to the restored page after a search in another tab',()=>{
+ const intent=retainedSourceReadIntent('Return to the React documentation tab, summarize the second section in two points; then search YouTube for tutorials about that section in a new tab; then mute the original tab.');
+ expect(intent).toBeDefined();
+ const graph=retainedSourceReadGraph(intent!,'site-1');
+ expect(graph.at(-1)).toMatchObject({
+  authority:{kind:'tab',operation:'mute',originalResource:true},
+  dependsOn:['o3','o1'],input:{type:'objective_output',objectiveId:'o1',revision:1,outputKey:'page'},
+ });
+});

@@ -1,7 +1,7 @@
 import {readOnlyContinuationObjective} from '../context/read-only-continuation';
 import type {NavigationSource} from '../context/navigation-provenance';
 import {bindObjectiveAuthority,localObjectiveProposal,objectiveInputs,type BoundObjective} from './objective-authority';
-import type {ObjectiveOutputReference} from '@browser-assistant/shared';
+import {objectiveClauseMask,type ObjectiveOutputReference} from '@browser-assistant/shared';
 
 /** Keep the historical reference separate from the ordinary read operands.
  * A query about a topic is never evidence that a different tab was intended. */
@@ -28,9 +28,11 @@ export function retainedSourceReadIntent(goal:string){
 /** A retained resource is not a general grant. Reuse the canonical binder
  * for independently authored clauses, with a closed set of consumers. */
 function retainedTail(clause:string):BoundObjective[]|undefined{
- const proposal=localObjectiveProposal(clause);
+ const suffix=/[;,]\s*(?:then\s+)?(mute|unmute) the original (?:tab|page|documentation tab)[.!?]*$/i.exec(objectiveClauseMask(clause)??'');
+ const core=suffix?clause.slice(0,suffix.index):clause;
+ const proposal=localObjectiveProposal(core);
  if(proposal){
-  const bound=bindObjectiveAuthority(proposal,clause,()=>undefined);
+  const bound=bindObjectiveAuthority(proposal,core,()=>undefined);
   const isRead=(step:BoundObjective)=>step.authority.kind==='summary'||step.authority.kind==='page_discovery'||step.authority.kind==='list';
   if(bound.length!==proposal.length||bound.length>5||!isRead(bound[0])||bound.some((step,index)=>{
    if(isRead(step))return !!step.independentReadAfter;
@@ -42,6 +44,14 @@ function retainedTail(clause:string):BoundObjective[]|undefined{
    const terminal=bound.at(-1)?.authority;
    return !(a.kind==='tab'&&a.operation==='new'&&terminal?.kind==='search'&&terminal.section?.targetTabProducer===step.id);
   }))return;
+  if(suffix){
+   const last=bound.at(-1)!;
+   if(last.authority.kind!=='search'||!last.authority.section||
+      !(last.authority.placement==='new'||last.authority.section.targetTabProducer))return;
+   return [...bound,{id:'o'+(bound.length+1),requirement:'tab',dependsOn:[last.id],
+    source:clause.slice(suffix.index+1).trim(),
+    authority:{kind:'tab',operation:suffix[1].toLowerCase()==='mute'?'mute':'unmute',originalResource:true}}];
+  }
   return bound;
  }
  // Avoid interpreting an unsupported compound suffix as a literal topic.
@@ -73,7 +83,7 @@ export function retainedSourceReadGraph(intent:Intent,candidate:string):BoundObj
    const a=step.authority;
    const authority=a.kind==='search'&&a.section?{...a,section:{...a.section,producer:id(a.section.producer),
     ...(a.section.targetTabProducer?{targetTabProducer:id(a.section.targetTabProducer)}:{})}}:a;
-   const readsOriginal=!index||a.kind==='summary'||a.kind==='page_discovery'||a.kind==='list'||a.kind==='item'||a.kind==='named_item';
+   const readsOriginal=!index||a.kind==='tab'&&a.originalResource||a.kind==='summary'||a.kind==='page_discovery'||a.kind==='list'||a.kind==='item'||a.kind==='named_item';
    const input=step.input?ref(step.input):readsOriginal?source:undefined;
    const additionalInputs=(step.additionalInputs??[]).map(ref);
    if(readsOriginal&&input!==source)additionalInputs.push(source);
