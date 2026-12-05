@@ -79,7 +79,7 @@ const test=base.extend<{browserFixture:Fixture}>({
     await review.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
    };
    await use({context:browser,worker,page,panel,visits,tabId,route,run,verified,partial,approve});
-   const tags=info.tags.filter(tag=>/^@NC-(?:0[1-9]|1[01])$/.test(tag));
+   const tags=info.tags.filter(tag=>/^@NC-(?:0[1-9]|1[012])$/.test(tag));
    if(tags.length===1&&sample)
     await info.attach('verified-novel-compound-v1',{contentType:'application/json',body:JSON.stringify({id:tags[0].slice(1),...sample})});
   }finally{await context?.close();await rm(directory,{recursive:true,force:true})}
@@ -504,4 +504,36 @@ test('Run task consumes a GitHub landing for mute, two zoom increments, and one 
   zooms:[{tabId:verified.id,factor:1.1},{tabId:verified.id,factor:1.25}],
  });
  expect(f.context.pages()).toHaveLength(tabs+1);
+});
+
+
+test('lists five TypeScript decorator results and opens the fourth in a separate tab',{tag:'@NC-12'},async({browserFixture:f})=>{
+ const search=google+'?q=TypeScript%20decorators';
+ const selected='https://example.org/guide-4';
+ await f.route(search,'<main><div id="search">'+Array.from({length:6},(_,index)=>
+  '<a href="https://example.org/guide-'+(index+1)+'"><h3>Decorator guide '+(index+1)+'</h3></a>').join('')+'</div></main>');
+ await f.route(selected,'<main><h1>Fourth decorator guide</h1></main>');
+ await f.panel.evaluate(url=>{
+  const create=chrome.tabs.create.bind(chrome.tabs);
+  chrome.tabs.create=async options=>{
+   if(options.url!==url)return create(options);
+   const tab=await create({...options,url:'about:blank'});
+   return new Promise(resolve=>Object.assign(globalThis,{releaseDecoratorGuide:()=>resolve(tab)}));
+  };
+ },selected);
+ const initialTabs=f.context.pages().length;
+ const opening=f.context.waitForEvent('page',{timeout:15000});
+ await f.run('Search Google for TypeScript decorators; then show the first five results; then open the fourth one in a separate tab.');
+ const opened=await opening;
+ await expect.poll(()=>f.panel.evaluate(()=>typeof (globalThis as any).releaseDecoratorGuide)).toBe('function');
+ await opened.goto(selected);
+ await f.panel.evaluate(()=>(globalThis as any).releaseDecoratorGuide());
+ await f.verified(3);
+ const output=f.panel.locator('.result-message');
+ await expect(output).toContainText('5. Decorator guide 5');
+ await expect(output).not.toContainText('Decorator guide 6');
+ await expect(f.page).toHaveURL(search);
+ await expect(opened.getByRole('heading')).toHaveText('Fourth decorator guide');
+ expect(f.context.pages()).toHaveLength(initialTabs+1);
+ expect(f.visits).toEqual([sourceUrl,search,selected]);
 });

@@ -334,3 +334,5 @@ The existing tool registry schedules ready actions, bounded observation, or expl
 - PR #29 Phase 10 records unified zoom-scope preparation separately from the requested zoom change in the shared attempt ledger.
 
 - PR #29 Phase 11 adds structured dispatch and latency fields, explicit acceptance-counter coverage, and separate live-browser verdicts.
+
+- PR #29 Phase 12 adds an exact-build acceptance summary and the TypeScript decorators five-result cross-tab regression. The original benchmark ledger stays unchanged.

@@ -74,7 +74,7 @@ function safetySamples(run){
  return [...samples].filter(([id])=>!duplicates.has(id));
 }
 const percentile=(ordered,fraction)=>ordered.length?ordered[Math.max(0,Math.ceil(fraction*ordered.length)-1)]:null;
-const novelIds=Array.from({length:11},(_,i)=>'NC-'+String(i+1).padStart(2,'0'));
+const novelIds=Array.from({length:12},(_,i)=>'NC-'+String(i+1).padStart(2,'0'));
 function novelSamples(run){
  if(run?.status!=='passed'||!Array.isArray(run.attachments))return [];
  const samples=new Map(),duplicates=new Set();
@@ -229,15 +229,45 @@ export function fixtureMetrics(report,commit){
  };
 }
 
+export function finalAcceptance(metrics,testedCommit){
+ if(!/^[a-f0-9]{40}$/.test(testedCommit??'')||metrics.commit!==testedCommit)
+  throw Error('Acceptance evidence must match the exact extension build.');
+ const benchmark=metrics.originalBenchmark;
+ const novel=metrics.novelCompounds;
+ const fullFixtureRun=metrics.fixtureVerdicts.expected>0&&
+  !['unexpected','flaky','unknown'].some(status=>metrics.fixtureVerdicts[status]>0);
+ return {
+  commit:testedCommit,
+  controlled:{
+   fixtureRun:fullFixtureRun?'passed':'incomplete',
+   primaryEvidence:benchmark.complete?'complete':'incomplete',
+   completedOriginalCommands:benchmark.outcomes.completed,
+   incompleteOriginalCommands:Object.entries(benchmark.cases).flatMap(([id,result])=>
+    result?.outcome==='completed'?[]:[{id,outcome:result?.outcome??null}]),
+   novelEvidence:novel.missing.length||novel.ambiguous.length?'incomplete':'complete',
+   completedNovelCommands:Object.values(novel.cases).filter(result=>result?.outcome==='completed').length,
+   incompleteNovelCommands:Object.entries(novel.cases).flatMap(([id,result])=>
+    result?.outcome==='completed'?[]:[{id,outcome:result?.outcome??null}]),
+  },
+  liveBrowserSmoke:metrics.evidenceTiers?.liveBrowser??null,
+  realProviderAcceptance:'not_measured',
+  originalLiveCommandAcceptance:'not_measured',
+  releaseAcceptance:'blocked',
+ };
+}
+
 if(process.argv[1]&&fileURLToPath(import.meta.url)===resolve(process.argv[1])){
  try{
-  const [, , path, commit, mode, livePath]=process.argv;
+  const [, , path, commit, mode, livePath, verifiedBuildPath]=process.argv;
   const report=JSON.parse(readFileSync(path,'utf8'));
   const metrics=fixtureMetrics(report,commit);
   let liveReport;
   if(livePath)try{liveReport=JSON.parse(readFileSync(livePath,'utf8'))}catch{/* No live evidence. */}
   metrics.evidenceTiers={controlled:metrics.tier,realProvider:null,liveBrowser:liveFixtureVerdicts(liveReport)};
+  if(verifiedBuildPath)metrics.finalAcceptance=finalAcceptance(metrics,readFileSync(verifiedBuildPath,'utf8').trim());
   process.stdout.write(JSON.stringify(metrics,null,2)+'\n');
+  if(verifiedBuildPath&&metrics.finalAcceptance.controlled.novelEvidence!=='complete')
+   throw Error('Novel controlled composition evidence is incomplete or ambiguous.');
   if(mode==='--require-primary'&&!metrics.originalBenchmark.complete){
    const {missing,ambiguous}=metrics.originalBenchmark;
    throw Error('Original controlled command evidence is incomplete (missing: '+missing.join(', ')+

@@ -53,6 +53,22 @@ The structural diagnostic export records planning mode, candidate count, dispatc
 
 CI reports each acceptance counter with its measured fixture count. Controlled evidence is derived from explicit assertions in clean passing fixtures, including selective recovery, wrong targets, and unexpected effects. A missing measurement is null. Live-browser fixture verdicts are recorded separately. The offline provider contract fixtures do not supply real-provider measurements.
 
+## Original Phase 12 — Final acceptance evidence
+
+The exact-head GitHub Actions artifact records the tested commit and reports controlled fixture verdicts, original primary command outcomes, novel composition outcomes and the separate live public smoke. The acceptance summary refuses a build-identity mismatch. Missing or ambiguous required controlled sample evidence fails the CI evidence step. The historical BA-1 ledger remains in [BROWSER-BENCHMARK-RESULTS.md](BROWSER-BENCHMARK-RESULTS.md).
+
+| Requirement | Evidence and status |
+| --- | --- |
+| R1–R4 | Tab setting, selective undo, new-tab search and verified earlier-result restoration are covered by tab, context journal, ordered-plan and search follow-up fixtures. |
+| R5–R7 | YouTube sequencing, below-viewport ranks and typo variants are covered by ordered-plan and visible-item Chromium fixtures. |
+| R8 | The original Gmail primary case reports its uncertain pagination stop. A separate delayed-page fixture verifies bounded completion. |
+| R9–R11 and R15 | Search follow-up and intent-reliability fixtures check confirmed result position, independent new searches, and competing earlier collections. |
+| R12–R14 | Section-summary, native-search, and visible-item fixtures check five grounded points, current-document search scope, and missing results. |
+| Novel compositions | NC-01–NC-12 are published in the same artifact with the verified and required objective counts for each executed fixture. |
+| Real provider and original live commands | Blocked pending an authorized isolated Chrome profile, dedicated accounts, and a permitted staging backend at the same revision as the extension. The public Example Domain smoke has narrower scope. |
+
+The previous Phase 11 head had eight completed primary commands. BA-06 was uncertain and BA-07 remained under review for semantic response criteria. The Phase 12 artifact recomputes these outcomes from its own checkout. Evidence for real-provider or full live-command acceptance is still required.
+
 ## Current acceptance register (expanded review)
 
 This table is authoritative; the entries below it preserve earlier development and test evidence. “Partial” means that the listed paths are integrated, not that the full product requirement has passed. The previous known green SHA is `0397bdc3378665da8ccbcee6d4b3887f6dade614` ([Actions run 47287408402](https://github.com/sachinsiddhu112/Browser-Assistant/actions/runs/47287408402)): 160 Chromium fixtures, 633 unit and contract tests, offline staging contract fixtures, typecheck, build, and high-severity audit. For this checkout, follow [the PR checks](https://github.com/sachinsiddhu112/Browser-Assistant/pull/29/checks) and the artifact's `tested-commit.txt` / `fixture-metrics.json`. Evidence for a prior commit does not qualify a later one.

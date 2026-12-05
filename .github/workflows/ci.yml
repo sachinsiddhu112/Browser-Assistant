@@ -56,7 +56,7 @@ jobs:
         run: xvfb-run -a pnpm exec playwright test --reporter=line,html,json
       - name: Summarize fixture evidence
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
-        run: node tools/fixture-metrics.mjs test-results/fixture-report.json "$(git rev-parse HEAD)" --require-primary live-browser-report.json > fixture-metrics.json
+        run: node tools/fixture-metrics.mjs test-results/fixture-report.json "$(git rev-parse HEAD)" --require-primary live-browser-report.json tested-commit.txt > fixture-metrics.json
       - run: pnpm audit --audit-level high
         if: always()
       - uses: actions/upload-artifact@v4

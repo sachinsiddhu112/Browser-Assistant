@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {fixtureMetrics} from './fixture-metrics.mjs';
+import {finalAcceptance,fixtureMetrics} from './fixture-metrics.mjs';
 
 test('counts outcomes and attempts without treating successful safety stops as successful browser tasks',()=>{
  const report={suites:[{suites:[{specs:[
@@ -182,4 +182,18 @@ test('reports measured acceptance coverage without assigning zero to uninstrumen
  assert.deepEqual(output.acceptanceCoverage.metrics.successfulSelectiveRecoveries,{measuredFixtures:1,total:1});
  assert.deepEqual(output.acceptanceCoverage.metrics.duplicateEffects,{measuredFixtures:0,total:null});
  assert.doesNotMatch(JSON.stringify(output),/must not leave/);
+});
+
+
+test('final acceptance requires matching build identity and preserves evidence-tier gaps',()=>{
+ const commit='a'.repeat(40);
+ const metrics=fixtureMetrics({suites:[{specs:[{title:'Fixture',tests:[{status:'expected',results:[{status:'passed'}]}]}]}]},commit);
+ assert.throws(()=>finalAcceptance(metrics,'b'.repeat(40)),/exact extension build/);
+ const acceptance=finalAcceptance(metrics,commit);
+ assert.equal(acceptance.controlled.fixtureRun,'passed');
+ assert.equal(acceptance.controlled.primaryEvidence,'incomplete');
+ assert.equal(acceptance.controlled.incompleteOriginalCommands.length,10);
+ assert.equal(acceptance.realProviderAcceptance,'not_measured');
+ assert.equal(acceptance.originalLiveCommandAcceptance,'not_measured');
+ assert.equal(acceptance.releaseAcceptance,'blocked');
 });
