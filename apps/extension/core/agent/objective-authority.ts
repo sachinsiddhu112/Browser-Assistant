@@ -546,7 +546,7 @@ function bindObjectiveEntries(entries:readonly WireObjective[],goal:string,bindS
    }
   }
   if(capability==='navigate'){
-   const destination=groundedDestination(clause);
+   const destination=contextualOrdinal(clause)?undefined:groundedDestination(clause);
    if(destination&&!reviewedResultClause.test(clause)&&!destination.follow&&typeof args.destination==='string'&&
     normalize(args.destination)===normalize(destination.reference)&&args.placement===destination.tab&&
     (destination.tab==='current'||newTabs<3)){
@@ -776,8 +776,8 @@ export function localObjectiveProposal(goal:string):WireObjective[]|undefined{
   const tab=objectiveTabAuthority(command);
   const named=namedItemAuthority(command);
   const reviewed=reviewedResultClause.exec(command);
-  const destination=reviewed?null:groundedDestination(command);
   const ordinal=contextualOrdinal(command);
+  const destination=reviewed||ordinal?undefined:groundedDestination(command);
   const count=listAuthority(command);
   const summary=summaryAuthority(source);
   const discovery=pageDiscoveryAuthority(command);

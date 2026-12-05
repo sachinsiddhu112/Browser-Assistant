@@ -201,6 +201,7 @@ describe('novel compound command acceptance (local authority and dependency cont
   ['Summarize the third section in four points; then unmute this tab','summarize_page,tab','read_page'],
   ['Search Google for Rust lifetime elision; then find Handbook on this page','catalog_search,summarize_page','page'],
   ['Search YouTube for Berlin tram sounds; then play the second video; then find Credits on this page','catalog_search,play_media,summarize_page','page,playback_page'],
+  ['Search Google for TypeScript decorators; then show the first five results; then open the fourth one in a separate tab.','catalog_search,list_items,open_link','page,collection'],
   ['Search Google for CSS anchor positioning; then list the first three results; then open the second result','catalog_search,list_items,open_link','page,collection'],
   ['Open GitHub in this tab; then find Changelog in this document; then zoom in','navigate,summarize_page,tab','page,read_page'],
   ['Open a blank tab; then mute this tab; then zoom out','tab,tab,tab','tab,tab'],
