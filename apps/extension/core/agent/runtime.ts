@@ -794,7 +794,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
     state.complete('partial');
     emit({action:'ask',stage:'completion',verification:'stopped',terminalReason:'partial',durationMs:elapsed(startedAt)});
     const objective=state.current;
-    if(objective)outcomeOverrides.set(objective.id,{status:'needs_clarification',message:decision.message});
+    if(objective)outcomeOverrides.set(objective.id,{status:'needs_clarification'});
     return {kind:'question' as const,message:decision.message,...(objective?{outcome:currentReport()}:{})};
    }
    if(!recover('ask','validation','INVALID_TARGET','That is not a question for the user. Draft the intended prompt or report what is unsupported.'))break;
