@@ -148,3 +148,26 @@ it('rejects a same-tab catalog restoration receipt whose selected rank was not w
  await rememberNavigation(storage,1,identity,source,destination,rankKeys,receipt);
  expect(await resolveNavigationSource(storage,1,chatId,destination)).toMatchObject({engine:'public_catalog',receipt,rankKeys});
 });
+
+it('walks verified document edges to an explicitly requested earlier search without substituting a route',async()=>{
+ const chatId=crypto.randomUUID();
+ const data:Record<string,unknown>={[chatKey(1)]:{id:chatId}};
+ const storage={get:async(keys:string[])=>Object.fromEntries(keys.map(k=>[k,data[k]])),
+  set:async(items:Record<string,unknown>)=>{Object.assign(data,structuredClone(items))}};
+ const search={tabId:1,url:'https://www.google.com/search?q=TypeScript',documentId:'search'};
+ const guide={tabId:2,url:'https://example.com/guide',documentId:'guide'};
+ const article={tabId:3,url:'https://example.org/article',documentId:'article'};
+ const identity=()=>({chatId,taskId:crypto.randomUUID(),objectiveId:'o2',actionId:2});
+ const collectionId=crypto.randomUUID();
+ const receipt={operation:'open_link' as const,placement:'new' as const,rank:1,itemKey:'a'.repeat(64),objectiveRevision:1};
+ await rememberNavigation(storage,1,identity(),search,guide,undefined,{...receipt,collectionId});
+ await rememberNavigation(storage,1,identity(),guide,article,undefined,receipt);
+ expect(await resolveNavigationSource(storage,1,chatId,article)).toMatchObject({engine:'page',sourceTabId:guide.tabId});
+ const returned=await resolveNavigationSource(storage,1,chatId,article,Date.now(),'google');
+ expect(returned).toMatchObject({engine:'google',sourceTabId:1,sourceDocumentId:'search',receipt:{collectionId}});
+ expect(returned?.path).toHaveLength(2);
+ expect(await resolveNavigationSource(storage,1,chatId,article,Date.now(),'youtube')).toBeUndefined();
+ expect(await resolveNavigationSource(storage,1,chatId,{...article,documentId:'reloaded'},Date.now(),'google')).toBeUndefined();
+ await rememberNavigation(storage,1,identity(),{...guide,documentId:'replacement'},article,undefined,receipt);
+ expect(await resolveNavigationSource(storage,1,chatId,article,Date.now(),'google')).toBeUndefined();
+});

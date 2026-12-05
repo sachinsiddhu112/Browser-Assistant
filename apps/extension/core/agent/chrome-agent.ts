@@ -969,16 +969,20 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    }catch{/* Optional metadata cannot erase a verified browser effect. */}
   }
   let pendingItemNavigation:{actionId:number;objectiveId:string;source:PageProof;destination:PageProof;ranks?:readonly string[];receipt:NavigationReceipt}|undefined;
-  async function stageItemNavigation(source:PageProof,verifiedDestination:PageProof|undefined,item:BoundItem,witnessedRanks?:readonly string[]){
+  async function stageItemNavigation(source:PageProof,verifiedDestination:PageProof|undefined,item:BoundItem,witnessedRanks?:readonly string[],verifiedList?:PresentedCollection){
    const action=lastSessionDispatch;
    if(!verifiedDestination||!options.chatId||options.incognito||protectsInference||!action?.objectiveId||
       action.operation!=='open_link'&&action.operation!=='play_media'||!restorableSearch(source.url)&&!restorablePublicPage(source.url))return;
    try{
     const destination=await bindLanding(verifiedDestination.tabId,verifiedDestination);
     if(!destination||privateInferenceSurface(destination.url)||privateMailbox(destination.url))return;
+    const itemKey=await itemIdentity(item);
+    const list=verifiedList??saved;
+    const collectionId=list?.tabId===source.tabId&&list.documentId===source.documentId&&
+     list.sourceKey===await referenceKey(source.url)&&list.items.some(candidate=>candidate.identity===itemKey)?list.id:undefined;
     pendingItemNavigation={actionId:action.actionId,objectiveId:action.objectiveId,source,destination,ranks:witnessedRanks,
      receipt:{operation:action.operation,placement:source.tabId===destination.tabId?'current':'new',
-      rank:item.position,itemKey:await itemIdentity(item),objectiveRevision:action.objectiveRevision??1}};
+      rank:item.position,itemKey,...(collectionId?{collectionId}:{}),objectiveRevision:action.objectiveRevision??1}};
    }catch{/* Optional metadata cannot erase an independently verified effect. */}
   }
   async function checkedReturnSite(source:NavigationSource|undefined){
@@ -2292,7 +2296,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     if(options.incognito||!options.chatId||protectsInference||!expected.url||privateSurface())return {kind:'result',message:'No eligible previous search resource is available. Nothing was opened.'};
     const doc=await adapter.bindDocument({tabId:expected.id});
     const current=await same();
-    const source=await resolveNavigationSource(browser.storage.session,windowId,options.chatId,{tabId:current.id,url:current.url!,documentId:doc.documentIds[0]});
+    const source=await resolveNavigationSource(browser.storage.session,windowId,options.chatId,{tabId:current.id,url:current.url!,documentId:doc.documentIds[0]},Date.now(),restoreSelection?.sourceScope);
     if(retainedRead?.kind==='provenance'&&!eligibleRetainedSource(source,retainedRead.scope))
      return {kind:'result',message:'The earlier source tab is not verified for this read. Reopen the intended source and ask for the read there. No tab was switched.'};
     if(!source||!matchesNavigationSourceScope(source,restoreSelection?.sourceScope)||restoreSelection?.action==='play'&&source.engine!=='youtube')return {kind:'result',message:'I couldn’t verify the previous source for this page. Return to the source page manually; nothing was opened.'};
@@ -3409,7 +3413,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        const tab=await same();
        if(!tab.url)return status('The source tab changed.','blocked');
        const doc=await adapter.bindDocument(bound);
-       const verified=await resolveNavigationSource(browser.storage.session,windowId,options.chatId,{tabId:tab.id,url:tab.url,documentId:doc.documentIds[0]});
+       const verified=await resolveNavigationSource(browser.storage.session,windowId,options.chatId,{tabId:tab.id,url:tab.url,documentId:doc.documentIds[0]},Date.now(),restoreSelection?.sourceScope);
        const site=await checkedReturnSite(verified);
        if(!verified||!plannedReturn||!sameNavigationSource(plannedReturn,verified)||!site||site.url!==candidate.site.url)return status('The previous search source is no longer verified. Nothing opened.','blocked');
        await assertSiteAccess(site.url);await same();signal.throwIfAborted();
@@ -3421,7 +3425,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
         if(review==='search')return status('No alternative address is eligible. Nothing opened.','blocked');
         const current=await same();
         const exact=await adapter.bindDocument(doc);
-        const proof=current.url&&await resolveNavigationSource(browser.storage.session,windowId,options.chatId,{tabId:current.id,url:current.url,documentId:exact.documentIds[0]});
+        const proof=current.url&&await resolveNavigationSource(browser.storage.session,windowId,options.chatId,{tabId:current.id,url:current.url,documentId:exact.documentIds[0]},Date.now(),restoreSelection?.sourceScope);
         if(!proof||proof.engine!=='public_catalog'||!sameNavigationSource(verified,proof))
          return status('The reviewed previous page is no longer verified. Nothing opened.','blocked');
         await assertSiteAccess(site.url);
@@ -3464,7 +3468,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
         try{
          const current=await same(),exact=await adapter.bindDocument(doc);
          const latest=current.url&&await resolveNavigationSource(browser.storage.session,windowId,options.chatId,
-          {tabId:current.id,url:current.url,documentId:exact.documentIds[0]});
+          {tabId:current.id,url:current.url,documentId:exact.documentIds[0]},Date.now(),restoreSelection?.sourceScope);
          if(!latest||!sameNavigationSource(verified,latest)||!await eligible())
           return status('The original tab changed or is no longer accessible.','blocked');
          await same();await adapter.bindDocument(doc);signal.throwIfAborted();
@@ -3598,7 +3602,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       const ranks=place==='current'&&replayableCatalogUrl(source.url)?await witnessedCatalog(items):undefined;
       const outcome=await navigate(site,true);
       if(outcome.status!=='verified')return outcome;
-      await stageItemNavigation(source,landing.proof,item,ranks);
+      await stageItemNavigation(source,landing.proof,item,ranks,dependencyCollection);
       const message='Opened '+(item.kind==='search_result'?'Visible search result '+item.position+': ':'')+item.title+' '+(place==='new'?'in a new tab.':'in this tab.');
       return /\b(?:then|after that|and)\b/i.test(goal)&&!searchScope?.result&&!focus&&!liveOrdinal?{...outcome,summary:message}:{...outcome,summary:message,finalResult:message,contextualTargetVerified:contextualItem===item.id?true:undefined};
      },
@@ -3638,7 +3642,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        verifiedPlaybackPage={tabId:tab.id,url:playerTab.url,documentId:player.documentIds[0]};
        if(reached.id!==verifiedPlaybackPage.tabId||reached.url!==verifiedPlaybackPage.url)
         return status('The selected video page changed before playback could be verified.','uncertain');
-       await stageItemNavigation(source,verifiedPlaybackPage,item);
+       await stageItemNavigation(source,verifiedPlaybackPage,item,undefined,dependencyCollection);
        const message=playback==='muted'?'The video is playing muted. Unmute it on YouTube to listen.':'Selected video is playing.';
        return {...status(message),finalResult:message,browserTabId:tab.id,contextualTargetVerified:contextualItem===item.id?true:undefined};
       }catch{

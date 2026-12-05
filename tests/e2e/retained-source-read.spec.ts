@@ -168,3 +168,35 @@ test('a retained document stays the setting target after a verified search in an
   expect(settings).toEqual([true,false,false]);
  }finally{await s.cleanup()}
 });
+
+test('an explicitly requested earlier search binds across two related public page opens',async()=>{
+ const s=await setup(path=>path==='/catalog'?
+  '<main><h1>Catalog</h1><a href="/article">First article</a></main>':
+  '<main><h1>Article</h1></main>');
+ try{
+  const sourceUrl='https://www.google.com/search?q=TypeScript';
+  let searchRequests=0;
+  await s.context.route('https://www.google.com/search?**',route=>{
+   searchRequests++;
+   return route.fulfill({contentType:'text/html',body:
+    '<main><div id="search"><a href="https://example.com/catalog"><h3>Catalog</h3></a><a href="https://example.com/guide"><h3>Guide</h3></a></div></main>'});
+  });
+  const source=await s.context.newPage();await source.goto(sourceUrl);
+  const catalogOpening=s.context.waitForEvent('page');
+  await s.run(source,'Open first result on this page in a new tab');
+  const catalog=await catalogOpening;
+  await expect(catalog).toHaveURL('https://example.com/catalog');
+  await expect(s.result).toContainText('Opened');
+  const articleOpening=s.context.waitForEvent('page');
+  await s.run(catalog,'Open the first item on this page in a new tab');
+  const article=await articleOpening;
+  await expect(article).toHaveURL('https://example.com/article');
+  await expect(s.result).toContainText('Opened First article');
+
+  await s.run(article,'Return to the earlier Google results and open the second result');
+  await expect(source).toHaveURL('https://example.com/guide');
+  await expect(s.outcome).toContainText('completed (2/2 verified)');
+  await expect(article).toHaveURL('https://example.com/article');
+  expect(searchRequests).toBe(1);
+ }finally{await s.cleanup()}
+});

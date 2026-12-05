@@ -17,6 +17,8 @@ Phase 2 schedules typed inputs as active resources, inactive sources, or indepen
 
 Phase 4 now grounds supported topic-qualified prior-list references before looking up history. The reference picker accepts explicit choices, shows live availability, and releases expired or interrupted choices without dispatch. A retained document can remain the exact target of a final mute after a typed search opens another tab.
 
+Phase 5 adds bounded traversal of verified navigation edges for explicit returns to an earlier public search. The return is revalidated at dispatch and preserves a live search tab without rerunning the query.
+
 ## 0.11.0 — Adaptive ordered plans and local inbox lookup
 
 Initial planning receives a coarse browser-view type. Verified steps run without further model calls. The executor requests a bounded replacement plan on classified deviations (invalid plan, external tab change, or an unexpected destination), reporting completed and remaining action identifiers without URLs, text or private page contents. It does not automatically retry opaque browser failures. Literal typed/search values and verified target/permission checks are retained; descriptive page operations can be rephrased within the original goal.

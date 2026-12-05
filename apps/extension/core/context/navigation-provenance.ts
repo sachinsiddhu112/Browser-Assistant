@@ -40,7 +40,7 @@ const fingerprint=z.string().regex(/^[0-9a-f]{64}$/);
 const ranks=z.array(fingerprint).min(1).max(12).refine(keys=>new Set(keys).size===keys.length);
 const navigationReceipt=z.object({
  operation:z.enum(['open_link','play_media']),placement:z.enum(['current','new']),
- rank:z.number().int().min(1).max(100_000),itemKey:fingerprint,objectiveRevision:z.number().int().min(1).max(20),
+ rank:z.number().int().min(1).max(100_000),itemKey:fingerprint,collectionId:z.string().uuid().optional(),objectiveRevision:z.number().int().min(1).max(20),
 }).strict();
 export type NavigationReceipt=z.infer<typeof navigationReceipt>;
 const schema=z.object({chatId:z.string().uuid(),taskId:z.string().uuid(),objectiveId:z.string().regex(/^o[1-9]\d?$/),
@@ -63,7 +63,8 @@ type SearchSource=NonNullable<ReturnType<typeof restorableSearch>>&{sourceTabId?
 type GeneralSource={engine:'page';sourceKey:string;sourceTabId:number;sourceDocumentId:string};
 export type PublicCatalogSource={engine:'public_catalog';url:string;rankKeys:readonly string[];sourceDocumentId:string};
 type BoundNavigationReceipt=NavigationReceipt&Pick<Row,'taskId'|'objectiveId'|'actionId'|'createdAt'>;
-export type NavigationSource=(SearchSource|GeneralSource|PublicCatalogSource)&{receipt?:BoundNavigationReceipt};
+type SourceScope=NonNullable<ReturnType<typeof returnAndSelect>>['sourceScope'];
+export type NavigationSource=(SearchSource|GeneralSource|PublicCatalogSource)&{receipt?:BoundNavigationReceipt;path?:readonly string[]};
 export function matchesNavigationSourceScope(source:NavigationSource,scope:NonNullable<ReturnType<typeof returnAndSelect>>['sourceScope']){
  return !scope||(scope==='public_search'?source.engine==='google'||source.engine==='youtube':source.engine===scope);
 }
@@ -71,7 +72,8 @@ export function matchesNavigationSourceScope(source:NavigationSource,scope:NonNu
  * address. A new record for another source or another action is not the
  * provenance originally authorized for this turn. */
 export function sameNavigationSource(a:NavigationSource,b:NavigationSource){
- if(a.engine!==b.engine||a.sourceDocumentId!==b.sourceDocumentId)return false;
+ if(a.engine!==b.engine||a.sourceDocumentId!==b.sourceDocumentId||
+    JSON.stringify(a.path??[])!==JSON.stringify(b.path??[]))return false;
  if(a.engine==='page'){
   if(b.engine!=='page'||a.sourceTabId!==b.sourceTabId||a.sourceKey!==b.sourceKey)return false;
  }else if(a.engine==='public_catalog'){
@@ -82,7 +84,7 @@ export function sameNavigationSource(a:NavigationSource,b:NavigationSource){
  if(!x||!y)return x===y;
  return x.taskId===y.taskId&&x.objectiveId===y.objectiveId&&x.objectiveRevision===y.objectiveRevision&&
   x.actionId===y.actionId&&x.createdAt===y.createdAt&&x.operation===y.operation&&
-  x.placement===y.placement&&x.rank===y.rank&&x.itemKey===y.itemKey;
+  x.placement===y.placement&&x.rank===y.rank&&x.itemKey===y.itemKey&&x.collectionId===y.collectionId;
 }
 
 export function restorablePublicPage(raw:string){
@@ -134,25 +136,48 @@ export async function rememberNavigation(storage:Storage,windowId:number,identit
  const row=schema.parse({...identity,tabId:destination.tabId,...(source.tabId!==destination.tabId?{sourceTabId:source.tabId}:{}),...(safe?{sourceUrl:safe.url}:rankKeys?.success?{sourceUrl:replaySource,rankKeys:rankKeys.data}:{sourceKey:await referenceKey(source.url)}),sourceDocumentId:source.documentId,
   destinationKey:await referenceKey(destination.url),destinationDocumentId:destination.documentId,createdAt:Date.now(),...(receipt?{receipt}:{})});
  const parsed=z.array(schema).max(16).safeParse(stored[key]);
- const previous=parsed.success?parsed.data.filter(r=>r.chatId===identity.chatId&&r.tabId!==row.tabId):[];
+ const previous=parsed.success?parsed.data.filter(r=>r.chatId===identity.chatId&&!(r.tabId===row.tabId&&r.destinationDocumentId===row.destinationDocumentId)):[];
  await storage.set({[key]:[...previous,row].slice(-16)});
 }
-export async function resolveNavigationSource(storage:Storage,windowId:number,chatId:string,current:Page,now=Date.now()):Promise<NavigationSource|undefined>{
+export async function resolveNavigationSource(storage:Storage,windowId:number,chatId:string,current:Page,now=Date.now(),scope?:SourceScope):Promise<NavigationSource|undefined>{
  const key=navigationProvenanceKey(windowId),ck=chatKey(windowId),stored=await storage.get([key,ck]);
  if(!matchesChat(stored[ck],chatId))return;
  const parsed=z.array(schema).max(16).safeParse(stored[key]);
  if(!parsed.success)return;
- const hash=await referenceKey(current.url);
- const rows=parsed.data.filter(r=>r.chatId===chatId&&r.tabId===current.tabId&&r.destinationDocumentId===current.documentId&&
-  r.destinationKey===hash&&now>=r.createdAt&&now-r.createdAt<=ttl);
- if(rows.length!==1)return;
- const row=rows[0];
+ if(scope&&privateInferenceSurface(current.url))return;
+ const rows=parsed.data.filter(r=>r.chatId===chatId&&now>=r.createdAt&&now-r.createdAt<=ttl);
+ let cursor={tabId:current.tabId,documentId:current.documentId,key:await referenceKey(current.url)};
+ const visited=new Set<string>(),path:string[]=[];
+ // Only a scoped return may walk past the immediate predecessor. Every
+ // traversed edge binds the exact document and carries a verified receipt.
+ for(let depth=0;depth<8;depth++){
+  const matches=rows.filter(r=>r.tabId===cursor.tabId&&r.destinationDocumentId===cursor.documentId&&r.destinationKey===cursor.key);
+  if(matches.length!==1)return;
+  const row=matches[0];
+  const edge=await referenceKey(JSON.stringify(row));
+  if(visited.has(edge))return;
+  visited.add(edge);
+  path.push(edge);
+  const source=navigationSource(row,depth===0?current.url:undefined);
+  if(source&&matchesNavigationSourceScope(source,scope)){
+   if(depth===0)return source;
+   if(!row.receipt)return;
+   return {...source,path};
+  }
+  if(!scope||!row.receipt)return;
+  const sourceKey=row.sourceKey??(row.sourceUrl?await referenceKey(row.sourceUrl):undefined);
+  if(!sourceKey)return;
+  cursor={tabId:row.sourceTabId??row.tabId,documentId:row.sourceDocumentId,key:sourceKey};
+ }
+}
+
+function navigationSource(row:Row,destinationUrl:string|undefined):NavigationSource|undefined{
  const evidence=row.receipt?{receipt:{...row.receipt,taskId:row.taskId,objectiveId:row.objectiveId,actionId:row.actionId,createdAt:row.createdAt}}:{};
  if(row.sourceKey&&row.sourceTabId!==undefined)return {
   engine:'page',sourceKey:row.sourceKey,sourceTabId:row.sourceTabId,sourceDocumentId:row.sourceDocumentId,...evidence,
  };
  if(row.rankKeys&&row.sourceUrl&&row.sourceTabId===undefined&&replayableCatalogUrl(row.sourceUrl)&&
-    restorablePublicPage(current.url)&&row.sourceUrl!==current.url)
+    destinationUrl&&restorablePublicPage(destinationUrl)&&row.sourceUrl!==destinationUrl)
   return {engine:'public_catalog',url:row.sourceUrl,rankKeys:row.rankKeys,sourceDocumentId:row.sourceDocumentId,...evidence};
  const source=row.sourceUrl?restorableSearch(row.sourceUrl):undefined;
  if(!source)return;
