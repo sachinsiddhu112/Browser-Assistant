@@ -1,5 +1,5 @@
 import {correctedReadChain} from '../context/read-only-continuation';
-import {SECTION_LINK_OPERATION,ZOOM_SETTINGS_OPERATION} from '../context/contracts';
+import {SECTION_LINK_OPERATION,ZOOM_SETTINGS_OPERATION,MEDIA_NAVIGATION_OPERATION} from '../context/contracts';
 import {BrowserResourceOutput,SubmissionReceipt,type SubmittedTurnEvidence,type AgentContext,type AgentDecision,type VerifiedObjectiveOutput} from '@browser-assistant/shared';
 import {ObjectiveOutputStore,type ObjectiveResourceRole,matchesReadOutputCriteria,requiresSameReadSource,sameReadSource,matchesAllocatedTab} from './objective-output-store';
 import {ExecutableToolRegistry,type ToolHandlers,type ToolOutcome as Outcome,type NavigationCorrection} from './tool-registry';
@@ -18,7 +18,7 @@ import {evaluateOutcomes,outcomeReport,type OutcomeCheck,type PromptResponseChec
  type TaskOutcomeReport,type ObjectiveOutcome} from './outcomes';
 
 export class InvalidAgentDecision extends Error {}
-type AuxiliaryDispatch='verified'|'not_dispatched'|'uncertain';
+export type AuxiliaryDispatch='verified'|'not_dispatched'|'uncertain';
 export type DiscoveryScroll=(dispatch:()=>Promise<AuxiliaryDispatch>,kind?:'catalog_page')=>Promise<AuxiliaryDispatch>;
 type ListRead={observationId:string;titles:readonly string[];positions?:readonly number[];collection?:ChatNote['collection']};
 type ListVerification={
@@ -88,6 +88,7 @@ type Input={
  navigationTargets?:readonly string[];
  candidates():AgentContext['candidates'];
  decide(context:AgentContext,signal:AbortSignal,reason:InferenceReason):Promise<AgentDecision>;
+ preparePlayback?(decision:Extract<AgentDecision,{kind:'play_media'}>,dispatch:(effect:()=>Promise<AuxiliaryDispatch>)=>Promise<AuxiliaryDispatch>):Promise<Outcome|undefined>;
  prepareZoom?(decision:Extract<AgentDecision,{kind:'tab'}>,dispatch:(effect:()=>Promise<AuxiliaryDispatch>)=>Promise<AuxiliaryDispatch>):Promise<Outcome|undefined>;
  tools:ToolHandlers;
  progress(message:string):void;
@@ -879,28 +880,34 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   input.progress('Working on step '+actions+': '+kind.replace('_',' '));
   await input.checkpoint({history,inFlight:true});
   const objectiveId=state.current?.id;
-  if(decision.kind==='tab'&&decision.operation.startsWith('zoom_')&&input.prepareZoom){
+  const playbackPrerequisite=decision.kind==='play_media'&&input.preparePlayback;
+  const zoomPrerequisite=decision.kind==='tab'&&decision.operation.startsWith('zoom_')&&input.prepareZoom;
+  let transitionedToPlayer=false;
+  if(playbackPrerequisite||zoomPrerequisite){
    const setupJournal=input.journal,taskId=input.taskId;
    let reserved=false;
-   const setup=await input.prepareZoom(decision,async effect=>{
+   const dispatchPrerequisite=async(effect:()=>Promise<AuxiliaryDispatch>):Promise<AuxiliaryDispatch>=>{
     if(!setupJournal||!taskId||!objectiveId||reserved||!await validateScheduledInputs())return 'not_dispatched';
     input.signal.throwIfAborted();
     reserved=true;
-    const event={taskId,actionId:sequence,objectiveId,operation:ZOOM_SETTINGS_OPERATION,
+    const event={taskId,actionId:sequence,objectiveId,operation:playbackPrerequisite?MEDIA_NAVIGATION_OPERATION:ZOOM_SETTINGS_OPERATION,
      objectives:state.objectives.map(({id,requirement,dependsOn})=>({id,requirement,dependsOn}))};
     await setupJournal({...event,phase:'dispatching'});
-    emit({action:'tab',stage:'execution',verification:'not_attempted',dispatchState:'dispatching',objectiveId},'deterministic');
+    emit({action:kind,stage:'execution',verification:'not_attempted',dispatchState:'dispatching',objectiveId},'deterministic');
     let phase:AuxiliaryDispatch='not_dispatched';
     try{if(!input.signal.aborted){phase='uncertain';phase=await effect()}}
     finally{
      await setupJournal({...event,phase});
-     emit({action:'tab',stage:'verification',objectiveId,dispatchState:phase,
+     emit({action:kind,stage:'verification',objectiveId,dispatchState:phase,
       verification:phase==='verified'?'verified':phase==='uncertain'?'uncertain':'stopped',
       sideEffect:phase==='verified'?'confirmed':phase==='uncertain'?'possible':'none'},'deterministic');
      sequence++;
     }
+    transitionedToPlayer=!!playbackPrerequisite&&phase==='verified';
     return phase;
-   });
+   };
+   const setup=decision.kind==='play_media'?await input.preparePlayback!(decision,dispatchPrerequisite):
+    await input.prepareZoom!(decision as Extract<AgentDecision,{kind:'tab'}>,dispatchPrerequisite);
    if(setup){
     await input.checkpoint({history,inFlight:setup.status==='uncertain'});
     return result(setup.summary,setup.status==='uncertain'?'UNVERIFIED':'POLICY_BLOCKED');
@@ -918,7 +925,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
     sideEffect:phase==='uncertain'?'possible':phase==='not_dispatched'?'none':
      ['resolve_item','mail_find','mail_preview','wait'].includes(kind)?'none':undefined});
   };
-  if(!await validateScheduledInputs()){
+  if(!transitionedToPlayer&&!await validateScheduledInputs()){
    await input.checkpoint({history,inFlight:false});
    return result('The verified tab or page changed before dispatch. No dependent action ran.','BROWSER_CONTEXT_CHANGED');
   }
@@ -928,7 +935,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   if(input.signal.aborted){await journalPhase('not_dispatched');input.signal.throwIfAborted()}
   // Reserving the attempt may yield to browser changes or revoked access.
   // Nothing reached the handler yet: settle a failed recheck as no dispatch.
-  if(schedule.length){
+  if(schedule.length&&!transitionedToPlayer){
    let current=false;
    try{current=await validateScheduledInputs()}catch{/* Invalid input never reaches the executor. */}
    if(!current||input.signal.aborted){

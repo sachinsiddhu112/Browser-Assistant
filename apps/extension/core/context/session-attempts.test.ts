@@ -248,3 +248,19 @@ it('records zoom scope setup once without crediting the enclosing tab objective'
  ledger.record({...factor,phase:'verified',objectiveVerified:true});
  expect(ledger.snapshot().attempts.map(row=>row.objectiveVerified)).toEqual([undefined,true]);
 });
+
+it('does not let player arrival verify playback or authorize a consumer',()=>{
+ const ledger=new SessionAttempts(scope);
+ const objectives=[{id:'o1',requirement:'play_media',dependsOn:[]},{id:'o2',requirement:'summarize_page',dependsOn:['o1']}];
+ const arrival=attempt({operation:'media_navigation',objectives});
+ ledger.record(arrival);
+ expect(()=>ledger.record({...arrival,phase:'verified',objectiveVerified:true})).toThrow(/Invalid media navigation/);
+ ledger.record({...arrival,phase:'verified'});
+ expect(()=>ledger.record({...arrival,actionId:2,objectiveRevision:2})).toThrow(/limit/);
+ const child={...arrival,actionId:3,objectiveId:'o2',operation:'page_summary'};
+ expect(()=>ledger.record(child)).toThrow(/required objective/);
+ const play={...arrival,actionId:2,operation:'play_media'};
+ ledger.record(play);
+ ledger.record({...play,phase:'verified',objectiveVerified:true});
+ expect(()=>ledger.record(child)).not.toThrow();
+});

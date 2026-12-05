@@ -249,6 +249,17 @@ test('BA-20/25: resolves page items, searches YouTube without autoplay and verif
    await expect(site).toHaveURL('https://www.youtube.com/watch?v=44444444444');
    await expect(panel.locator('.task-outcome summary')).toContainText('completed (1/1 verified)');
    expect(loads.slice(beforeWatch)).toEqual(['44444444444']);
+   const attempts=await panel.evaluate(async()=>{
+    const key='assistant.dispatch.attempts.'+(await chrome.windows.getCurrent()).id;
+    return (await chrome.storage.session.get(key))[key].attempts;
+   });
+   const phases=attempts.filter((row:{operation:string})=>['media_navigation','play_media'].includes(row.operation));
+   expect(phases).toMatchObject([
+    {operation:'media_navigation',phase:'verified'},
+    {operation:'play_media',phase:'verified',objectiveVerified:true},
+   ]);
+   expect(phases[0].objectiveVerified).toBeUndefined();
+   expect(phases[0].actionId).toBeLessThan(phases[1].actionId);
   }
   expect(await panel.evaluate(()=>(globalThis as any).rankModelCreates)).toBe(0);
   await panel.evaluate(()=>Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{availability:async()=> 'unavailable'}}));

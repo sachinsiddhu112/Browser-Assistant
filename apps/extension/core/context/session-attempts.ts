@@ -1,4 +1,4 @@
-import {MAX_ACTIONS,MAX_SECTION_LINKS,SECTION_LINK_OPERATION,ZOOM_SETTINGS_OPERATION,canTransition,validateJournalEvent,type JournalEvent,type TaskScope} from './contracts';
+import {MAX_ACTIONS,MAX_SECTION_LINKS,SECTION_LINK_OPERATION,ZOOM_SETTINGS_OPERATION,MEDIA_NAVIGATION_OPERATION,canTransition,validateJournalEvent,type JournalEvent,type TaskScope} from './contracts';
 
 type SessionAttempt=Pick<JournalEvent,'taskId'|'objectiveId'|'actionId'|'operation'|'phase'> & {
  objectiveRevision:number;objectiveVerified?:true;
@@ -9,6 +9,7 @@ const singleDispatch=new Set(['tab','undo_tab','navigate','search','youtube_sear
 const neverReplayAcrossRevision=new Set(['tab','undo_tab','draft','send_prompt','select_option','expand','tab_close','mail_next','mail_thread_open','reviewed_video_navigate','reviewed_media_play']);
 // These receipts account for intermediate browser effects, not the enclosing read.
 const auxiliaryDispatch=new Map<string,{requirements:readonly string[];limit:number}>([
+ [MEDIA_NAVIGATION_OPERATION,{requirements:['play_media'],limit:1}],
  [ZOOM_SETTINGS_OPERATION,{requirements:['tab'],limit:1}],
  [SECTION_LINK_OPERATION,{requirements:['summarize_page'],limit:MAX_SECTION_LINKS}],
  ['discovery_scroll',{requirements:['list_items','summarize_page'],limit:2}],
@@ -100,7 +101,7 @@ export class SessionAttempts {
     throw Error('An outdated action identity cannot dispatch. No action ran.');
    if(auxiliary&&[...this.attempts.values()].filter(row=>
     row.operation===event.operation&&row.objectiveId===event.objectiveId&&
-    (event.operation==='mail_native_search'||event.operation===ZOOM_SETTINGS_OPERATION||row.objectiveRevision===revision)).length>=auxiliary.limit)
+    (event.operation==='mail_native_search'||event.operation===ZOOM_SETTINGS_OPERATION||event.operation===MEDIA_NAVIGATION_OPERATION||row.objectiveRevision===revision)).length>=auxiliary.limit)
     throw Error(event.operation===SECTION_LINK_OPERATION?'The section navigation limit was reached. No page was opened.':
      'The auxiliary action limit was reached. No operation was attempted.');
    if((current||event.operation!=='tab'&&event.operation!=='undo_tab')&&singleDispatch.has(event.operation)&&[...this.attempts.values()].some(row=>

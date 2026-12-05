@@ -111,6 +111,7 @@ export function validateObjectiveSpecs(objectives:readonly ObjectiveSpec[]){
  }
  return seen;
 }
+export const MEDIA_NAVIGATION_OPERATION='media_navigation';
 export const ZOOM_SETTINGS_OPERATION='tab_zoom_settings';
 export const SECTION_LINK_OPERATION='section_link_open';
 export const MAX_SECTION_LINKS=2;
@@ -123,6 +124,8 @@ export function validateJournalEvent(scope:TaskScope,event:JournalEvent){
  !['dispatching','not_dispatched','verified','uncertain'].includes(event.phase))throw new Error('Invalid action journal event.');
  const seen=validateObjectiveSpecs(event.objectives);
  if(event.objectiveId&&!seen.has(event.objectiveId))throw new Error('Invalid journal objective reference.');
+ if(event.operation===MEDIA_NAVIGATION_OPERATION&&(!event.objectiveId||event.objectiveVerified||
+  event.objectives.find(o=>o.id===event.objectiveId)?.requirement!=='play_media'))throw new Error('Invalid media navigation journal scope.');
  if(event.operation===ZOOM_SETTINGS_OPERATION&&(!event.objectiveId||event.objectiveVerified||
   event.objectives.find(o=>o.id===event.objectiveId)?.requirement!=='tab'))throw new Error('Invalid zoom setup journal scope.');
  if(event.operation===SECTION_LINK_OPERATION&&(!event.objectiveId||event.objectiveVerified||

@@ -2632,6 +2632,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    let sectionJourney:{objectiveId:string;visited:Set<string>;hops:number;dependency?:VerifiedResource;page?:PageProof}|undefined;
    let activeReadResource:VerifiedResource|undefined;
    const sectionSearchRequested=()=>!numberedTabRead&&!retainedRead&&focus?.authority.kind==='summary'&&!!focus.authority.heading&&!focus.authority.paragraphsOnly&&/^\s*(?:please\s+)?(?:find|locate)\s/i.test(focus.source);
+   let playbackPreparation:{item:BoundItem;source:PageProof;player:PageProof;observation:string}|undefined;
    let verifiedPlaybackPage:{tabId:number;url:string;documentId:string}|undefined;
    type VerifiedResource=Exclude<VerifiedObjectiveOutput,{outputKey:'collection'}>;
    let tabDependency:VerifiedResource|undefined;
@@ -2683,6 +2684,43 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    };
    const result=await runBrowserAgent({
     signal,goal,taskId,navigationTargets,tabObjective:tabCapability,modelObjectives:inferred,initialSequence:resumed?.previousActionId,
+    preparePlayback:async(d,dispatch)=>{
+      playbackPreparation=undefined;
+      const tab=await same(),item=items.find(x=>x.id===d.element);
+      const exactPlayback=contextualOrdinal(focus?.source??goal)?.action==='play'||/\b(?:play|watch|listen)\b/i.test(goal);
+      if(tab.url&&bound&&item&&!selected&&!selectionInvalid&&exactPlayback)await bindDirectItem(item,tab,'play',d.observation);
+      if(!tab.url||!bound||!item||item.kind!=='video'||!exactPlayback||selectionInvalid||!selected||selected.id!==item.id||selected.action!=='play')
+       return status('No eligible video matched the request. Nothing played.','blocked');
+      const media=mediaDestination(item);
+      if(!media||!await recheckItem(item,tab,d.observation))return status('The visible video changed. Nothing played.','blocked');
+      await assertSiteAccess(item.url);
+      if(!await options.reviewDraft({origin:new URL(item.url).origin,label:item.title,text:'',operation:'play'}))
+       return status('Playback was cancelled. Nothing played.','blocked');
+      if(!await recheckItem(item,tab,d.observation))return status('The approved video changed. Nothing played.','blocked');
+      if(focus?.authority.kind==='named_item'&&focus.authority.fromList){
+       const receipt=dependencyCollection;
+       const matched=receipt&&await reconcilePresentedPhrase(receipt,focus.authority.title,
+        {tabId:tab.id,url:tab.url,documentId:bound.documentIds[0]},items,focus.authority.match??'title');
+       if(!matched||!('item' in matched)||matched.item?.id!==item.id)
+        return status('The video changed in the verified list. Nothing played.','blocked');
+      }
+      await assertSiteAccess(item.url);
+      await same();signal.throwIfAborted();
+      const source={tabId:tab.id,url:tab.url,documentId:bound.documentIds[0]};
+      let player:PageProof|undefined;
+      const phase=await dispatch(async()=>{
+       await assertSiteAccess(item.url);
+       if(!await recheckItem(item,tab,d.observation))return 'not_dispatched';
+       await same();signal.throwIfAborted();
+       try{await adapter.navigateTab(tab.id,item.url)}catch{/* Only the original tab can prove arrival. */}
+       if(!await waitForTab(tab.id,media.accept,signal,true))return 'uncertain';
+       player=await checkedLanding(tab.id);
+       return player&&player.documentId!==source.documentId?'verified':'uncertain';
+      });
+      if(phase!=='verified'||!player)return status(phase==='not_dispatched'?'The approved video changed. Nothing played.':
+       'Could not verify that the approved video opened. No playback request was sent.',phase==='not_dispatched'?'blocked':'uncertain');
+      playbackPreparation={item,source,player,observation:d.observation};
+    },
     prepareZoom:async(d,dispatch)=>{
      zoomPreparation=undefined;
      const tab=await same();
@@ -3833,46 +3871,26 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       return /\b(?:then|after that|and)\b/i.test(goal)&&!searchScope?.result&&!focus&&!liveOrdinal?{...outcome,summary:message}:{...outcome,summary:message,finalResult:message,contextualTargetVerified:contextualItem===item.id?true:undefined};
      },
      play_media:async d=>{
-      const tab=await same(),item=items.find(x=>x.id===d.element);
-      const exactPlayback=contextualOrdinal(focus?.source??goal)?.action==='play'||/\b(?:play|watch|listen)\b/i.test(goal);
-      if(tab.url&&bound&&item&&!selected&&!selectionInvalid&&exactPlayback)await bindDirectItem(item,tab,'play',d.observation);
-      if(!tab.url||!bound||!item||item.kind!=='video'||!exactPlayback||selectionInvalid||!selected||selected.id!==item.id||selected.action!=='play')
-       return status('No eligible video matched the request. Nothing played.','blocked');
-      const media=mediaDestination(item);
-      if(!media||!await recheckItem(item,tab,d.observation))return status('The visible video changed. Nothing played.','blocked');
-      await assertSiteAccess(item.url);
-      if(!await options.reviewDraft({origin:new URL(item.url).origin,label:item.title,text:'',operation:'play'}))
-       return status('Playback was cancelled. Nothing played.','blocked');
-      if(!await recheckItem(item,tab,d.observation))return status('The approved video changed. Nothing played.','blocked');
-      if(focus?.authority.kind==='named_item'&&focus.authority.fromList){
-       const receipt=dependencyCollection;
-       const matched=receipt&&await reconcilePresentedPhrase(receipt,focus.authority.title,
-        {tabId:tab.id,url:tab.url,documentId:bound.documentIds[0]},items,focus.authority.match??'title');
-       if(!matched||!('item' in matched)||matched.item?.id!==item.id)
-        return status('The video changed in the verified list. Nothing played.','blocked');
-      }
-      await assertSiteAccess(item.url);
-      await same();signal.throwIfAborted();
-      const source={tabId:tab.id,url:tab.url,documentId:bound.documentIds[0]};
+      const prepared=playbackPreparation;
+      playbackPreparation=undefined;
+      if(!prepared||prepared.item.id!==d.element||prepared.observation!==d.observation)
+       return status('No verified playback destination was reserved. Nothing played.','blocked');
+      const {item,source,player}=prepared;
+      const current=await bindLanding(player.tabId,player);
+      if(!current)return status('The approved video page changed. Nothing played.','blocked');
+      await assertSiteAccess(current.url);
       try{
-       await adapter.navigateTab(tab.id,item.url);
-       if(!await waitForTab(tab.id,media.accept))return status('Could not verify that the approved video opened.','uncertain');
-       const playerTab=await same(),player=await adapter.bindDocument({tabId:tab.id});
-       if(!playerTab.url||playerTab.id!==tab.id||!media.accept(playerTab.url))
-        return status('The selected video page changed before playback could be verified.','uncertain');
-       const playback=await verifyMediaPlayback(item,player,same,signal);
+       const doc=await adapter.bindDocument({tabId:player.tabId,documentIds:[player.documentId]});
+       const playback=await verifyMediaPlayback(item,doc,same,signal);
        if(playback==='uncertain')return status('Video opened, but playback was not verified. Press Play on the video.','uncertain');
        if(playback==='autoplay-blocked')return status('The video page opened, but Chrome blocked autoplay. Press Play on the video.','uncertain');
-       await adapter.bindDocument(player);
-       const reached=await same();
-       verifiedPlaybackPage={tabId:tab.id,url:playerTab.url,documentId:player.documentIds[0]};
-       if(reached.id!==verifiedPlaybackPage.tabId||reached.url!==verifiedPlaybackPage.url)
-        return status('The selected video page changed before playback could be verified.','uncertain');
+       verifiedPlaybackPage=await bindLanding(player.tabId,player);
+       if(!verifiedPlaybackPage)return status('The selected video page changed before playback could be verified.','uncertain');
        await stageItemNavigation(source,verifiedPlaybackPage,item,undefined,dependencyCollection);
        const message=playback==='muted'?'The video is playing muted. Unmute it on YouTube to listen.':'Selected video is playing.';
-       return {...status(message),finalResult:message,browserTabId:tab.id,contextualTargetVerified:contextualItem===item.id?true:undefined};
+       return {...status(message),finalResult:message,browserTabId:player.tabId,contextualTargetVerified:contextualItem===item.id?true:undefined};
       }catch{
-       return status('The video may have opened or played, but its result could not be verified. The action was not repeated.','uncertain');
+       return status('The video opened, but playback could not be verified. The action was not repeated.','uncertain');
       }
      },
 
