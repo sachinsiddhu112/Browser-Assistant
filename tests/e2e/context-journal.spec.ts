@@ -303,7 +303,13 @@ test('deterministic compound objectives need no cloud inputs and retain verified
   await panel.getByRole('textbox',{name:'Command'}).fill('Return to the Example Lab tab');
   await unrelated.bringToFront();
   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
-  await expect(panel.locator('.result-message')).toContainText('No tab was switched');
+  const restoreReview=panel.getByRole('region',{name:'Website access review'});
+  await expect(restoreReview).toContainText('example.org');
+  expect(context.pages()).toHaveLength(before+1);
+  await restoreReview.getByRole('button',{name:'Cancel'}).evaluate((button:HTMLButtonElement)=>button.click());
+  await expect(panel.locator('.result-message')).toContainText('Earlier page reopening was declined');
+  await expect(page).toHaveURL('https://example.org/changed');
+  expect(context.pages()).toHaveLength(before+1);
   await expect.poll(()=>worker.evaluate(async()=>(await chrome.tabs.query({active:true,currentWindow:true}))[0]?.url)).toBe('https://example.com/');
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
