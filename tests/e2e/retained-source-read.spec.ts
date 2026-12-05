@@ -18,8 +18,31 @@ async function setup(tabFixture:(path:string)=>string){
    Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{availability:async()=> 'unavailable'}});
    globalThis.fetch=async()=>{throw Error('Retained source selection and these reads must stay local')};
   });
+  const routeNewTabs=async(urls:string[])=>{
+   await panel.evaluate(urls=>{
+    const create=chrome.tabs.create.bind(chrome.tabs);
+    const releases=new Map<string,()=>void>();
+    Object.assign(globalThis,{fixtureTabReleases:releases});
+    chrome.tabs.create=async options=>{
+     const url=options.url;
+     if(!url||!urls.includes(url))return create(options);
+     const tab=await create({...options,url:'about:blank'});
+     return new Promise(resolve=>releases.set(url,()=>resolve(tab)));
+    };
+   },urls);
+   return async(page:typeof panel,url:string)=>{
+    const ready=()=>panel.evaluate(url=>(globalThis as unknown as {fixtureTabReleases:Map<string,()=>void>}).fixtureTabReleases.has(url),url);
+    await expect.poll(ready).toBe(true);
+    await page.goto(url);
+    await panel.evaluate(url=>{
+     const releases=(globalThis as unknown as {fixtureTabReleases:Map<string,()=>void>}).fixtureTabReleases;
+     releases.get(url)?.();
+     releases.delete(url);
+    },url);
+   };
+  };
   return {
-   context,panel,
+   context,panel,routeNewTabs,
    result:panel.locator('.result-message'),outcome:panel.locator('.task-outcome summary'),
    open:async(path:string)=>{const page=await context.newPage();await page.goto('https://example.com'+path);return page},
    run:async(page:typeof panel,goal:string)=>{
@@ -140,7 +163,9 @@ test('a retained document stays the setting target after a verified search in an
   '<main><h1>Catalog</h1><a href="/article">First article</a><h2>Storage limits</h2><p>Accounts have ten slots.</p><p>Expired slots are reusable.</p></main>':
   '<main><h1>Article</h1></main>');
  try{
-  await s.context.route('https://www.youtube.com/results?**',route=>route.fulfill({contentType:'text/html',body:'<main>Tutorials</main>'}));
+  const searchUrl='https://www.youtube.com/results?search_query=Storage%20limits%20tutorials';
+  await s.context.route(searchUrl,route=>route.fulfill({contentType:'text/html',body:'<main>Tutorials</main>'}));
+  const loadFixture=await s.routeNewTabs([searchUrl]);
   const catalog=await s.open('/catalog');
   const opening=s.context.waitForEvent('page');
   await s.run(catalog,'Open the first item on this page in a new tab');
@@ -158,7 +183,8 @@ test('a retained document stays the setting target after a verified search in an
   const search=s.context.waitForEvent('page');
   await s.run(article,'Return to the original source tab, summarize the section about Storage limits in two points; then search YouTube for tutorials about that section in a new tab; then mute the original tab.');
   const destination=await search;
-  await expect(destination).toHaveURL('https://www.youtube.com/results?search_query=Storage%20limits%20tutorials');
+  await loadFixture(destination,searchUrl);
+  await expect(destination).toHaveURL(searchUrl);
   await expect(s.outcome).toContainText('completed (4/4 verified)');
   await expect.poll(s.active).toBe(destination.url());
   const settings=await s.panel.evaluate(async urls=>{
@@ -181,16 +207,20 @@ test('an explicitly requested earlier search binds across two related public pag
    return route.fulfill({contentType:'text/html',body:
     '<main><div id="search"><a href="https://example.com/catalog"><h3>Catalog</h3></a><a href="https://example.com/guide"><h3>Guide</h3></a></div></main>'});
   });
+  const catalogUrl='https://example.com/catalog',articleUrl='https://example.com/article';
+  const loadFixture=await s.routeNewTabs([catalogUrl,articleUrl]);
   const source=await s.context.newPage();await source.goto(sourceUrl);
   const catalogOpening=s.context.waitForEvent('page');
   await s.run(source,'Open first result on this page in a new tab');
   const catalog=await catalogOpening;
-  await expect(catalog).toHaveURL('https://example.com/catalog');
+  await loadFixture(catalog,catalogUrl);
+  await expect(catalog).toHaveURL(catalogUrl);
   await expect(s.result).toContainText('Opened');
   const articleOpening=s.context.waitForEvent('page');
   await s.run(catalog,'Open the first item on this page in a new tab');
   const article=await articleOpening;
-  await expect(article).toHaveURL('https://example.com/article');
+  await loadFixture(article,articleUrl);
+  await expect(article).toHaveURL(articleUrl);
   await expect(s.result).toContainText('Opened First article');
 
   await s.run(article,'Return to the earlier Google results and open the second result');
