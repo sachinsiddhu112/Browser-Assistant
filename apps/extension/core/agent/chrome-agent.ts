@@ -2719,6 +2719,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       });
       if(phase!=='verified'||!player)return status(phase==='not_dispatched'?'The approved video changed. Nothing played.':
        'Could not verify that the approved video opened. No playback request was sent.',phase==='not_dispatched'?'blocked':'uncertain');
+      contextualItem=item.id;
       playbackPreparation={item,source,player,observation:d.observation};
     },
     prepareZoom:async(d,dispatch)=>{

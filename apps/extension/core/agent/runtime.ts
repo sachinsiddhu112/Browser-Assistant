@@ -879,8 +879,10 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   state.status='running';
   input.progress('Working on step '+actions+': '+kind.replace('_',' '));
   await input.checkpoint({history,inFlight:true});
-  const objectiveId=state.current?.id;
   const playbackPrerequisite=decision.kind==='play_media'&&input.preparePlayback;
+  if(playbackPrerequisite&&!state.objectives.length)
+   state.objectives.push({id:'o1',requirement:'play_media',dependsOn:[],status:'in_progress'});
+  const objectiveId=state.current?.id;
   const zoomPrerequisite=decision.kind==='tab'&&decision.operation.startsWith('zoom_')&&input.prepareZoom;
   let transitionedToPlayer=false;
   if(playbackPrerequisite||zoomPrerequisite){
