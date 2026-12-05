@@ -93,9 +93,12 @@ export async function discoverRenderedExactLink(expectedUrl:string,title:string,
  const canExpand=!!prefix?.length&&!!scroller&&!!expansionViewport&&room>8&&
   (!inOneContainer||!!rect&&(rect.top>=0&&rect.bottom<=innerHeight&&rect.left>=0&&rect.right<=innerWidth));
  const exact=rows.filter(row=>row.label===needle);
- const matches=exact.length||mode==='title'?exact:rows.filter(row=>
-  (' '+row.label+' ').includes(' '+needle+' ')||
-  row.description&&(' '+row.description.text+' ').includes(' '+needle+' '));
+ const terms=[...new Set(needle.split(' ').filter(word=>word.length>=3&&
+  !['the','with','about','that','for','and','has'].includes(word)))];
+ const described=(field:string)=>(' '+field+' ').includes(' '+needle+' ')||
+  terms.length>=2&&terms.length<=8&&terms.every(word=>(' '+field+' ').includes(' '+word+' '));
+ const matches=exact.length||mode==='title'?exact:
+  rows.filter(row=>described(row.label)||row.description&&described(row.description.text));
  if(approved&&!('url' in approved)){
   if(matches.length||!canExpand||!scroller||expansionViewport!==approved.viewportKey||approved.completePrefix&&(!completePrefix||rows.length!==approved.prefix.length)||
      !prefix||!approved.prefix.length||!approved.prefix.every((key,i)=>prefix[i]===key))return {kind:'not_dispatched'} as const;

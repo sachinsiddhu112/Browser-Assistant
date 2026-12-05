@@ -1,3 +1,4 @@
+import {catalogRankingIntent,captureCatalogRanking,rankObservedCatalog} from './catalog-ranking';
 import {literalComposerText} from './composer-intent';
 import {numberedTabReadGraph,numberedTabReadIntent} from './numbered-tab-read';
 import {eligibleRetainedSource,retainedSourceReadGraph,retainedSourceReadIntent} from './retained-source-read';
@@ -214,6 +215,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   const restoreSelection=retainedRead?undefined:returnAndSelect(goal);
   const tabCapability=effectReflow?undefined:tabObjective(goal);
   const freshSearchTask=isSelfContainedSearchTask(goal);
+  const catalogMetric=catalogRankingIntent(goal);
   const standaloneNamed=namedIntent?.kind==='bound'&&namedIntent.scope==='current_page'?namedIntent.authority:undefined;
   const historicalNamed=namedIntent?.kind==='bound'&&namedIntent.scope==='historical_collection'?namedIntent.authority:undefined;
   const nameReference=freshSearchTask||semanticOrdinal||retainedRead||standaloneNamed?undefined:
@@ -261,7 +263,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   let retainedDraft:DraftRecord|undefined;
   const authoredDraft=literalComposerText(directDestination?.follow??goal);
   let local:Awaited<ReturnType<typeof createLocalTaskModel>>|undefined;
-  if(!effectReflow&&!deterministicTabSequence&&!conditional&&!numberedTabRead&&!retainedRead&&reference?.scope!=='current'&&!savedRead&&!options.continueReadOnly&&!localCompound&&!standaloneNamed&&!historicalNamed&&!datedMailScan&&!unreadMailReview&&!ambiguousMailReview&&!openedMailEvidence&&!nativeScope&&!pageDiscovery&&!undo&&!draftFollowup&&!restoreSelection&&!returnResource&&!tabCapability&&!closeTab&&!repositoryPair&&!standaloneSummary?.paragraphsOnly&&!ownedGuide&&!authoredDraft&&(!directDestination?.savedOnly||!!directDestination.follow)&&await checkGuidedModel()==='available'){
+  if(!effectReflow&&!deterministicTabSequence&&!conditional&&!numberedTabRead&&!retainedRead&&reference?.scope!=='current'&&!savedRead&&!options.continueReadOnly&&!localCompound&&!catalogMetric&&!standaloneNamed&&!historicalNamed&&!datedMailScan&&!unreadMailReview&&!ambiguousMailReview&&!openedMailEvidence&&!nativeScope&&!pageDiscovery&&!undo&&!draftFollowup&&!restoreSelection&&!returnResource&&!tabCapability&&!closeTab&&!repositoryPair&&!standaloneSummary?.paragraphsOnly&&!ownedGuide&&!authoredDraft&&(!directDestination?.savedOnly||!!directDestination.follow)&&await checkGuidedModel()==='available'){
    try{local=await createLocalTaskModel(agentPrompt+' '+dynamicAgentTaskPrompt,signal)}catch{signal.throwIfAborted()}
   }
   let cloudCalls=0,cloudRecoveries=0;
@@ -1813,6 +1815,34 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   let journalStarted=false;
   try{
    expected=await active();
+   if(catalogMetric){
+    const {id:tabId,url}=expected;
+    const localResult=(message:string)=>({kind:'result' as const,private:true as const,message});
+    const unavailable=()=>localResult('I couldn’t verify a unique ranking in one visible collection. The page may have missing, tied, mixed-currency, or changed values.');
+    if(!url||publicResearchUrl(url)!==url||protectsInference||privateSurface()||options.continueReadOnly)return unavailable();
+    try{
+     await assertSiteAccess(url);
+     const origin=new URL(url).origin;
+     if(!await browser.permissions.contains({origins:[origin+'/*']}))return unavailable();
+     const doc=await adapter.bindDocument({tabId});
+     const capture=async()=>{
+      await same();signal.throwIfAborted();
+      const [row]=await adapter.executeScript({target:doc,func:captureCatalogRanking,args:[url,catalogMetric]});
+      await adapter.bindDocument(doc);await same();signal.throwIfAborted();
+      return row?.documentId===doc.documentIds[0]?row.result:undefined;
+     };
+     const first=await capture(),second=await capture();
+     await assertSiteAccess(url);
+     if(!await browser.permissions.contains({origins:[origin+'/*']}))return unavailable();
+     await same();await adapter.bindDocument(doc);signal.throwIfAborted();
+     const ranked=rankObservedCatalog(first,second,catalogMetric);
+     if(!ranked||!ranked.winner.url||publicResearchUrl(ranked.winner.url)!==ranked.winner.url)return unavailable();
+     const {winner,count}=ranked;
+     const value=catalogMetric==='highest_stars'?winner.value.toLocaleString()+' stars':winner.unit+' '+(winner.value/100).toFixed(2);
+     const scope=catalogMetric==='lowest_price'?'Lowest price':catalogMetric==='highest_price'?'Highest price':'Most stars';
+     return localResult(scope+' among '+count+' inspected items: '+winner.title+' ('+value+'). This covers the visible collection on this page.');
+    }catch{signal.throwIfAborted();return unavailable()}
+   }
    if(semanticOrdinalPage&&!await bindPageProof(adapter,active,semanticOrdinalPage.tabId,signal,semanticOrdinalPage))
     return {kind:'result',message:'The current page changed while interpreting the item request. Nothing was opened or played.'};
    if(conditional?.kind==='conditional_read'){

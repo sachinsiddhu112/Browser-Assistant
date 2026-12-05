@@ -322,3 +322,5 @@ The PR #29 cutoff-batch implementation, tests, and open architecture boundaries 
 The existing tool registry schedules ready actions, bounded observation, or explicit semantic resolution. Bound resources are revalidated after dispatch reservation. Fixed tab/landing/count composition and added exact quoted composer entry plus deterministic reviewed send. The capability-level audit is in `PR29-DETERMINISTIC-EXECUTION.md`; exact-head testing is tracked by PR CI.
 
 - PR #29 Phase 5 historical public pages can be selected by recorded identity or title, and reviewed reopening supports closed or navigated-away tabs with exact landing verification.
+
+- PR #29 Phase 6 adds current-page observed attribute ranking and bounded descriptive matching under existing verified catalog dispatch and review.

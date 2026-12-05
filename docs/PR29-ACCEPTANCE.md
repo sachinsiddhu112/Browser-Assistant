@@ -25,6 +25,12 @@ Historical page requests resolve by an exact recorded resource ID or address, ma
 
 Coverage includes the related cross-tab search chain, retained documents, reviewed reopening after navigation and closure, expiry, permission invalidation, and ambiguous titles. Live-site acceptance requires an isolated browser with access to the public destination.
 
+## Original Phase 6 — Generalized item discovery
+
+The extension uses document-bound catalog discovery for supported search, media and public links or cards. Ordinal evidence preserves physical list boundaries, missing positions and verified overlap across bounded viewports. Named discovery uses exact labels or bounded descriptive evidence linked to one rendered card. Descriptive actions still require review and a fresh target check.
+
+Explicit ranking on the current page supports exact visible product prices in one currency and visible repository star counts. A second observation must match the ordered identities and attribute values of the first. Reports identify the inspected collection and stop on ambiguous winners, competing collections, missing comparable evidence or drift. Rankings cover inspected items only.
+
 ## Current acceptance register (expanded review)
 
 This table is authoritative; the entries below it preserve earlier development and test evidence. “Partial” means that the listed paths are integrated, not that the full product requirement has passed. The previous known green SHA is `0397bdc3378665da8ccbcee6d4b3887f6dade614` ([Actions run 47287408402](https://github.com/sachinsiddhu112/Browser-Assistant/actions/runs/47287408402)): 160 Chromium fixtures, 633 unit and contract tests, offline staging contract fixtures, typecheck, build, and high-severity audit. For this checkout, follow [the PR checks](https://github.com/sachinsiddhu112/Browser-Assistant/pull/29/checks) and the artifact's `tested-commit.txt` / `fixture-metrics.json`. Evidence for a prior commit does not qualify a later one.
