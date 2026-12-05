@@ -206,3 +206,22 @@ it('does not persist competing IDs for one live route or weaken its existing cla
  expect(reopened.listForTask(task)).toMatchObject([{id:original.id,classification:'unknown'}]);
  expect(reopened.get(competing.id)).toBeUndefined();
 });
+
+it('retains a public replay address through navigation and closure, and invalidates it on policy change',async()=>{
+ const chat=crypto.randomUUID(),task=crypto.randomUUID();
+ const rows:Record<string,unknown>={'assistant.chat.1':{id:chat}};
+ const store=new SessionResources({get:async()=>structuredClone(rows),set:async values=>{Object.assign(rows,structuredClone(values))},remove:async()=>{}},async fn=>fn());
+ const registry=await store.open(1,chat);
+ const page=registry.record(current({
+  browserSessionId:registry.browserSessionId,observedAt:Date.now()-10,sourceKey:'a'.repeat(64),
+ }),task)!;
+ await store.remember(chat,{...page,restoreUrl:'https://example.com/handbook',title:'Storage handbook'});
+ await store.invalidate(row=>row.id===page.id,'navigated');
+ expect((await store.open(1,chat)).restorationRecord(page.id)).toMatchObject({status:'navigated',restoreUrl:'https://example.com/handbook'});
+ await store.invalidate(row=>row.id===page.id,'closed');
+ expect((await store.open(1,chat)).restorationRecord(page.id)?.status).toBe('closed');
+ await store.invalidate(row=>row.origin===page.origin,'invalidated');
+ const after=await store.open(1,chat);
+ expect(after.restorationRecord(page.id)).toBeUndefined();
+ expect(after.get(page.id)?.restoreUrl).toBeUndefined();
+});

@@ -1,11 +1,12 @@
 import {z} from 'zod';
+import {replayableCatalogUrl} from './navigation-provenance';
 // Metadata only. Callers must supply a fresh permission-checked observation.
 // History is never executable by itself, even in the same browser session.
 export type ResourceScope={browserSessionId:string;windowId:number;tabId:number;documentId:string};
 export type LiveResource=ResourceScope&{origin:string;permission:boolean;blocked:boolean;observedAt:number;active?:boolean;sourceKey?:string};
 export type ResourceClass='public'|'private'|'sensitive'|'unknown';
 export type PageResource=ResourceScope&{
- id:string;origin:string;sourceKey?:string;taskIds:string[];classification:ResourceClass;
+ id:string;origin:string;sourceKey?:string;restoreUrl?:string;title?:string;taskIds:string[];classification:ResourceClass;
  observedAt:number;status:'active'|'inactive'|'navigated'|'closed'|'invalidated';
 };
 const liveDocument=(p:PageResource)=>p.status==='active'||p.status==='inactive';
@@ -67,7 +68,8 @@ export class BrowserResourceRegistry {
    id:previous?.id??crypto.randomUUID(),browserSessionId:this.browserSessionId,windowId:live.windowId,
    tabId:live.tabId,documentId:live.documentId,origin:live.origin,classification:classificationToKeep,
    taskIds:[...new Set([taskId,...(previous?.taskIds??[])])].slice(0,MAX_TASK_LINKS),
-   ...(live.sourceKey?{sourceKey:live.sourceKey}:{}),observedAt:live.observedAt,status:live.active===false?'inactive':'active',
+   ...(live.sourceKey?{sourceKey:live.sourceKey}:{}),
+   ...(previous?.restoreUrl?{restoreUrl:previous.restoreUrl}:{}),...(previous?.title?{title:previous.title}:{}),observedAt:live.observedAt,status:live.active===false?'inactive':'active',
   };
   this.pages.set(item.id,item);
   if(live.active===true)this.markActiveTab(live.windowId,live.tabId);
@@ -107,6 +109,14 @@ export class BrowserResourceRegistry {
   return this.select(id,fresh);
  }
 
+ restorationRecord(id:string){
+  const page=this.pages.get(id);
+  const age=page?this.clock()-page.observedAt:Infinity;
+  if(!page||page.status==='invalidated'||age<0||age>MAX_RESTORE_AGE||
+     page.classification==='private'||page.classification==='sensitive'||!page.sourceKey)return;
+  return this.get(id);
+ }
+
  private invalidateChangedDocument(live:LiveResource){
   for(const item of this.pages.values())if(item.tabId===live.tabId&&item.windowId===live.windowId&&liveDocument(item)&&item.observedAt<=live.observedAt&&
    !sameRoute(item,live))item.status='navigated';
@@ -117,7 +127,7 @@ export class BrowserResourceRegistry {
  }
 
  invalidateOrigin(origin:string) {
-  for(const item of this.pages.values())if(item.origin===origin&&liveDocument(item))item.status='invalidated';
+  for(const item of this.pages.values())if(item.origin===origin)item.status='invalidated';
  }
 
  invalidateLive() {
@@ -139,6 +149,8 @@ const chatStorageKey=(windowId:number)=>'assistant.chat.'+windowId;
 const resourceSchema=z.object({
  id:z.string().uuid(),browserSessionId:z.string().uuid(),windowId:z.number().int().nonnegative(),
  tabId:z.number().int().nonnegative(),documentId:z.string().min(1).max(100),
+ restoreUrl:z.string().max(450).refine(url=>replayableCatalogUrl(url)===url).optional(),
+ title:z.string().min(1).max(95).regex(/^[^\x00-\x1f\x7f]+$/).optional(),
  origin:z.string().max(500).refine(validOrigin),sourceKey:z.string().refine(validSourceKey).optional(),taskIds:z.array(z.string().uuid()).min(1).max(MAX_TASK_LINKS),
  classification:z.enum(['public','unknown']),observedAt:z.number().int().nonnegative(),
  status:z.enum(['active','inactive','navigated','closed','invalidated']),
@@ -152,13 +164,13 @@ function parseSnapshot(raw:unknown,windowId:number,chatId?:string):Snapshot|unde
  const parsed=snapshotSchema.safeParse(raw);
  if(!parsed.success||chatId&&parsed.data.chatId!==chatId)return;
  const value=parsed.data;
- if(value.pages.some(p=>p.windowId!==windowId||p.browserSessionId!==value.browserSessionId)||
+ if(value.pages.some(p=>p.windowId!==windowId||p.browserSessionId!==value.browserSessionId||p.restoreUrl&&new URL(p.restoreUrl).origin!==p.origin)||
   new Set(value.pages.map(p=>p.id)).size!==value.pages.length)return;
  return value;
 }
 const chatMatches=(raw:unknown,id:string)=>!!raw&&typeof raw==='object'&&'id' in raw&&raw.id===id;
 
-/** Bounded conversation/window-scoped metadata. No URLs, page content or approvals. */
+/** Conversation-local metadata. Only eligible public replay addresses are retained. */
 export class SessionResources {
  constructor(private readonly storage:Storage,private readonly lock:Lock=lockSession){}
  async open(windowId:number,chatId:string){
@@ -175,7 +187,7 @@ export class SessionResources {
  }
  async remember(chatId:string,page:PageResource){
   const parsed=resourceSchema.safeParse(page);
-  if(!parsed.success||!liveDocument(page))return;
+  if(!parsed.success||!liveDocument(page)||page.restoreUrl&&new URL(page.restoreUrl).origin!==page.origin)return;
   await this.lock(async()=>{
    const key=sessionResourceKey(page.windowId),ck=chatStorageKey(page.windowId);
    const all=await this.storage.get([key,ck]),snapshot=parseSnapshot(all[key],page.windowId,chatId);
@@ -192,7 +204,7 @@ export class SessionResources {
       p.observedAt===page.observedAt&&(!liveDocument(p)||!sameRoute(p,page))))return;
    const pages=snapshot.pages.filter(p=>p.id!==page.id).map(p=>liveDocument(p)&&p.tabId===page.tabId&&
     !sameRoute(p,page)?{...p,status:'navigated' as const}:p);
-   pages.push({...parsed.data,classification:existing?.classification==='unknown'?'unknown':parsed.data.classification,taskIds:[...new Set([...parsed.data.taskIds,...(existing?.taskIds??[])])].slice(0,MAX_TASK_LINKS)});
+   pages.push({...parsed.data,restoreUrl:parsed.data.restoreUrl??existing?.restoreUrl,title:parsed.data.title??existing?.title,classification:existing?.classification==='unknown'?'unknown':parsed.data.classification,taskIds:[...new Set([...parsed.data.taskIds,...(existing?.taskIds??[])])].slice(0,MAX_TASK_LINKS)});
    pages.sort((a,b)=>Number(liveDocument(b))-Number(liveDocument(a))||b.observedAt-a.observedAt);
    await this.storage.set({[key]:{...snapshot,pages:pages.slice(0,MAX_RESOURCES)}});
   });
@@ -201,14 +213,14 @@ export class SessionResources {
  async invalidate(matches:(page:PageResource)=>boolean,status:'closed'|'navigated'|'invalidated',cutoff=Date.now()){
   await this.lock(async()=>{
    const all=await this.storage.get(null),updates:Record<string,Snapshot>={};
-   const affected=(p:PageResource)=>liveDocument(p)&&p.observedAt<=cutoff&&matches(p);
+   const affected=(p:PageResource)=>(status==='invalidated'||liveDocument(p)||status==='closed'&&p.status==='navigated')&&p.observedAt<=cutoff&&matches(p);
    for(const [key,raw] of Object.entries(all)){
     if(!key.startsWith(PREFIX))continue;
     const windowId=Number(key.slice(PREFIX.length));
     if(!Number.isSafeInteger(windowId)||windowId<0)continue;
     const snapshot=parseSnapshot(raw,windowId);
     if(!snapshot||!snapshot.pages.some(affected))continue;
-    updates[key]={...snapshot,pages:snapshot.pages.map(p=>affected(p)?{...p,status}:p)};
+    updates[key]={...snapshot,pages:snapshot.pages.map(p=>affected(p)?status==='invalidated'?{...p,status,restoreUrl:undefined,title:undefined}:{...p,status}:p)};
    }
    if(Object.keys(updates).length)await this.storage.set(updates);
   });

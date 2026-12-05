@@ -17,7 +17,7 @@ type WorkingTurn=WorkingChat['turns'][number];
 export type TurnIntent=TurnIntentKind;
 export type ReferenceCandidate={reference:string;kind:'turn'|'question'|'collection';objectives:readonly string[];collectionKind?:PresentedCollection['kind']};
 export type ReferenceProposal={reference:string};
-export type WorkingContextOptions={tabId?:number;documentId?:string;now?:number;maxAgeMs?:number;proposal?:ReferenceProposal;selectedByUser?:string;taskReferences?:ReadonlyMap<string,string>;pendingReferences?:ReadonlySet<string>};
+export type WorkingContextOptions={historicalPages?:ReadonlyMap<string,{title?:string;restoreUrl?:string}>;tabId?:number;documentId?:string;now?:number;maxAgeMs?:number;proposal?:ReferenceProposal;selectedByUser?:string;taskReferences?:ReadonlyMap<string,string>;pendingReferences?:ReadonlySet<string>};
 export type WorkingContextResolution=
  |{status:'none'|'ambiguous';intent:TurnIntent;candidates:ReferenceCandidate[]}
  |{status:'selected';intent:TurnIntent;candidates:ReferenceCandidate[];chat:WorkingChat;turn:WorkingTurn;collections:PresentedCollection[]};
@@ -116,11 +116,15 @@ export function resolveWorkingContext(chat:WorkingChat,input:string,options:Work
  if(readResumeCommand(input)||!retained&&returnAndSelect(input)||retained?.kind==='provenance')return {status:'none',intent,candidates:[]};
  if(intent==='new_task'||intent==='undo_action')return {status:'none',intent,candidates:[]};
  const qualifier=historicalCollectionQualifier(input);
- const reference=retained?.kind==='historical'?retained.target:input;
+ const historicalTarget=retained?.kind==='historical'?retained.target:intent==='reference_previous_page'?
+  /^(?:(?:please|okay|ok)[, ]+)*(?:go back|return|switch back) to (.{1,140}?)$/i.exec(input.trim())?.[1]:undefined;
+ const reference=historicalTarget??input;
+ const exactUrl=historicalTarget?.match(/https:\/\/[^\s<>"]+/i)?.[0]?.replace(/[),.;]+$/,'');
+ const exactId=historicalTarget?.match(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i)?.[0];
  const topic=qualifier?termTokens(qualifier.topic):[];
  if(qualifier&&!topic.length)return {status:'none',intent,candidates:[]};
  const priorRead=retained?.kind==='historical'&&/\b(?:we|i) (?:were|was) reading (?:before|earlier)\b/i.test(reference);
- const query=terms(reference).filter(term=>retained?.kind!=='historical'||
+ const query=terms(reference).filter(term=>!historicalTarget||
   !['page','tab','site','website','original',...(priorRead?['were','was','reading']:[])].includes(term));
  const named=namedItemIntent(input);
  const current=qualifier?false:named?.kind==='bound'?structuredReference.scope==='current_page':currentPage.test(reference);
@@ -136,9 +140,14 @@ export function resolveWorkingContext(chat:WorkingChat,input:string,options:Work
    if(!topic.every(word=>authored.includes(word)))return [];
   }
   const samePage=turn.note?.page?.tabId===options.tabId&&!!options.documentId&&turn.note?.page?.documentId===options.documentId;
-  const evidence=retained?.kind==='historical'?terms(turn.input):[...terms(turn.input),...terms(turn.note?.result??'')];
+  const resourceId=turn.note?.resourceId;
+  const page=resourceId?options.historicalPages?.get(resourceId):undefined;
+  const titleTerms=terms(page?.title??'');
+  const evidence=historicalTarget?terms(turn.input):[...terms(turn.input),...terms(turn.note?.result??'')];
+  const titleMatch=query.length>0&&query.every(word=>titleTerms.includes(word));
   const matches=query.filter(word=>evidence.includes(word)).length;
-  if(retained?.kind==='historical'&&(!turn.note?.resourceId||matches!==query.length))return [];
+  if(historicalTarget&&(!resourceId||(exactId?resourceId!==exactId.toLowerCase():
+      exactUrl?page?.restoreUrl!==exactUrl:!titleMatch&&matches!==query.length)))return [];
   if(priorRead&&(!turn.note?.objectiveKinds?.includes('page_task')||
      !turn.note.outcomeKinds?.some(outcome=>outcome.status==='verified')))return [];
   const earlier=historic||matches>0;
@@ -150,7 +159,7 @@ export function resolveWorkingContext(chat:WorkingChat,input:string,options:Work
   if(current&&intent!=='reference_previous_item'&&!samePage)return [];
   const pendingMatch=intent==='continue_task'&&options.pendingReferences?.has(turn.id);
   if(intent==='continue_task'&&!historic&&!matches&&turn.id!==latest?.id&&!samePage&&!pendingMatch)return [];
-  const score=qualifier?0:(intent==='clarification_answer'?10+Number(turn.id===latest?.id):0)+matches*10+(samePage&&current?4:0)+
+  const score=qualifier?0:(intent==='clarification_answer'?10+Number(turn.id===latest?.id):0)+(titleMatch?query.length:matches)*10+(samePage&&current?4:0)+
    (turn.note?.outcomeKinds?.some(o=>o.status==='pending'||o.status==='partial')&&intent==='continue_task'?2:0)+(pendingMatch?4:0);
   const summary:ReferenceCandidate={reference:turn.id,kind:collection?'collection':turn.note?.kind==='question'?'question':'turn',
    objectives:turn.note?.objectiveKinds??[],...(collection?{collectionKind:collection.kind}:{})};
@@ -180,7 +189,7 @@ export function resolveWorkingContext(chat:WorkingChat,input:string,options:Work
    !(intent==='continue_task'&&options.taskReferences?.has(first.turn.id)&&options.taskReferences.get(first.turn.id)===options.taskReferences.get(other.turn.id))&&
    (!first.turn.note?.resourceId||first.turn.note.resourceId!==other.turn.note?.resourceId)&&
    (other.collection||first.collection?other.collection?.id!==first.collection?.id:
-    (other.turn.resumes??other.turn.id)!==(first.turn.resumes??first.turn.id))))
+    (historicalTarget||(other.turn.resumes??other.turn.id)!==(first.turn.resumes??first.turn.id)))))
   return {status:'ambiguous',intent,candidates};
  // A model may rank other eligible summaries, but not overrule explicit matching evidence.
  if(!user&&proposed&&proposed.score<first.score)return {status:'ambiguous',intent,candidates};

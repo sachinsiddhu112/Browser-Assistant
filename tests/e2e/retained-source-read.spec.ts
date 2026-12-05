@@ -3,14 +3,14 @@ import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
 
-async function setup(tabFixture:(path:string)=>string){
+async function setup(tabFixture?: (path:string)=>string){
  const dir=await mkdtemp(resolve(tmpdir(),'assistant-retained-source-read-'));
  const extension=resolve('apps/extension/.output/chrome-mv3-test');
  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
   args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
  try{
   const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
-  await context.route('https://example.com/**',route=>route.fulfill({contentType:'text/html',
+  if(tabFixture)await context.route('https://example.com/**',route=>route.fulfill({contentType:'text/html',
    body:tabFixture(new URL(route.request().url()).pathname)}));
   const panel=await context.newPage();
   await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
@@ -228,5 +228,67 @@ test('an explicitly requested earlier search binds across two related public pag
   await expect(s.outcome).toContainText('completed (2/2 verified)');
   await expect(article).toHaveURL('https://example.com/article');
   expect(searchRequests).toBe(1);
+ }finally{await s.cleanup()}
+});
+
+for(const discard of ['navigated','closed'] as const)test('reopens an exact '+discard+' historical page by title after review',async()=>{
+ const s=await setup(path=>path==='/handbook'?
+  '<title>Storage handbook</title><main><h1>Storage handbook</h1><a href="/quota">Quota guide</a><a href="/retention">Retention guide</a></main>':
+  '<main><h1>Unrelated page</h1></main>');
+ try{
+  const original=await s.open('/start');
+  const url='https://example.com/handbook';
+  const loadFixture=await s.routeNewTabs([url]);
+  const review=s.panel.getByRole('region',{name:'Website access review'});
+  const approve=()=>review.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
+  await s.run(original,'Open '+url+' in this tab');
+  await approve();
+  await expect(s.result).toContainText('Opened the verified website');
+  if(discard==='closed')await original.close();
+  else await original.goto('https://example.com/replaced');
+  const active=await s.open('/current');
+  await s.run(active,'Return to the Storage handbook page and list the first two links');
+  await expect(review).toContainText('example.com');
+  expect(await s.active()).toBe(active.url());
+  const opening=s.context.waitForEvent('page',{timeout:10000});
+  await approve();
+  const restored=await opening;
+  await loadFixture(restored,url);
+  await expect(restored).toHaveURL(url);
+  await expect(s.result).toContainText('Quota guide');
+  await expect(s.result).toContainText('Retention guide');
+  await expect(s.outcome).toContainText('completed (2/2 verified)');
+  await expect(active).toHaveURL('https://example.com/current');
+  if(discard==='navigated')await expect(original).toHaveURL('https://example.com/replaced');
+ }finally{await s.cleanup()}
+});
+
+
+test('live public smoke reopens the verified Example Domain page after closing its tab',async()=>{
+ test.skip(process.env.LIVE_PUBLIC_RESTORE!=='1','Runs separately from the controlled Chromium fixtures.');
+ const s=await setup();
+ try{
+  const url='https://example.com/';
+  const original=await s.context.newPage();
+  await original.goto('https://example.org/',{waitUntil:'domcontentloaded'});
+  const review=s.panel.getByRole('region',{name:'Website access review'});
+  const approve=()=>review.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
+  await s.run(original,'Open '+url+' in this tab');
+  await approve();
+  await expect(s.result).toContainText('Opened the verified website');
+  await expect(original.getByRole('heading',{name:'Example Domain'})).toBeVisible();
+  await original.close();
+
+  const current=await s.context.newPage();
+  await current.goto('https://example.org/',{waitUntil:'domcontentloaded'});
+  await s.run(current,'Return to '+url);
+  await expect(review).toContainText('example.com');
+  const opening=s.context.waitForEvent('page',{timeout:15000});
+  await approve();
+  const restored=await opening;
+  await expect(restored).toHaveURL(url);
+  await expect(restored.getByRole('heading',{name:'Example Domain'})).toBeVisible();
+  await expect(s.outcome).toContainText('completed (1/1 verified)');
+  await expect(current).toHaveURL('https://example.org/');
  }finally{await s.cleanup()}
 });

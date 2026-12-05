@@ -255,6 +255,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
   const returnResource=!retainedRead&&!restoreSelection&&tabCapability?.operation!=='back'&&
    /^(?:(?:please|can you|could you)\s+)*(?:go back|return|switch back) to\b/i.test(goal)&&
    !/\b(?:not|never|instead|unless|except|delete|subscribe|purchase|send|submit|forward|download|upload)\b/i.test(goal);
+  const boundHistoricalReturn=returnResource&&!/\b(?:and|then)\b|[;,]/i.test(goal);
   const draftScope=!options.incognito&&options.chatId?windowId+':'+options.chatId:undefined;
   const draftStore=draftScope?new DraftContinuations(browser.storage.session):undefined;
   let retainedDraft:DraftRecord|undefined;
@@ -964,7 +965,12 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     const doc=await adapter.bindDocument({tabId:tab.id});await same();
     const resource=resources.record(await liveBinding(tab.id,tab.url,doc.documentIds[0]),taskId,'unknown');
     if(!resource)return;
-    await sessionResources?.remember(options.chatId,resource).catch(()=>{});
+    const restoreUrl=replayableCatalogUrl(tab.url);
+    const fresh=restoreUrl?await adapter.getTab(tab.id):undefined;
+    const stable=fresh?.url===restoreUrl&&fresh?.status==='complete'&&!fresh.pendingUrl&&fresh.active&&
+     fresh.windowId===windowId&&!!await bindLanding(tab.id,{tabId:tab.id,url:tab.url,documentId:doc.documentIds[0]});
+    const title=stable?fresh.title?.replace(/[\x00-\x1f\x7f]/g,' ').trim().slice(0,95):undefined;
+    await sessionResources?.remember(options.chatId,{...resource,...(stable?{restoreUrl}:{}),...(title?{title}:{})}).catch(()=>{});
     return resource.id;
    }catch{/* Optional metadata cannot erase a verified browser effect. */}
   }
@@ -1535,6 +1541,38 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     return {tabId:previous.tabId,url,documentId:previous.documentId};
    }catch{signal.throwIfAborted();return undefined}
   }
+  async function historicalReopenSite(id:string|undefined){
+   if(!id||!options.chatId||!sessionResources||options.incognito||protectsInference||privateSurface())return;
+   const registry=await sessionResources.open(windowId,options.chatId);
+   const page=registry.restorationRecord(id),url=page?.restoreUrl;
+   if(!page||page.browserSessionId!==resources.browserSessionId||!url||!replayableCatalogUrl(url)||
+      page.status!=='closed'&&page.status!=='navigated'||page.sourceKey!==await referenceKey(url))return;
+   if(page.status==='navigated'){
+    const previous=await adapter.getTab(page.tabId).catch(()=>undefined);
+    if(!previous||previous.windowId!==windowId||!previous.url||previous.url===url||previous.pendingUrl||previous.status!=='complete')return;
+   }
+   await assertSiteAccess(url);
+   if(!await browser.permissions.contains({origins:[page.origin+'/*']}))return;
+   return checkedSite(url,'new')??undefined;
+  }
+  async function reopenHistoricalPage(site:SiteIntent,origin:NonNullable<typeof bound>){
+   try{
+    if(await options.reviewSite(site,false,false,false)==='search')
+     return status('No alternative historical address is eligible. Nothing opened.','blocked');
+   }catch{signal.throwIfAborted();return status('Earlier page reopening was declined. Nothing opened.','blocked')}
+   if((await historicalReopenSite(targetResource))?.url!==site.url)
+    return status('The earlier page is no longer eligible. Nothing opened.','blocked');
+   try{await adapter.bindDocument(origin);await same()}
+   catch{signal.throwIfAborted();return status('The current page changed. Nothing opened.','blocked')}
+   signal.throwIfAborted();
+   landing.proof=undefined;
+   try{
+    const tab=await adapter.createTab(windowId,site.url);
+    if(tab?.id===undefined||!await waitForTab(tab.id,url=>url===site.url,signal,true)||!landing.proof)
+     return status('The earlier address was not verified after reopening. No read ran.','uncertain');
+    return {...status('Reopened the verified earlier page.'),browserTabId:tab.id};
+   }catch{signal.throwIfAborted();return status('The earlier page may have opened. No read ran.','uncertain')}
+  }
   async function resumeResource():Promise<AgentRunResult & {resourceId?:string}>{
    if(!options.chatId||!targetResource||protectsInference)
     return {kind:'question',message:'Which previously visited page should I return to? Name it or open its tab first.'};
@@ -2093,7 +2131,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     }
     if(undo)return await undoChanges();
     if(draftFollowup)return await continueDraft();
-    if(returnResource)return await resumeResource();
+    if(returnResource&&(!targetResource||!boundHistoricalReturn))return await resumeResource();
     if(directDestination?.savedOnly&&!trustedDestination(directDestination,localSaved,[]))
      return {kind:'question',message:'I couldn’t match that name to one saved website. Check Saved details or give me the exact name.'};
    }
@@ -2167,6 +2205,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    let dependencyCollection:PresentedCollection|undefined;
    let plannedReturn:NavigationSource|undefined;
    let historicalReturn:PageProof|undefined;
+   let historicalReopen:SiteIntent|undefined;
    let numberedTabProof:(PageProof&{index:number})|undefined;
    const countedZoom=new Map<string,{step:number;tabId:number;zoom:number}>();
    const checkNumberedTab=async(index:number,known?:PageProof,activeState=false)=>{
@@ -2284,13 +2323,18 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     const candidate=add(site,'Verified tab '+(numberedTabRead.index+1),false);
     inferred=numberedTabReadGraph(numberedTabRead,candidate);
     searchScope=undefined;
-   }else if(retainedRead?.kind==='historical'&&!restart){
+   }else if((retainedRead?.kind==='historical'||boundHistoricalReturn)&&!restart){
     if(options.incognito||protectsInference||privateSurface())return {kind:'result',message:'Return-and-read is unavailable for protected tasks. No tab was switched.'};
     if(!targetResource)return {kind:'question',message:'Which earlier page should I read? Name the verified page or open its tab first. No tab was switched.'};
-    historicalReturn=await bindHistoricalPage(targetResource);await same();
-    const site=historicalReturn&&(restorationSite(restorableSearch(historicalReturn.url))??checkedSite(historicalReturn.url,'current'));
+    historicalReturn=await bindHistoricalPage(targetResource);
+    if(!historicalReturn)historicalReopen=await historicalReopenSite(targetResource);
+    await same();
+    const site=historicalReturn?
+     restorationSite(restorableSearch(historicalReturn.url))??checkedSite(historicalReturn.url,'current'):historicalReopen;
     if(!site)return {kind:'result',message:'The earlier page closed, navigated, or lost access. No tab was switched.'};
-    inferred=retainedSourceReadGraph(retainedRead,add(site,'Verified earlier page',false));
+    const candidate=add(site,'Verified earlier page',false);
+    inferred=retainedRead?retainedSourceReadGraph(retainedRead,candidate):[
+     {id:'o1',requirement:'navigate',dependsOn:[],target:candidate,source:goal,authority:{kind:'restore_search'}}];
     searchScope=undefined;
    }else if((restoreSelection||retainedRead?.kind==='provenance')&&!restart){
     if(options.incognito||!options.chatId||protectsInference||!expected.url||privateSurface())return {kind:'result',message:'No eligible previous search resource is available. Nothing was opened.'};
@@ -3386,7 +3430,9 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        }catch{signal.throwIfAborted();return status('The tab may have switched but wasn’t verified. Nothing was read or repeated.','uncertain')}
       }
       if(focus?.authority.kind==='restore_search'){
-       if(retainedRead?.kind==='historical'){
+       if(retainedRead?.kind==='historical'||boundHistoricalReturn){
+        if(historicalReopen&&bound&&d.candidate===focus.target&&candidate.site.url===historicalReopen.url)
+         return reopenHistoricalPage(historicalReopen,bound);
         const page=historicalReturn;
         if(!page||!bound||d.candidate!==focus.target||candidate.site.url!==page.url||privateSurface())
          return status('The selected page is no longer verified. No tab was switched.','blocked');

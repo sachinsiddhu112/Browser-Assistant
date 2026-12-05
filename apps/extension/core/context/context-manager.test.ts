@@ -276,3 +276,16 @@ it('filters an indirect reading reference to earlier resources with verified rea
  const resolved=resolveWorkingContext(chat,'Return to the documentation page we were reading before; then find retries on this page',{now});
  expect(resolved).toMatchObject({status:'selected',turn:{note:{resourceId}}});
 });
+
+it('matches an earlier page title or exact resource identity and preserves ambiguous titles',()=>{
+ const alpha=crypto.randomUUID(),beta=crypto.randomUUID();
+ const first=append(freshChat(),'Open https://example.com/alpha in this tab',{kind:'result',result:'Opened',resourceId:alpha});
+ const chat=append(first,'Open https://example.com/beta in this tab',{kind:'result',result:'Opened',resourceId:beta});
+ const options={historicalPages:new Map([
+  [alpha,{title:'Storage handbook',restoreUrl:'https://example.com/alpha'}],
+  [beta,{title:'Storage handbook',restoreUrl:'https://example.com/beta'}],
+ ])};
+ expect(resolveWorkingContext(chat,'Return to the Storage handbook page and list the first two links',options).status).toBe('ambiguous');
+ expect(resolveWorkingContext(chat,'Return to page '+alpha+' and list the first two links',options)).toMatchObject({status:'selected',turn:{note:{resourceId:alpha}}});
+ expect(resolveWorkingContext(chat,'Return to https://example.com/beta',options)).toMatchObject({status:'selected',turn:{note:{resourceId:beta}}});
+});

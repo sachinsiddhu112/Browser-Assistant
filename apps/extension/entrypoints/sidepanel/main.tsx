@@ -385,6 +385,14 @@ function App(){
    const referenceIntent=interpreted?.relationship;
    const ordinalScope=interpreted?.reference.scope==='task_output'||referenceIntent==='new_task'?undefined:contextualOrdinal(goal)?.scope;
    let liveReference:{tabId:number;documentId:string}|undefined;
+   const pageRegistry=past&&referenceIntent==='reference_previous_page'?
+    await new SessionResources(browser.storage.session).open(window.id,past.id):undefined;
+   const historicalPages=new Map<string,{title?:string;restoreUrl?:string}>();
+   for(const turn of past?.turns??[]){
+    const id=turn.note?.resourceId;
+    const page=id&&pageRegistry?.restorationRecord(id);
+    if(page)historicalPages.set(page.id,{title:page.title,restoreUrl:page.restoreUrl});
+   }
    if(referenceIntent==='reference_previous_page'||referenceIntent==='reference_previous_item'){
     const [tab]=await browser.tabs.query({active:true,windowId:window.id});
     if(tab?.id!==undefined&&tab.url?.startsWith('https:')&&!tab.pendingUrl&&!privateMailbox(tab.url)&&!privateInferenceSurface(tab.url)){
@@ -400,7 +408,7 @@ function App(){
     const settings=await browser.storage.local.get(HISTORY_KEY);
     return settings[HISTORY_KEY]===true?createIndexedJournal(indexedDB):past&&window.id!==undefined?sessionRelationshipReader(browser.storage.session,window.id,past.id):undefined;
    };
-   let scope=past?await resolveRunTaskContext(past,goal,liveReference,history):undefined;
+   let scope=past?await resolveRunTaskContext(past,goal,{...liveReference,historicalPages},history):undefined;
    signal.throwIfAborted();
    if(ordinalScope==='user_presented'){
     setIntentQuestion('I don’t have a verified list you shared earlier. Open the list or share the exact result again.');
@@ -464,7 +472,7 @@ function App(){
     }
    }
    if(past&&scope?.resolved.status==='ambiguous'&&scope.resolved.intent==='reference_previous_page'){
-    const registry=await new SessionResources(browser.storage.session).open(window.id,past.id);
+    const registry=pageRegistry??await new SessionResources(browser.storage.session).open(window.id,past.id);
     const token=crypto.randomUUID();
     const unique=new Set<string>();
     const choices=(await Promise.all(scope.resolved.candidates.map(async(candidate,index)=>{
@@ -473,21 +481,29 @@ function App(){
      if(!turn||!id||!resource||unique.has(id)||resource.windowId!==window.id||
         resource.classification==='private'||resource.classification==='sensitive')return;
      unique.add(id);
-     let available=false,current=false,title='';
+     let available=false,current=false,title=resource.title??'';
      try{
       const tab=await browser.tabs.get(resource.tabId);
       if(tab.windowId!==window.id||!tab.url?.startsWith('https:')||tab.pendingUrl||tab.status==='loading'||
-       privateInferenceSurface(tab.url)||privateMailbox(tab.url))return;
+       privateInferenceSurface(tab.url)||privateMailbox(tab.url))throw Error('Unavailable document');
       await assertTabOriginAllowed(tab,true);await assertSiteAccess(tab.url);
       const doc=await pageTarget({tabId:resource.tabId,documentIds:[resource.documentId]});
       const after=await browser.tabs.get(resource.tabId);
-      if(after.url!==tab.url||after.windowId!==window.id||after.pendingUrl)return;
+      if(after.url!==tab.url||after.windowId!==window.id||after.pendingUrl)throw Error('Changed document');
       available=!!registry.selectForRestoration(id,{browserSessionId:registry.browserSessionId,windowId:window.id,
        tabId:resource.tabId,documentId:doc.documentIds[0],origin:new URL(tab.url).origin,sourceKey:await referenceKey(tab.url),
        observedAt:Date.now(),permission:true,blocked:false,active:after.active});
       current=after.active;
       if(available)title=(after.title??'').replace(/[\u0000-\u001f\u007f]/g,' ').trim().slice(0,95);
-     }catch{/* A changed document cannot enter an eligible choice. */}
+     }catch{/* Check separately for an eligible public restoration address. */}
+     const replay=registry.restorationRecord(id);
+     if(!available&&replay?.restoreUrl&&(replay.status==='closed'||replay.status==='navigated')){
+      try{
+       await assertSiteAccess(replay.restoreUrl);
+       available=replay.sourceKey===await referenceKey(replay.restoreUrl)&&
+        await browser.permissions.contains({origins:[replay.origin+'/*']});
+      }catch{/* Permission and policy must still allow the route. */}
+     }
      return {id:turn.id,label:'Page '+(index+1)+' · '+(title?title+' · ':'')+resource.origin+' · Tab '+resource.tabId,kind:'page' as const,token,current,available};
     }))).flatMap(choice=>choice?[choice]:[]);
     signal.throwIfAborted();
@@ -503,7 +519,7 @@ function App(){
     if(!stored.success||stored.data.id!==past.id||stored.data.turns.at(-1)?.id!==chatTurn.current){
      setIntentQuestion('The conversation changed while choosing a page. No tab was switched.');return;
     }
-    scope=await resolveRunTaskContext(past,goal,{...liveReference,selectedByUser:selection},history);
+    scope=await resolveRunTaskContext(past,goal,{...liveReference,historicalPages,selectedByUser:selection},history);
     if(scope.resolved.status!=='selected'||scope.resolved.turn.id!==selection||!scope.resolved.turn.note?.resourceId){
      setIntentQuestion('That earlier page is no longer verified. No tab was switched.');return;
     }

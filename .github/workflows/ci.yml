@@ -40,6 +40,14 @@ jobs:
       - name: Reviewed navigation and contextual playback
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: xvfb-run -a pnpm exec playwright test tests/e2e/named-navigation.spec.ts tests/e2e/visible-items.spec.ts
+      - name: Historical public page restoration
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: xvfb-run -a pnpm exec playwright test tests/e2e/retained-source-read.spec.ts
+      - name: Live public restoration smoke
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        env:
+          LIVE_PUBLIC_RESTORE: '1'
+        run: xvfb-run -a pnpm exec playwright test tests/e2e/retained-source-read.spec.ts -g 'live public smoke'
       - name: Full browser suite
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         env:

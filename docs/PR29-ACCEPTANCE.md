@@ -21,7 +21,9 @@ The [capability execution matrix](PR29-DETERMINISTIC-EXECUTION.md) maps the Run 
 
 Verified item navigation is retained as a bounded conversation-local graph keyed by exact tab, document and route fingerprint. Edges carry the producing objective, revision, action receipt, placement, item identity and applicable collection identity. A simple return uses the immediate verified edge. An explicit Google, YouTube or public-search return can follow up to eight eligible edges and revalidate the entire path before a registered restoration dispatch. A retained source is activated only with fresh permission, route and document proof. Reviewed same-tab catalog reopening and constrained public search replay continue to use their existing guards.
 
-Coverage includes a related cross-tab search chain, expired and replaced targets, and the existing retained-source and public restoration fixtures. Restoration eligibility remains limited to supported public sources and verified routes. Live-site acceptance requires an isolated authorized browser.
+Historical page requests resolve by an exact recorded resource ID or address, matching title, or verified source relationship. Competing references require a user choice. The extension reuses a retained document when it still matches the recorded route. For a closed tab or a tab that moved to another route, the extension can ask to reopen an eligible verified public address in a new tab. It checks the session record, expiry, address fingerprint, origin access, and current document again before opening and verifies the exact landing before reading. Same-address document replacements require a fresh request. Permission and origin policy changes invalidate replay records.
+
+Coverage includes the related cross-tab search chain, retained documents, reviewed reopening after navigation and closure, expiry, permission invalidation, and ambiguous titles. Live-site acceptance requires an isolated browser with access to the public destination.
 
 ## Current acceptance register (expanded review)
 
