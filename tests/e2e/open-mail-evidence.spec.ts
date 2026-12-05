@@ -371,3 +371,48 @@ test('daily Gmail summary reviews same-subject ATS candidates without trusting a
   expect(JSON.stringify(state.session)).not.toMatch(/Example Labs|atsReceipt10|Rival Hiring|Wrong Stale Company/);
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
+
+test('on-device Gmail extraction accepts witnessed evidence and rejects fabricated names',async()=>{
+ const directory=await mkdtemp(resolve(tmpdir(),'assistant-mail-semantic-'));
+ const extension=resolve('apps/extension/.output/chrome-mv3-test');
+ const context=await chromium.launchPersistentContext(directory,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
+  args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ try{
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  const today=await panel.evaluate(()=>{
+   const fixture={mode:'valid',local:0,remote:0};
+   Object.assign(globalThis,{mailSemanticFixture:fixture});
+   globalThis.fetch=async()=>{fixture.remote++;throw Error('Unexpected network request')};
+   Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{
+    availability:async()=>fixture.mode==='unavailable'?'unavailable':'available',
+    create:async()=>({destroy(){},prompt:async(payload:string)=>{
+     fixture.local++;
+     if(JSON.parse(payload).excerpts.length!==2)throw Error('Expected bounded evidence');
+     return JSON.stringify({classification:'application_received',employer:fixture.mode==='valid'?'Cedar Systems':'Invented Corp',
+      employerRef:1,confirmationRef:0});
+    }}),
+   }});
+   const date=new Date();
+   return [date.getFullYear(),String(date.getMonth()+1).padStart(2,'0'),String(date.getDate()).padStart(2,'0')].join('-');
+  });
+  const url='https://mail.google.com/mail/u/0/#inbox/threadFixture01';
+  await context.route('https://mail.google.com/**',r=>r.fulfill({contentType:'text/html',body:
+   `<main><h2 class="hP">Candidate portal receipt</h2><article data-message-id="message-one">
+   <time datetime="${today}">Today</time><div class="a3s aiL">
+   <p>We acknowledge receipt of your job application.</p><p>Hiring organisation: Cedar Systems.</p>
+   <p>IRRELEVANT-SYNTHETIC-TEXT</p></div></article></main>`}));
+  const mail=await context.newPage();await mail.goto(url);
+  const result=panel.locator('.result-message');
+  for(const mode of ['valid','invalid','unavailable']){
+   await panel.evaluate(mode=>{(globalThis as any).mailSemanticFixture.mode=mode},mode);
+   await panel.getByRole('textbox',{name:'Command'}).fill('Check this Gmail message for an application confirmation');
+   await mail.bringToFront();await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+   await expect(result).toContainText(mode==='valid'?'confirms receipt by Cedar Systems':'did not provide a verified employer');
+   await expect(mail).toHaveURL(url);
+  }
+  const state=await panel.evaluate(async()=>({calls:(globalThis as any).mailSemanticFixture,session:await chrome.storage.session.get(null)}));
+  expect(state.calls).toMatchObject({local:2,remote:0});
+  expect(JSON.stringify(state.session)).not.toMatch(/Cedar Systems|Invented Corp|IRRELEVANT-SYNTHETIC-TEXT/);
+ }finally{await context.close();await rm(directory,{recursive:true,force:true})}
+});

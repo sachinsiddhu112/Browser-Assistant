@@ -1,3 +1,4 @@
+import type {MailBodyCandidate} from './agent/gmail-semantic-evidence';
 import {gmailApplicationDateQuery} from './gmail-native-narrowing';
 
 export const MAIL_ORIGIN='https://mail.google.com';
@@ -210,7 +211,7 @@ export function verifiedApplicationReviewTargets(
 type ReviewCapture={kind:'candidate';review:UnreadReview}|{kind:'shortlist';reviews:UnreadReview[]}|{kind:'clicked'};
 type ProgressiveApplicationReview={limit:number;approved?:UnreadReview|null;inspectOnly?:boolean};
 type ApplicationPageRange={first:number;last:number;total?:number};
-export type ApplicationEvidence={companies:string[];scanned:number;ambiguous:number;missingReceipt?:number;missingDate?:number;missingEmployer?:number;conflictingDates?:number;conflictingEmployers?:number;unreadable?:number;otherDateReceipts?:number;verifiedReceiptRows?:number;excluded?:{declined:number;recruiting:number;other:number};hasMore:boolean;fingerprint:string;rowFingerprint?:string;visibleBodies?:number;advanced?:true;review?:ReviewCapture;coverage?:{rendered:number;uninspected:number;duplicate:number;expected?:number;range?:ApplicationPageRange}};
+export type ApplicationEvidence={companies:string[];semanticCandidates?:MailBodyCandidate[];scanned:number;ambiguous:number;missingReceipt?:number;missingDate?:number;missingEmployer?:number;conflictingDates?:number;conflictingEmployers?:number;unreadable?:number;otherDateReceipts?:number;verifiedReceiptRows?:number;excluded?:{declined:number;recruiting:number;other:number};hasMore:boolean;fingerprint:string;rowFingerprint?:string;visibleBodies?:number;advanced?:true;review?:ReviewCapture;coverage?:{rendered:number;uninspected:number;duplicate:number;expected?:number;range?:ApplicationPageRange}};
 
 /** After an Older click, a visible Gmail range must prove the exact next
  * window. Fixtures/UI states without a prior range fall back to the
@@ -230,7 +231,7 @@ export function reconcilesApplicationPage(previous:ApplicationEvidence,current:A
 }
 /** Read rendered Gmail rows or an explicitly requested already opened message. Match structured dates and conservative
  * receipt language; never guess from the sender when the employer is unclear. */
-export function captureApplicationEvidence(expectedUrl:string,today:string,advanceFrom?:string|null,openedMessage:boolean|'visible-thread'=false,reviewedSubject?:string|null,progressive?:ProgressiveApplicationReview|null,reviewedSender?:string|null,verifiedDateQuery?:string|null):ApplicationEvidence|null{
+export function captureApplicationEvidence(expectedUrl:string,today:string,advanceFrom?:string|null,openedMessage:boolean|'visible-thread'=false,reviewedSubject?:string|null,progressive?:ProgressiveApplicationReview|null,reviewedSender?:string|null,verifiedDateQuery?:string|null,allowSemantic=false):ApplicationEvidence|null{
  if(location.origin!=='https://mail.google.com'||location.href!==expectedUrl||!/^\d{4}-\d{2}-\d{2}$/.test(today))return null;
  const visibleThread=openedMessage==='visible-thread';
  if(reviewedSubject!=null&&(openedMessage!==true||!reviewedSubject||reviewedSubject.length>160))return null;
@@ -287,8 +288,8 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
   const relativeLabel=relative&&sameLocalDay&&/^(today|yesterday)(?:(?:[, ]+| at )(?:(?:0?[1-9]|1[0-2]):[0-5]\d(?:[:][0-5]\d)?\s*[ap]m|(?:[01]?\d|2[0-3]):[0-5]\d(?:[:][0-5]\d)?))?$/i.exec(raw);
   if(relativeLabel)return relativeLabel[1].toLowerCase()==='today'?today:yesterdayKey;
   if(isCalendarDay(raw))return raw;
-  if(/^\d{4}-\d{2}-\d{2}T/.test(raw)){
-   const time=new Date(raw);
+  if(/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/.test(raw)){
+   const time=new Date(raw.replace(' ','T'));
    return isCalendarDay(raw.slice(0,10))&&Number.isFinite(time.getTime())?day(time):undefined;
   }
   const stamp=raw.replace(/^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*,?\s+/i,'');
@@ -303,6 +304,7 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
   if(isCalendarDay(key))return key;
  };
  const named=new Map<string,string>();
+ const semanticCandidates:MailBodyCandidate[]=[];
  let scanned=0,ambiguous=0,missingReceipt=0,missingDate=0,missingEmployer=0,conflictingDates=0,conflictingEmployers=0,unreadable=0,otherDateReceipts=0,verifiedReceiptRows=0;
  let rendered=0,duplicate=0,uninspected=0;
 
@@ -326,12 +328,13 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
   const messages=bodies.map(node=>({node,row:node.closest('[data-message-id]')}));
   for(const {node,row} of messages){
    if(!row||!main.contains(row))return null;
+   const id=row.getAttribute('data-message-id');
    if(visibleThread){
-    const id=row.getAttribute('data-message-id');
     if(!id||id.length>160||byId.has(id)||messages.some(other=>other.node!==node&&other.row&&
        (row.contains(other.row)||other.row.contains(row))))return null;
-    byId.add(id);fingerprint(JSON.stringify(['message',id]));
+    byId.add(id);
    }
+   if(id&&id.length<=160)fingerprint(JSON.stringify(['message',id]));
   }
   for(const {node,row} of messages.slice(0,3)){
    if(!row)return null;
@@ -521,7 +524,10 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
   // never evidence of successful submission or of an employer.
   const possibleReceipt=!openedMessage&&!receiptEvidence&&
    /^(?:your (?:job )?application|(?:job )?application (?:receipt|acknowledg(?:e)?ment)|candidate portal receipt)[.!]?$/i.test(subject.trim());
-  if(/\bjobs? alert\b/i.test(subject)||!receiptEvidence&&!possibleReceipt){
+  const semanticCandidate=allowSemantic&&bodySource&&!!row.getAttribute('data-message-id')&&
+   row.getAttribute('data-message-id')!.length<=160&&!bodySource.structuredConflict&&
+   bodySource.parts.some(text=>/\b(?:hiring (?:organisation|organization|company|employer)|prospective employer|organisation hiring|organization hiring)\s*[:–—-]/i.test(text));
+  if(/\bjobs? alert\b/i.test(subject)||!receiptEvidence&&!possibleReceipt&&!semanticCandidate){
    excluded.other++;continue;
   }
   const considerReview=()=>{
@@ -567,7 +573,12 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
    ];
    for(const name of names)acceptEmployer(name[1]);
   }
-  if(employers.size!==1||bodySource?.structuredConflict){
+  if(semanticCandidate&&employers.size===0&&key===today&&semanticCandidates.length<3){
+   const excerpts=bodySource.parts.filter(part=>/\b(?:application|applying|employer|hiring|recruitment|organisation|organization)\b/i.test(part));
+   if(excerpts.length&&excerpts.length<=8&&excerpts.every(part=>part.length<=360))
+    semanticCandidates.push({day:key,excerpts});
+  }
+  if(employers.size!==1||bodySource?.structuredConflict||!receiptEvidence){
    ambiguous++;missingEmployer++;if(employers.size>1||bodySource?.structuredConflict)conflictingEmployers++;considerReview();continue;
   }
   verifiedReceiptRows++;
@@ -591,7 +602,7 @@ export function captureApplicationEvidence(expectedUrl:string,today:string,advan
  fingerprint(rangeText+'|'+rendered+'|'+uninspected);
  const page=String(hash>>>0);
  for(const c of JSON.stringify(rowKeys.sort()))rowHash=Math.imul(rowHash^c.charCodeAt(0),16777619);
- const result={companies:[...named.values()].slice(0,30),scanned,ambiguous,missingReceipt,missingDate,missingEmployer,conflictingDates,conflictingEmployers,unreadable,otherDateReceipts,verifiedReceiptRows,excluded,hasMore:hasMore||named.size>30||visibleBodies!==undefined&&visibleBodies>scanned,...visibleBodies===undefined?{}:{visibleBodies},fingerprint:page,rowFingerprint:String(rowHash>>>0),coverage:{rendered,uninspected,duplicate,...range?{range,expected}:{}}};
+ const result={companies:[...named.values()].slice(0,30),...(semanticCandidates.length?{semanticCandidates}:{}),scanned,ambiguous,missingReceipt,missingDate,missingEmployer,conflictingDates,conflictingEmployers,unreadable,otherDateReceipts,verifiedReceiptRows,excluded,hasMore:hasMore||named.size>30||visibleBodies!==undefined&&visibleBodies>scanned,...visibleBodies===undefined?{}:{visibleBodies},fingerprint:page,rowFingerprint:String(rowHash>>>0),coverage:{rendered,uninspected,duplicate,...range?{range,expected}:{}}};
  if(progressive){
   if(rendered>150)return null;
   const bySubject=new Map<string,typeof candidates>();

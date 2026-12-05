@@ -326,3 +326,5 @@ The existing tool registry schedules ready actions, bounded observation, or expl
 - PR #29 Phase 6 adds current-page observed attribute ranking and bounded descriptive matching under existing verified catalog dispatch and review.
 
 - PR #29 Phase 7 adds reviewed exact website-suggestion selection and stronger typed summary evidence, with search and current-document discovery remaining separate.
+
+- PR #29 Phase 8 adds on-device employer extraction for unresolved, date-verified Gmail bodies with strict response validation and fresh message evidence checks.
