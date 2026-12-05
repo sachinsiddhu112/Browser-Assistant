@@ -2704,11 +2704,12 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       if(await tabScopedZoom(tab.id))return 'not_dispatched';
       await same();signal.throwIfAborted();
       try{await adapter.enablePerTabZoom(tab.id)}catch{/* Only the observed scope can settle the action. */}
-      return !signal.aborted&&await tabScopedZoom(tab.id)&&await stillBound()?'verified':'uncertain';
+      return !signal.aborted&&await tabScopedZoom(tab.id)&&await bindLanding(tab.id,page)&&
+       Math.abs((await adapter.getZoom(tab.id))-before)<.005?'verified':'uncertain';
      });
      if(phase==='verified'){zoomPreparation={page,before};return}
      return status(phase==='uncertain'?'Tab-scoped zoom setup could not be verified. No zoom factor was sent.':
-      'Tab-scoped zoom setup was not dispatched. No zoom factor was sent.',phase==='uncertain'?'uncertain':'blocked');
+      'The zoom prerequisites changed. No tab setting was attempted.',phase==='uncertain'?'uncertain':'blocked');
     },
     captureResourceOutput:async(kind,browserTabId,readObservationId)=>{
      try{
@@ -4162,7 +4163,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
         if(!await conditionalMatch())return status('The conditional heading changed. No tab setting was attempted.','blocked');
         signal.throwIfAborted();
         if(Math.abs(zoom-old)<.005)return status('Page zoom is '+Math.round(old*100)+'%');
-        if(!await tabScopedZoom(tab.id)||!await valid()||!await conditionalMatch()||!await bindLanding(tab.id,prepared.page)||
+        if(!await tabScopedZoom(tab.id)||!await valid()||!await bindLanding(tab.id,prepared.page)||
           Math.abs((await adapter.getZoom(tab.id))-old)>.005)return changed();
         signal.throwIfAborted();
         dispatched=true;await adapter.setZoom(tab.id,zoom);
