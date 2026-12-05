@@ -15,6 +15,8 @@ Phase 1 item interpretation now normalizes action, label or description, page or
 
 Phase 2 schedules typed inputs as active resources, inactive sources, or independent reads, and revalidates them before a browser effect. Undo and response observation use receipts tied to the original change or send. Corrected read inputs resolve against current producer revisions while retaining verified independent prerequisites. Section-derived public searches still require approval of the exact query.
 
+Phase 4 now grounds supported topic-qualified prior-list references before looking up history. The reference picker accepts explicit choices, shows live availability, and releases expired choices without dispatch.
+
 ## 0.11.0 — Adaptive ordered plans and local inbox lookup
 
 Initial planning receives a coarse browser-view type. Verified steps run without further model calls. The executor requests a bounded replacement plan on classified deviations (invalid plan, external tab change, or an unexpected destination), reporting completed and remaining action identifiers without URLs, text or private page contents. It does not automatically retry opaque browser failures. Literal typed/search values and verified target/permission checks are retained; descriptive page operations can be rephrased within the original goal.

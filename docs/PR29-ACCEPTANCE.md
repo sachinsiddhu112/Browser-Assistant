@@ -10,6 +10,13 @@ Base: merged PR #28, main 6f532dd9c2edb26f549832891a3f1284f7136733. This is an i
 
 The [capability execution matrix](PR29-DETERMINISTIC-EXECUTION.md) maps the Run task path, registered executors, independent checks, permitted inference and unsupported boundaries. The registry now schedules locally known actions and the runtime revalidates typed resources after reservation. Provider calls record structural reasons. Use the exact-head checks and the Chromium fixture artifact for acceptance; no live provider claim is made here.
 
+## Original Phase 4 — Context isolation and reference resolution
+
+- Run task resolves topic-qualified earlier collections against the authored topic before loading history. Same-topic collections remain ambiguous, and an unmatched topic cannot authorize a different list or a replacement search.
+- A qualified reference carries the verified collection and structural continuity only. The selected item still has to reconcile with the live source document and stable collection identity.
+- Earlier-list choices show availability, public hostname, time, size and a bounded description where eligible. The one-shot picker accepts an available numbered or uniquely named option and expires after five minutes. A new side panel requires a fresh request.
+- Evidence is tracked in the PR's exact-commit checks. General indirect semantic reference resolution and arbitrary mixed-resource context graphs remain open. Live acceptance requires an authorized isolated browser and matching provider environment.
+
 ## Current acceptance register (expanded review)
 
 This table is authoritative; the entries below it preserve earlier development and test evidence. “Partial” means that the listed paths are integrated, not that the full product requirement has passed. The previous known green SHA is `0397bdc3378665da8ccbcee6d4b3887f6dade614` ([Actions run 47287408402](https://github.com/sachinsiddhu112/Browser-Assistant/actions/runs/47287408402)): 160 Chromium fixtures, 633 unit and contract tests, offline staging contract fixtures, typecheck, build, and high-severity audit. For this checkout, follow [the PR checks](https://github.com/sachinsiddhu112/Browser-Assistant/pull/29/checks) and the artifact's `tested-commit.txt` / `fixture-metrics.json`. Evidence for a prior commit does not qualify a later one.

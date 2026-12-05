@@ -1,6 +1,6 @@
 import {repairOrdinalGrammar} from './ordinal-language';
 import {currentRankReference} from './structured-rank';
-import type {AgentContext,PageItem} from '@browser-assistant/shared';
+import {objectiveClauseMask,type AgentContext,type PageItem} from '@browser-assistant/shared';
 import type {PresentedCollection} from '../working-chat';
 import {clearNavigationReference} from '../navigation-intent';
 import {publicResearchUrl} from '../research';
@@ -68,7 +68,30 @@ function parseContextualOrdinal(goal:string){
  return {action,position,...(scope?{scope}:{})};
 }
 
+/** Recognize a topic qualifier only outside quoted operands. It can narrow
+ * conversation candidates, but cannot authorize a new search or route. */
+export function historicalCollectionQualifier(goal:string){
+ const source=goal.trim().replace(/[.!?]+$/,'');
+ const masked=objectiveClauseMask(source);
+ if(!masked||! /^(?:(?:please|could you|can you|would you)\s+)*(?:open|visit|view|play|watch)\s+/i.test(masked))return;
+ const boundary=/\s+from (?:the|our) (?:(?:earlier|previous) )?(?:list|results|search) (?:about|for|on)\s+/i.exec(masked);
+ if(!boundary||/[;]|\b(?:then|and (?:open|search|play|visit|send))\b/i.test(masked))return;
+ const start=boundary.index+boundary[0].length;
+ const tail=/\s+in (?:a|the|this) (?:(?:new|another|same|current) )?tab$/i.exec(masked.slice(start));
+ const end=tail?start+tail.index:source.length;
+ const topic=source.slice(start,end).trim().replace(/^["“]|["”]$/g,'').trim();
+ if(!topic||topic.length>100||/[@<>;\r\n]|https?:/i.test(topic))return;
+ return {topic,itemCommand:source.slice(0,boundary.index),placement:tail?.[0]??''};
+}
+
 export function contextualOrdinal(goal:string){
+ const qualified=historicalCollectionQualifier(goal);
+ if(qualified){
+  const item=parseContextualOrdinal(qualified.itemCommand);
+  if(item&&item.scope===undefined)return {...item,scope:'presented' as const};
+  return;
+ }
+
  const exact=currentRankReference(goal)??parseContextualOrdinal(goal);
  if(exact)return exact;
  const repaired=repairOrdinalGrammar(goal);
@@ -195,7 +218,8 @@ export function rankedSearchResultItems(raw:unknown,observationId:string):BoundI
 }
 
 export function contextualItemPhrase(goal:string){
- const input=goal.trim().replace(/[.!?]+$/,'');
+ const qualified=historicalCollectionQualifier(goal);
+ const input=qualified?qualified.itemCommand+' from the earlier list':goal.trim().replace(/[.!?]+$/,'');
  if(/\b(?:not|never|unless|except|instead)\b/i.test(input))return;
  const match=/^(?:(?:please|could you|can you|would you)\s+)*(open|visit|view|play|watch)\s+(.{3,120}?)\s+from\s+(?:the|that|my)\s+(?:earlier|previous|last)\s+(?:list|results)(?:\s+in\s+(?:a|the|this)\s+(?:new|another|same|current)\s+tab)?$/iu.exec(input);
  if(!match)return;

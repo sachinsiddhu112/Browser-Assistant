@@ -240,3 +240,27 @@ it('classifies exact saved-read continuations without loading unrelated history 
  }
  expect(queries).toBe(0);
 });
+
+it('binds a topic-qualified ordinal only to a collection from the requested topic',async()=>{
+ const redis=collection(8,'redis');
+ const older=append(freshChat(),'Search Google for Redis streams',{kind:'result',result:'Redis list shown',collection:redis});
+ const chat=append(older,'Search Google for React hooks',{kind:'result',result:'React list shown',collection:collection(9,'react')});
+ const command='Open the second result from the earlier search about Redis streams';
+ expect(resolveStructuredTurnIntent(chat,command)).toMatchObject({reference:{scope:'historical_collection'}});
+ const scope=scopedWorkingContext(chat,command,{now});
+ expect(scope.collections).toEqual([redis]);
+ expect(scope.local).toBeUndefined();
+ expect(scope.sources).toEqual([]);
+ expect(scopedWorkingContext(chat,'Open the second result from the earlier search about Kafka',{now}).collections).toEqual([]);
+ const unexpectedHistory=async()=>{throw Error('An unresolved topic must not look up unrelated history');};
+ const result=await resolveRunTaskContext(chat,'Open the second result from the earlier search about Kafka',{now},unexpectedHistory);
+ expect(result.resolved.status).toBe('none');
+});
+
+it('keeps competing same-topic references ambiguous and ignores a stale selection',()=>{
+ const first=append(freshChat(),'Find Redis docs',{kind:'result',result:'Results listed',collection:collection(7,'r1')});
+ const chat=append(first,'Find Redis tutorials',{kind:'result',result:'Results listed',collection:collection(8,'r2')});
+ const command='Open the second result from the list about Redis';
+ expect(resolveWorkingContext(chat,command,{now}).status).toBe('ambiguous');
+ expect(resolveWorkingContext(chat,command,{now:now+6*60_000,selectedByUser:first.turns[0].id}).status).toBe('none');
+});

@@ -3,7 +3,7 @@ import {resolve} from 'node:path';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 
-for(const mode of ['legacy-cloud','context-cloud','context-local','context-chain','context-delay','context-lazy','context-reordered-lazy','context-retry','context-title','context-explicit-title'] as const){
+for(const mode of ['legacy-cloud','context-cloud','context-local','context-chain','context-delay','context-lazy','context-reordered-lazy','context-retry','context-title','context-explicit-title','context-topic'] as const){
  const contextual=mode!=='legacy-cloud',chain=mode==='context-chain',delayed=mode==='context-delay',byTitle=mode==='context-title'||mode==='context-explicit-title',retry=mode==='context-retry',reordered=mode==='context-reordered-lazy',lazy=mode==='context-lazy'||reordered;
 test((contextual?'a presented search list survives DOM reordering and resolves very first item ('+mode+')':'a search follow-up uses observed results and opens the requested tab once without redundant review'),async()=>{
  const dir=await mkdtemp(resolve(tmpdir(),'assistant-search-followup-'));
@@ -136,7 +136,7 @@ test((contextual?'a presented search list survives DOM reordering and resolves v
     return getAll.apply(this,args);
    };
   });
-  await command.fill(mode==='context-explicit-title'?'Open the “Agents Kart” result from the earlier list.':byTitle?'Open Agents Kart from the earlier list.':chain?'Open very first item in a new tab':contextual?'Open very first item.':'Open first one result came in agents-kart search result in a new tab');
+  await command.fill(mode==='context-topic'?'Open the first result from the earlier search about agents-kart.':mode==='context-explicit-title'?'Open the “Agents Kart” result from the earlier list.':byTitle?'Open Agents Kart from the earlier list.':chain?'Open very first item in a new tab':contextual?'Open very first item.':'Open first one result came in agents-kart search result in a new tab');
   if(contextual&&!chain){
    const tabCount=context.pages().length;
    await submit();

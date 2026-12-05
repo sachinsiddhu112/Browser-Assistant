@@ -1,6 +1,6 @@
 import {tabHeadingComparison} from '../../core/agent/tab-comparison';
 import {SessionResources} from '../../core/context/resource-registry';
-import {privateInferenceSurface} from '../../core/agent/data-policy';
+import {privateInferenceIntent,privateInferenceSurface} from '../../core/agent/data-policy';
 import {outcomeReport,type TaskOutcomeReport} from '../../core/agent/outcomes';
 import {diagnosticBuildReport} from '../../core/agent/diagnostic-build';
 import type {Diagnostic} from '../../core/agent/diagnostics';
@@ -165,6 +165,7 @@ function App(){
   });
  }
  const [referenceChoices,setReferenceChoices]=useState<{id:string;label:string;current:boolean;available:boolean;token:string;kind?:'page'}[]|null>(null);
+ const [referenceAnswer,setReferenceAnswer]=useState('');
  const referenceGate=useRef<{token:string;finish:(id?:string)=>void}|null>(null);
  function pickReference(choices:NonNullable<typeof referenceChoices>,signal:AbortSignal){
   signal.throwIfAborted();
@@ -173,13 +174,14 @@ function App(){
    const token=choices[0]?.token??crypto.randomUUID();
    let settled=false;
    const abort=()=>finish();
+   const expiry=setTimeout(abort,300_000);
    function finish(id?:string){
     if(settled)return;
-    settled=true;signal.removeEventListener('abort',abort);
+    settled=true;clearTimeout(expiry);signal.removeEventListener('abort',abort);
     if(referenceGate.current?.token===token){referenceGate.current=null;setReferenceChoices(null)}
     resolve(!signal.aborted&&choices.some(choice=>choice.id===id&&choice.available)?id:undefined);
    }
-   referenceGate.current={token,finish};setReferenceChoices(choices);
+   referenceGate.current={token,finish};setReferenceAnswer('');setReferenceChoices(choices);
    signal.addEventListener('abort',abort,{once:true});
    if(signal.aborted)finish();
   });
@@ -385,7 +387,7 @@ function App(){
    let liveReference:{tabId:number;documentId:string}|undefined;
    if(referenceIntent==='reference_previous_page'||referenceIntent==='reference_previous_item'){
     const [tab]=await browser.tabs.query({active:true,windowId:window.id});
-    if(tab?.id!==undefined&&tab.url?.startsWith('https:')&&!privateMailbox(tab.url)){
+    if(tab?.id!==undefined&&tab.url?.startsWith('https:')&&!tab.pendingUrl&&!privateMailbox(tab.url)&&!privateInferenceSurface(tab.url)){
      try{
       const target=await pageTarget({tabId:tab.id});
       const current=await browser.tabs.get(tab.id);
@@ -411,7 +413,7 @@ function App(){
      const turn=past?.turns.find(turn=>turn.id===candidate.reference);
      const list=turn?.note?.collection;
      if(!turn||!list)return undefined;
-     let available=false;
+     let available=false,site='';
      const current=list.tabId===liveReference?.tabId&&list.documentId===liveReference.documentId;
      try{
       const tab=await browser.tabs.get(list.tabId);
@@ -420,11 +422,14 @@ function App(){
        await assertTabOriginAllowed(tab,true);
        await assertSiteAccess(tab.url);
        available=target.documentIds[0]===list.documentId&&await referenceKey(tab.url)===list.sourceKey;
+       if(available)site=new URL(tab.url).hostname;
       }
      }catch{/* Closed or inaccessible source is not selectable. */}
      const kind=list.kind==='search_results'?'Search results':list.kind==='video_results'?'Video results':'Page items';
      const time=new Date(list.createdAt).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'});
-     return {id:turn.id,label:kind+' '+(index+1)+' · '+list.items.length+' items · '+time+' · Tab '+list.tabId+' — '+turn.input,current,available,token};
+     const description=privateInferenceIntent(turn.input)?'':turn.input.replace(/https?:\/\/\S+|[\w.+-]+@[\w.-]+/gi,'')
+      .replace(/[\u0000-\u001f\u007f]/g,' ').trim().slice(0,100);
+     return {id:turn.id,label:[kind+' '+(index+1),list.items.length+' items',time,site,description].filter(Boolean).join(' · '),current,available,token};
     }))).filter((choice):choice is NonNullable<typeof choice>=>!!choice);
     signal.throwIfAborted();
     if(!choices.some(choice=>choice.available)){
@@ -443,7 +448,7 @@ function App(){
     if(!chosen){setIntentQuestion('That earlier list is no longer available. No action ran.');return;}
     try{
      const tab=await browser.tabs.get(chosen.tabId),doc=await pageTarget({tabId:chosen.tabId});
-     if(tab.windowId!==window.id||!tab.url?.startsWith('https:')||tab.pendingUrl||privateMailbox(tab.url)||doc.documentIds[0]!==chosen.documentId||await referenceKey(tab.url)!==chosen.sourceKey)throw Error('Stale collection');
+     if(tab.windowId!==window.id||!tab.url?.startsWith('https:')||tab.pendingUrl||privateMailbox(tab.url)||privateInferenceSurface(tab.url)||doc.documentIds[0]!==chosen.documentId||await referenceKey(tab.url)!==chosen.sourceKey)throw Error('Stale collection');
      await assertTabOriginAllowed(tab,true);
      await assertSiteAccess(tab.url);
      const fresh=await browser.tabs.get(chosen.tabId);
@@ -751,6 +756,17 @@ function App(){
     <button type="button" className="secondary full" disabled={!choice.available} onClick={()=>{if(referenceGate.current?.token===choice.token)referenceGate.current.finish(choice.id)}}>
      {choice.label}{choice.current?' (current tab)':choice.available?' (source open)':' (source unavailable)'}
     </button></li>)}</ul>
+   <input aria-label="Earlier reference by number or name" value={referenceAnswer} onChange={event=>setReferenceAnswer(event.target.value)}
+    onKeyDown={event=>{
+     if(event.key!=='Enter')return;
+     event.preventDefault();
+     const answer=referenceAnswer.trim().toLowerCase().replace(/[.!?]+$/,'');
+     const ordinal=/^(?:the )?(?:option |number )?(1|2|3|4|5|first|second|third|fourth|fifth)(?: one)?$/.exec(answer)?.[1];
+     const index=ordinal?(['first','second','third','fourth','fifth'].indexOf(ordinal)+1||Number(ordinal))-1:-1;
+     const matching=index>=0?[referenceChoices[index]]:answer.length>=3?referenceChoices.filter(choice=>choice.label.toLowerCase().includes(answer)):[];
+     const choice=matching.length===1?matching[0]:undefined;
+     if(choice?.available&&referenceGate.current?.token===choice.token)referenceGate.current.finish(choice.id);
+    }}/>
    <button type="button" className="quiet" onClick={()=>{if(referenceGate.current?.token===referenceChoices[0]?.token)referenceGate.current?.finish()}}>Cancel</button>
   </section>}
   {itemChoices&&<section className="card review" aria-label="Choose a visible item">

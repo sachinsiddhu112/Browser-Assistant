@@ -6,7 +6,7 @@ import {objectiveClauseMask as clauseMask,objectiveQuoteEnds,type BrowserResourc
 import type {ObjectiveSpec} from './capabilities';
 
 import {groundedDestination} from './site-resolver';
-import {contextualOrdinal,goalContains,presentedCount} from './item-catalog';
+import {contextualOrdinal,historicalCollectionQualifier,goalContains,presentedCount} from './item-catalog';
 import {semanticOrdinalAnchor} from './semantic-ordinal';
 import {authorizedTabPlan,tabObjective,type TabObjective} from './browser-objectives';
 import {requestedTab} from '../navigation-intent';
@@ -192,6 +192,7 @@ type NamedItemIntent=
 /** Parse capability, reference and placement separately so quoted labels are
  * opaque and alternate phrasing cannot add authority to another clause. */
 export function namedItemIntent(source:string):NamedItemIntent|undefined{
+ if(historicalCollectionQualifier(source))return;
  const authored=stripPoliteness(trim(source));
  const currentPrefix=/^(?:on|from|within) (?:this|the current) (?:page|document),\s*/i;
  const phrase=authored.replace(currentPrefix,'');
