@@ -80,7 +80,7 @@ function fixture({changeSection=false,changeActiveSection=false,displace=false,w
    }
    predicateReads++;
    return [{documentId,result:missing?{status:'missing'}:{status:'verified',heading:'Install',excerpts:[],
-    headingWitness:displace&&predicateReads>2||displaceAfterZoom&&predicateReads>4?'replaced':'original'}}];
+    headingWitness:displace&&predicateReads>2||displaceAfterZoom&&zoom>1?'replaced':'original'}}];
   }
   throw Error('Unexpected DOM tool: '+func.name);
  }) as BrowserAdapter['executeScript'];
