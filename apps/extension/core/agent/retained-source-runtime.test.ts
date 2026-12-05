@@ -66,7 +66,7 @@ async function setup(mode:'lost-reply'|'replacement'|'switch-drift',historical?:
    }
    return fail();
   }) as BrowserAdapter['executeScript'],
-  activateTab:activate,createTab:fail,navigateTab:fail,closeTab:fail,setMuted:fail,getZoom:fail,setZoom:fail,enablePerTabZoom:fail,
+  activateTab:activate,createTab:fail,navigateTab:fail,closeTab:fail,setMuted:fail,getZoom:fail,getZoomSettings:fail,setZoom:fail,enablePerTabZoom:fail,
  };
  vi.stubGlobal('navigator',{locks:{request:async(_key:string,options:unknown,fn?:Function)=>
   fn?fn({}):(options as Function)({})}});

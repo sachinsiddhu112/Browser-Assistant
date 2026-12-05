@@ -94,7 +94,7 @@ for(const [id,goal,expected,verified] of [
   const measured=await panel.evaluate(()=>(globalThis as any).tabBenchmarkMetrics);
   expect(measured).toEqual({
    cloud:0,onDevice:0,create:id==='BA-11'?3:0,activate:id==='BA-12'?1:0,mute:id==='BA-14'?1:0,
-   zoom:id==='BA-15'?2:0,zoomSettings:id==='BA-15'?2:0,otherEffects:0,wrongTargets:0,historicalClarification:false,
+   zoom:id==='BA-15'?2:0,zoomSettings:0,otherEffects:0,wrongTargets:0,historicalClarification:false,
   });
   await testInfo.attach('verified-browser-command-metrics-v1',{contentType:'application/json',body:JSON.stringify({
    outcome:verified?'completed':'blocked',taskResultMs,

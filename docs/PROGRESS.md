@@ -330,3 +330,5 @@ The existing tool registry schedules ready actions, bounded observation, or expl
 - PR #29 Phase 8 adds on-device employer extraction for unresolved, date-verified Gmail bodies with strict response validation and fresh message evidence checks.
 
 - PR #29 Phase 9 adds exact current-tab navigation reconciliation, evidence-aware terminal states, and objective-level clarification reporting.
+
+- PR #29 Phase 10 records unified zoom-scope preparation separately from the requested zoom change in the shared attempt ledger.

@@ -235,3 +235,16 @@ it('rejects out-of-order unused dispatch IDs but accepts the matching terminal r
  ledger.record({...fresh,phase:'verified'});
  expect(ledger.snapshot().attempts.map(row=>row.actionId)).toEqual([3,4]);
 });
+
+it('records zoom scope setup once without crediting the enclosing tab objective',()=>{
+ const ledger=new SessionAttempts(scope),spec={id:'o1',requirement:'tab',dependsOn:[]};
+ const setup=attempt({operation:'tab_zoom_settings',objectives:[spec]});
+ ledger.record(setup);
+ expect(()=>ledger.record({...setup,phase:'verified',objectiveVerified:true})).toThrow(/Invalid zoom setup/);
+ ledger.record({...setup,phase:'verified'});
+ expect(()=>ledger.record({...setup,actionId:2,objectiveRevision:2})).toThrow(/limit/);
+ const factor={...setup,actionId:2,operation:'tab'};
+ ledger.record(factor);
+ ledger.record({...factor,phase:'verified',objectiveVerified:true});
+ expect(ledger.snapshot().attempts.map(row=>row.objectiveVerified)).toEqual([undefined,true]);
+});

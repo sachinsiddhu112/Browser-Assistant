@@ -1,5 +1,5 @@
 import {correctedReadChain} from '../context/read-only-continuation';
-import {SECTION_LINK_OPERATION} from '../context/contracts';
+import {SECTION_LINK_OPERATION,ZOOM_SETTINGS_OPERATION} from '../context/contracts';
 import {BrowserResourceOutput,SubmissionReceipt,type SubmittedTurnEvidence,type AgentContext,type AgentDecision,type VerifiedObjectiveOutput} from '@browser-assistant/shared';
 import {ObjectiveOutputStore,type ObjectiveResourceRole,matchesReadOutputCriteria,requiresSameReadSource,sameReadSource,matchesAllocatedTab} from './objective-output-store';
 import {ExecutableToolRegistry,type ToolHandlers,type ToolOutcome as Outcome,type NavigationCorrection} from './tool-registry';
@@ -88,6 +88,7 @@ type Input={
  navigationTargets?:readonly string[];
  candidates():AgentContext['candidates'];
  decide(context:AgentContext,signal:AbortSignal,reason:InferenceReason):Promise<AgentDecision>;
+ prepareZoom?(decision:Extract<AgentDecision,{kind:'tab'}>,dispatch:(effect:()=>Promise<AuxiliaryDispatch>)=>Promise<AuxiliaryDispatch>):Promise<Outcome|undefined>;
  tools:ToolHandlers;
  progress(message:string):void;
  provider?:PlannerProvider;
@@ -877,7 +878,35 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   state.status='running';
   input.progress('Working on step '+actions+': '+kind.replace('_',' '));
   await input.checkpoint({history,inFlight:true});
-  const actionId=sequence,objectiveId=state.current?.id;
+  const objectiveId=state.current?.id;
+  if(decision.kind==='tab'&&decision.operation.startsWith('zoom_')&&input.prepareZoom){
+   const setupJournal=input.journal,taskId=input.taskId;
+   let reserved=false;
+   const setup=await input.prepareZoom(decision,async effect=>{
+    if(!setupJournal||!taskId||!objectiveId||reserved||!await validateScheduledInputs())return 'not_dispatched';
+    input.signal.throwIfAborted();
+    reserved=true;
+    const event={taskId,actionId:sequence,objectiveId,operation:ZOOM_SETTINGS_OPERATION,
+     objectives:state.objectives.map(({id,requirement,dependsOn})=>({id,requirement,dependsOn}))};
+    await setupJournal({...event,phase:'dispatching'});
+    emit({action:'tab',stage:'execution',verification:'not_attempted',dispatchState:'dispatching',objectiveId},'deterministic');
+    let phase:AuxiliaryDispatch='not_dispatched';
+    try{if(!input.signal.aborted){phase='uncertain';phase=await effect()}}
+    finally{
+     await setupJournal({...event,phase});
+     emit({action:'tab',stage:'verification',objectiveId,dispatchState:phase,
+      verification:phase==='verified'?'verified':phase==='uncertain'?'uncertain':'stopped',
+      sideEffect:phase==='verified'?'confirmed':phase==='uncertain'?'possible':'none'},'deterministic');
+     sequence++;
+    }
+    return phase;
+   });
+   if(setup){
+    await input.checkpoint({history,inFlight:setup.status==='uncertain'});
+    return result(setup.summary,setup.status==='uncertain'?'UNVERIFIED':'POLICY_BLOCKED');
+   }
+  }
+  const actionId=sequence;
   const operation=decision.kind==='navigate'&&deterministic&&decision.candidate===sectionCandidate?SECTION_LINK_OPERATION:kind;
   const journalScope=input.journal&&input.taskId?{taskId:input.taskId,actionId,operation,objectiveId,objectives:
    state.objectives.map(({id,requirement,dependsOn})=>({id,requirement,dependsOn}))}:undefined;

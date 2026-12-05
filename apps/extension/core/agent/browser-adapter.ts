@@ -12,6 +12,7 @@ export interface BrowserAdapter {
  closeTab(tabId:number):Promise<void>;
  setMuted(tabId:number,muted:boolean):Promise<BrowserTab|undefined>;
  getZoom(tabId:number):Promise<number>;
+ getZoomSettings(tabId:number):Promise<{mode?:string;scope?:string}>;
  setZoom(tabId:number,zoom:number):Promise<void>;
  enablePerTabZoom(tabId:number):Promise<void>;
  bindDocument(target:{tabId:number;documentIds?:string[]}):Promise<BoundDocument>;
@@ -28,6 +29,7 @@ export function createChromeBrowserAdapter():BrowserAdapter{
   closeTab:id=>browser.tabs.remove(id),
   setMuted:(id,muted)=>browser.tabs.update(id,{muted}),
   getZoom:id=>browser.tabs.getZoom(id),
+  getZoomSettings:id=>browser.tabs.getZoomSettings(id),
   setZoom:(id,zoom)=>browser.tabs.setZoom(id,zoom),
   enablePerTabZoom:id=>browser.tabs.setZoomSettings(id,{mode:'automatic',scope:'per-tab'}),
   bindDocument:pageTarget,

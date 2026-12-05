@@ -2662,8 +2662,54 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       return {kind:'resolve_item',observation:context.observation.id,referenceType:'position',value:String(item.position),group:item.groupId};
      }
    }
+   const conditionalTabMatch=async(tab:Awaited<ReturnType<typeof same>>,d:Extract<AgentDecision,{kind:'tab'}>)=>{
+       const dependency=tabDependency;
+       if(!conditionalSetting)return true;
+       const original=headingPlanPage;
+       if(!original||tab.id!==original.tabId||tab.url!==original.url||dependency?.outputKey!=='read_page'||
+          dependency.read.kind!=='exact_heading'||!dependency.read.topicKey||dependency.page.documentId!==original.documentId||
+          !focus||focus.authority.kind!=='tab'||d.operation!==focus.authority.operation||!await bindLanding(tab.id,original))return false;
+       const doc=await adapter.bindDocument({tabId:tab.id,documentIds:[original.documentId]});
+       const [proof]=await adapter.executeScript({target:doc,func:captureSectionEvidence,
+        args:[original.url,conditionalSetting.predicate.heading,true,true,0,true]});
+       if(proof?.documentId!==original.documentId||proof.result?.status!=='verified'||!proof.result.headingWitness||
+          await referenceKey('exact heading:'+proof.result.headingWitness+':'+proof.result.heading)!==dependency.read.topicKey)return false;
+       return !!await bindLanding(tab.id,original);
+      };
+   let zoomPreparation:{page:PageProof;before:number}|undefined;
+   const tabScopedZoom=async(tabId:number)=>{
+    const settings=await adapter.getZoomSettings(tabId);
+    return settings.mode==='automatic'&&settings.scope==='per-tab';
+   };
    const result=await runBrowserAgent({
     signal,goal,taskId,navigationTargets,tabObjective:tabCapability,modelObjectives:inferred,initialSequence:resumed?.previousActionId,
+    prepareZoom:async(d,dispatch)=>{
+     zoomPreparation=undefined;
+     const tab=await same();
+     if(!tab.url?.startsWith('https:')||focus?.authority.kind==='tab'&&focus.authority.originalResource)
+      return status('Select a regular HTTPS page before zooming.','blocked');
+     const page=await bindLanding(tab.id);
+     if(!page)return status('The original zoom document could not be verified.','blocked');
+     const before=await adapter.getZoom(tab.id),counted=focus?.countedSetting;
+     const target=nextZoom(before,d.operation==='zoom_reset'?'reset':d.operation==='zoom_in'?'in':'out');
+     const prior=counted&&countedZoom.get(counted.group);
+     if(counted&&(counted.step>1&&(!prior||prior.step!==counted.step-1||prior.tabId!==tab.id||Math.abs(prior.zoom-before)>.005)||
+       Math.abs(target-before)<.005))return status('The requested zoom step is no longer eligible.','blocked');
+     if(await tabScopedZoom(tab.id)||Math.abs(target-before)<.005){zoomPreparation={page,before};return}
+     const stillBound=async()=>!!await bindLanding(tab.id,page)&&
+      (!tabDependency||await resourceOutputIsCurrent(tabDependency))&&await conditionalTabMatch(tab,d)&&
+      Math.abs((await adapter.getZoom(tab.id))-before)<.005;
+     const phase=await dispatch(async()=>{
+      if(!await stillBound()||(await adapter.getTab(tab.id)).pendingUrl||signal.aborted)return 'not_dispatched';
+      if(await tabScopedZoom(tab.id))return 'not_dispatched';
+      await same();signal.throwIfAborted();
+      try{await adapter.enablePerTabZoom(tab.id)}catch{/* Only the observed scope can settle the action. */}
+      return !signal.aborted&&await tabScopedZoom(tab.id)&&await stillBound()?'verified':'uncertain';
+     });
+     if(phase==='verified'){zoomPreparation={page,before};return}
+     return status(phase==='uncertain'?'Tab-scoped zoom setup could not be verified. No zoom factor was sent.':
+      'Tab-scoped zoom setup was not dispatched. No zoom factor was sent.',phase==='uncertain'?'uncertain':'blocked');
+    },
     captureResourceOutput:async(kind,browserTabId,readObservationId)=>{
      try{
       const tab=await same();
@@ -4039,19 +4085,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        return status('The original tab setting could not be verified. It was not repeated.','uncertain');
       }
       const valid=()=>dependency?resourceOutputIsCurrent(dependency):same().then(()=>true);
-      const conditionalMatch=async()=>{
-       if(!conditionalSetting)return true;
-       const original=headingPlanPage;
-       if(!original||tab.id!==original.tabId||tab.url!==original.url||dependency?.outputKey!=='read_page'||
-          dependency.read.kind!=='exact_heading'||!dependency.read.topicKey||dependency.page.documentId!==original.documentId||
-          !focus||focus.authority.kind!=='tab'||d.operation!==focus.authority.operation||!await bindLanding(tab.id,original))return false;
-       const doc=await adapter.bindDocument({tabId:tab.id,documentIds:[original.documentId]});
-       const [proof]=await adapter.executeScript({target:doc,func:captureSectionEvidence,
-        args:[original.url,conditionalSetting.predicate.heading,true,true,0,true]});
-       if(proof?.documentId!==original.documentId||proof.result?.status!=='verified'||!proof.result.headingWitness||
-          await referenceKey('exact heading:'+proof.result.headingWitness+':'+proof.result.heading)!==dependency.read.topicKey)return false;
-       return !!await bindLanding(tab.id,original);
-      };
+      const conditionalMatch=()=>conditionalTabMatch(tab,d);
       const changed=()=>status('The verified tab or page changed. No tab setting was attempted.','blocked');
       const uncertain=()=>status('The tab action may have run, but it could not be verified. It was not repeated.','uncertain');
       let dispatched=false;
@@ -4114,6 +4148,9 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
         if(!tab.url?.startsWith('https:'))return status('Select a regular HTTPS page before zooming.','blocked');
         const binding=await reversibleDocument(tab);
         const old=await adapter.getZoom(tab.id),zoom=nextZoom(old,d.operation==='zoom_reset'?'reset':d.operation==='zoom_in'?'in':'out');
+        const prepared=zoomPreparation;
+        zoomPreparation=undefined;
+        if(!prepared||Math.abs(prepared.before-old)>.005||!await bindLanding(tab.id,prepared.page))return changed();
         const counted=focus?.countedSetting;
         if(counted){
          const prior=countedZoom.get(counted.group);
@@ -4124,10 +4161,12 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
         if(!await valid()||(await adapter.getTab(tab.id)).pendingUrl)return changed();
         if(!await conditionalMatch())return status('The conditional heading changed. No tab setting was attempted.','blocked');
         signal.throwIfAborted();
-        dispatched=true;await adapter.enablePerTabZoom(tab.id);
-        if(signal.aborted||!await valid()||!await conditionalMatch())return uncertain();
-        await adapter.setZoom(tab.id,zoom);
-        if(Math.abs((await adapter.getZoom(tab.id))-zoom)>.01||!await valid())return uncertain();
+        if(Math.abs(zoom-old)<.005)return status('Page zoom is '+Math.round(old*100)+'%');
+        if(!await tabScopedZoom(tab.id)||!await valid()||!await conditionalMatch()||!await bindLanding(tab.id,prepared.page)||
+          Math.abs((await adapter.getZoom(tab.id))-old)>.005)return changed();
+        signal.throwIfAborted();
+        dispatched=true;await adapter.setZoom(tab.id,zoom);
+        if(Math.abs((await adapter.getZoom(tab.id))-zoom)>.01||!await valid()||!await tabScopedZoom(tab.id))return uncertain();
         const afterBinding=await reversibleDocument(tab);
         await captureChange(binding&&afterBinding?.documentId===binding.documentId?{...binding,property:'zoom',before:old,after:zoom}:null).catch(()=>{});
         if(counted)countedZoom.set(counted.group,{step:counted.step,tabId:tab.id,zoom});

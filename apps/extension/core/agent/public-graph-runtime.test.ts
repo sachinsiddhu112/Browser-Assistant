@@ -92,7 +92,7 @@ function fixture({changeSection=false,changeActiveSection=false,displace=false,w
    if(documentIds&&!documentIds.includes(id))throw Error('Document changed');
    return {tabId,documentIds:[id]};
   },
-  activateTab:unused,closeTab:unused,getZoom:async()=>zoom,setZoom,enablePerTabZoom,
+  activateTab:unused,closeTab:unused,getZoom:async()=>zoom,getZoomSettings:async()=>({mode:'automatic',scope:'per-tab'}),setZoom,enablePerTabZoom,
  };
  const task=(goal:string)=>runChromeAgent({adapter,goal,windowId:8,signal:new AbortController().signal,
   selectSite:unused,selectItem:unused,reviewSite:unused,reviewDraft:derivedReview?reviewDerived:unused,startResearch:unused,startApplication:unused,startYouTube:unused,

@@ -19,3 +19,14 @@ The shared session ledger additionally rejects re-dispatch of verified standalon
 Public research and application effects additionally share a window-scoped exclusive lock for the complete allocation/navigation transaction. Reservation ownership is revalidated after preflight; a cleared reservation cannot authorize a new browser call. This does not make Chrome mutations atomic with arbitrary manual browser actions.
 
 Regression anchors: `reviewed-form-accounting.spec.ts`, `guided-link-accounting.spec.ts`, `named-navigation.spec.ts`, the reviewed YouTube playback case in `extension.spec.ts`, `site-lookup-dispatch.test.ts` and `session-attempts.test.ts`. A successful production build or fixture is not evidence that every source or target supports these actions.
+
+## Phase 10 audit update
+
+| Runtime boundary | Receipt and authorization |
+| --- | --- |
+| Unified tab zoom | The runtime validates the approved operation and dependency graph before reserving one tab-scope setup attempt when required. The setup references the pending tab objective and revision, and cannot verify it. The factor change has a separate action ID and verifies the exact document, existing factor and observed scope. An uncertain setup blocks the factor change. |
+| Website-native search and autocomplete | The verified search is recorded separately from opening an explicitly named suggestion. The option must bind to the original input and list, match the reviewed public address, and pass a fresh same-document check before navigation. |
+| Historical page and lost navigation reply | Historical reopening requires review and rechecks the recorded route and exact landing. A lost same-tab navigation acknowledgement can settle from a newly observed document in the same tab at the approved address. |
+| History modes | SessionAttempts enforces order and replay rules in memory. Temporary history writes the structural snapshot to session storage, durable history records linked attempts, and incognito keeps the attempt guard in memory. Browser arguments and reviewed private text stay in trusted runtime state. |
+
+The extension-owned microphone setup tab and browser-managed extension links are direct user-interface actions outside task accounting. The audit covers the listed routes. Exhaustive coverage of every nested effect remains open.
