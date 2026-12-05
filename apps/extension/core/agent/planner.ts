@@ -2,7 +2,8 @@ import {AgentDecisionError,agentActionKinds,agentTaskObjectives,agentContinuityS
 import {assertOriginAllowed} from '../blocked-origins';
 import {maskCloudText} from '../cloud-client';
 import {PLANNER_ORIGIN} from '../cloud-config';
-import {PlannerFailure,safeCorrelation,type PlannerCode} from './diagnostics';
+import {PlannerFailure,safeCorrelation,type PlannerCode,type PlannerResponseMetadata} from './diagnostics';
+import {buildCommitIdentity} from './diagnostic-build';
 
 const failureMessages:Record<PlannerCode,string>={
  INVALID_DECISION:'The cloud planner returned an invalid next action.',
@@ -66,7 +67,9 @@ export function projectContinuity(context:AgentContext,itemAliases:ReadonlyMap<s
 
 export function projectCloudAgent(context:AgentContext){
  const sourceElements=context.observation.elements.slice(0,32);
- const sourceItems=context.observation.items?.slice(0,24)??[];
+ // The wire accepts ranks 1–32 only. Omit higher logical ranks; never
+ // compress them into positions that could authorize a different item.
+ const sourceItems=context.observation.items?.filter(item=>Number.isInteger(item.position)&&item.position>=1&&item.position<=32).slice(0,24)??[];
  const sourceCandidates=context.candidates.slice(0,16);
  const aliases=(ids:string[],prefix:string)=>new Map([...new Set(ids)].map((id,i)=>[id,prefix+(i+1)]));
  const allIds=aliases([...sourceElements.map(e=>e.id),...sourceItems.map(e=>e.id)],'e');
@@ -113,14 +116,27 @@ export function projectCloudAgent(context:AgentContext){
 }
 function missing(code:'INVALID_ELEMENT_REFERENCE'|'INVALID_TARGET'|'OBJECTIVE_ALREADY_COMPLETE'):never{throw new AgentDecisionError('target_validation',code)}
 
-export async function decideWithCloud(context:AgentContext,signal:AbortSignal){
+type ObservePlannerRequest=(contextBytes:number)=>void;
+type ObservePlannerResponse=(metadata:PlannerResponseMetadata)=>void;
+function reportPlannerResponse(response:Response,observe?:ObservePlannerResponse){
+ if(!observe||response.headers.get('X-Planner-Contract')!=='1')return;
+ const backendBuildCommit=buildCommitIdentity(response.headers.get('X-Planner-Build-Commit'));
+ const correlationId=safeCorrelation(response.headers.get('X-Planner-Correlation-Id'));
+ observe({backendContractVersion:1,...(backendBuildCommit?{backendBuildCommit}:{}),...(correlationId?{correlationId}:{})});
+}
+
+export async function decideWithCloud(context:AgentContext,signal:AbortSignal,observe?:ObservePlannerResponse,requestStarted?:ObservePlannerRequest){
  await assertOriginAllowed(PLANNER_ORIGIN);
  signal.throwIfAborted();
  // The wire owns invocation-scoped aliases, never browser/persisted identities.
  const {payload,bind}=projectCloudAgent(context);
  const timeout=AbortSignal.timeout(16_000);
- const request=(input:unknown)=>fetch(PLANNER_ORIGIN+'/planner/next',{method:'POST',headers:{'Content-Type':'application/json'},
-  cache:'no-store',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',signal:AbortSignal.any([signal,timeout]),body:JSON.stringify(input)});
+ const request=(input:unknown)=>{
+  const body=JSON.stringify(input);
+  requestStarted?.(new TextEncoder().encode(body).byteLength);
+  return fetch(PLANNER_ORIGIN+'/planner/next',{method:'POST',headers:{'Content-Type':'application/json'},
+   cache:'no-store',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',signal:AbortSignal.any([signal,timeout]),body});
+ };
  let response:Response;
  try{
   response=await request(payload);
@@ -136,6 +152,8 @@ export async function decideWithCloud(context:AgentContext,signal:AbortSignal){
   if(timeout.aborted||error instanceof TypeError)throw new PlannerFailure('TRANSIENT_INFERENCE',true,failureMessages.TRANSIENT_INFERENCE,undefined,'transport');
   throw error;
  }
+ signal.throwIfAborted();
+ reportPlannerResponse(response,observe);
  let body:unknown;
  try{body=await response.json()}catch{
   signal.throwIfAborted();
@@ -154,15 +172,19 @@ export async function decideWithCloud(context:AgentContext,signal:AbortSignal){
 }
 
 /** The versioned graph call has no page text, URLs, history, or persisted ids. */
-export async function proposeCloudObjectives(input:import('@browser-assistant/shared').ObjectivePlanInput,signal:AbortSignal){
+export async function proposeCloudObjectives(input:import('@browser-assistant/shared').ObjectivePlanInput,signal:AbortSignal,observe?:ObservePlannerResponse,requestStarted?:ObservePlannerRequest){
  const {parseObjectivePlanInput,parseObjectivePlanReply}=await import('@browser-assistant/shared');
  await assertOriginAllowed(PLANNER_ORIGIN);
  signal.throwIfAborted();
+ const payload=JSON.stringify(parseObjectivePlanInput(input));
+ requestStarted?.(new TextEncoder().encode(payload).byteLength);
  const response=await fetch(PLANNER_ORIGIN+'/planner/next',{
   method:'POST',headers:{'Content-Type':'application/json'},cache:'no-store',
   credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',
-  body:JSON.stringify(parseObjectivePlanInput(input)),signal:AbortSignal.any([signal,AbortSignal.timeout(12_000)]),
+  body:payload,signal:AbortSignal.any([signal,AbortSignal.timeout(12_000)]),
  });
+ signal.throwIfAborted();
+ reportPlannerResponse(response,observe);
  if(!response.ok)throw parsePlannerFailure(response.status,null);
  const body:unknown=await response.json();
  if(!objectRecord(body)||Object.keys(body).some(k=>k!=='decision'&&k!=='correlationId'))throw Error('Invalid objective reply.');

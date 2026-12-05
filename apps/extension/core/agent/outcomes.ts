@@ -9,8 +9,9 @@ export type OutcomeCheck={
  /** Only eligible for automatic retries of a read-only verifier, not browser actions. */
  retryable?:boolean;
 };
+export type PromptResponseCheck=OutcomeCheck&{criteria?:OutcomeCheck};
 type CheckStatus=OutcomeCheck['status'];
-export type ObjectiveOutcomeStatus=CheckStatus|'partial'|'blocked'|'invalidated';
+export type ObjectiveOutcomeStatus=CheckStatus|'running'|'needs_clarification'|'partial'|'blocked'|'invalidated';
 export type ObjectiveRequirement='tab_operation_verified'|'mail_application_evidence'|'destination_matches'|'text_matches'|'submission_confirmed'|'response_generation_completed'|'requested_criteria_satisfied'|'result_count_matches'|'item_identity_matches'|'search_results_opened'|'media_playback_confirmed'|'observed_page_summarized'|'repository_comparison_verified';
 export type OutcomeEvidence={kind:'action';actionId:number;observationId:string}|{kind:'read';revision:number;attempt:number;observationId?:string};
 export type OutcomeDefinition={id:string;label:string;requirement:ObjectiveRequirement;dependsOn:readonly string[];mandatory:boolean;
@@ -23,7 +24,7 @@ export type ObjectiveOutcome={
  expectedCount?:number;actualCount?:number;retryEligible?:true;
 };
 export type TaskOutcomeReport={
- status:'completed'|'partially_completed'|'failed'|'uncertain'|'awaiting_user_review'|'accepted_by_user'|'cancelled';
+ status:'completed'|'partially_completed'|'failed'|'uncertain'|'awaiting_user_review'|'needs_clarification'|'accepted_by_user'|'cancelled';
  verified:number;required:number;objectives:readonly ObjectiveOutcome[];
 };
 type EvaluationOptions={
@@ -51,16 +52,33 @@ function ordered(definitions:readonly OutcomeDefinition[]){
 }
 
 function isVerified(row:ObjectiveOutcome){
- return row.status==='verified'&&!!row.evidence&&
-  (row.evidence.kind==='action'||row.evidence.revision===row.revision);
+ if(row.status!=='verified'||!row.evidence||!Number.isSafeInteger(row.revision)||row.revision<1)return false;
+ return row.evidence.kind==='action'?
+  Number.isSafeInteger(row.evidence.actionId)&&row.evidence.actionId>0&&!!row.evidence.observationId.trim():
+  row.evidence.revision===row.revision&&Number.isSafeInteger(row.evidence.attempt)&&row.evidence.attempt>0;
 }
 export function outcomeReport(objectives:readonly ObjectiveOutcome[],accepted=false):TaskOutcomeReport{
- const required=objectives.filter(row=>row.mandatory),verified=required.filter(isVerified).length;
+ const byId=new Map(objectives.map(row=>[row.id,row]));
+ const unique=byId.size===objectives.length;
+ const valid=(row:ObjectiveOutcome,seen=new Set<string>()):boolean=>{
+  if(!unique||seen.has(row.id)||!isVerified(row))return false;
+  const next=new Set(seen).add(row.id);
+  return row.dependsOn.every(id=>{const parent=byId.get(id);return !!parent&&valid(parent,next)});
+ };
+ const normalized=objectives.map(row=>{
+  if(row.status==='verified'){
+   if(!isVerified(row))return {...row,status:'uncertain' as const,code:'OUTCOME_UNVERIFIED' as const};
+   if(!valid(row))return {...row,status:'invalidated' as const,code:'DEPENDENCY_INVALIDATED' as const};
+  }
+  return row;
+ });
+ const required=normalized.filter(row=>row.mandatory),verified=required.filter(isVerified).length;
  const status=accepted&&verified<required.length?'accepted_by_user':verified===required.length?'completed':
   required.some(row=>row.status==='cancelled')?'cancelled':
   required.some(row=>row.status==='uncertain')?'uncertain':
+  required.some(row=>row.status==='needs_clarification')?'needs_clarification':
   required.some(row=>row.status==='review')?'awaiting_user_review':verified||required.some(row=>row.status==='partial')?'partially_completed':'failed';
- return {status,verified,required:required.length,objectives};
+ return {status,verified,required:required.length,objectives:normalized};
 }
 
 /** Change only read-derived evidence. Historical action receipts are never erased

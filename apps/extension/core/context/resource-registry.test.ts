@@ -112,3 +112,116 @@ describe('session resource metadata',()=>{
   expect(rows[sessionResourceKey(1)]).toBeUndefined();
  });
 });
+
+it('checks historical route identity, including pushState, and expires old observations',()=>{
+ let now=100;
+ const registry=new BrowserResourceRegistry('browser-a',()=>now);
+ const a='a'.repeat(64),b='b'.repeat(64);
+ const first=registry.record(current({sourceKey:a}),'task-a')!;
+ expect(registry.selectForRestoration(first.id,current({sourceKey:a}))).toMatchObject({id:first.id});
+ expect(registry.selectForRestoration(first.id,current({sourceKey:b}))).toBeUndefined();
+ expect(registry.get(first.id)?.status).toBe('navigated');
+ const second=registry.record(current({sourceKey:b}),'task-b')!;
+ expect(second.id).not.toBe(first.id);
+ now+=15*60_000+1;
+ expect(registry.selectForRestoration(second.id,current({sourceKey:b,observedAt:now}))).toBeUndefined();
+});
+
+it('does not make previously persisted hashless records or malformed hashes executable',()=>{
+ const registry=new BrowserResourceRegistry('browser-a',()=>100);
+ const old=registry.record(current(),'old-task')!;
+ expect(registry.selectForRestoration(old.id,current())).toBeUndefined();
+ expect(registry.record(current({sourceKey:'not a URL fingerprint'}),'task')).toBeUndefined();
+});
+
+it('retains the strongest privacy classification on all SPA routes in the same document',()=>{
+ let now=100;
+ const registry=new BrowserResourceRegistry('browser-a',()=>now);
+ const publicRoot=registry.record(current({sourceKey:'a'.repeat(64)}),'root','public')!;
+ const sensitive=registry.record(current({sourceKey:'b'.repeat(64),observedAt:++now}),'secret','sensitive')!;
+ const later=registry.record(current({sourceKey:'c'.repeat(64),observedAt:++now}),'later','public')!;
+ expect(publicRoot.id).not.toBe(later.id);
+ expect(registry.get(publicRoot.id)).toMatchObject({status:'navigated',classification:'sensitive'});
+ expect(registry.get(sensitive.id)).toMatchObject({status:'navigated',classification:'sensitive'});
+ expect(later.classification).toBe('sensitive');
+ const replacement=registry.record(current({sourceKey:'c'.repeat(64),documentId:'replacement',observedAt:++now}),'replacement','public');
+ expect(replacement?.classification).toBe('public');
+});
+
+it('rejects late or same-timestamp competing session route writes and merges concurrent task links',async()=>{
+ const chat=crypto.randomUUID(), task=crypto.randomUUID(), second=crypto.randomUUID();
+ const storageRows:Record<string,unknown>={'assistant.chat.1':{id:chat}};
+ const store=new SessionResources({
+  get:async()=>structuredClone(storageRows),set:async values=>{Object.assign(storageRows,structuredClone(values))},
+  remove:async()=>{},
+ },async fn=>fn());
+ const firstPanel=await store.open(1,chat),latePanel=await store.open(1,chat);
+ const binding=current({browserSessionId:firstPanel.browserSessionId,observedAt:Date.now()-10,sourceKey:'a'.repeat(64)});
+ const late=latePanel.record(binding,task)!;
+ const newerBinding={...binding,observedAt:binding.observedAt+1,sourceKey:'b'.repeat(64)};
+ const newer=firstPanel.record(newerBinding,task)!;
+ await store.remember(chat,newer);
+ await store.remember(chat,late);
+ const tied=latePanel.record({...binding,observedAt:newerBinding.observedAt,sourceKey:'c'.repeat(64)},task)!;
+ await store.remember(chat,tied);
+ await store.remember(chat,{...newer,taskIds:[second]});
+ const reopened=await store.open(1,chat);
+ expect(reopened.get(late.id)).toBeUndefined();
+ expect(reopened.get(tied.id)).toBeUndefined();
+ expect(reopened.get(newer.id)).toMatchObject({status:'active',taskIds:[second,task]});
+ await store.invalidate(page=>page.id===newer.id,'closed');
+ await store.remember(chat,{...newer,id:crypto.randomUUID()});
+ const closed=await store.open(1,chat);
+ expect(closed.listForTask(task)).toMatchObject([{id:newer.id,status:'closed'}]);
+});
+
+
+it('does not resurrect a tombstoned tab from an observation older than the last known document',()=>{
+ let now=100;
+ const registry=new BrowserResourceRegistry('browser-a',()=>now);
+ const first=registry.record(current(),'task')!;
+ const later=registry.record(current({documentId:'newer',observedAt:++now}),'later')!;
+ registry.invalidateTab(3,'closed');
+ expect(registry.record(current(),'stale')).toBeUndefined();
+ expect(registry.get(first.id)?.status).toBe('navigated');
+ expect(registry.get(later.id)?.status).toBe('closed');
+});
+
+it('does not persist competing IDs for one live route or weaken its existing classification',async()=>{
+ const chat=crypto.randomUUID(),task=crypto.randomUUID();
+ const storageRows:Record<string,unknown>={'assistant.chat.1':{id:chat}};
+ const store=new SessionResources({
+  get:async()=>structuredClone(storageRows),set:async values=>{Object.assign(storageRows,structuredClone(values))},
+  remove:async()=>{},
+ },async fn=>fn());
+ const first=await store.open(1,chat),second=await store.open(1,chat);
+ const binding=current({browserSessionId:first.browserSessionId,observedAt:Date.now(),sourceKey:'a'.repeat(64)});
+ const original=first.record(binding,task,'unknown')!;
+ const competing=second.record(binding,task,'public')!;
+ expect(competing.id).not.toBe(original.id);
+ await store.remember(chat,original);
+ await store.remember(chat,competing);
+ await store.remember(chat,{...original,classification:'public'});
+ const reopened=await store.open(1,chat);
+ expect(reopened.listForTask(task)).toMatchObject([{id:original.id,classification:'unknown'}]);
+ expect(reopened.get(competing.id)).toBeUndefined();
+});
+
+it('retains a public replay address through navigation and closure, and invalidates it on policy change',async()=>{
+ const chat=crypto.randomUUID(),task=crypto.randomUUID();
+ const rows:Record<string,unknown>={'assistant.chat.1':{id:chat}};
+ const store=new SessionResources({get:async()=>structuredClone(rows),set:async values=>{Object.assign(rows,structuredClone(values))},remove:async()=>{}},async fn=>fn());
+ const registry=await store.open(1,chat);
+ const page=registry.record(current({
+  browserSessionId:registry.browserSessionId,observedAt:Date.now()-10,sourceKey:'a'.repeat(64),
+ }),task)!;
+ await store.remember(chat,{...page,restoreUrl:'https://example.com/handbook',title:'Storage handbook'});
+ await store.invalidate(row=>row.id===page.id,'navigated');
+ expect((await store.open(1,chat)).restorationRecord(page.id)).toMatchObject({status:'navigated',restoreUrl:'https://example.com/handbook'});
+ await store.invalidate(row=>row.id===page.id,'closed');
+ expect((await store.open(1,chat)).restorationRecord(page.id)?.status).toBe('closed');
+ await store.invalidate(row=>row.origin===page.origin,'invalidated');
+ const after=await store.open(1,chat);
+ expect(after.restorationRecord(page.id)).toBeUndefined();
+ expect(after.get(page.id)?.restoreUrl).toBeUndefined();
+});

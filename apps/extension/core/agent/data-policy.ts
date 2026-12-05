@@ -1,3 +1,6 @@
+import {maskCloudText} from '../cloud-client';
+import {publicObjectiveGoal} from '@browser-assistant/shared';
+
 /** Classify what this operation would expose, not whether a brand happens to
  * be mentioned. A website permission is never permission to export data. */
 export function privateInferenceIntent(goal:string,incognito=false,mailContinuation=false){
@@ -35,4 +38,12 @@ export function objectiveInferenceRoute(input:{
     /https?:\/\/|[@<>\r\n]|\b(?:my|our|above|previous|same as|from it)\b/i.test(goal))
   return {goal,cloud:'none'} as const;
  return {goal,cloud:input.provenPublicLane} as const;
+}
+
+// Cloud approval must display the identical goal that the provider receives.
+// If redaction is necessary, the verbatim source contract cannot be satisfied
+// safely: keep the request local rather than sending a rewritten instruction.
+export function publicObjectiveDisclosure(goal:string,scope:{incognito?:boolean;privateSurface?:boolean}={}){
+ return !scope.privateSurface&&!privateInferenceIntent(goal,scope.incognito)&&
+  goal.length<=1000&&publicObjectiveGoal(goal)&&maskCloudText(goal)===goal;
 }

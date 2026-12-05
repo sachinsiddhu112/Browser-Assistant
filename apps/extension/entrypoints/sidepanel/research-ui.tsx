@@ -1,41 +1,24 @@
 import {assertTabOriginAllowed} from '../../core/blocked-origins';
-import {assertSiteAccess,pageTarget} from '../../core/page-access';
+import {assertSiteAccess} from '../../core/page-access';
 import React,{useEffect,useRef,useState} from 'react';
 import {discoverResearchSources,parseResearch,publicResearchUrl,readResearchPage,researchSnapshot,validateResearchSources,type ResearchSource} from '../../core/research';
 import {parseGuidedDecision} from '../../core/guided-contract';
 import {askCloud,cloudPayload} from '../../core/cloud-client';
 import {checkGuidedModel,createGuidedModel} from '../../core/guided-model';
+import {ResearchDispatch,ResearchEffectUncertain} from '../../core/research-dispatch';
 
 type Plan=NonNullable<ReturnType<typeof parseResearch>>;
-type Review={plan:Plan;workingChat?:string;sources:ResearchSource[];ids:number[];windowId:number};
+type SearchLanding=Awaited<ReturnType<ResearchDispatch['openSearch']>>;
+type Review={plan:Plan;workingChat?:string;sources:ResearchSource[];ids:number[];dispatch:ResearchDispatch;search?:SearchLanding};
+async function captureSearch(dispatch:ResearchDispatch,landing:SearchLanding){
+ const target=await dispatch.verifyPage(landing);
+ const [captured]=await browser.scripting.executeScript({target,func:discoverResearchSources});
+ await dispatch.verifyPage(landing);
+ if(captured?.documentId!==landing.documentId)throw Error('The verified search document changed.');
+ return validateResearchSources(captured.result);
+}
 type Answer={id:string;answer:string;question?:boolean;sources:ResearchSource[];skipped:number};
 
-async function waitLoaded(id:number,url:string,signal:AbortSignal){
- for(let i=0;i<70;i++){
-  signal.throwIfAborted();
-  const tab=await browser.tabs.get(id);
-  if(tab.status==='complete'&&tab.url&&tab.url!=='about:blank'){
-   if(tab.url!==url)throw new Error('A page redirected away from its approved address.');
-   return tab;
-  }
-  await new Promise(resolve=>setTimeout(resolve,140));
- }
- throw new Error('A page did not finish loading.');
-}
-export async function openVerified(url:string,windowId:number,active:boolean,signal:AbortSignal){
- await assertSiteAccess(url);
- signal.throwIfAborted();
- const tab=await browser.tabs.create({windowId,active,url:'about:blank'});
- if(tab.id===undefined)throw new Error('Could not open a research tab.');
- const id=tab.id;
- signal.throwIfAborted();
- await assertSiteAccess(url);
- await browser.tabs.update(id,{url});
- const verified=await waitLoaded(id,url,signal);
- await assertTabOriginAllowed(verified,true);
- if(verified.incognito)throw new Error('Research is unavailable in incognito tabs.');
- return id;
-}
 function captureResult(raw:unknown,url:string){
  if(!raw||typeof raw!=='object')return null;
  const r=raw as {url?:unknown;title?:unknown;text?:unknown};
@@ -57,24 +40,26 @@ export function useResearch(){
   const ctl=new AbortController();current.current=ctl;
   try{
    const [anchor]=await browser.tabs.query({active:true,currentWindow:true});
-   if(!anchor||anchor.incognito)throw new Error('Select a regular browser window before starting research.');
+   if(anchor?.id===undefined||anchor.incognito)throw new Error('Select a regular browser window before starting research.');
+   const anchorId=anchor.id,dispatch=new ResearchDispatch(anchor.windowId,plan.direct.length?undefined:plan.query);
    ctl.signal.throwIfAborted();
    if(plan.direct.length){
-    setReview({plan,workingChat,sources:plan.direct,ids:plan.direct.map((_,i)=>i),windowId:anchor.windowId});
+    setReview({plan,workingChat,sources:plan.direct,ids:plan.direct.map((_,i)=>i),dispatch});
     return;
    }
    setBusy(true);setStatus('Searching Google for public sources…');
-   const url='https://www.google.com/search?q='+encodeURIComponent(plan.query);
-   const id=await openVerified(url,anchor.windowId,true,ctl.signal);
-   const [captured]=await browser.scripting.executeScript({target:await pageTarget({tabId:id}),func:discoverResearchSources});
-   const latest=await browser.tabs.get(id);
+   const search=await dispatch.openSearch(ctl.signal,async()=>{
+    const tab=await browser.tabs.get(anchorId);
+    if(tab.windowId!==anchor.windowId||tab.incognito||!tab.active||tab.url!==anchor.url||tab.pendingUrl)
+     throw Error('The source tab changed before starting the search.');
+    await assertTabOriginAllowed(tab,true);
+   });
+   const sources=await captureSearch(dispatch,search);
    ctl.signal.throwIfAborted();
-   if(latest.url!==url||!latest.active||!captured?.documentId)throw new Error('The search tab changed before the results could be checked.');
-   const sources=validateResearchSources(captured.result);
    if(!sources.length)throw new Error('No supported search result was visible. Try again with two or three direct public links.');
-   setReview({plan,workingChat,sources,ids:[],windowId:anchor.windowId});
+   setReview({plan,workingChat,sources,ids:[],dispatch,search:{...search,active:false}});
    setStatus('');
-  }catch(e){if(!ctl.signal.aborted){setStatus('');setError(e instanceof Error?e.message:'Research could not start.')}}finally{current.current=null;setBusy(false)}
+  }catch(e){if(!ctl.signal.aborted||e instanceof ResearchEffectUncertain){setStatus('');setError(e instanceof Error?e.message:'Research could not start.')}}finally{current.current=null;setBusy(false)}
  }
  function select(index:number){
   setReview(prev=>{
@@ -96,17 +81,25 @@ export function useResearch(){
    const origins=[...new Set(chosen.map(x=>new URL(x.url).origin+'/*'))];
    // Must be requested directly from the user gesture. Never request wildcard access here.
    if(!await browser.permissions.request({origins}))throw new Error('Site access was not granted. Change the selected sources or try again.');
-   ctl.signal.throwIfAborted();setReview(null);
+   const before=async()=>{
+    if(!review.search)return;
+    const live=await captureSearch(review.dispatch,review.search);
+    if(chosen.some(source=>!live.some(match=>match.url===source.url&&match.title===source.title)))
+     throw Error('The reviewed search results changed. No additional source was opened.');
+   };
+   await before();
+   ctl.signal.throwIfAborted();review.dispatch.approveSources(chosen.map(source=>source.url));setReview(null);
    const evidence:NonNullable<ReturnType<typeof captureResult>>[]=[];
    for(const [index,source] of chosen.entries()){
     ctl.signal.throwIfAborted();
     setStatus('Checking page '+(index+1)+' of '+chosen.length+' ('+new URL(source.url).hostname+'). '+evidence.length+' verified so far.');
+    const landing=await review.dispatch.openSource(index,ctl.signal,before);
     try{
-     const id=await openVerified(source.url,review.windowId,false,ctl.signal);
-     const [first]=await browser.scripting.executeScript({target:await pageTarget({tabId:id}),func:readResearchPage,args:[review.plan.query]});
-     const tab=await browser.tabs.get(id);
+     const target=await review.dispatch.verifyPage(landing);
+     const [first]=await browser.scripting.executeScript({target,func:readResearchPage,args:[review.plan.query]});
+     await review.dispatch.verifyPage(landing);
      ctl.signal.throwIfAborted();
-     if(tab.url!==source.url||!first?.documentId)continue;
+     if(first?.documentId!==landing.documentId)continue;
      const doc=captureResult(first.result,source.url);
      if(doc)evidence.push(doc);
     }catch{ctl.signal.throwIfAborted()}
@@ -127,7 +120,8 @@ export function useResearch(){
    setResult({id:crypto.randomUUID(),question:decision.type==='ask',answer:decision.type==='finish'?decision.answer:decision.question,skipped:chosen.length-evidence.length,sources:evidence.map(({title,url})=>({title,url}))});
    setStatus('');
   }catch(e){
-   if(ctl.signal.reason==='timeout')setError('Research timed out. Try fewer sources.');
+   if(e instanceof ResearchEffectUncertain){setStatus('');setError(e.message);}
+   else if(ctl.signal.reason==='timeout')setError('Research timed out. Try fewer sources.');
    else if(!ctl.signal.aborted)setError(e instanceof Error?e.message:'Could not finish research.');
    if(!ctl.signal.aborted||ctl.signal.reason==='timeout')setStatus('');
   }finally{clearTimeout(timer);model?.close();current.current=null;setBusy(false)}

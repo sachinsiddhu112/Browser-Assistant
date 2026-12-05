@@ -55,7 +55,7 @@ test('explicit controls bypass inference while the unified model plans a compoun
   });
   expect(original).toEqual({muted:true,zoom:1.25});
   expect(context.pages()).toHaveLength(oldCount+1);
-  expect(await panel.evaluate(()=>(window as any).orderedFixture.goals)).toEqual(Array(4).fill('Could you go a little larger, quiet this tab, then put me in an empty tab?'));
+  expect(await panel.evaluate(()=>(window as any).orderedFixture.goals)).toEqual([]);
   await run('Open that site');
   await expect(panel.locator('.result-message')).toHaveText('Which website?');
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}

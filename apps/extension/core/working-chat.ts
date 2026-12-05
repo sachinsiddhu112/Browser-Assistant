@@ -1,5 +1,5 @@
 import {z} from 'zod';
-import type {AgentContinuity} from '@browser-assistant/shared';
+import {CollectionEvidence,type AgentContinuity} from '@browser-assistant/shared';
 import {maskCloudText} from './cloud-client';
 import {publicResearchUrl} from './research';
 
@@ -14,15 +14,7 @@ export const VerifiedOutcome=z.object({
 }).strict();
 export type VerifiedOutcome=z.infer<typeof VerifiedOutcome>;
 // Session-only evidence for the exact ordered subset actually shown. Never used in modelContext.
-export const PresentedCollection=z.object({
- id:z.string().uuid(),kind:z.enum(['search_results','video_results','visible_items']),
- tabId:z.number().int().nonnegative(),documentId:z.string().min(1).max(100),
- sourceKey:z.string().regex(/^[0-9a-f]{64}$/),createdAt:z.number().int().nonnegative(),
- items:z.array(z.object({id:z.string().uuid(),identity:z.string().regex(/^[0-9a-f]{64}$/),
-  position:z.number().int().min(1).max(99).optional()}).strict()).min(1).max(12),
-}).strict().refine(({items})=>items.every(item=>item.position===undefined)||
- items.every(({position},index)=>position!==undefined&&(index===0||position>(items[index-1].position??Infinity))),
- {message:'Presented positions must be complete, unique and increasing.',path:['items']});
+export const PresentedCollection=CollectionEvidence;
 export type PresentedCollection=z.infer<typeof PresentedCollection>;
 export const ChatNote=z.object({
  resourceId:z.string().uuid().optional(),

@@ -3,8 +3,8 @@ import {resolve} from 'node:path';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 
-for(const mode of ['legacy-cloud','context-cloud','context-local','context-chain','context-delay','context-lazy','context-reordered-lazy','context-retry','context-title'] as const){
- const contextual=mode!=='legacy-cloud',chain=mode==='context-chain',delayed=mode==='context-delay',byTitle=mode==='context-title',retry=mode==='context-retry',reordered=mode==='context-reordered-lazy',lazy=mode==='context-lazy'||reordered;
+for(const mode of ['legacy-cloud','context-cloud','context-local','context-chain','context-delay','context-lazy','context-reordered-lazy','context-retry','context-title','context-explicit-title','context-topic'] as const){
+ const contextual=mode!=='legacy-cloud',chain=mode==='context-chain',delayed=mode==='context-delay',byTitle=mode==='context-title'||mode==='context-explicit-title',retry=mode==='context-retry',reordered=mode==='context-reordered-lazy',lazy=mode==='context-lazy'||reordered;
 test((contextual?'a presented search list survives DOM reordering and resolves very first item ('+mode+')':'a search follow-up uses observed results and opens the requested tab once without redundant review'),async()=>{
  const dir=await mkdtemp(resolve(tmpdir(),'assistant-search-followup-'));
  const extension=resolve('apps/extension/.output/chrome-mv3-test');
@@ -12,7 +12,7 @@ test((contextual?'a presented search list survives DOM reordering and resolves v
   args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
  try{
   const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
-  if(byTitle)await worker.evaluate(()=>chrome.storage.local.set({'assistant.context.durableHistory':true}));
+
   let searchRequests=0;
   await context.route('https://www.google.com/search?**',route=>{searchRequests++;return route.fulfill({contentType:'text/html',body:
    '<main><div id="tads"><a href="https://example.org/ad"><h3>Sponsored</h3></a></div>'+
@@ -25,6 +25,8 @@ test((contextual?'a presented search list survives DOM reordering and resolves v
   await search.goto('https://example.com/');
   const panel=await context.newPage();
   await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  // Use the loaded extension page, not a potentially starting/stopped MV3 worker.
+  if(byTitle)await panel.evaluate(()=>chrome.storage.local.set({'assistant.context.durableHistory':true}));
   await panel.evaluate(mode=>{
    const decision=(b:any)=>b.history.length?{kind:'finish',status:'done',message:'Google search results opened'}:
     {kind:'search',text:'agents-kart',placement:b.goal.startsWith('Open a new tab')?'new':'current'};
@@ -108,6 +110,17 @@ test((contextual?'a presented search list survives DOM reordering and resolves v
   if(lazy){
    await expect(panel.getByRole('status')).toContainText('3. Third result');
    expect(await results.evaluate(()=>scrollY)).toBeGreaterThan(0);
+   const trace=await panel.evaluate(async()=>{
+    const [w]=await chrome.windows.getAll();
+    const key='assistant.dispatch.attempts.'+w.id;
+    return (await chrome.storage.session.get(key))[key]?.attempts??[];
+   });
+   const scrolls=trace.filter((row:{operation:string})=>row.operation==='discovery_scroll');
+   expect(scrolls.length).toBeGreaterThanOrEqual(1);
+   expect(scrolls.length).toBeLessThanOrEqual(2);
+   expect(scrolls).toEqual(scrolls.map(()=>expect.objectContaining({phase:'verified',objectiveId:'o2'})));
+   expect(scrolls.every((row:{objectiveVerified?:boolean})=>!row.objectiveVerified)).toBe(true);
+   expect(trace.at(-1)).toMatchObject({operation:'list_items',phase:'verified',objectiveVerified:true});
    expect(searchRequests).toBe(1);
   }
   if(contextual){
@@ -123,7 +136,7 @@ test((contextual?'a presented search list survives DOM reordering and resolves v
     return getAll.apply(this,args);
    };
   });
-  await command.fill(byTitle?'Open Agents Kart from the earlier list.':chain?'Open very first item in a new tab':contextual?'Open very first item.':'Open first one result came in agents-kart search result in a new tab');
+  await command.fill(mode==='context-topic'?'Open the first result from the earlier search about agents-kart.':mode==='context-explicit-title'?'Open the “Agents Kart” result from the earlier list.':byTitle?'Open Agents Kart from the earlier list.':chain?'Open very first item in a new tab':contextual?'Open very first item.':'Open first one result came in agents-kart search result in a new tab');
   if(contextual&&!chain){
    const tabCount=context.pages().length;
    await submit();
@@ -159,7 +172,7 @@ test((contextual?'a presented search list survives DOM reordering and resolves v
   }
   await expect(panel.getByRole('region',{name:'Link review'})).toHaveCount(0);
   const calls=await panel.evaluate(()=>(globalThis as any).fixtureCalls);
-  expect(calls).toHaveLength(contextual?1:4);
+  expect(calls).toHaveLength(contextual?0:4);
   expect(JSON.stringify(calls)).not.toContain('https://example.com/agents');
   expect(JSON.stringify(calls)).not.toContain('Sponsored');
   expect(JSON.stringify(calls)).not.toContain('Agents Kart');

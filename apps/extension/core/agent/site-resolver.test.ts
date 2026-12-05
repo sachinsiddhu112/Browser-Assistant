@@ -22,6 +22,12 @@ describe('dynamic destination boundary',()=>{
    .toMatchObject({literal:'https://docs.nestjs.com/controllers',tab:'current',follow:'summarize the first section'});
   expect(groundedDestination('Open ChatGPT and ask about https://excalidraw.com/',candidate)).toBeNull();
  });
+ it('consumes an explicit transition after navigation punctuation and preserves the follow-up',()=>{
+  for(const separator of [', then ','; and then ', ', after that ']){
+   expect(groundedDestination('Open https://example.org/docs/start in this tab'+separator+'search this site for C++ & React'))
+    .toMatchObject({literal:'https://example.org/docs/start',tab:'current',follow:'search this site for C++ & React'});
+  }
+ });
  it('requires a public HTTPS candidate and does not accept unrelated or sensitive landing URLs',()=>{
   for(const url of ['http://example.com/','https://127.0.0.1/','https://[::1]/','https://api.home.arpa/','https://a.local/','https://a.internal/',
     'https://example.com@other.com/','https://example.com:8443/','https://example.com/admin','https://example.com/%61dmin',

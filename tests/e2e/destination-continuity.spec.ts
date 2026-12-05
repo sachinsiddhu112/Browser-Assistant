@@ -1,28 +1,36 @@
+import {measureCommand} from './command-metrics';
 import {test,expect,chromium} from '@playwright/test';
 import {resolve} from 'node:path';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 
-for(const {provider,terminal,benchmark,followup} of [
+for(const variant of [
  {provider:'local',terminal:'no-response',benchmark:false,followup:null},{provider:'cloud',terminal:'no-response',benchmark:false,followup:null},
  {provider:'local',terminal:'complete',benchmark:true,followup:null},
  {provider:'local',terminal:'complete',benchmark:true,followup:'send'},
  {provider:'local',terminal:'complete',benchmark:true,followup:'drift'},
  {provider:'local',terminal:'late-submission',benchmark:false,followup:'reconcile'},
+ {provider:'local',terminal:'complete',benchmark:true,followup:null,constraint:'over_limit'},
+ {provider:'local',terminal:'complete',benchmark:true,followup:null,constraint:'non_ascii'},
+ {provider:'local',terminal:'complete',benchmark:true,followup:null,constraint:'weighted_over_limit'},
  ...(['complete','interrupted','cancelled','error','unverifiable','late-submission'] as const)
   .map(terminal=>({provider:'local',terminal,benchmark:false,followup:null})),
 ] as const){
+const {provider,terminal,benchmark,followup}=variant;
+const constraint='constraint' in variant?variant.constraint:'normal';
 const streaming=terminal!=='no-response';
 const lateSubmission=terminal==='late-submission';
-test(followup==='send'?'BA-32: resumes and approves a verified draft once':
+test(constraint==='weighted_over_limit'?'BA-07: X-weighted CJK crosses the limit without resending':constraint==='over_limit'?'BA-07: a finished source-bound overlong response fails the limit without resending':
+ constraint==='non_ascii'?'BA-07: a finished unsupported character count stays under user review':
+ followup==='send'?'BA-32: resumes and approves a verified draft once':
  followup==='drift'?'BA-33: a changed draft is not sent or overwritten':
  followup==='reconcile'?'BA-40/42: rechecks a possible submission without dispatching again':
- benchmark?'BA-07: benchmark ChatGPT draft, one approved send, and independently verified response':'the '+provider+' planner waits for a delayed editor and recovers on the verified destination'+(streaming?' with response evidence: '+terminal:''),async()=>{
+ benchmark?'BA-07: benchmark ChatGPT draft, one approved send, and independently verified response':'the '+provider+' planner waits for a delayed editor and recovers on the verified destination'+(streaming?' with response evidence: '+terminal:''),async({},testInfo)=>{
  const goal=benchmark?'Open ChatGPT in a new tab, type a prompt asking it to write a morning post for X under 280 characters, submit it, and verify that a response is generated.':
   'Open ChatGPT in new tab and ask for writing a morning post for X';
  const prompt=benchmark?'Write a morning post for X under 280 characters.':'Write a short morning greeting post for X.';
  const pageOnly='fixture page headline must not appear in execution diagnostics';
- const responseOnly=benchmark?'Good morning, builders! What will you ship today?':'fixture response must not appear in execution diagnostics';
+ const responseOnly=constraint==='weighted_over_limit'?'朝'.repeat(140):constraint==='over_limit'?'x'.repeat(280):constraint==='non_ascii'?'Good morning, builders! 🚀':benchmark?'Good morning, builders! What will you ship today?':'fixture response must not appear in execution diagnostics';
  const dir=await mkdtemp(resolve(tmpdir(),'assistant-destination-'));
  const extension=resolve('apps/extension/.output/chrome-mv3-test');
  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
@@ -99,6 +107,7 @@ test(followup==='send'?'BA-32: resumes and approves a verified draft once':
     return Response.json({decision,correlationId:'278544b2-39d1-4f38-b122-6bdd46ccde58'});
    };
   },{prompt,provider,pageOnly,benchmark});
+  const sample=measureCommand();
   await panel.getByRole('textbox',{name:'Command'}).fill(goal);
   await source.bringToFront();
   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
@@ -241,6 +250,15 @@ test(followup==='send'?'BA-32: resumes and approves a verified draft once':
    ]);
    return;
   }
+  if(followup==='reconcile')await panel.evaluate(()=>{
+   const execute=chrome.scripting.executeScript.bind(chrome.scripting);
+   chrome.scripting.executeScript=(async (injection:chrome.scripting.ScriptInjection)=>{
+    const result=await execute(injection);
+    const action=injection.args?.[1] as {kind?:string}|undefined;
+    // Run the actual send click, but simulate Chrome losing its result.
+    return action?.kind==='send'?[]:result;
+   }) as typeof chrome.scripting.executeScript;
+  });
   await review.getByRole('button',{name:'Send prompt'}).evaluate((button:HTMLButtonElement)=>button.click());
   const submitted=streaming?'#transcript [data-message-id="new-user"]':'#transcript p';
   await expect(destination.locator('body')).toHaveAttribute('data-sends','1');
@@ -280,16 +298,40 @@ test(followup==='send'?'BA-32: resumes and approves a verified draft once':
   }
   const outcome=panel.locator('.task-outcome');
   if(terminal==='complete'||lateSubmission){
-   await expect(outcome).toContainText('awaiting user review (4/5 verified)',{timeout:15000});
+   const overLimit=constraint==='over_limit'||constraint==='weighted_over_limit';
+   await expect(outcome).toContainText(overLimit?'partially completed (4/5 verified)':'awaiting user review (4/5 verified)',{timeout:15000});
+   if(overLimit)await expect(panel.locator('.result-message')).toContainText('280 X-weighted characters. The request required fewer than 280 characters.');
+   if(constraint==='non_ascii')await expect(panel.locator('.result-message')).toContainText('couldn’t reliably verify the requested response constraint');
    await expect(panel.locator('.result-message')).toContainText('A new response finished');
    if(lateSubmission)await expect(panel.getByRole('button',{name:'Check submission',exact:true})).toHaveCount(0);
    if(benchmark){
     const fresh=destination.locator('[data-message-id="new-user"] + [data-message-id="new-answer"]');
     await expect(fresh).toHaveText(responseOnly);
     await expect(fresh).toHaveAttribute('data-message-status','complete');
-    expect((await fresh.innerText()).length).toBeLessThan(280); // ASCII fixture, not a claim of automatic X counting.
+    if(constraint==='normal'){
+     expect((await fresh.innerText()).length).toBeLessThan(280);
+     await expect(panel.locator('.result-message')).toContainText('X-weighted characters in the response and verified the length limit');
+    }
     await expect(outcome.getByText('Verify that a new response finished')).toBeVisible();
     await expect(outcome.getByText('Check the response against your request')).toBeVisible();
+    if(!followup&&constraint==='normal')await sample(testInfo,'BA-07','partial',{verifiedObjectives:4,
+     submissionsObserved:Number(await destination.locator('body').getAttribute('data-sends')),responsesVerified:1,responseLengthChecksVerified:1});
+    await panel.evaluate(()=>{
+     Object.defineProperty(navigator.clipboard,'writeText',{configurable:true,value:async(value:string)=>{
+      Object.assign(window,{copiedDiagnosticReport:value});
+     }});
+    });
+    await panel.locator('.execution-log summary').click();
+    await panel.getByRole('button',{name:'Copy diagnostic report'}).click();
+    await expect(panel.getByText('Copied.',{exact:true})).toBeVisible();
+    const copied=await panel.evaluate(()=>(window as Window & {copiedDiagnosticReport:string}).copiedDiagnosticReport);
+    const report=JSON.parse(copied);
+    expect(report).toMatchObject({extensionVersion:expect.stringMatching(/^\d+\.\d+\.\d+$/),clientContractVersion:1});
+    const expectedCommit=process.env.PLAYWRIGHT_EXPECTED_BUILD_SHA??process.env.GITHUB_SHA;
+    if(expectedCommit)expect(report).toMatchObject({buildCommit:expectedCommit,buildCommitStatus:'verified_checkout'});
+    expect(copied).not.toContain(prompt);
+    expect(copied).not.toContain(pageOnly);
+    expect(copied).not.toContain(responseOnly);
    }
   }else{
    await expect(outcome).toBeVisible({timeout:15000});
@@ -337,3 +379,55 @@ test(followup==='send'?'BA-32: resumes and approves a verified draft once':
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
 }
+
+test('an exact authored prompt is drafted and submitted once with independent reviews and zero provider calls',async()=>{
+ const dir=await mkdtemp(resolve(tmpdir(),'assistant-deterministic-composer-'));
+ const extension=resolve('apps/extension/.output/chrome-mv3-test');
+ const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
+  args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ try{
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  const page=await context.newPage();
+  await context.route('https://chatgpt.com/**',r=>r.fulfill({contentType:'text/html',body:`<main>
+   <section role="log" id="transcript"></section><form aria-label="Composer"><textarea aria-label="Message"></textarea><button type="button" disabled>Send message</button></form>
+   <script>
+   const box=document.querySelector('textarea'),send=document.querySelector('button');
+   box.addEventListener('input',()=>{send.disabled=!box.value;document.body.dataset.writes=String(1+Number(document.body.dataset.writes??0))});
+   send.addEventListener('click',()=>{const p=document.createElement('p');p.dataset.messageAuthorRole='user';p.dataset.messageId='exact';
+    p.textContent=box.value;document.querySelector('#transcript').append(p);box.value='';send.disabled=true;
+    const answer=document.createElement('p');answer.dataset.messageAuthorRole='assistant';answer.dataset.messageId='answer';
+    answer.dataset.messageStatus='complete';answer.textContent='A fixture response.';document.querySelector('#transcript').append(answer);
+    document.body.dataset.sends=String(1+Number(document.body.dataset.sends??0));
+   });
+   </script></main>`}));
+  await page.goto('https://chatgpt.com/');
+  const panel=await context.newPage();
+  await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  await panel.evaluate(()=>{
+   const calls={local:0,cloud:0};Object.assign(globalThis,{deterministicComposerCalls:calls});
+   Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{
+    availability:async()=> 'available',create:async()=>({destroy(){},prompt:async()=>{calls.local++;throw Error('Unexpected model call')}}),
+   }});
+   globalThis.fetch=async()=>{calls.cloud++;throw Error('Unexpected cloud call')};
+  });
+  const exact='Explain caching, then show one example.';
+  await panel.getByRole('textbox',{name:'Command'}).fill('Type a prompt: “'+exact+'”; then submit it');
+  await page.bringToFront();
+  await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  const approval=panel.getByRole('region',{name:'Review browser draft'});
+  await expect(approval.getByRole('textbox',{name:'Draft text'})).toHaveValue(exact);
+  await expect(page.getByRole('textbox',{name:'Message'})).toHaveValue('');
+  await approval.getByRole('button',{name:'Enter draft'}).evaluate((button:HTMLButtonElement)=>button.click());
+  await expect(page.getByRole('textbox',{name:'Message'})).toHaveValue(exact);
+  await expect(page.locator('body')).not.toHaveAttribute('data-sends');
+  await expect(approval.getByRole('heading')).toHaveText('Send this prompt to the AI site?');
+  await expect(approval).toContainText(exact);
+  await expect(page.locator('body')).not.toHaveAttribute('data-sends');
+  await approval.getByRole('button',{name:'Send prompt'}).evaluate((button:HTMLButtonElement)=>button.click());
+  await expect(page.locator('[data-message-id="exact"]')).toHaveText(exact);
+  await expect(page.locator('body')).toHaveAttribute('data-writes','1');
+  await expect(page.locator('body')).toHaveAttribute('data-sends','1');
+  await expect(panel.locator('.result-message')).toContainText(/prompt submission verified\. a new response finished/i);
+  expect(await panel.evaluate(()=>(globalThis as any).deterministicComposerCalls)).toEqual({local:0,cloud:0});
+ }finally{await context.close();await rm(dir,{recursive:true,force:true})}
+});

@@ -34,12 +34,15 @@ export const readOnlyContinuationOperations={summarize_page:'page_summary',list_
 export type SubmissionClaim={objectiveId:string;objectiveRevision:number;actionId:number};
 export type SubmissionContinuation={scope:TaskScope;claim:SubmissionClaim;objectives:ObjectiveSpec[]};
 export type ReadOnlyContinuationCandidate={objectiveId:string;objectiveRevision:number;requirement:ReadOnlyContinuationRequirement};
+export type SavedReadPin=Pick<ReadOnlyContinuationCandidate,'objectiveId'|'objectiveRevision'>&{
+ conversationId:string;activeTurnId:string;
+};
 export type ReadOnlyContinuation=ReadOnlyContinuationCandidate&{
  scope:TaskScope;objectives:ObjectiveSpec[];verifiedObjectiveIds:string[];previousActionId:number;
 };
 export type InterruptedTaskSummary={
  taskId:string;conversationId:string;updatedAt:number;status:Extract<TaskStatus,'running'|'uncertain'|'blocked'|'partial'|'awaiting_clarification'>;pendingCount:number;receiptCount:number;
- readOnlyContinuation?:ReadOnlyContinuationCandidate;
+ readOnlyContinuation?:(ReadOnlyContinuationCandidate&Pick<SavedReadPin,'activeTurnId'>);
  objectiveSummaries:Pick<Objective,'id'|'requirement'|'status'|'revision'>[];
  receiptSummaries:Pick<Receipt,'operation'|'objectiveId'|'objectiveRevision'|'createdAt'>[];
  pendingAttempts:Pick<PendingAttempt,'operation'|'objectiveId'|'objectiveRevision'|'status'|'createdAt'>[];
@@ -53,7 +56,7 @@ export interface ContextJournal {
  /** Bind a pending read to its validated criteria and observed document, without retaining raw content. */
  bindReadOnlyIntent(scope:TaskScope,objectiveId:string,proof:ReadIntentProof|string):Promise<void>;
  /** A matching current read and fresh document are required; unbound historical rows are ineligible. */
- beginReadOnlyContinuation(taskId:string,newTurnId:string,requirement:ReadOnlyContinuationRequirement,proof:ReadIntentProof|string):Promise<ReadOnlyContinuation>;
+ beginReadOnlyContinuation(taskId:string,newTurnId:string,requirement:ReadOnlyContinuationRequirement,proof:ReadIntentProof|string,saved?:SavedReadPin):Promise<ReadOnlyContinuation>;
  /** Claim one previously staged send after fresh local approval. Creates a new turn link on the same task. */
  beginSubmissionContinuation(scope:TaskScope,originalTurnId:string,draftObjectiveId:string):Promise<SubmissionContinuation>;
  /** Links a known conversation turn; references/reports do not move active execution authority. */
@@ -108,6 +111,10 @@ export function validateObjectiveSpecs(objectives:readonly ObjectiveSpec[]){
  }
  return seen;
 }
+export const MEDIA_NAVIGATION_OPERATION='media_navigation';
+export const ZOOM_SETTINGS_OPERATION='tab_zoom_settings';
+export const SECTION_LINK_OPERATION='section_link_open';
+export const MAX_SECTION_LINKS=2;
 export function validateJournalEvent(scope:TaskScope,event:JournalEvent){
  if(event.taskId!==scope.taskId||!Number.isInteger(event.actionId)||event.actionId<1||event.actionId>MAX_ACTIONS||
  !/^[a-z_]{2,35}$/.test(event.operation)||
@@ -117,6 +124,12 @@ export function validateJournalEvent(scope:TaskScope,event:JournalEvent){
  !['dispatching','not_dispatched','verified','uncertain'].includes(event.phase))throw new Error('Invalid action journal event.');
  const seen=validateObjectiveSpecs(event.objectives);
  if(event.objectiveId&&!seen.has(event.objectiveId))throw new Error('Invalid journal objective reference.');
+ if(event.operation===MEDIA_NAVIGATION_OPERATION&&(!event.objectiveId||event.objectiveVerified||
+  event.objectives.find(o=>o.id===event.objectiveId)?.requirement!=='play_media'))throw new Error('Invalid media navigation journal scope.');
+ if(event.operation===ZOOM_SETTINGS_OPERATION&&(!event.objectiveId||event.objectiveVerified||
+  event.objectives.find(o=>o.id===event.objectiveId)?.requirement!=='tab'))throw new Error('Invalid zoom setup journal scope.');
+ if(event.operation===SECTION_LINK_OPERATION&&(!event.objectiveId||event.objectiveVerified||
+  event.objectives.find(o=>o.id===event.objectiveId)?.requirement!=='summarize_page'))throw new Error('Invalid section navigation journal scope.');
 }
 export function taskCanExpire(status:TaskStatus){
  return status==='completed'||status==='cancelled';

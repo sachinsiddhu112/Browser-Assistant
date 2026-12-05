@@ -1,9 +1,11 @@
-import type {AgentContext,PageItem} from '@browser-assistant/shared';
+import {repairOrdinalGrammar} from './ordinal-language';
+import {currentRankReference} from './structured-rank';
+import {objectiveClauseMask,type AgentContext,type PageItem} from '@browser-assistant/shared';
 import type {PresentedCollection} from '../working-chat';
 import {clearNavigationReference} from '../navigation-intent';
 import {publicResearchUrl} from '../research';
 
-export type BoundItem=PageItem & {url:string;nodeRef?:string};
+export type BoundItem=PageItem & {url:string;nodeRef?:string;logicalSize?:number};
 const words=['first','second','third','fourth','fifth','sixth','seventh','eighth','ninth','tenth','eleventh','twelfth'];
 const norm=(s:string)=>s.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
 export function ordinal(text:string){
@@ -47,9 +49,12 @@ export function explicitItemOpen(goal:string,item:BoundItem,items:readonly Bound
 
 
 // These are authorization checks for a generic reference, not a website or task route.
-export function contextualOrdinal(goal:string){
- const g=norm(goal).replace(/^(?:(?:ok now|okay now|okay|please|can you|could you|would you) )+/,'').replace(/ please$/,'');
- const match=/^(open|visit|view|play|watch|listen to) (?:(?:the|very) )*(?:(?:number|item|result|video) )?(last|[a-z]+|[1-9]\d?(?:st|nd|rd|th)?)(?: (?:(?:one )?(?:item|(?:search )?result|link|video)|one))?(?: (on (?:this|(?:the )?current) page|from (?:this|(?:the )?current) page|you showed(?: me)?(?: earlier)?|i showed you(?: earlier)?|from (?:the|that) (?:earlier|previous) list))?(?: in (?:a|the|this) (?:new|another|same|current) tab)?$/.exec(g);
+function parseContextualOrdinal(goal:string){
+ const g0=norm(goal).replace(/^(?:(?:ok now|okay now|okay|please|can you|could you|would you) )+/,'').replace(/ please$/,'');
+ const currentPrefix=/^(?:check|look at|inspect) (?:the )?(?:current|this) (?:tab|page) (?:and|then) /;
+ const explicitCurrent=currentPrefix.test(g0);
+ const g=g0.replace(currentPrefix,'');
+ const match=/^(open|visit|view|play|watch|listen to) (?:(?:the|very) )*(?:(?:number|item|result|video) )?(last|[a-z]+|[1-9]\d?(?:st|nd|rd|th)?)(?: (?:(?:one )?(?:item|(?:search )?result|link|video)|one))?(?: (on (?:this|(?:the )?current) page|from (?:this|(?:the )?current) page|you (?:just )?showed(?: me)?(?: earlier)?|(?:just )?shown|i showed you(?: earlier)?|from (?:the|that) (?:earlier|previous) list))?(?: in ((?:a |the )?(?:new|another|separate|same|current)|this) tab)?$/.exec(g);
  if(!match||['open','not','never','close'].includes(match[2]))return;
  const cardinal=/\b(?:number|item|result|video) \w+/.test(g)?['one','two','three','four','five','six','seven','eight','nine','ten','eleven','twelve'].indexOf(match[2])+1:0;
  const position:number|'last'|null=match[2]==='last'?'last':cardinal||ordinal(match[2]);
@@ -57,9 +62,42 @@ export function contextualOrdinal(goal:string){
  // A bare number needs an explicit item cue; do not reinterpret a site or name.
  if(/^\d+$/.test(match[2])&&!/\b(?:item|result|video|link|number|one)\b/.test(g))return;
  const action=['play','watch','listen to'].includes(match[1])?'play' as const:'open' as const;
+ const currentPlacement=/^(?:this|(?:the )?current)$/.test(match[4]??'');
  const scope=match[3]?(match[3].endsWith(' page')?'current' as const:
-  match[3].startsWith('i showed you')?'user_presented' as const:'presented' as const):undefined;
+  match[3].startsWith('i showed you')?'user_presented' as const:'presented' as const):explicitCurrent||currentPlacement?'current' as const:undefined;
  return {action,position,...(scope?{scope}:{})};
+}
+
+/** Recognize a topic qualifier only outside quoted operands. It can narrow
+ * conversation candidates, but cannot authorize a new search or route. */
+export function historicalCollectionQualifier(goal:string){
+ const source=goal.trim().replace(/[.!?]+$/,'');
+ const masked=objectiveClauseMask(source);
+ if(!masked||! /^(?:(?:please|could you|can you|would you)\s+)*(?:open|visit|view|play|watch)\s+/i.test(masked))return;
+ const boundary=/\s+from (?:the|our) (?:(?:earlier|previous) )?(?:list|results|search) (?:about|for|on)\s+/i.exec(masked);
+ if(!boundary||/[;]|\b(?:then|and (?:open|search|play|visit|send))\b/i.test(masked))return;
+ const start=boundary.index+boundary[0].length;
+ const tail=/\s+in (?:a|the|this) (?:(?:new|another|same|current) )?tab$/i.exec(masked.slice(start));
+ const end=tail?start+tail.index:source.length;
+ const topic=source.slice(start,end).trim().replace(/^["“]|["”]$/g,'').trim();
+ if(!topic||topic.length>100||/[@<>;\r\n]|https?:/i.test(topic))return;
+ return {topic,itemCommand:source.slice(0,boundary.index),placement:tail?.[0]??''};
+}
+
+export function contextualOrdinal(goal:string){
+ const qualified=historicalCollectionQualifier(goal);
+ if(qualified){
+  const item=parseContextualOrdinal(qualified.itemCommand);
+  if(item&&item.scope===undefined)return {...item,scope:'presented' as const};
+  return;
+ }
+
+ const exact=currentRankReference(goal)??parseContextualOrdinal(goal);
+ if(exact)return exact;
+ const repaired=repairOrdinalGrammar(goal);
+ if(!repaired)return;
+ const parsed=parseContextualOrdinal(repaired);
+ return parsed?.scope==='current'&&typeof parsed.position==='number'&&parsed.position<=12?parsed:undefined;
 }
 
 export function presentedCount(goal:string){
@@ -180,7 +218,8 @@ export function rankedSearchResultItems(raw:unknown,observationId:string):BoundI
 }
 
 export function contextualItemPhrase(goal:string){
- const input=goal.trim().replace(/[.!?]+$/,'');
+ const qualified=historicalCollectionQualifier(goal);
+ const input=qualified?qualified.itemCommand+' from the earlier list':goal.trim().replace(/[.!?]+$/,'');
  if(/\b(?:not|never|unless|except|instead)\b/i.test(input))return;
  const match=/^(?:(?:please|could you|can you|would you)\s+)*(open|visit|view|play|watch)\s+(.{3,120}?)\s+from\s+(?:the|that|my)\s+(?:earlier|previous|last)\s+(?:list|results)(?:\s+in\s+(?:a|the|this)\s+(?:new|another|same|current)\s+tab)?$/iu.exec(input);
  if(!match)return;
@@ -190,14 +229,13 @@ export function contextualItemPhrase(goal:string){
 }
 
 export async function reconcilePresentedPhrase(collection:PresentedCollection,phrase:string,
- source:{tabId:number;url:string;documentId:string},fresh:readonly BoundItem[]){
+ source:{tabId:number;url:string;documentId:string},fresh:readonly BoundItem[],match:'title'|'description'='description'){
  if(Date.now()-collection.createdAt>15*60_000||collection.tabId!==source.tabId||collection.documentId!==source.documentId||
     collection.sourceKey!==await referenceKey(source.url))return {error:'REFERENCE_CONTEXT_UNAVAILABLE'} as const;
  const saved=new Set(collection.items.map(item=>item.identity));
  const identities=await Promise.all(fresh.map(itemIdentity));
  const eligible=fresh.filter((_,index)=>saved.has(identities[index]));
- const exact=eligible.filter(item=>norm(item.title)===phrase);
- const matches=exact.length?exact:eligible.filter(item=>(' '+norm(item.title)+' ').includes(' '+phrase+' '));
+ const matches=resolveItem(eligible,match,phrase);
  if(matches.length!==1)return {error:matches.length?'REFERENCE_AMBIGUOUS':'REFERENCE_TARGET_CHANGED'} as const;
  return {item:matches[0]};
 }

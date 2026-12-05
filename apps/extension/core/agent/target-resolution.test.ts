@@ -64,6 +64,8 @@ describe('semantic target binding from local evidence',()=>{
   expect(contextualOrdinal('Open the first result you showed me earlier.')).toEqual({action:'open',position:1,scope:'presented'});
   expect(contextualOrdinal('Okay now open first one item from current page.')).toEqual({action:'open',position:1,scope:'current'});
   expect(contextualOrdinal('Play the first video')).toEqual({action:'play',position:1});
+  expect(contextualOrdinal('Open result four from this page')).toEqual({action:'open',position:4,scope:'current'});
+  expect(contextualOrdinal('Open result five from this page')).toEqual({action:'open',position:5,scope:'current'});
   expect(contextualOrdinal('Do not open first one item from current page')).toBeUndefined();
  });
 });

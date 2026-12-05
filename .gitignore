@@ -13,6 +13,9 @@ test-results/
 
 # Offline voice generated from pinned Flite source.
 apps/extension/public/voice/
+/apps/extension/public/assistant-voice.wasm
+/apps/extension/public/assistant-voice-rms.wasm
+/apps/extension/public/FLITE-LICENSE.txt
 
 /apps/backend/src/agent-contract.generated.ts
 

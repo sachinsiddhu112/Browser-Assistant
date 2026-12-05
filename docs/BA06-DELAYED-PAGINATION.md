@@ -1,0 +1,5 @@
+# BA-06 delayed Gmail pagination fixture
+
+The exact Gmail command has a separate controlled Run task test for a completed two-page report. It seeds a duplicate employer and an out-of-date receipt, changes the visible mailbox range before replacing the rendered rows, and verifies that exactly one Older click took place. It asserts two deduplicated employers with the email-date and coverage limits, no thread opening, and no cloud or on-device model invocation. It does not use a personal inbox. It does not alter the benchmark's original uncertain/no-replay fixture or recategorize that outcome.
+
+The bounded read-only check can settle a possible click only with changed rendered row identities, an exact adjacent Gmail range, and the original tab, account, list and document. The extension never issues another click to settle disposition. A changed range alone, reordered prior rows, missing rows or a new document does not authorize this recovery. Legacy pages without a grounded range cannot use the extra reconciliation; they retain the existing ordinary confirmation and uncertainty behavior.

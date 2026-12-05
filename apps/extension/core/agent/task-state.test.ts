@@ -13,3 +13,11 @@ describe('prompt drafting and reviewed submission objectives',()=>{
   }
  });
 });
+
+it('gives a grounded ordinal action precedence over a bare destination heuristic',()=>{
+ const task=new TaskState('Open the fourth item in this tab',[],{
+  requiredNavigation:true,ordinalDiscovery:true,contextualAction:'open_link',
+ });
+ expect(task.required).toEqual(['open_link']);
+ expect(task.available({id:'catalog',elements:[{id:'link',kind:'link'}]},[])).toContain('scroll');
+});

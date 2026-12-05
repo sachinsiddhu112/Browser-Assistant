@@ -17,3 +17,12 @@ describe('bounded tab requests',()=>{
   expect(tabObjective('Do not open a new tab')).toBeUndefined();
  });
 });
+
+it('compiles one bounded sequence through comma, semicolon and conjunction boundaries',async()=>{
+ const {authorizedTabPlan}=await import('./browser-objectives');
+ expect(authorizedTabPlan('Open two new tabs, switch to the previous tab, and zoom in once.')).toEqual([
+  {operation:'new',count:2},{operation:'previous',count:1},{operation:'zoom_in',count:1},
+ ]);
+ expect(authorizedTabPlan('Open two new tabs; then switch to the previous tab; then zoom in once')).toHaveLength(3);
+ expect(authorizedTabPlan('Search Google for tabs, and zoom in once')).toEqual([]);
+});

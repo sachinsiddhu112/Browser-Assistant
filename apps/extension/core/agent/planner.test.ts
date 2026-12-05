@@ -96,3 +96,46 @@ it('retries a pre-continuity backend rejection once without the optional facts',
  });
  expect(send).toHaveBeenCalledTimes(2);
 });
+
+it('reports only bounded response metadata, even on failure, and tolerates old servers',async()=>{
+ vi.stubGlobal('browser',{storage:{local:{get:async()=>({})}}});
+ const revision='a'.repeat(40), observe=vi.fn();
+ const failure=()=>Response.json({code:'PLANNER_UNAVAILABLE'},{status:503,headers:{
+  'X-Planner-Contract':'1','X-Planner-Build-Commit':revision,'X-Planner-Correlation-Id':correlationId,
+ }});
+ vi.stubGlobal('fetch',failure);
+ await expect(decideWithCloud(context,AbortSignal.timeout(3000),observe)).rejects.toMatchObject({code:'PLANNER_UNAVAILABLE'});
+ expect(observe).toHaveBeenCalledExactlyOnceWith({backendContractVersion:1,backendBuildCommit:revision,correlationId});
+ observe.mockClear();
+ for(const [contract,build] of [['1','do not copy email or token'],['2',revision],['',revision]]){
+  vi.stubGlobal('fetch',()=>Response.json({}, {status:503,headers:{
+   'X-Planner-Contract':contract,'X-Planner-Build-Commit':build,'X-Planner-Correlation-Id':'not a correlation ID',
+  }}));
+  await expect(decideWithCloud(context,AbortSignal.timeout(3000),observe)).rejects.toMatchObject({code:'PLANNER_UNAVAILABLE'});
+ }
+ expect(observe).toHaveBeenCalledExactlyOnceWith({backendContractVersion:1});
+});
+
+it('preserves valid logical ranks and omits ranks outside the server contract without compacting',()=>{
+ const high={...continuityContext.observation.items![0],position:41};
+ const input={...continuityContext,observation:{...continuityContext.observation,
+  items:[high,{...high,id:'legal-item',position:12}],resolvedItem:high.id}};
+ const {payload}=projectCloudAgent(input);
+ expect(payload.observation.items?.map(({position})=>position)).toEqual([12]);
+ expect(payload.observation).not.toHaveProperty('resolvedItem');
+});
+
+it('reports only the actual UTF-8 request length and no payload contents',async()=>{
+ vi.stubGlobal('browser',{storage:{local:{get:async()=>({})}}});
+ const measured=vi.fn();
+ const send=vi.fn(async (_url:string,init:RequestInit)=>{
+  const body=String(init.body);
+  expect(body).not.toContain('Never transmit fixture');
+  expect(measured).toHaveBeenCalledExactlyOnceWith(new TextEncoder().encode(body).byteLength);
+  return new Response(null,{status:503});
+ });
+ vi.stubGlobal('fetch',send);
+ await expect(decideWithCloud({...context,goal:'Open café documentation'},AbortSignal.timeout(3000),undefined,measured)).rejects.toBeDefined();
+ expect(send).toHaveBeenCalledOnce();
+ expect(measured.mock.calls[0]).toEqual([expect.any(Number)]);
+});
