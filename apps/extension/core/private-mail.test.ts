@@ -135,7 +135,7 @@ it('only accepts body evidence from one open message with an independent visible
  const quotedParent={...render,closest:(s:string)=>s.includes('.gmail_quote')?{}:null};
  const bodyDate={...render,getAttribute:(a:string)=>a==='datetime'?day:null};
  const date={...render,getAttribute:(a:string)=>a==='datetime'?day:null};
- const row={...render,querySelector:()=>null,querySelectorAll:()=>headerDate?[date,bodyDate]:[bodyDate]};
+ const row={...render,getAttribute:(a:string)=>a==='data-message-id'?'message-fixture':null,querySelector:()=>null,querySelectorAll:()=>headerDate?[date,bodyDate]:[bodyDate]};
  const body={...render,closest:(s:string)=>s==='[data-message-id]'?row:null,contains:(n:unknown)=>n===bodyDate};
  const main={...render,contains:(n:unknown)=>n===row,querySelectorAll:(s:string)=>s.startsWith('h2')?
   [{...render,textContent:'Application received: Obsolete Corp'}]:s==='.a3s.aiL'?(extraBody?[body,body]:[body]):[]};
