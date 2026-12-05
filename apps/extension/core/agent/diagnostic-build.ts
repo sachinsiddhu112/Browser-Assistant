@@ -59,13 +59,14 @@ const diagnosticEvent=z.object({
  validationRule:optional(z.enum(plannerValidationRules)),
 }).strip();
 
-export function diagnosticBuildReport(extensionVersion:string,buildCommit:unknown,events:readonly Diagnostic[]){
+export function diagnosticBuildReport(extensionVersion:string,buildCommit:unknown,events:readonly Diagnostic[],runElapsedMs?:number){
  const commit=buildCommitIdentity(buildCommit);
+ const elapsed=z.number().finite().nonnegative().safeParse(runElapsedMs);
  // TypeScript's structural types do not remove extra runtime fields. Copy only validated metadata.
  const safeEvents=events.flatMap(event=>{
   const result=diagnosticEvent.safeParse(event);
   return result.success?[result.data]:[];
  });
  return {extensionVersion,buildCommit:commit??null,buildCommitStatus:commit?'verified_checkout':'unavailable',
-  clientContractVersion:1 as const,events:safeEvents,metrics:diagnosticMetrics(safeEvents)};
+  clientContractVersion:1 as const,events:safeEvents,metrics:{...diagnosticMetrics(safeEvents),...(elapsed.success?{endToEndMs:elapsed.data}:{})}};
 }

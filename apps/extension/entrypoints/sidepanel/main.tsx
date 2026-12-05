@@ -194,6 +194,7 @@ function App(){
  const objectiveCorrection=useRef<Result['correctOutcome']>(undefined);
  const clearOutcomeActions=()=>{responseRecheck.current=undefined;submissionRecheck.current=undefined;objectiveCorrection.current=undefined};
  const [executionLog,setExecutionLog]=useState<Diagnostic[]>([]);
+ const [runElapsedMs,setRunElapsedMs]=useState<number>();
  const [diagnosticCopy,setDiagnosticCopy]=useState('');
  const [composerReview,setComposerReview]=useState<{origin:string;label:string;text:string;operation:'draft'|'send'|'select'|'expand'|'play'|'close_tab'|'open_unread_mail'|'open_mail'|'cloud_summary'|'cloud_objectives'|'site_search'}|null>(null);
  const [composerText,setComposerText]=useState('');
@@ -356,7 +357,7 @@ function App(){
   const controller=new AbortController(),signal=controller.signal;
   guidedAbort.current=controller;
   const runStarted=performance.now();
-  setGuiding(true);setAgentProgress('');setExecutionLog([]);setTaskOutcome(null);clearOutcomeActions();setDiagnosticCopy('');setError('');setIntentQuestion('');setSession(null);setMailAnswer(null);setDraftNotice('');
+  setGuiding(true);setAgentProgress('');setExecutionLog([]);setRunElapsedMs(undefined);setTaskOutcome(null);clearOutcomeActions();setDiagnosticCopy('');setError('');setIntentQuestion('');setSession(null);setMailAnswer(null);setDraftNotice('');
   if(speakingEnabled)offlineVoice.arm();
   speaker.cancel();speechArmed.current=true;lastSpoken.current=answer?.id??'';ignoredSession.current=session?.id??'';setSpeechNotice('');
   let activeRemaining=180_000,activeSince=performance.now();
@@ -593,8 +594,7 @@ function App(){
   }finally{
    clearTimeout(deadline);
    if(guidedAbort.current===controller){
-    setExecutionLog(events=>[...events.slice(-79),{provider:'deterministic',action:'finish',stage:'completion',
-     verification:'not_attempted',recovery:0,endToEndMs:Math.round(performance.now()-runStarted)}]);
+    setRunElapsedMs(Math.round(performance.now()-runStarted));
     guidedAbort.current=null;setGuiding(false);
    }
   }
@@ -687,7 +687,7 @@ function App(){
   try{
    const r=await rawMessage('CHAT_RESET',{},false);
    setChat(WorkingChat.parse(r.chat));setSession(null);research.clear();application.clear();mailReviewGate.current=undefined;
-   setCommand('');setContinueReadOnly(undefined);setMailAnswer(null);setIntentQuestion('');setSiteReview(null);setSiteChoices(null);setError('');setDraftNotice('');setExecutionLog([]);setTaskOutcome(null);clearOutcomeActions();setDiagnosticCopy('');
+   setCommand('');setContinueReadOnly(undefined);setMailAnswer(null);setIntentQuestion('');setSiteReview(null);setSiteChoices(null);setError('');setDraftNotice('');setExecutionLog([]);setRunElapsedMs(undefined);setTaskOutcome(null);clearOutcomeActions();setDiagnosticCopy('');
   }catch(e){setError(e instanceof Error?e.message:'Could not clear the current chat.')}
   finally{setResetting(false)}
  }
@@ -847,7 +847,7 @@ function App(){
    {!!executionLog.length&&<details className="execution-log">
     <summary>Execution log</summary>
     <p className="muted helper">This task only. No commands, draft text, or page contents are recorded here.</p>
-    <button type="button" className="quiet" onClick={()=>void navigator.clipboard.writeText(JSON.stringify(diagnosticBuildReport(browser.runtime.getManifest().version,__ASSISTANT_BUILD_COMMIT__,executionLog),null,2)).then(()=>setDiagnosticCopy('Copied.'),()=>setDiagnosticCopy('Could not copy the report.'))}>Copy diagnostic report</button>
+    <button type="button" className="quiet" onClick={()=>void navigator.clipboard.writeText(JSON.stringify(diagnosticBuildReport(browser.runtime.getManifest().version,__ASSISTANT_BUILD_COMMIT__,executionLog,runElapsedMs),null,2)).then(()=>setDiagnosticCopy('Copied.'),()=>setDiagnosticCopy('Could not copy the report.'))}>Copy diagnostic report</button>
     {diagnosticCopy&&<small aria-live="polite">{diagnosticCopy}</small>}
     <ol>{executionLog.map((row,index)=><li key={index}>
      <div>{row.provider} · {row.action} · {row.stage}{row.objective&&<> · {row.objective}</>}{row.resolutionSource&&<> · {row.resolutionSource}</>}</div>
