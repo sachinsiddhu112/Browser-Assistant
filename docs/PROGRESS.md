@@ -340,3 +340,5 @@ The existing tool registry schedules ready actions, bounded observation, or expl
 The retained-list parser recognizes “in a separate tab” for both topic-qualified and named historical results. Response measurements now require two captures of the same rendered text as well as the same response node. A same-length edit invalidates the measurement, and raw response text remains in the isolated page world.
 
 Conditional tab settings now preserve an explicit two-step zoom count. Each increment is a distinct objective and rechecks the original heading and document before applying the setting. The exact NestJS search regression also runs from Agents-Kart and YouTube fixture pages.
+
+The structured public compound planner now keeps explicit ordinal source scope and destination placement separate. An unfamiliar ordinal instruction can select a result from the verified current catalog and open it in an explicitly requested new tab. The local authority binder rejects changed ranks, placement and incomplete source spans.

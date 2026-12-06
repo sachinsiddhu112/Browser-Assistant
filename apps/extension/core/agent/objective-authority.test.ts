@@ -485,6 +485,27 @@ it('grounds an unfamiliar current-page ordinal in a model-segmented public compo
 });
 
 
+it('independently grounds the source and placement of an unfamiliar cross-tab selection',()=>{
+ const search='Search Google for React documentation';
+ const selection='Could you open the link listed at position four from this tab in a separate tab';
+ const goal=search+'; then '+selection;
+ const proposal=[
+  {id:'o1',capability:'catalog_search',dependsOn:[],source:search,args:{query:'React documentation',placement:'current'}},
+  {id:'o2',capability:'open_link',dependsOn:['o1'],source:selection,args:{reference:'position four',placement:'new'}},
+ ];
+ const bind=(entries=proposal,request=goal)=>bindObjectiveAuthority(entries,request,()=> 's1',{allowPublicEffectReflow:true});
+ expect(bind()).toMatchObject([
+  {authority:{kind:'search',placement:'current'}},
+  {authority:{kind:'item',position:4,placement:'new'},input:{objectiveId:'o1',outputKey:'page'}},
+ ]);
+ for(const changed of [
+  {...proposal[1],args:{reference:'position four',placement:'current'}},
+  {...proposal[1],args:{destination:'link listed',placement:'new'},capability:'navigate'},
+  {...proposal[1],source:selection.replace(' in a separate tab','')},
+ ])expect(bind([proposal[0],changed])).toMatchObject([{authority:{kind:'unsupported'}}]);
+ expect(bind(proposal,goal.replace('position four','position four or five'))).toMatchObject([{authority:{kind:'unsupported'}}]);
+});
+
 it('carries a verified read document into a list and its subsequent item selection',()=>{
  const goal='Find Storage on this page; then list the first two links; then open the second link';
  const proposal=localObjectiveProposal(goal);

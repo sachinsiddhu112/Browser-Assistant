@@ -537,3 +537,46 @@ test('lists five TypeScript decorator results and opens the fourth in a separate
  expect(f.context.pages()).toHaveLength(initialTabs+1);
  expect(f.visits).toEqual([sourceUrl,search,selected]);
 });
+
+test('a source-scoped conversational selection opens the authorized separate tab',async({browserFixture:f})=>{
+ const query='TypeScript decorators';
+ const search=google+'?q=TypeScript%20decorators';
+ const selected='https://example.org/decorator-4';
+ const first='Search Google for '+query;
+ const second='Could you open the link listed at position four from this tab in a separate tab';
+ await f.route(search,'<main><div id="search">'+Array.from({length:5},(_,index)=>
+  '<a href="https://example.org/decorator-'+(index+1)+'"><h3>Decorator '+(index+1)+'</h3></a>').join('')+'</div></main>');
+ await f.route(selected,'<main><h1>Fourth decorator</h1></main>');
+ await f.panel.evaluate(({first,second,query,selected})=>{
+  const state={calls:0,release:undefined as undefined|(()=>void)};
+  Object.assign(globalThis,{compoundOrdinalFixture:state});
+  Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{availability:async()=> 'available',
+   create:async()=>({destroy(){},prompt:async(raw:string)=>{
+    ++state.calls;
+    if(JSON.parse(raw).mode!=='objectives')throw Error('Unexpected planner mode');
+    return JSON.stringify({decision:{version:1,objectives:[
+     {id:'o1',capability:'catalog_search',dependsOn:[],source:first,args:{query,placement:'current'}},
+     {id:'o2',capability:'open_link',dependsOn:['o1'],source:second,args:{reference:'position four',placement:'new',selector:null}},
+    ]}});
+   }})}});
+  const create=chrome.tabs.create.bind(chrome.tabs);
+  chrome.tabs.create=async options=>{
+   if(options.url!==selected)return create(options);
+   const tab=await create({...options,url:'about:blank'});
+   return new Promise(resolve=>{state.release=()=>resolve(tab)});
+  }
+ },{first,second,query,selected});
+ const tabs=f.context.pages().length;
+ const opening=f.context.waitForEvent('page');
+ await f.run(first+'; then '+second+'.');
+ const opened=await opening;
+ await expect.poll(()=>f.panel.evaluate(()=>typeof (globalThis as any).compoundOrdinalFixture.release)).toBe('function');
+ await opened.goto(selected);
+ await f.panel.evaluate(()=>(globalThis as any).compoundOrdinalFixture.release());
+ await f.verified(2);
+ await expect(opened.getByRole('heading')).toHaveText('Fourth decorator');
+ await expect(f.page).toHaveURL(search);
+ expect(f.context.pages()).toHaveLength(tabs+1);
+ expect(f.visits).toEqual([sourceUrl,search,selected]);
+ expect(await f.panel.evaluate(()=>(globalThis as any).compoundOrdinalFixture.calls)).toBe(1);
+});

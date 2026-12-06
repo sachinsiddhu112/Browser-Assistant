@@ -380,6 +380,13 @@ export const publicReflowCapabilities=['navigate','catalog_search','list_items',
 const publicEffects=new Set<string>(['navigate','catalog_search','open_link','play_media','tab']);
 const reflowAction=/\b(?:navigate|open|visit|view|search|look up|play|watch|mute|unmute|zoom|describe|summari[sz]e|find|locate|list|show|quote|overview|summary|what does)\b/gi;
 
+function compoundOrdinalAnchor(source:string){
+ const suffix=/\s+(?:in|on) (?:a |the )?(?:new|another|separate) tab$/i.exec(source);
+ const anchor=semanticOrdinalAnchor(suffix?source.slice(0,suffix.index):source);
+ if(!anchor||suffix&&anchor.capability!=='open_link')return;
+ return {...anchor,placement:suffix?'new' as const:'current' as const};
+}
+
 /** Recognize a sequence of independently grounded public instructions,
  * not a catalog of full commands. An unrecognized clause never qualifies
  * merely because a model might assign it a capability. */
@@ -392,7 +399,7 @@ function structuralPublicClauses(goal:string):string[]|undefined{
   if(forbidden.test(source)||sideEffects.test(source))return;
   const tab=objectiveTabAuthority(clause);
   const search=catalogAuthority(clause);
-  const ordinal=contextualOrdinal(clause)??semanticOrdinalAnchor(source);
+  const ordinal=contextualOrdinal(clause)??compoundOrdinalAnchor(clause);
   const destination=reviewedResultClause.test(clause)?undefined:groundedDestination(clause);
   if(tab&&compoundTabCount(tab)&&['new','mute','unmute','zoom_in','zoom_out','zoom_reset','reset_zoom','next','previous'].includes(tab.operation)||
      search?.namedEngine||ordinal||namedItemAuthority(clause)||reviewedResultClause.test(clause)||destination&&!destination.follow){
@@ -546,7 +553,7 @@ function bindObjectiveEntries(entries:readonly WireObjective[],goal:string,bindS
    }
   }
   if(capability==='navigate'){
-   const destination=contextualOrdinal(clause)?undefined:groundedDestination(clause);
+   const destination=contextualOrdinal(clause)||compoundOrdinalAnchor(clause)?undefined:groundedDestination(clause);
    if(destination&&!reviewedResultClause.test(clause)&&!destination.follow&&typeof args.destination==='string'&&
     normalize(args.destination)===normalize(destination.reference)&&args.placement===destination.tab&&
     (destination.tab==='current'||newTabs<3)){
@@ -592,10 +599,10 @@ function bindObjectiveEntries(entries:readonly WireObjective[],goal:string,bindS
    // The semantic model may segment an unfamiliar current-page instruction,
    // but the same local closed-vocabulary anchor independently fixes its
    // action, singular target, rank and scope. No model-supplied rank is used.
-   const anchor=!exactOrdinal&&semanticEffects&&source===rawClause?semanticOrdinalAnchor(clause):undefined;
+   const anchor=!exactOrdinal&&semanticEffects&&source===rawClause?compoundOrdinalAnchor(clause):undefined;
    const ordinal=exactOrdinal??(anchor?{action:anchor.capability==='play_media'?'play' as const:'open' as const,
     scope:'current' as const,position:anchor.position}:undefined);
-   const placement=requestedTab(clause,'current');
+   const placement=anchor?.placement??requestedTab(clause,'current');
    const historical=ordinal?.scope==='user_presented'||ordinal?.scope==='presented'&&/\b(?:earlier|previous)\b/i.test(clause);
    const freshList=ordinal?.scope==='presented'&&!historical&&last?.authority.kind==='list'&&dependsOn.includes(last.id);
    // A displayed reference is not a generic ordinal. Only the explicit
@@ -777,7 +784,7 @@ export function localObjectiveProposal(goal:string):WireObjective[]|undefined{
   const named=namedItemAuthority(command);
   const reviewed=reviewedResultClause.exec(command);
   const ordinal=contextualOrdinal(command);
-  const destination=reviewed||ordinal?undefined:groundedDestination(command);
+  const destination=reviewed||ordinal||compoundOrdinalAnchor(command)?undefined:groundedDestination(command);
   const count=listAuthority(command);
   const summary=summaryAuthority(source);
   const discovery=pageDiscoveryAuthority(command);
