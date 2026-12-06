@@ -1,3 +1,4 @@
+import {measureCommand} from './command-metrics';
 import {chromium,expect,test} from '@playwright/test';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -84,13 +85,20 @@ test('durable execution history is opt-in, relational, private, and deletable fr
 
 for(const scoped of [false,true])test(scoped
  ? 'BA-35 and BA-36: undo only zoom, then decline to undo a non-reversible tab action'
- : 'BA-34: undo follows only the previous turn and restores the verified nondefault tab settings',async()=>{
+ : 'BA-34: undo follows only the previous turn and restores the verified nondefault tab settings',async({},testInfo)=>{
  const dir=await mkdtemp(resolve(tmpdir(),'assistant-undo-'));
  const extension=resolve('apps/extension/.output/chrome-mv3-test');
  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
   args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
  try{
-  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  // Wait for this extension's background worker and API bindings, not
+  // whichever Chromium service worker reports registration first.
+  const isExtensionWorker=(candidate:{url():string})=>{
+   const url=new URL(candidate.url());
+   return url.protocol==='chrome-extension:'&&url.pathname==='/background.js';
+  };
+  const worker=context.serviceWorkers().find(isExtensionWorker)??await context.waitForEvent('serviceworker',{predicate:isExtensionWorker});
+  await expect.poll(()=>worker.evaluate(()=>typeof globalThis.chrome?.storage?.local?.set==='function').catch(()=>false)).toBe(true);
   if(scoped)await worker.evaluate(()=>chrome.storage.local.set({'assistant.context.durableHistory':true}));
   await context.route('https://example.com/**',r=>r.fulfill({contentType:'text/html',body:'<main>Undo fixture</main>'}));
   const source=await context.newPage();await source.goto('https://example.com/');
@@ -116,10 +124,12 @@ for(const scoped of [false,true])test(scoped
    await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
   };
   const read=()=>worker.evaluate(async id=>({muted:(await chrome.tabs.get(id)).mutedInfo?.muted,zoom:await chrome.tabs.getZoom(id)}),id);
+  const muteZoomMetrics=measureCommand();
   await run('Mute this tab and zoom in once.');
   await expect(result).toHaveText('Page zoom is 150%');
   expect(await read()).toEqual({muted:true,zoom:1.5});
   await expect(panel.locator('.task-outcome summary')).toContainText('completed (2/2 verified)');
+  if(!scoped)await muteZoomMetrics(testInfo,'BA-03','completed',{verifiedObjectives:2,muteChangesVerified:1,zoomChangesVerified:1});
   if(scoped){
    await run('Undo only the zoom change.');
    await expect(result).toHaveText('Restored the previous task’s 1 change.');
@@ -187,7 +197,7 @@ for(const scoped of [false,true])test(scoped
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
 
-test('a search requested in one new tab ends after that exact verified search',async()=>{
+test('a search requested in one new tab ends after that exact verified search',async({},testInfo)=>{
  const dir=await mkdtemp(resolve(tmpdir(),'assistant-search-scope-'));
  const extension=resolve('apps/extension/.output/chrome-mv3-test');
  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
@@ -217,6 +227,7 @@ test('a search requested in one new tab ends after that exact verified search',a
   },destination);
   const before=context.pages().length;
   const next=context.waitForEvent('page');
+  const searchMetrics=measureCommand();
   await panel.getByRole('textbox',{name:'Command'}).fill('Open a new tab and search Google for Agents-Kart.');
   await page.bringToFront();
   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
@@ -230,11 +241,12 @@ test('a search requested in one new tab ends after that exact verified search',a
   expect(context.pages()).toHaveLength(before+1);
   expect(await panel.evaluate(()=>{
    const {creates,plans}=(globalThis as any).fixtureSearchScope;return {creates,plans};
-  })).toEqual({creates:1,plans:1});
+  })).toEqual({creates:1,plans:0});
+  await searchMetrics(testInfo,'BA-04','completed',{verifiedObjectives:1,tabsCreated:context.pages().length-before,cloudRequests:0});
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
 
-test('versioned objective proposals stay grounded and minimize cloud inputs during execution',async()=>{
+test('deterministic compound objectives need no cloud inputs and retain verified resources',async()=>{
  const dir=await mkdtemp(resolve(tmpdir(),'assistant-objective-v1-'));
  const extension=resolve('apps/extension/.output/chrome-mv3-test');
  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
@@ -271,8 +283,7 @@ test('versioned objective proposals stay grounded and minimize cloud inputs duri
   await expect(page).toHaveURL('https://example.org/');
   await expect(panel.locator('.task-outcome summary')).toContainText('completed (2/2 verified)');
   const calls=await panel.evaluate(()=>(globalThis as any).objectiveFixtureTrace);
-  expect(calls.map((v:{mode:string})=>v.mode)).toEqual(['objectives','agent']);
-  expect(calls[1].goal).toBe('Search Google for JavaScript');
+  expect(calls).toEqual([]);
   expect(JSON.stringify(calls)).not.toMatch(/SECRET-FIXTURE-CONTENT|example\.org|example\.com/);
   expect(context.pages()).toHaveLength(before);
   await expect.poll(()=>panel.evaluate(async()=>{
@@ -292,7 +303,13 @@ test('versioned objective proposals stay grounded and minimize cloud inputs duri
   await panel.getByRole('textbox',{name:'Command'}).fill('Return to the Example Lab tab');
   await unrelated.bringToFront();
   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
-  await expect(panel.locator('.result-message')).toContainText('No tab was switched');
+  const restoreReview=panel.getByRole('region',{name:'Website access review'});
+  await expect(restoreReview).toContainText('example.org');
+  expect(context.pages()).toHaveLength(before+1);
+  await restoreReview.getByRole('button',{name:'Cancel'}).evaluate((button:HTMLButtonElement)=>button.click());
+  await expect(panel.locator('.result-message')).toContainText('Earlier page reopening was declined');
+  await expect(page).toHaveURL('https://example.org/changed');
+  expect(context.pages()).toHaveLength(before+1);
   await expect.poll(()=>worker.evaluate(async()=>(await chrome.tabs.query({active:true,currentWindow:true}))[0]?.url)).toBe('https://example.com/');
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });

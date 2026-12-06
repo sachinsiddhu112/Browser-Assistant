@@ -1,6 +1,8 @@
-import {agentActionKinds,agentToolInputSchema,parseAgentDecision,type AgentDecision} from '@browser-assistant/shared';
+import {agentActionKinds,agentToolInputSchema,parseAgentDecision,type AgentDecision,type AgentContext} from '@browser-assistant/shared';
 import {z} from 'zod';
-import type {Diagnostic} from './diagnostics';
+import type {Diagnostic,InferenceReason} from './diagnostics';
+import type {BoundObjective} from './objective-authority';
+import type {CapabilityRequirement} from './capabilities';
 import type {ChatNote} from '../working-chat';
 
 export type Action=Exclude<AgentDecision,{kind:'ask'|'finish'}>;
@@ -45,6 +47,34 @@ type Entry=ToolDescription&{
  execute(action:Action):Promise<ToolOutcome>;
  verify(outcome:ToolOutcome):ToolOutcome;
 };
+export type ExecutionReadiness=
+ | {kind:'ready';decision:AgentDecision}
+ | {kind:'needs_observation';message:string}
+ | {kind:'needs_semantic_inference';reason:InferenceReason}
+ | {kind:'blocked';message:string};
+type ExecutionFrame={
+ context:AgentContext;requirement?:CapabilityRequirement;objective?:BoundObjective;
+ tab?:Extract<Action,{kind:'tab'}>['operation'];search?:{engine:'google'|'youtube';query:string;placement:'new'|'current'};
+ sectionCandidate?:string;composer?:{literal?:string;verifiedDraft:boolean};
+ localDecision?():AgentDecision|undefined|Promise<AgentDecision|undefined>;
+};
+/** A browser effect may still require user review inside its registered
+ * handler. A ready decision is not an approval or a dispatch receipt. */
+function composerReadiness(frame:ExecutionFrame):ExecutionReadiness|undefined{
+ const {context,composer,requirement}=frame;
+ if(!composer||requirement!=='draft'&&requirement!=='send_prompt')return;
+ const send=requirement==='send_prompt';
+ if(!send&&composer.literal===undefined)return;
+ if(send&&(!composer.verifiedDraft||!context.draftPending))
+  return {kind:'blocked',message:'The exact approved draft is not verified. Nothing was sent.'};
+ const candidates=context.observation.elements.filter(e=>send?e.kind==='button'&&e.purpose==='send':
+  e.kind==='editable'&&e.purpose==='composer');
+ if(candidates.length!==1||!context.taskState?.availableActions.includes(requirement)||send&&!context.observation.canSend)
+  return {kind:'needs_observation',message:send?'The verified composer’s unique send control is not ready. Nothing was sent.':
+   'A unique eligible composer could not be verified. Nothing was entered.'};
+ const target={observation:context.observation.id,element:candidates[0].id};
+ return {kind:'ready',decision:send?{kind:'send_prompt',...target}:{kind:'draft',...target,text:composer.literal!}};
+}
 /** Used by the real unified loop. Handlers retain provenance, review, access
  * checks and physical verification. Structural verification is not browser evidence. */
 export class ExecutableToolRegistry{
@@ -68,6 +98,28 @@ export class ExecutableToolRegistry{
     },
    });
   }
+ }
+ async schedule(frame:ExecutionFrame):Promise<ExecutionReadiness>{
+  const {context,requirement,objective}=frame;
+  const ready=(decision:AgentDecision):ExecutionReadiness=>({kind:'ready',decision});
+  if(frame.sectionCandidate)return ready({kind:'navigate',candidate:frame.sectionCandidate});
+  if(requirement==='tab'&&frame.tab)return ready({kind:'tab',operation:frame.tab});
+  if(requirement==='catalog_search'&&frame.search)return ready({
+   kind:frame.search.engine==='youtube'?'youtube_search':'search',text:frame.search.query,placement:frame.search.placement,
+  });
+  if(requirement==='navigate'&&objective?.target&&context.candidates.some(c=>c.id===objective.target)&&
+     context.taskState?.availableActions.includes('navigate'))return ready({kind:'navigate',candidate:objective.target});
+  const composed=composerReadiness(frame);
+  if(composed)return composed;
+  const local=await frame.localDecision?.();
+  if(local)return ready(local);
+  if(objective){
+   if(objective.authority.kind==='reviewed_search_item')return {kind:'needs_semantic_inference',reason:'semantic_reference_resolution'};
+   if(objective.authority.kind==='draft'&&requirement==='draft')return {kind:'needs_semantic_inference',reason:'draft_generation'};
+   return {kind:'blocked',message:'The verified inputs for this objective are not ready. No unsupported action ran.'};
+  }
+  return {kind:'needs_semantic_inference',reason:context.recovery?'bounded_replanning':
+   requirement==='draft'?'draft_generation':requirement==='navigate'?'semantic_destination_resolution':'legacy_semantic_step'};
  }
  prepare(action:Action,eligible:readonly AgentDecision['kind'][]){
   const entry=this.entries.get(action.kind);

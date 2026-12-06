@@ -1,5 +1,5 @@
 import {describe,expect,it} from 'vitest';
-import {contextualItemPhrase,itemIdentity,referenceKey,reconcilePresentedPhrase,explicitItemOpen,goalContains,resolveItem,type BoundItem} from './item-catalog';
+import {historicalCollectionQualifier,contextualItemPhrase,itemIdentity,referenceKey,reconcilePresentedPhrase,explicitItemOpen,goalContains,resolveItem,type BoundItem} from './item-catalog';
 
 const item=(id:string,title:string,position:number,groupId:string,collection:BoundItem['collection']='content'):BoundItem=>
  ({id,observationId:'observation',kind:'card',title,position,groupId,collection,url:'https://example.org/'+id});
@@ -38,6 +38,9 @@ it('rechecks a named item only within the earlier presented identities and curre
    {id:'two',identity:await itemIdentity(beta),position:2},
   ]};
  expect(contextualItemPhrase('Open Beta Guide from the earlier list.')).toEqual({action:'open',phrase:'beta guide'});
+ expect(contextualItemPhrase('Open Beta Guide from the earlier list in a separate tab.')).toEqual({action:'open',phrase:'beta guide'});
+ expect(historicalCollectionQualifier('Open the fourth one from the earlier results about CSS in a separate tab.'))
+  .toEqual({topic:'CSS',itemCommand:'Open the fourth one',placement:' in a separate tab'});
  expect(contextualItemPhrase('Do not open Beta Guide from the earlier list.')).toBeUndefined();
  expect(await reconcilePresentedPhrase(collection,'beta guide',source,[beta,duplicate,alpha])).toEqual({item:beta});
  expect(await reconcilePresentedPhrase(collection,'beta',source,[duplicate,alpha])).toMatchObject({error:'REFERENCE_TARGET_CHANGED'});

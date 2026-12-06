@@ -1,3 +1,4 @@
+import {measureCommand} from './command-metrics';
 import {chromium,expect,test} from '@playwright/test';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -11,17 +12,17 @@ test('a counted on-device summary uses only the requested visible section and ve
  try{
   const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
   await context.route('https://example.com/**',r=>r.fulfill({contentType:'text/html; charset=utf-8',body:
-   '<main><h1>Docs</h1><p>UNRELATED-BEFORE</p><h2>Message lifecycle</h2><p>Start by opening a connection.</p><p>End by closing the connection.</p>'+
-   '<form><p>NOT-FOR-INFERENCE</p><input type="password" value="NEVER-SEND"></form><h2>Appendix</h2><p>UNRELATED-AFTER</p></main>'}));
+   '<main><h1>Docs</h1><p>UNRELATED-BEFORE</p><section aria-label="Message lifecycle"><p>Start by opening a connection.</p><p>End by closing the connection.</p>'+
+   '<form><p>NOT-FOR-INFERENCE</p><input type="password" value="NEVER-SEND"></form></section><h2>Appendix</h2><p>UNRELATED-AFTER</p></main>'}));
   const page=await context.newPage();await page.goto('https://example.com/docs');
   const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
   await panel.evaluate(()=>{
-   const state={calls:[] as unknown[],cloud:0,bad:false};Object.assign(globalThis,{summaryFixture:state});
+   const state={calls:[] as unknown[],cloud:0,bad:false,ungrounded:false};Object.assign(globalThis,{summaryFixture:state});
    globalThis.fetch=async()=>{state.cloud++;throw new Error('No page evidence may use cloud')};
    Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{availability:async()=> 'available',
     create:async()=>({destroy(){},prompt:async(raw:string)=>{
      const value=JSON.parse(raw);state.calls.push(value);
-     return JSON.stringify({points:state.bad?['Only one point']:['Open a connection','Close the connection']});
+     return JSON.stringify({points:state.bad?['Only one point']:state.ungrounded?['Open a connection','Mercury supports international shipping']:['Open a connection','Close the connection']});
     }})}});
   });
   const command=panel.getByRole('textbox',{name:'Command'}),result=panel.locator('.result-message');
@@ -33,6 +34,18 @@ test('a counted on-device summary uses only the requested visible section and ve
   await expect(result).toContainText('Summary of the visible section');
   await expect(result).toContainText('2. Close the connection');
   await expect(panel.locator('.task-outcome summary')).toContainText('completed (1/1 verified)');
+  await panel.evaluate(()=>{
+   Object.defineProperty(navigator.clipboard,'writeText',{configurable:true,value:async(value:string)=>{
+    Object.assign(window,{sectionDiagnosticReport:value});
+   }});
+  });
+  await panel.locator('.execution-log summary').click();
+  await panel.getByRole('button',{name:'Copy diagnostic report'}).click();
+  await expect(panel.getByText('Copied.',{exact:true})).toBeVisible();
+  const copied=await panel.evaluate(()=>(window as Window & {sectionDiagnosticReport:string}).sectionDiagnosticReport);
+  expect(JSON.parse(copied).metrics).toMatchObject({retainedSummaryRequestEvents:{cloud:0,onDevice:1},
+   retainedPlannerRequestEvents:{cloud:0,onDevice:0},publicSummaryBodyBytes:null});
+  expect(copied).not.toMatch(/Message lifecycle|opening a connection|closing the connection|NEVER-SEND/);
   await panel.evaluate(()=>(globalThis as any).summaryFixture.bad=true);
   await run();
   await expect(result).toContainText('couldn’t summarize the verified page');
@@ -43,14 +56,19 @@ test('a counted on-device summary uses only the requested visible section and ve
   await expect(result).toContainText('2. Close the connection');
   await expect(panel.locator('.task-outcome summary')).toContainText('completed (1/1 verified)');
   await expect(panel.getByRole('button',{name:'Retry objective o1'})).toHaveCount(0);
+  await panel.evaluate(()=>(globalThis as any).summaryFixture.ungrounded=true);
+  await run();
+  await expect(result).toContainText('couldn’t summarize the verified page');
+  await expect(result).not.toContainText('Mercury');
+  await expect(panel.locator('.task-outcome summary')).not.toContainText('completed (1/1 verified)');
   const {calls,cloud}=await panel.evaluate(()=>(globalThis as any).summaryFixture);
   expect(cloud).toBe(0);
-  expect(calls).toEqual(Array.from({length:3},()=>({instruction:'Summarize the visible document',count:2,
+  expect(calls).toEqual(Array.from({length:4},()=>({instruction:'Summarize the visible document',count:2,
    excerpts:['Start by opening a connection.','End by closing the connection.']})));
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
 
-test('benchmark G: one new search tab, reviewed official documentation, and five local useEffect points',async()=>{
+test('benchmark G: one new search tab, reviewed official documentation, and five local useEffect points',async({},testInfo)=>{
  const dir=await mkdtemp(resolve(tmpdir(),'assistant-react-benchmark-'));
  const extension=resolve('apps/extension/.output/chrome-mv3-test');
  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
@@ -71,6 +89,7 @@ test('benchmark G: one new search tab, reviewed official documentation, and five
     '},{once:true})</script>'})});
   const starter=await context.newPage();await starter.goto('https://example.com/start');
   const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  const sample=measureCommand();
   const goal='Open a new tab, search for React official documentation, open the official website, find the section about useEffect, and summarize it in five points.';
   await panel.evaluate(({excerpts})=>{
    const state={cloud:[] as any[],local:[] as unknown[]};
@@ -124,11 +143,20 @@ test('benchmark G: one new search tab, reviewed official documentation, and five
   await expect(starter).toHaveURL('https://example.com/start');
   expect(context.pages()).toHaveLength(before+1);
   expect([searches,visits]).toEqual([1,1]);
+  const trace=await panel.evaluate(async()=>{
+   const [w]=await chrome.windows.getAll();
+   const key='assistant.dispatch.attempts.'+w.id;
+   return (await chrome.storage.session.get(key))[key]?.attempts??[];
+  });
+  expect(trace).toContainEqual(expect.objectContaining({operation:'discovery_scroll',objectiveId:'o3',phase:'verified'}));
+  expect(trace.at(-1)).toMatchObject({operation:'page_summary',objectiveId:'o3',phase:'verified',objectiveVerified:true});
   const {cloud,local}=await panel.evaluate(()=>(globalThis as any).reactBenchmark);
   expect(cloud.find((r:any)=>r.publicSearch)?.publicSearch.items).toEqual([
    {id:expect.any(String),title:'Third-party tutorial',domain:'example.org'},{id:expect.any(String),title:'useEffect – React',domain:'react.dev'}]);
   expect(JSON.stringify(cloud)).not.toMatch(/ORIGIN-PAGE-ONLY|SEARCH-BODY-ONLY|UNRELATED-APPENDIX|react\.dev\/reference|Cleanup also runs/);
   expect(local).toEqual([{instruction:'Summarize the visible document',count:5,excerpts}]);
+  await sample(testInfo,'BA-09','completed',{verifiedObjectives:3,tabsCreated:context.pages().length-before,
+   navigationsObserved:searches+visits,cloudRequests:cloud.length,onDeviceRequests:local.length,summaryPoints:5});
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
 
@@ -253,7 +281,7 @@ test('resumes the exact summary after reloading the side panel, not a changed to
    Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{availability:async()=> 'available',
     create:async()=>({destroy(){},prompt:async()=>{
      state.calls++;
-     return JSON.stringify({points:bad?['One point only']:['Open a connection','Close the connection']});
+     return JSON.stringify({points:bad?['One point only']:['Start a connection','Close the connection']});
     }})}});
   },bad);
   const command=panel.getByRole('textbox',{name:'Command'});
@@ -301,5 +329,180 @@ test('resumes the exact summary after reloading the side panel, not a changed to
   expect(rows.links.sort()).toEqual(['continued','originated']);
   expect(rows.objects).toEqual([expect.objectContaining({status:'verified',readFingerprint:expect.stringMatching(/^[a-f0-9]{64}$/)})]);
   expect(JSON.stringify(rows)).not.toMatch(/example\.com|React Effects|Close the connection/);
+ }finally{await context.close();await rm(dir,{recursive:true,force:true})}
+});
+
+test('a verified section read follows at most two exact same-origin links with a separate review for each',async()=>{
+ const dir=await mkdtemp(resolve(tmpdir(),'assistant-section-journey-'));
+ const extension=resolve('apps/extension/.output/chrome-mv3-test');
+ const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
+  args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ try{
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  const visits:string[]=[];
+  const routes:Record<string,string>={
+   '/journey-start':'<main><h1>Unrelated source</h1></main>',
+   '/journey-index':'<main><h1>Documentation index</h1><a href="/journey-browse">Testing notes</a></main>',
+   '/journey-browse':'<main><h1>Topic navigation</h1><a href="/journey-section">Testing notes</a></main>',
+   '/journey-section':'<main><h1>Testing notes</h1><p>Use isolated fixtures.</p><p>Verify observed behavior.</p><a href="/journey-unneeded">Testing notes</a></main>',
+  };
+  await context.route('https://example.com/**',r=>{
+   const path=new URL(r.request().url()).pathname;visits.push(path);
+   return r.fulfill({contentType:'text/html',body:routes[path]??'<main>Unexpected route</main>'});
+  });
+  const page=await context.newPage();await page.goto('https://example.com/journey-start');
+  const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  await panel.evaluate(()=>{
+   globalThis.fetch=async()=>{throw Error('Section navigation and excerpts must stay local')};
+   Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{availability:async()=> 'available',
+    create:async()=>({destroy(){},prompt:async(raw:string)=>{
+     const input=JSON.parse(raw);
+     if(input.instruction!=='Summarize the visible document'||JSON.stringify(input.excerpts)!==JSON.stringify(['Use isolated fixtures.','Verify observed behavior.']))
+      throw Error('Wrong section evidence');
+     return JSON.stringify({points:input.excerpts});
+    }})}});
+  });
+  await panel.getByRole('textbox',{name:'Command'}).fill('Open https://example.com/journey-index in this tab; then find the section about Testing notes and summarize it in two points');
+  await page.bringToFront();await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  const review=panel.getByRole('region',{name:'Website access review'});
+  const paths=['/journey-start','/journey-index','/journey-browse','/journey-section'];
+  for(let index=1;index<paths.length;index++){
+   await expect(review).toContainText('https://example.com'+paths[index]);
+   await expect(page).toHaveURL('https://example.com'+paths[index-1]);
+   await review.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
+  }
+  await expect(panel.locator('.result-message')).toContainText('2. Verify observed behavior.');
+  await expect(panel.locator('.task-outcome summary')).toContainText('completed (2/2 verified)');
+  expect(visits.filter(path=>path.startsWith('/journey-'))).toEqual(paths);
+  await expect(review).toHaveCount(0);
+ }finally{await context.close();await rm(dir,{recursive:true,force:true})}
+});
+
+test('a verified public section feeds only the user-supplied topic to YouTube',async()=>{
+ const dir=await mkdtemp(resolve(tmpdir(),'assistant-related-tutorial-'));
+ const extension=resolve('apps/extension/.output/chrome-mv3-test');
+ const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
+  args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ try{
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  await context.route('https://example.com/docs',r=>r.fulfill({contentType:'text/html',body:
+   '<main><h1>Docs</h1><h2>useEffect</h2><p>Setup runs after a commit.</p><p>Cleanup releases your subscription.</p>'+
+   '<p>PAGE-ONLY-SENTINEL</p><h2>Appendix</h2></main>'}));
+  const queries:string[]=[];
+  await context.route('https://www.youtube.com/results?**',r=>{
+   queries.push(new URL(r.request().url()).searchParams.get('search_query')??'');
+   return r.fulfill({contentType:'text/html',body:'<main><h1>Tutorials</h1></main>'});
+  });
+  const site=await context.newPage();await site.goto('https://example.com/docs');
+  const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  await panel.evaluate(()=>{
+   const state={local:[] as unknown[],cloud:0};Object.assign(globalThis,{relatedFixture:state});
+   globalThis.fetch=async()=>{state.cloud++;throw Error('Unexpected cloud inference')};
+   Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{availability:async()=> 'available',
+    create:async()=>({destroy(){},prompt:async(raw:string)=>{
+     const input=JSON.parse(raw);
+     if(input.instruction!=='Summarize the visible document')throw Error('Unexpected planner call');
+     state.local.push(input);
+     return JSON.stringify({points:['Setup runs after a commit.','Cleanup releases your subscription.']});
+    }})}});
+  });
+  await panel.getByRole('textbox',{name:'Command'}).fill('Summarize the section about useEffect in two points; then search YouTube for tutorials about that section in this tab');
+  await site.bringToFront();
+  await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  await expect(panel.locator('.result-message')).toContainText('YouTube search results opened.');
+  await expect(site).toHaveURL('https://www.youtube.com/results?search_query=useEffect%20tutorials');
+  await expect(panel.locator('.task-outcome summary')).toContainText('completed (2/2 verified)');
+  expect(queries).toEqual(['useEffect tutorials']);
+  expect(await panel.evaluate(()=>(globalThis as any).relatedFixture)).toMatchObject({local:[{count:2}],cloud:0});
+ }finally{await context.close();await rm(dir,{recursive:true,force:true})}
+});
+
+for(const mode of ['named','bridged','derived','google'] as const)test({
+ named:'a verified public section and separately allocated tab both gate a related search',
+ bridged:'a related search keeps both typed sources across a local read and a setting',
+ derived:'a reviewed query uses the verified source section in a separately allocated tab',
+ google:'a reviewed Google query uses the verified section in a separately allocated tab',
+}[mode],async()=>{
+ const bridged=mode==='bridged',google=mode==='google',derived=mode==='derived'||google;
+ const dir=await mkdtemp(resolve(tmpdir(),'assistant-related-tab-'));
+ const extension=resolve('apps/extension/.output/chrome-mv3-test');
+ const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
+  args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ try{
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  const docs='https://example.com/manual';
+  await context.route(docs,r=>r.fulfill({contentType:'text/html',body:
+   '<main><h1>Manual</h1><h2>Storage limits</h2><p>Accounts have ten slots.</p><p>Expired slots are reusable.</p></main>'}));
+  const query=google?'Storage limits':'Storage limits tutorials';
+  const destinationUrl=google?'https://www.google.com/search?q=Storage%20limits':'https://www.youtube.com/results?search_query=Storage%20limits%20tutorials';
+  const queries:string[]=[];
+  await context.route(google?'https://www.google.com/search?**':'https://www.youtube.com/results?**',r=>{
+   queries.push(new URL(r.request().url()).searchParams.get(google?'q':'search_query')??'');
+   return r.fulfill({contentType:'text/html',body:'<main><h1>Results</h1></main>'});
+  });
+  const source=await context.newPage();await source.goto(docs);
+  const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  const sourceTabId=await worker.evaluate(async url=>(await chrome.tabs.query({url}))[0].id!,docs);
+  await panel.evaluate(sourceTabId=>{
+   const state={cloud:0,mutate:false,allocations:0,summaries:0,planning:0};
+   Object.assign(globalThis,{relatedTabFixture:state});
+   globalThis.fetch=async()=>{state.cloud++;throw Error('Unexpected cloud inference')};
+   Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{availability:async()=> 'available',
+    create:async()=>({destroy(){},prompt:async(raw:string)=>{
+     const input=JSON.parse(raw);
+     if(input.instruction!=='Summarize the visible document'){state.planning++;throw Error('Unexpected planner call')}
+     state.summaries++;
+     return JSON.stringify({points:['Accounts have ten slots.','Expired slots are reusable.']});
+    }})}});
+   const create=chrome.tabs.create.bind(chrome.tabs);
+   chrome.tabs.create=(async (properties:chrome.tabs.CreateProperties)=>{
+    state.allocations++;
+    const tab=await create(properties);
+    if(state.mutate){
+     await chrome.scripting.executeScript({target:{tabId:sourceTabId},func:()=>{
+      document.querySelector('h2 + p')!.textContent='The source changed in the background.';
+     }});
+    }
+    return tab;
+   }) as typeof chrome.tabs.create;
+  },sourceTabId);
+  const run=async()=>{
+   const goal=(derived?'Summarize the first section':'Summarize the section about Storage limits')+' in two points; then '+
+    (bridged?'find slots on this page; then ':'')+'open a new tab; then '+
+    (bridged?'mute this tab; then ':'')+(google?'search Google for that topic in this tab':'search YouTube for tutorials about that section in this tab');
+   await panel.getByRole('textbox',{name:'Command'}).fill(goal);
+   await source.bringToFront();await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  };
+  const first=context.waitForEvent('page');
+  await run();
+  const destination=await first;
+  if(derived){
+   const review=panel.getByRole('region',{name:'Website search review'});
+   await expect(review).toContainText(query);
+   expect(queries).toEqual([]);
+   await review.getByRole('button',{name:'Search this website once'}).evaluate((button:HTMLButtonElement)=>button.click());
+  }
+  await expect(destination).toHaveURL(destinationUrl);
+  await expect(panel.locator('.task-outcome summary')).toContainText(bridged?'completed (5/5 verified)':'completed (3/3 verified)');
+  if(bridged){
+   const muted=await worker.evaluate(async ({source,destination})=>{
+    const [sourceTab]=await chrome.tabs.query({url:source});
+    const [destinationTab]=await chrome.tabs.query({url:destination});
+    return {source:sourceTab?.mutedInfo?.muted??false,destination:destinationTab?.mutedInfo?.muted??false};
+   },{source:docs,destination:destination.url()});
+   expect(muted).toEqual({source:false,destination:true});
+  }
+  await expect(source).toHaveURL(docs);
+  expect(queries).toEqual([query]);
+  await panel.evaluate(()=>(globalThis as any).relatedTabFixture.mutate=true);
+  const second=context.waitForEvent('page');
+  await run();
+  const untouched=await second;
+  await expect(panel.locator('.task-outcome summary')).toContainText(bridged?'partially completed (4/5 verified)':'partially completed (2/3 verified)');
+  await expect(untouched).not.toHaveURL(/youtube|google/);
+  await expect(source.getByText('The source changed in the background.')).toHaveCount(1);
+  expect(queries).toEqual([query]);
+  expect(await panel.evaluate(()=>(globalThis as any).relatedTabFixture)).toMatchObject(
+   {allocations:2,summaries:2,planning:0,cloud:0});
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });

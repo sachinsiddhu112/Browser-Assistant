@@ -1,7 +1,8 @@
+import {MAX_SECTION_LINKS,SECTION_LINK_OPERATION,ZOOM_SETTINGS_OPERATION,MEDIA_NAVIGATION_OPERATION} from './contracts';
 import {attemptIdentity,canTransition,DAY,JOURNAL_VERSION,MAX_ACTIONS,MAX_GRAPH_REVISIONS,MAX_INTERRUPTED_TASKS,MAX_TASKS,MAX_TASK_TURNS,RETENTION_DAYS,
  pendingAttempt,readOnlyContinuationOperations,taskCanExpire,validId,validObjectiveId,validReadFingerprint,validateReadIntentProof,matchesReadIntent,validateJournalEvent,validateObjectiveSpecs,
  type Attempt,type Conversation,type ContextJournal,type InterruptedTaskSummary,type Link,type Objective,
- type ObjectiveRevision,type ObjectiveSpec,type Receipt,type ReadOnlyContinuationCandidate,type Task,type TaskScope,type Turn,type TurnTaskRelation} from './contracts';
+ type ObjectiveRevision,type ObjectiveSpec,type Receipt,type ReadOnlyContinuationCandidate,type SavedReadPin,type Task,type TaskScope,type Turn,type TurnTaskRelation} from './contracts';
 
 const stores=['conversations','conversationTurns','turnTaskLinks','tasks','objectives','actionAttempts','actionReceipts','objectiveRevisions'] as const;
 type Store=typeof stores[number];
@@ -139,19 +140,41 @@ export function createIndexedJournal(factory:IDBFactory,name='browser-assistant-
   return rows.flat().filter(pendingAttempt).sort((a,b)=>a.createdAt-b.createdAt||a.id.localeCompare(b.id));
  }
  const objectiveId=(scope:TaskScope,local:string)=>scope.taskId+':'+local;
- function readOnlyEligibility(task:Task,rows:Objective[],attempts:Attempt[]){
-  if(task.summaryClaim||task.readOnlyClaim||task.submissionClaim||!resumableStatuses.some(status=>status===task.status)||attempts.some(pendingAttempt))return;
+ function readOnlyEligibility(task:Task,rows:Objective[],attempts:Attempt[],receipts:Receipt[],pin?:Pick<SavedReadPin,'objectiveId'|'objectiveRevision'>){
+  // The live runtime only supplies this pin after reacquiring the window
+  // lock and proving the exact current document. An interrupted task is
+  // never offered for generic history replay, and a reserved write blocks it.
+  if(task.summaryClaim||task.readOnlyClaim||task.submissionClaim||
+     (!resumableStatuses.some(status=>status===task.status)&&!(pin&&task.status==='running'))||
+     attempts.some(pendingAttempt))return;
   const active=rows.filter(o=>o.status!=='retired');
   const pending=active.filter(o=>o.status!=='verified');
   // A mixed workflow can continue its unique ready read, but a later
   // write remains pending. Neither the journal claim nor the browser may
   // execute any other objective in this turn.
   if(!pending.length||pending.some(row=>row.status!=='pending'))return;
-  const verified=new Set(active.filter(row=>row.status==='verified').map(row=>row.id));
+  const attemptsById=new Map(attempts.map(attempt=>[attempt.id,attempt]));
+  const witnessed=new Set(active.filter(row=>row.status==='verified'&&receipts.some(receipt=>{
+   const attempt=attemptsById.get(receipt.actionAttemptId);
+   return attempt?.status==='verified'&&attempt.taskId===task.id&&receipt.taskId===task.id&&receipt.id===attempt.id&&
+    receipt.objectiveId===row.id&&attempt.objectiveId===row.id&&receipt.operation===attempt.operation&&
+    receipt.executedInTurnId===attempt.executedInTurnId&&
+    (receipt.objectiveRevision??1)===row.revision&&(attempt.objectiveRevision??1)===row.revision;
+  })).map(row=>row.id));
+  const proven=(id:string,ancestors=new Set<string>()):boolean=>{
+   const objective=active.find(row=>row.id===id);
+   return !!objective&&!ancestors.has(id)&&witnessed.has(id)&&objective.dependsOn.every(parent=>proven(parent,new Set(ancestors).add(id)));
+  };
+  const verified=new Set(active.filter(row=>proven(row.id)).map(row=>row.id));
+  if(active.some(row=>row.status==='verified'&&!verified.has(row.id)))return;
   const ready=pending.filter(row=>validReadFingerprint(row.readFingerprint)&&(row.requirement==='summarize_page'||row.requirement==='list_items')&&
    row.dependsOn.every(id=>verified.has(id)));
-  if(ready.length!==1)return;
-  const objective=ready[0],requirement=objective.requirement;
+  // An exact active-turn pin may disambiguate parallel read siblings, but
+  // a manual history offer still needs one unique ready objective.
+  const objective=pin?ready.find(row=>row.id===task.id+':'+pin.objectiveId&&row.revision===pin.objectiveRevision):
+   ready.length===1?ready[0]:undefined;
+  if(!objective)return;
+  const requirement=objective.requirement;
   if(requirement!=='summarize_page'&&requirement!=='list_items')return;
   const local=(id:string)=>id.startsWith(task.id+':')?id.slice(task.id.length+1):'';
   const graph:ObjectiveSpec[]=[], ordered=new Set<string>();
@@ -232,15 +255,20 @@ export function createIndexedJournal(factory:IDBFactory,name='browser-assistant-
    await db.put('objectives',{...row,readFingerprint:fingerprint,readRestart});
    await db.put('objectiveRevisions',{...prior,readFingerprint:fingerprint,readRestart});
   }),
-  beginReadOnlyContinuation:(taskId,newTurnId,requirement,request)=>transact(true,async db=>{
+  beginReadOnlyContinuation:(taskId,newTurnId,requirement,request,saved)=>transact(true,async db=>{
    const proof=validateReadIntentProof(request);
    if(!validId(taskId)||!validId(newTurnId)||!proof)throw error();
    const task=await db.get('tasks',taskId);
-   if(!task||!validId(task.conversationId))throw error();
-   const rows=await db.all('objectives','taskId',taskId);
-   const eligible=readOnlyEligibility(task,rows,await db.all('actionAttempts','taskId',taskId));
+   if(!task||!validId(task.conversationId)||saved&&(saved.conversationId!==task.conversationId||saved.activeTurnId!==task.activeTurnId))
+    throw error();
+   const [rows,attempts,receipts]=await Promise.all([
+    db.all('objectives','taskId',taskId),db.all('actionAttempts','taskId',taskId),db.all('actionReceipts','taskId',taskId),
+   ]);
+   const eligible=readOnlyEligibility(task,rows,attempts,receipts,saved);
    const original=eligible&&rows.find(row=>row.id===taskId+':'+eligible.candidate.objectiveId);
-   if(!eligible||eligible.candidate.requirement!==requirement||!original||!matchesReadIntent(original,proof)||
+   if(!eligible||eligible.candidate.requirement!==requirement||saved&&
+      (eligible.candidate.objectiveId!==saved.objectiveId||eligible.candidate.objectiveRevision!==saved.objectiveRevision)||!original||!matchesReadIntent(original,proof)||
+      task.status==='running'&&original.readFingerprint!==proof.fingerprint||
       await db.get('conversationTurns',newTurnId)||(await db.all('turnTaskLinks','taskId',taskId)).length>=MAX_TASK_TURNS)
     throw new Error('The page or read criteria do not match the saved objective. Cancel continuation to run a new task.');
    const t=now();
@@ -390,11 +418,12 @@ export function createIndexedJournal(factory:IDBFactory,name='browser-assistant-
     const [objectives,receipts,pending]=await Promise.all([
      db.all('objectives','taskId',task.id),db.all('actionReceipts','taskId',task.id),pendingFor(db,task.id)]);
     const candidate=resumableStatuses.some(status=>status===task.status)&&!pending.length
-     ?readOnlyEligibility(task,objectives,await db.all('actionAttempts','taskId',task.id))?.candidate:undefined;
+     ?readOnlyEligibility(task,objectives,await db.all('actionAttempts','taskId',task.id),receipts)?.candidate:undefined;
     if(task.status!=='running'&&task.status!=='uncertain'&&!candidate)return;
     const summary=(row:Receipt|Attempt)=>({operation:metadata(row.operation,35),objectiveId:row.objectiveId,
      objectiveRevision:row.objectiveRevision,createdAt:row.createdAt});
-    return {taskId:task.id,conversationId:task.conversationId,updatedAt:task.updatedAt,status:task.status,readOnlyContinuation:candidate,
+    return {taskId:task.id,conversationId:task.conversationId,updatedAt:task.updatedAt,status:task.status,
+     readOnlyContinuation:candidate?{...candidate,activeTurnId:task.activeTurnId}:undefined,
      pendingCount:pending.length,receiptCount:receipts.length,
      objectiveSummaries:objectives.filter(o=>o.status!=='retired').slice(0,10)
       .map(o=>({id:o.id,requirement:metadata(o.requirement,48),status:o.status,revision:o.revision})),
@@ -439,6 +468,12 @@ export function createIndexedJournal(factory:IDBFactory,name='browser-assistant-
      await db.add('objectiveRevisions',revisionSnapshot(current,task.revision,t));
     }
     if(current.status!=='pending'||current.revision!==(event.objectiveRevision??1))throw error();
+    if(event.operation===SECTION_LINK_OPERATION&&(await db.all('actionAttempts','taskId',scope.taskId)).filter(row=>
+     row.operation===event.operation&&row.objectiveId===objective&&(row.objectiveRevision??1)===current.revision).length>=MAX_SECTION_LINKS)
+     throw Error('The section navigation limit was reached. No page was opened.');
+    if((event.operation===ZOOM_SETTINGS_OPERATION||event.operation===MEDIA_NAVIGATION_OPERATION)&&(await db.all('actionAttempts','taskId',scope.taskId)).some(row=>
+     row.operation===event.operation&&row.objectiveId===objective))
+     throw Error('This prerequisite already has an attempt for this objective.');
     for(const dependency of current.dependsOn)
      if((await db.get('objectives',dependency))?.status!=='verified')throw error();
     if(event.operation==='undo_tab'){

@@ -1,13 +1,18 @@
 import type {AgentElementKind,AgentPurpose} from '@browser-assistant/shared';
 type PageRequest={kind:'observe';id:string;draftText?:string;allowSend?:boolean;preferEditor?:boolean}|
  {kind:'target'|'expand'|'draft'|'send'|'select'|'verify_send'|'verify_existing_draft';id:string;element:string;text?:string;option?:string};
-type Entry={node:HTMLElement;kind:AgentElementKind;purpose:AgentPurpose;label:string;target?:string;container:Element|null;group?:Element;collection?:'content'|'navigation';options?:{id:string;label:string}[]};
+type LogicalRank={position:number;size:number};
+type Entry={node:HTMLElement;kind:AgentElementKind;purpose:AgentPurpose;label:string;target?:string;container:Element|null;group?:Element;logicalRank?:LogicalRank|null;rankedViewport?:Element;collection?:'content'|'navigation';options?:{id:string;label:string}[]};
+type RankedGroup={viewport:Element;id:string};
+type ObservationRegistry={id:string;map:Map<string,Entry>;recheck:(entry:Entry)=>Entry|undefined};
 /** Runs in Chrome's isolated world. References never leave the document. */
 export function semanticPage(expectedUrl:string,request:PageRequest){
  if(location.href!==expectedUrl)return null;
  const host=globalThis as typeof globalThis & {
-  baAgentObservation?:{id:string;map:Map<string,Entry>};
+  baAgentObservation?:ObservationRegistry;
   baVerifiedEditor?:HTMLElement;
+  baRankedGroups?:{ids:WeakMap<Element,RankedGroup>;next:number};
+  baRenderedGroups?:{ids:WeakMap<Element,string>;next:number};
   baPendingDraft?:{id:string;element:string;node:HTMLElement};
   baDraftAnchor?:{id:string;element:string;node:HTMLElement};
  };
@@ -29,7 +34,47 @@ export function semanticPage(expectedUrl:string,request:PageRequest){
   const el=document.elementFromPoint(Math.max(0,Math.min(innerWidth-1,r.left+r.width/2)),Math.max(0,Math.min(innerHeight-1,r.top+r.height/2)));
   return !!el&&node.contains(el);
  };
- const classify=(node:HTMLElement):Entry|undefined=>{
+ // An ARIA catalog need not own its own scrollport. Bind the exact enclosing
+ // scrollport, and test candidate visibility against all clips, not just the
+ // outer document viewport. Competing vertically scrolling ancestors are
+ // not equivalent to either the list or the document.
+ const rankedViewport=(group:Element,link:Element)=>{
+  const root=document.scrollingElement;
+  if(!root)return;
+  const box=link.getBoundingClientRect();
+  let top=0,bottom=innerHeight,left=0,right=innerWidth,scrollport:Element|undefined,depth=0;
+  for(let parent=link.parentElement;parent&&parent!==root;parent=parent.parentElement){
+   if(++depth>32)return;
+   const style=getComputedStyle(parent);
+   if(/^(?:auto|scroll|hidden|clip)$/.test(style.overflowY)){
+    const rect=parent.getBoundingClientRect(),offset=rect.top+parent.clientTop;
+    top=Math.max(top,offset);bottom=Math.min(bottom,offset+parent.clientHeight);
+    if(/^(?:auto|scroll)$/.test(style.overflowY)&&parent.scrollHeight>parent.clientHeight+1){
+     if(scrollport||!parent.contains(group))return;
+     scrollport=parent;
+    }
+    if(/^(?:hidden|clip)$/.test(style.overflowY)&&parent.scrollHeight>parent.clientHeight+1)return;
+   }
+   if(/^(?:auto|scroll|hidden|clip)$/.test(style.overflowX)){
+    const rect=parent.getBoundingClientRect(),offset=rect.left+parent.clientLeft;
+    left=Math.max(left,offset);right=Math.min(right,offset+parent.clientWidth);
+   }
+  }
+  return top<bottom&&left<right&&box.bottom>top&&box.top<bottom&&box.right>left&&box.left<right?
+   scrollport??root:undefined;
+ };
+ const rankedContainer='ul,ol,[role="list"],[role="grid"]';
+ const rankMarkers='li[aria-posinset],li[aria-setsize],[role="listitem"][aria-posinset],[role="listitem"][aria-setsize]';
+ const markedGroup=(group:Element,cache?:WeakMap<Element,boolean>)=>{
+  if(!group.matches(rankedContainer))return false;
+  const known=cache?.get(group);
+  if(known!==undefined)return known;
+  const markers=group.querySelectorAll(rankMarkers);
+  const found=markers.length>500||Array.from(markers).some(marker=>marker.closest(rankedContainer)===group);
+  cache?.set(group,found);
+  return found;
+ };
+ const classify=(node:HTMLElement,cache?:WeakMap<Element,boolean>):Entry|undefined=>{
   if(!visible(node)||node.parentElement?.closest('details:not([open])')||node.matches(':disabled,[readonly],[aria-readonly="true"]'))return;
   const label=name(node);
   const container=node.closest('form,[role="form"]');
@@ -43,7 +88,17 @@ export function semanticPage(expectedUrl:string,request:PageRequest){
     const nav=node.closest('nav,header,footer,[role="navigation"],[role="banner"],[role="contentinfo"]');
     const main=node.closest('main,[role="main"]');
     const group=nav??node.closest('ul,ol,[role="list"],[role="grid"],section[aria-label],section[aria-labelledby]')??main??document.body;
-    return {node,kind:'link',purpose:nav?'navigation':'content_item',label,target:u.href,container,group,collection:nav?'navigation':'content'};
+    const row=nav?null:node.closest('li,[role="listitem"]');
+    let logicalRank:LogicalRank|null|undefined,viewport:Element|undefined;
+    const direct=row&&row!==group&&row.closest(rankedContainer)===group?row:null;
+    if(!nav&&(direct?.matches(rankMarkers)||markedGroup(group,cache))){
+     viewport=rankedViewport(group,node);
+     if(!viewport)return;
+     const rank=direct?.getAttribute('aria-posinset')??'',size=direct?.getAttribute('aria-setsize')??'';
+     logicalRank=/^[1-9][0-9]{0,4}$/.test(rank)&&/^[1-9][0-9]{0,4}$/.test(size)&&Number(rank)<=Number(size)?
+      {position:Number(rank),size:Number(size)}:null;
+    }
+    return {node,kind:'link',purpose:nav?'navigation':'content_item',label,target:u.href,container,group,logicalRank,rankedViewport:viewport,collection:nav?'navigation':'content'};
    }catch{return}
   }
   if(node instanceof HTMLDetailsElement&&label&&node.firstElementChild?.tagName==='SUMMARY')return {node,kind:'disclosure',purpose:'section',label,container};
@@ -66,6 +121,13 @@ export function semanticPage(expectedUrl:string,request:PageRequest){
   const purpose=/\bsearch\b/i.test(markers)||node instanceof HTMLInputElement&&node.type==='search'?'search':
    /\b(?:message|prompt|composer|ask)\b/i.test(markers)?'composer':'text';
   return {node,kind:'editable',purpose,label,container};
+ };
+ const recheck=(original:Entry)=>{
+  const fresh=original.node.isConnected?classify(original.node):undefined;
+  if(!fresh||fresh.kind!==original.kind||fresh.target!==original.target||fresh.label!==original.label||
+     fresh.container!==original.container||fresh.purpose!==original.purpose||fresh.group!==original.group||
+     fresh.rankedViewport!==original.rankedViewport||JSON.stringify(fresh.logicalRank)!==JSON.stringify(original.logicalRank))return;
+  return fresh;
  };
  const editorSelector='input,textarea,[contenteditable]';
  const sentState=host as typeof host & {baPendingSend?:{id:string;element:string;field:HTMLElement}};
@@ -107,6 +169,9 @@ export function semanticPage(expectedUrl:string,request:PageRequest){
  }
  if(request.kind==='observe'){
   const map=new Map<string,Entry>();
+  // Share marker lookups only within this synchronous observation, never
+  // with a later target/scroll preflight that must see new DOM.
+  const markerCache=new WeakMap<Element,boolean>();
   const general=Array.from(document.querySelectorAll<HTMLElement>(editorSelector+',button,[role="button"],select,details')).slice(0,600);
   const controls=request.preferEditor?[...new Set([
    ...Array.from(document.querySelectorAll<HTMLElement>(editorSelector)).slice(0,250),
@@ -114,13 +179,13 @@ export function semanticPage(expectedUrl:string,request:PageRequest){
   ])].slice(0,600):general;
   const links=Array.from(document.querySelectorAll<HTMLElement>('a[href]')).slice(0,400);
   for(const node of [...controls,...links]){
-   const entry=classify(node);
+   const entry=classify(node,markerCache);
    if(!entry)continue;
    if(entry.purpose==='send'&&(!request.allowSend||!request.draftText||!composePair(entry,request.draftText)))continue;
    map.set('e'+(map.size+1),entry);
    if(map.size>=32)break;
   }
-  host.baAgentObservation={id:request.id,map};
+  host.baAgentObservation={id:request.id,map,recheck};
   // No form values, hidden content, entire DOM, or URLs in the model observation.
   const text=Array.from(document.querySelectorAll<HTMLElement>('main h1,main h2,main p,article h1,article p')).slice(0,100)
    .filter(x=>visible(x)&&!x.closest('form,[contenteditable],[data-private],[data-sensitive],[data-message-author-role]')&&
@@ -133,27 +198,58 @@ export function semanticPage(expectedUrl:string,request:PageRequest){
    .map(x=>clean(x.innerText)).filter(Boolean).slice(0,12);
   const page={title:clean(document.title),headings:[...new Set(headings)]};
   const groups=new Map<Element,string>();
+  const ranked=new Map<Element,Set<Element>>();
+  for(const entry of map.values()){
+   if(!entry.group||entry.logicalRank===undefined)continue;
+   const scopes=ranked.get(entry.group)??new Set<Element>();
+   if(entry.rankedViewport)scopes.add(entry.rankedViewport);
+   ranked.set(entry.group,scopes);
+  }
+  const rankedGroups=host.baRankedGroups??={ids:new WeakMap(),next:0};
+  const renderedGroups=host.baRenderedGroups??={ids:new WeakMap(),next:0};
   const items=Array.from(map).flatMap(([id,entry])=>{
    if(entry.kind!=='link'||!entry.target||!entry.group)return [];
-   if(!groups.has(entry.group))groups.set(entry.group,'g'+(groups.size+1));
-   return [{id,title:entry.label,url:entry.target,groupId:groups.get(entry.group)!,collection:entry.collection??'content',card:!!entry.node.querySelector('h2,h3,h4,[role="heading"]')}];
+   const {group,logicalRank}=entry;
+   let groupId=groups.get(group);
+   if(!groupId){
+    if(ranked.has(group)){
+     const scopes=ranked.get(group)!;
+     if(scopes.size!==1)return [];
+     const [viewport]=scopes;
+     const old=rankedGroups.ids.get(group);
+     if(old?.viewport===viewport)groupId=old.id;
+     else{
+      if(rankedGroups.next>=512)return [];
+      groupId='ranked-'+(++rankedGroups.next);
+      rankedGroups.ids.set(group,{id:groupId,viewport});
+     }
+    }else{
+     // A group ID belongs to its exact DOM group for this document, not
+     // the current viewport's order of discovery. Identical replacements
+     // and reparenting to another list cannot inherit its ordinal binding.
+     groupId=renderedGroups.ids.get(group);
+     if(!groupId){
+      if(renderedGroups.next>=512)return [];
+      groupId='g'+(++renderedGroups.next);
+      renderedGroups.ids.set(group,groupId);
+     }
+    }
+    groups.set(group,groupId);
+   }
+   return [{id,title:entry.label,url:entry.target,groupId,collection:entry.collection??'content',
+    ...(ranked.has(group)?{logicalRank:logicalRank??null}:{}),card:!!entry.node.querySelector('h2,h3,h4,[role="heading"]')}];
   });
   return {kind:'observation' as const,id:request.id,items,elements:Array.from(map,([id,e])=>({id,kind:e.kind,label:e.label,purpose:e.purpose,...(e.options?{options:e.options}:{})})),text,page,canSend:[...map.values()].some(e=>e.purpose==='send')};
  }
  const registry=host.baAgentObservation;
  const original=registry?.id===request.id?registry.map.get(request.element):undefined;
- const currentEntry=()=>{
-  const fresh=original?.node.isConnected?classify(original.node):undefined;
-  if(!fresh||!original||fresh.kind!==original.kind||fresh.target!==original.target||fresh.label!==original.label||
-     fresh.container!==original.container||fresh.purpose!==original.purpose||fresh.group!==original.group)return undefined;
-  return fresh;
- };
+ const currentEntry=()=>original?recheck(original):undefined;
  const current=currentEntry();
  if(!current||!original)return request.kind==='draft'?{kind:'stale' as const}:null;
  if(request.kind==='target'&&current.kind==='link')return {kind:'link' as const,url:current.target!};
  if(request.kind==='expand'&&current.kind==='disclosure'&&current.node instanceof HTMLDetailsElement){
   current.node.open=true;
-  return {kind:'verified' as const};
+  return current.node.isConnected&&current.node.open?{kind:'verified' as const}:{kind:'changed' as const};
  }
  if(request.kind==='send'&&current.purpose==='send'&&request.text&&hit(current.node)){
   const field=composePair(current,request.text);
@@ -244,7 +340,7 @@ export function semanticPage(expectedUrl:string,request:PageRequest){
 
 export async function verifyDraft(expectedUrl:string,id:string,element:string,text:string){
  const host=globalThis as typeof globalThis & {
-  baAgentObservation?:{id:string;map:Map<string,Entry>};
+  baAgentObservation?:ObservationRegistry;
   baVerifiedEditor?:HTMLElement;
   baPendingDraft?:{id:string;element:string;node:HTMLElement};
  };
@@ -270,4 +366,44 @@ export async function verifyDraft(expectedUrl:string,id:string,element:string,te
   }
   return false;
  }finally{if(host.baPendingDraft===ticket)delete host.baPendingDraft}
+}
+
+/** Isolated world: scroll only the container from the exact ranked observation.
+ * No injected selector, parent frame, model-chosen node, or fallback if stale. */
+export async function scrollObservedRankedList(expectedUrl:string,observationId:string,groupId:string){
+ if(location.href!==expectedUrl||document.visibilityState!=='visible'||document.querySelector('dialog[open],[aria-modal="true"]'))return 'not_dispatched' as const;
+ const state=globalThis as typeof globalThis & {
+  baAgentObservation?:ObservationRegistry;baRankedGroups?:{ids:WeakMap<Element,RankedGroup>};
+ };
+ const registry=state.baAgentObservation;
+ if(registry?.id!==observationId)return 'not_dispatched' as const;
+ const anchors=[...registry.map.values()].filter(entry=>entry.group&&entry.logicalRank&&
+  state.baRankedGroups?.ids.get(entry.group)?.id===groupId);
+ if(!anchors.length||anchors.some(entry=>!registry.recheck(entry)))return 'not_dispatched' as const;
+ const groups=new Set(anchors.map(entry=>entry.group!));
+ if(groups.size!==1)return 'not_dispatched' as const;
+ const group=[...groups][0];
+ const viewport=state.baRankedGroups?.ids.get(group)?.viewport;
+ if(!viewport?.isConnected||!viewport.contains(group)||anchors.some(entry=>entry.rankedViewport!==viewport)||
+    viewport.scrollHeight-viewport.clientHeight-viewport.scrollTop<2)return 'not_dispatched' as const;
+ const before=viewport.scrollTop,available=viewport===document.scrollingElement?innerHeight:viewport.clientHeight;
+ if(available<2)return 'not_dispatched' as const;
+ viewport.scrollBy({top:Math.max(1,Math.round(available*.68)),behavior:'instant'});
+ await new Promise(resolve=>setTimeout(resolve,150));
+ return viewport.isConnected&&group.isConnected&&viewport.contains(group)&&location.href===expectedUrl&&
+  document.visibilityState==='visible'&&viewport.scrollTop>before?'verified' as const:'uncertain' as const;
+}
+
+/** Isolated world: distinguish a provably untouched page from a scroll whose
+ * movement could not be measured after dispatch. */
+export async function scrollObservedDocument(expectedUrl:string,direction:'up'|'down'){
+ if((direction!=='up'&&direction!=='down')||location.href!==expectedUrl||document.visibilityState!=='visible'||
+    document.querySelector('dialog[open],[aria-modal="true"]'))return 'not_dispatched' as const;
+ const root=document.scrollingElement,before=scrollY,sign=direction==='down'?1:-1;
+ const remaining=sign===1?(root?.scrollHeight??0)-before-innerHeight:before;
+ if(!root||remaining<2||innerHeight<2)return 'not_dispatched' as const;
+ scrollBy({top:Math.round(innerHeight*.78)*sign,behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
+ await new Promise(resolve=>setTimeout(resolve,490));
+ return location.href===expectedUrl&&document.visibilityState==='visible'&&
+  root===document.scrollingElement&&(scrollY-before)*sign>1?'verified' as const:'uncertain' as const;
 }

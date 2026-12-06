@@ -1,5 +1,24 @@
 # Browser Assistant status
 
+## PR #29 expanded implementation
+
+The [current acceptance register](PR29-ACCEPTANCE.md#current-acceptance-register-expanded-review) is authoritative for expanded PR #29 requirements. It separates integrated behavior, fixture evidence and unsupported or externally blocked cases. Prior benchmark evidence remains in [the historical ledger](BROWSER-BENCHMARK-RESULTS.md).
+
+Recent follow-through adds a locally grounded structured ordinal lane, same-document read-chain recovery across reloads, two-tab comparison without activation, a bounded staged nested catalog, stronger live site-search evidence, explicit Gmail date conflicts, and verified legacy tab switching. The original benchmark report distinguishes primary and alternate fixture scenarios. See the exact-head Actions artifact for test status; this is not live acceptance.
+
+
+The Phase 0 [baseline record](PR29-ACCEPTANCE.md#phase-0--baseline-stabilization) documents the two long-chain Chromium fixture failures and the corrected markup used to exercise saved-read continuation across reloads.
+
+Phase 1 now supports a bounded sequence of sound and zoom changes tied to one verified public heading. The [acceptance register](PR29-ACCEPTANCE.md#phase-1--conditional-settings-and-literal-item-references) records the covered cases and remaining semantic scope.
+
+Phase 1 item interpretation now normalizes action, label or description, page or earlier-list scope, and tab placement independently. Historical title selection requires a fresh match in the verified earlier collection. Missing or conflicting item arguments prompt clarification. Heading conditions can precede or follow a supported tab setting.
+
+Phase 2 schedules typed inputs as active resources, inactive sources, or independent reads, and revalidates them before a browser effect. Undo and response observation use receipts tied to the original change or send. Corrected read inputs resolve against current producer revisions while retaining verified independent prerequisites. Section-derived public searches still require approval of the exact query.
+
+Phase 4 now grounds supported topic-qualified prior-list references before looking up history. The reference picker accepts explicit choices, shows live availability, and releases expired or interrupted choices without dispatch. A retained document can remain the exact target of a final mute after a typed search opens another tab.
+
+Phase 5 adds bounded traversal of verified navigation edges for explicit returns to an earlier public search. The return is revalidated at dispatch and preserves a live search tab without rerunning the query.
+
 ## 0.11.0 — Adaptive ordered plans and local inbox lookup
 
 Initial planning receives a coarse browser-view type. Verified steps run without further model calls. The executor requests a bounded replacement plan on classified deviations (invalid plan, external tab change, or an unexpected destination), reporting completed and remaining action identifiers without URLs, text or private page contents. It does not automatically retry opaque browser failures. Literal typed/search values and verified target/permission checks are retained; descriptive page operations can be rephrased within the original goal.
@@ -265,3 +284,61 @@ Validation boundaries:
 See [Context journal and bounded undo](CONTEXT-JOURNAL.md) for the implemented first slice, setup and remaining acceptance work. Do not treat the full architecture plan as complete.
 
 The next PR #28 revision integrates relationship-scoped context, versioned objective proposals, scoped provider routing, local result binding, session-only draft continuation and IndexedDB v2 interrupted-attempt handling. See the coverage and deployment boundaries in [Context journal](CONTEXT-JOURNAL.md).
+
+### PR #29: structured intent and verified composition
+See [the PR #29 acceptance register](PR29-ACCEPTANCE.md) for current implementation coverage, fixture regressions, and remaining verification. The draft is not deployed.
+
+### PR #29 follow-through
+
+The Run task path now includes explicit spoken/numbered sequencing, local typed two-tab heading comparison, bounded retry of an effect-free pinned read, nested lazy link discovery, an eligible scripted live-search lane, and approved Gmail evidence review across uniquely pinned scan pages. The legacy reviewed video workflow now pins and rechecks the selection and dispatches playback at most once. Five deterministic BA-1 tab fixtures now export measured effects and latency. See [the acceptance matrix](PR29-ACCEPTANCE.md#follow-through-changes-on-this-branch) for exact supported scope and [PR checks](https://github.com/sachinsiddhu112/Browser-Assistant/pull/29/checks) for the latest tested head. These are controlled cases; live acceptance remains unverified.
+
+### PR #29 bounded orchestration and recovery
+
+Run task now includes a verified, read-only heading predicate, explicit tab-number activation feeding typed reads, and checkpointed progression to one dependent current-document lookup. Guided browser effects now reserve and reconcile against exact documents. The extension supports explicitly requested search suggestions without selecting or submitting them, and local Gmail evidence can verify structured employer receipts. BA-01–10 fixtures now export individual evidence samples, preserving uncertain and partial command outcomes. The [acceptance matrix](PR29-ACCEPTANCE.md#bounded-orchestration-and-recovery-follow-through) distinguishes these tested boundaries from general orchestration and live acceptance.
+
+Conversational current-catalog rank requests now bind action, target kind, rank and scope independently; recognized requests leave prior lists and the planner out of execution. Playback still requires an exact observed rank, approval and actual media-time verification.
+
+### PR #29 effect reconciliation and bounded verification
+
+A verified adjacent Gmail page can settle delayed pagination without replaying the click. The original uncertain fixture remains intact. The response path checks explicit observable criteria without equating length with quality. The same batch adds counted pinned zoom, reviewed catalog Load More, revision-bound read resumption, and verifiable legacy router predecessors and effects. See [the acceptance matrix](PR29-ACCEPTANCE.md#delayed-effects-response-criteria-and-safe-expansion) for the exact limits and evidence.
+
+
+The PR #29 cutoff-batch implementation, tests, and open architecture boundaries are tracked in the [submission-cutoff acceptance register](PR29-ACCEPTANCE.md#submission-cutoff-implementation-register). Use the exact draft head’s CI and keep controlled fixtures, measured benchmark outcomes, and live acceptance separate.
+
+
+### Phase 2 typed input composition
+
+- Locally authorized graph edges now declare evidence views over their original receipts rather than creating duplicate output records. Run task checks the declared kind and revision before invoking the consumer.
+- Related tutorial searches reobserve the exact source section on the active or independently scheduled source tab. For a page-derived heading, the shared contract restricts the transformation and destination and the user reviews the exact query before dispatch. No raw excerpts become search arguments.
+- Reissued read receipts can consume the corrected input snapshot, but original references and browser-effect consumers do not acquire the revised receipt.
+- Added shared-schema, transitive correction and same-document content-drift tests. The exact pushed commit's checks, not this entry, determine test status.
+
+
+- Phase 2 retained-page composition now validates separately authored follow-ups through the ordinary local objective binder. The selected historical resource is restored once and its new page receipt pins each read or list-bound selection; search can consume verified section evidence and a separately allocated verified tab. Unrelated effects or unsupported suffixes are not admitted to this graph.
+- In addition to YouTube tutorials, a source-bound Google topic search can consume the verified heading from a named or ordinal section. The destination-specific derived input excludes raw excerpts and always displays the exact page-derived query for review. Fresh permission, document, route, content and tab checks protect approval-time changes.
+
+### Original Phase 3: deterministic execution
+
+The existing tool registry schedules ready actions, bounded observation, or explicit semantic resolution. Bound resources are revalidated after dispatch reservation. Fixed tab/landing/count composition and added exact quoted composer entry plus deterministic reviewed send. The capability-level audit is in `PR29-DETERMINISTIC-EXECUTION.md`; exact-head testing is tracked by PR CI.
+
+- PR #29 Phase 5 historical public pages can be selected by recorded identity or title, and reviewed reopening supports closed or navigated-away tabs with exact landing verification.
+
+- PR #29 Phase 6 adds current-page observed attribute ranking and bounded descriptive matching under existing verified catalog dispatch and review.
+
+- PR #29 Phase 7 adds reviewed exact website-suggestion selection and stronger typed summary evidence, with search and current-document discovery remaining separate.
+
+- PR #29 Phase 8 adds on-device employer extraction for unresolved, date-verified Gmail bodies with strict response validation and fresh message evidence checks.
+
+- PR #29 Phase 9 adds exact current-tab navigation reconciliation, evidence-aware terminal states, and objective-level clarification reporting.
+
+- PR #29 Phase 10 records unified zoom-scope preparation separately from the requested zoom change in the shared attempt ledger.
+
+- PR #29 Phase 11 adds structured dispatch and latency fields, explicit acceptance-counter coverage, and separate live-browser verdicts.
+
+- PR #29 Phase 12 adds an exact-build acceptance summary and the TypeScript decorators five-result cross-tab regression. The original benchmark ledger stays unchanged.
+
+The retained-list parser recognizes “in a separate tab” for both topic-qualified and named historical results. Response measurements now require two captures of the same rendered text as well as the same response node. A same-length edit invalidates the measurement, and raw response text remains in the isolated page world.
+
+Conditional tab settings now preserve an explicit two-step zoom count. Each increment is a distinct objective and rechecks the original heading and document before applying the setting. The exact NestJS search regression also runs from Agents-Kart and YouTube fixture pages.
+
+The structured public compound planner now keeps explicit ordinal source scope and destination placement separate. An unfamiliar ordinal instruction can select a result from the verified current catalog and open it in an explicitly requested new tab. The local authority binder rejects changed ranks, placement and incomplete source spans.

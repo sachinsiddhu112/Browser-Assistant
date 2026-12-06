@@ -1,5 +1,5 @@
 import {expect,it} from 'vitest';
-import {privateInferenceIntent} from './data-policy';
+import {privateInferenceIntent,publicObjectiveDisclosure} from './data-policy';
 it('does not treat a public service or email-themed website name as private data',()=>{
  expect(privateInferenceIntent('Open Gmail in new tab')).toBeUndefined();
  expect(privateInferenceIntent('Open the Email Geeks website')).toBeUndefined();
@@ -25,4 +25,17 @@ it('isolates only explicitly bound, current public lanes within a private task',
  expect(objectiveInferenceRoute({wholeGoal,source,provenPublicLane:'navigation',incognito:true}).cloud).toBe('none');
  expect(objectiveInferenceRoute({wholeGoal:'Open React documentation, then search Vite',source:'search Vite'})).toEqual({goal:'search Vite',cloud:'scoped'});
  expect(privateInferenceSurface('https://react.dev/reference/react')).toBe(false);
+});
+
+it('permits only a verbatim disclosure of eligible public intent and never sends redacted or protected operands',()=>{
+ const goal='Search Google for compiler design; then find Handbook on this page';
+ expect(publicObjectiveDisclosure(goal)).toBe(true);
+ expect(publicObjectiveDisclosure(goal,{incognito:true})).toBe(false);
+ expect(publicObjectiveDisclosure(goal,{privateSurface:true})).toBe(false);
+ for(const protectedGoal of [
+  'Read my Gmail inbox', 'Search Google for someone@example.com',
+  'Open https://example.com then find Handbook on this page',
+  'Search Google for 1234567890', 'Search Google for abcdefghijklmnopqrstuvwx',
+  'Find the API key', 'a'.repeat(1001),
+ ])expect(publicObjectiveDisclosure(protectedGoal)).toBe(false);
 });

@@ -1,10 +1,8 @@
 import {z} from 'zod';
 
-const common={actionId:z.number().int().min(1).max(48).optional(),tabId:z.number().int().nonnegative(),documentId:z.string().min(1).max(100),url:z.string().max(1500).startsWith('https:')};
-export const TabChange=z.discriminatedUnion('property',[
- z.object({...common,property:z.literal('muted'),before:z.boolean(),after:z.boolean()}).strict(),
- z.object({...common,property:z.literal('zoom'),before:z.number().min(.25).max(5),after:z.number().min(.25).max(5)}).strict(),
-]);
+import {ReversibleActionReceipt,ReversibleTabChange} from '@browser-assistant/shared';
+
+export const TabChange=ReversibleTabChange;
 export type TabChange=z.infer<typeof TabChange>;
 export const ReversibleTurn=z.object({
  conversationId:z.string().uuid(),turnId:z.string().uuid(),taskId:z.string().uuid(),
@@ -16,6 +14,14 @@ export type ReversibleTurn=z.infer<typeof ReversibleTurn>;
 export function readyChanges(record:ReversibleTurn){
  if(record.status!=='ready')return [];
  return record.changes.filter((_,index)=>!record.reversals?.some(entry=>entry.index===index));
+}
+export function reversibleReceipt(record:ReversibleTurn,change:TabChange){
+ const index=record.changes.indexOf(change);
+ if(record.status!=='ready'||record.reversals?.some(entry=>entry.index===index))return;
+ const receipt=ReversibleActionReceipt.safeParse({
+  conversationId:record.conversationId,taskId:record.taskId,turnId:record.turnId,index,change,
+ });
+ return receipt.success?receipt.data:undefined;
 }
 export const reversibleKey=(windowId:number)=>'assistant.reversible.'+windowId;
 export const reversibleHistoryKey=(windowId:number)=>reversibleKey(windowId)+'.history';

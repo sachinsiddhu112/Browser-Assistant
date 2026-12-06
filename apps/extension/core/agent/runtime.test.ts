@@ -1,3 +1,4 @@
+import type {JournalEvent} from '../context/contracts';
 import {describe,expect,it,vi} from 'vitest';
 import {parseAgentDecision,type AgentDecision} from '@browser-assistant/shared';
 import {runBrowserAgent} from './runtime';
@@ -215,6 +216,22 @@ it('verifies response generation separately from submission, but leaves content 
  expect(input.decide).toHaveBeenCalledTimes(3);
  expect(events).toHaveBeenCalledWith(expect.objectContaining({requirementId:'response_generation_completed',verification:'verified'}));
  expect(events).toHaveBeenCalledWith(expect.objectContaining({code:'USER_REVIEW_REQUIRED',stage:'completion'}));
+});
+
+it.each([
+ ['verified','verified','completed',5],
+ ['verified','failed','partially_completed',4],
+ ['uncertain','verified','uncertain',3],
+] as const)('requires independent terminal response evidence before applying a %s criteria check',async(status,criteria,expected,verified)=>{
+ const {input}=fixture([{kind:'navigate',candidate:'site-1'},
+  {kind:'draft',observation:'o',element:'e1',text:'Draft text'},{kind:'send_prompt',observation:'o',element:'e2'}]);
+ const result=await runBrowserAgent({...input,goal:'Open ChatGPT and ask for a summary',
+  verifyPromptResponse:async()=>({status,criteria:{status:criteria,message:'Local bounded criterion evidence.'}}),
+  observe:async()=>({...observation,elements:[{id:'e1',kind:'editable',purpose:'composer'},observation.elements[1]]})});
+ expect(result).toMatchObject({kind:'result',outcome:{status:expected,verified,required:5}});
+ expect(input.tools.send_prompt).toHaveBeenCalledTimes(1);
+ if(status==='verified')expect(result.message).toContain('Local bounded criterion evidence.');
+ else expect(result.message).not.toContain('Local bounded criterion evidence.');
 });
 
 it.each(['uncertain','failed','pending'] as const)('preserves a confirmed send when the response is %s without sending again',async(status)=>{
@@ -440,14 +457,14 @@ it('rejects an explicit count outside the browser limit without planning or exec
 });
 
 it.each([['Put me in an empty tab',1],['Give me three fresh browser tabs',3]] as const)(
- 'bounds model-driven tab dispatch for %s to %s verified receipts',async(goal,count)=>{
+ 'executes grounded tab dispatch for %s to %s verified receipts without a model',async(goal,count)=>{
   const {input}=fixture([]);
   const decide=vi.fn(async()=>({kind:'tab',operation:'new'} as const));
   let id=100;
   const tab=vi.fn(async()=>({status:'verified' as const,summary:'Opened a blank new tab',browserTabId:id++}));
   const result=await runBrowserAgent({...input,goal,decide,tools:{...input.tools,tab}});
   expect(result).toMatchObject({outcome:{status:'completed',required:count,verified:count}});
-  expect(decide).toHaveBeenCalledTimes(count);
+  expect(decide).not.toHaveBeenCalled();
   expect(tab).toHaveBeenCalledTimes(count);
  });
 
@@ -584,8 +601,657 @@ it('executes composed tab tools only after verified navigation',async()=>{
   {id:'o2',capability:'tab',dependsOn:['o1'],source:'mute this tab',args:{operation:'mute',count:1}},
   {id:'o3',capability:'tab',dependsOn:['o2'],source:'zoom in once',args:{operation:'zoom_in',count:1}},
  ],goal,()=> 'site-1');
- const result=await runBrowserAgent({...input,goal,modelObjectives});
+ const result=await runBrowserAgent({...input,goal,modelObjectives,
+  captureResourceOutput:async()=>({outputKey:'page',page:{tabId:1,windowId:1,documentId:'doc',sourceKey:'a'.repeat(64)}}),validateResourceOutput:async()=>true});
  expect(input.tools.navigate).toHaveBeenCalledTimes(1);
  expect(input.tools.tab.mock.calls).toHaveLength(2);
  expect(result.kind==='result'&&result.outcome?.status).toBe('completed');
+});
+
+describe('live failure regressions: deterministic tab progression',()=>{
+ it('executes the exact authorized mute/zoom sequence with no model calls',async()=>{
+  const {input}=fixture([]);
+  const diagnostic=vi.fn();
+  const result=await runBrowserAgent({...input,goal:'Mute this tab and zoom in once.',diagnostic});
+  expect(input.decide).not.toHaveBeenCalled();
+  expect(input.tools.tab.mock.calls).toEqual([[{kind:'tab',operation:'mute'}],[{kind:'tab',operation:'zoom_in'}]]);
+  expect(result).toMatchObject({outcome:{status:'completed',verified:2}});
+  expect(diagnostic.mock.calls.filter(([d])=>d.stage==='planning').every(([d])=>d.provider==='deterministic')).toBe(true);
+ });
+ it('does not advance past an unverified first tab effect',async()=>{
+  const {input}=fixture([]);
+  const tab=vi.fn(async()=>({status:'uncertain' as const,summary:'Unable to verify mute'}));
+  const result=await runBrowserAgent({...input,goal:'Mute this tab and zoom in once.',tools:{...input.tools,tab}});
+  expect(input.decide).not.toHaveBeenCalled();
+  expect(tab).toHaveBeenCalledTimes(1);
+  expect(result).not.toMatchObject({outcome:{status:'completed'}});
+ });
+ it('does not verify completion on a missing catalog item',async()=>{
+  const {input}=fixture([{kind:'resolve_item',observation:'o',referenceType:'position',value:'4',group:''}]);
+  const resolve_item=vi.fn(async()=>({status:'blocked' as const,code:'INVALID_TARGET' as const,summary:'No eligible visible item matched.'}));
+  const diagnostic=vi.fn();
+  const result=await runBrowserAgent({...input,goal:'Play the fourth video',contextualAction:'play_media',
+   observe:async()=>({id:'o',elements:[{id:'e1',kind:'link' as const,purpose:'navigation' as const}],
+    items:[{id:'e1',observationId:'o',title:'First video',kind:'video' as const,position:1,groupId:'g1',collection:'content' as const}]}),
+   tools:{...input.tools,resolve_item},diagnostic});
+  expect(resolve_item).toHaveBeenCalledTimes(1);
+  expect(input.tools.play_media).not.toHaveBeenCalled();
+  expect(result).not.toMatchObject({outcome:{status:'completed'}});
+  expect(diagnostic.mock.calls.some(([d])=>d.stage==='completion'&&d.verification==='verified')).toBe(false);
+ });
+});
+
+describe('deterministic grounded search',()=>{
+ it.each(['google','youtube'] as const)('preserves the exact authorized %s query and allocation without a provider decision',async engine=>{
+  const {input}=fixture([]);
+  const query='React official documentation';
+  const result=await runBrowserAgent({...input,goal:'Open a new tab and search '+engine+' for '+query,
+   authorizedSearch:{engine,query,placement:'new',hasFollowUp:false}});
+  expect(input.decide).not.toHaveBeenCalled();
+  const chosen=engine==='google'?input.tools.search:input.tools.youtube_search;
+  expect(chosen).toHaveBeenCalledTimes(1);
+  expect(chosen).toHaveBeenCalledWith({kind:engine==='google'?'search':'youtube_search',text:query,placement:'new'});
+  expect(result).toMatchObject({outcome:{status:'completed',verified:1}});
+ });
+ it('consumes a bound search objective after navigation and does not reconstruct its query',async()=>{
+  const {input}=fixture([{kind:'navigate',candidate:'site-1'}]);
+  const {bindObjectiveAuthority}=await import('./objective-authority');
+  const goal='Open Google in this tab; then search for React official documentation';
+  const modelObjectives=bindObjectiveAuthority([
+   {id:'o1',capability:'navigate',dependsOn:[],source:'Open Google in this tab',args:{destination:'Google',placement:'current'}},
+   {id:'o2',capability:'catalog_search',dependsOn:['o1'],source:'search for React official documentation',args:{query:'React official documentation',placement:'current'}},
+  ],goal,()=> 'site-1');
+  const result=await runBrowserAgent({...input,goal,modelObjectives,
+   captureResourceOutput:async()=>({outputKey:'page',page:{tabId:1,windowId:1,documentId:'doc',sourceKey:'a'.repeat(64)}}),validateResourceOutput:async()=>true});
+  expect(input.tools.navigate).toHaveBeenCalledTimes(1);
+  expect(input.tools.search).toHaveBeenCalledWith({kind:'search',text:'React official documentation',placement:'current'});
+  expect(input.decide).not.toHaveBeenCalled();
+  expect(result).toMatchObject({outcome:{status:'completed',verified:2}});
+ });
+ it('does not replay an uncertain authorized search',async()=>{
+  const {input}=fixture([]);
+  const search=vi.fn(async()=>({status:'uncertain' as const,summary:'Search destination was not verified'}));
+  const result=await runBrowserAgent({...input,goal:'Open a new tab and search Google for React',
+   authorizedSearch:{engine:'google',query:'React',placement:'new',hasFollowUp:false},tools:{...input.tools,search}});
+  expect(input.decide).not.toHaveBeenCalled();
+  expect(search).toHaveBeenCalledTimes(1);
+  expect(result).not.toMatchObject({outcome:{status:'completed'}});
+ });
+});
+
+describe('section navigation prerequisite',()=>{
+ it('journals a bound section navigation without counting it as summary completion',async()=>{
+  const {input}=fixture([]);
+  let reached=false;
+  const navigate=vi.fn(async()=>{reached=true;return {status:'verified' as const,summary:'Section page opened'}});
+  const journal=vi.fn(async(_event:import('../context/contracts').JournalEvent)=>{});
+  const result=await runBrowserAgent({...input,taskId:crypto.randomUUID(),goal:'Find the section about Hooks and summarize it in three points',
+   modelObjectives:[{id:'o1',requirement:'summarize_page',dependsOn:[],source:'Find the section about Hooks and summarize it in three points',authority:{kind:'summary',heading:'Hooks',count:3}}],
+   prepareSectionNavigation:async()=>reached?undefined:'site-1',summarizePage:async()=>undefined,
+   journal,tools:{...input.tools,navigate}});
+  expect(navigate).toHaveBeenCalledOnce();
+  expect(input.decide).not.toHaveBeenCalled();
+  expect(result).not.toMatchObject({outcome:{status:'completed'}});
+  expect(journal.mock.calls.some(([e])=>e.operation==='section_link_open'&&e.phase==='verified'&&!e.objectiveVerified)).toBe(true);
+ });
+ it('finishes only after the section read is verified',async()=>{
+  const {input}=fixture([]);
+  let reached=false;
+  const navigate=vi.fn(async()=>{reached=true;return {status:'verified' as const,summary:'Section page opened'}});
+  const result=await runBrowserAgent({...input,goal:'Find the section about Hooks and summarize it',
+   modelObjectives:[{id:'o1',requirement:'summarize_page',dependsOn:[],source:'Find the section about Hooks and summarize it',authority:{kind:'summary',heading:'Hooks'}}],
+   prepareSectionNavigation:async()=>reached?undefined:'site-1',summarizePage:async()=>reached?'Verified source summary':undefined,
+   tools:{...input.tools,navigate}});
+  expect(navigate).toHaveBeenCalledOnce();
+  expect(result).toMatchObject({outcome:{status:'completed',verified:1}});
+ });
+});
+
+it('blocks a dependent tab operation when the verified page has changed',async()=>{
+ const {input}=fixture([{kind:'navigate',candidate:'site-1'}]);
+ const {bindObjectiveAuthority}=await import('./objective-authority');
+ const goal='Open GitHub in this tab; then mute this tab';
+ const modelObjectives=bindObjectiveAuthority([
+  {id:'o1',capability:'navigate',dependsOn:[],source:'Open GitHub in this tab',args:{destination:'GitHub',placement:'current'}},
+  {id:'o2',capability:'tab',dependsOn:['o1'],source:'mute this tab',args:{operation:'mute',count:1}},
+ ],goal,()=> 'site-1');
+ const result=await runBrowserAgent({...input,goal,modelObjectives,
+  captureResourceOutput:async()=>({outputKey:'page',page:{tabId:1,windowId:1,documentId:'doc',sourceKey:'a'.repeat(64)}}),validateResourceOutput:async()=>false});
+ expect(input.tools.navigate).toHaveBeenCalledOnce();
+ expect(input.tools.tab).not.toHaveBeenCalled();
+ expect(result).toMatchObject({outcome:{status:'partially_completed',verified:1}});
+});
+
+describe('private mailbox pagination dispatch accounting',()=>{
+ it('journals each page advance before clicking and verifies only a refreshed page',async()=>{
+  const {input}=fixture([]);
+  const events:JournalEvent[]=[];
+  const dispatch=vi.fn(async()=>{
+   expect(events.at(-1)).toMatchObject({operation:'mail_page_advance',phase:'dispatching',objectiveId:'o2'});
+   return 'verified' as const;
+  });
+  const result=await runBrowserAgent({...input,taskId:crypto.randomUUID(),standaloneNavigation:true,
+   deterministicPlan:()=>({kind:'navigate',candidate:'site-1'}),journal:async event=>{events.push(event)},
+   mailApplications:async(_signal,advance)=>{
+    expect(await advance(dispatch)).toBe('verified');
+    expect(await advance(dispatch)).toBe('verified');
+    expect(await advance(dispatch)).toBe('not_dispatched');
+    return {message:'Synthetic private employer names',complete:true,verified:true};
+   }});
+  const pages=events.filter(row=>row.operation==='mail_page_advance');
+  expect(pages.map(row=>row.phase)).toEqual(['dispatching','verified','dispatching','verified']);
+  expect(pages[0].actionId).not.toBe(pages[2].actionId);
+  expect(pages.every(row=>!row.objectiveVerified)).toBe(true);
+  expect(result).toMatchObject({private:true,outcome:{status:'completed'}});
+  expect(JSON.stringify(events)).not.toContain('Synthetic private employer names');
+  expect(input.decide).not.toHaveBeenCalled();
+  expect(dispatch).toHaveBeenCalledTimes(2);
+ });
+ it('reserves one Gmail native search separately from pagination and cannot promote its receipt to a completed scan',async()=>{
+  const {input}=fixture([]);
+  const events:JournalEvent[]=[];
+  const dispatch=vi.fn(async()=>{
+   expect(events.at(-1)).toMatchObject({operation:'mail_native_search',phase:'dispatching',objectiveId:'o2'});
+   return 'verified' as const;
+  });
+  const paginate=vi.fn(async()=> 'verified' as const);
+  const result=await runBrowserAgent({...input,taskId:crypto.randomUUID(),standaloneNavigation:true,
+   deterministicPlan:()=>({kind:'navigate',candidate:'site-1'}),journal:async event=>{events.push(event)},
+   mailApplications:async(_signal,advance)=>{
+    expect(await advance(dispatch,'mail_native_search')).toBe('verified');
+    expect(await advance(dispatch,'mail_native_search')).toBe('not_dispatched');
+    expect(await advance(paginate)).toBe('verified');
+    expect(await advance(paginate)).toBe('verified');
+    return {message:'Private date search left unverified mail rows',complete:false,verified:true};
+   }});
+  expect(result).toMatchObject({private:true,outcome:{status:'partially_completed',verified:1}});
+  expect(events.filter(row=>row.operation==='mail_native_search').map(row=>row.phase)).toEqual(['dispatching','verified']);
+  expect(events.some(row=>row.operation==='mail_native_search'&&row.objectiveVerified)).toBe(false);
+  expect(events.some(row=>row.operation==='mail_applications'&&row.phase==='verified')).toBe(false);
+  expect(dispatch).toHaveBeenCalledOnce();
+  expect(paginate).toHaveBeenCalledTimes(2);
+ });
+ it('stops before paging when the Gmail native search may have run without verified results',async()=>{
+  const {input}=fixture([]);
+  const events:JournalEvent[]=[];
+  const dispatch=vi.fn(async()=> 'uncertain' as const);
+  const notCalled=vi.fn(async()=> 'verified' as const);
+  const result=await runBrowserAgent({...input,taskId:crypto.randomUUID(),standaloneNavigation:true,
+   deterministicPlan:()=>({kind:'navigate',candidate:'site-1'}),journal:async event=>{events.push(event)},
+   mailApplications:async(_signal,advance)=>{
+    expect(await advance(dispatch,'mail_native_search')).toBe('uncertain');
+    expect(await advance(notCalled,'mail_native_search')).toBe('not_dispatched');
+    expect(await advance(notCalled)).toBe('not_dispatched');
+    return {message:'Unverified Gmail date search',complete:false,verified:false};
+   }});
+  expect(result).toMatchObject({private:true,outcome:{status:'uncertain'}});
+  expect(events.filter(row=>row.operation==='mail_native_search').map(row=>row.phase)).toEqual(['dispatching','uncertain']);
+  expect(dispatch).toHaveBeenCalledOnce();
+  expect(notCalled).not.toHaveBeenCalled();
+ });
+ it('does not retry or claim completeness after a possible unverified click',async()=>{
+  const {input}=fixture([]);
+  const events:JournalEvent[]=[];
+  const dispatch=vi.fn(async()=> 'uncertain' as const);
+  const result=await runBrowserAgent({...input,taskId:crypto.randomUUID(),standaloneNavigation:true,
+   deterministicPlan:()=>({kind:'navigate',candidate:'site-1'}),journal:async event=>{events.push(event)},
+   mailApplications:async(_signal,advance)=>{
+    expect(await advance(dispatch)).toBe('uncertain');
+    expect(await advance(dispatch)).toBe('not_dispatched');
+    return {message:'One page inspected',complete:false,verified:true};
+   }});
+  expect(events.filter(row=>row.operation==='mail_page_advance').map(row=>row.phase)).toEqual(['dispatching','uncertain']);
+  expect(events.some(row=>row.operation==='mail_applications'&&row.phase==='verified')).toBe(false);
+  expect(result).toMatchObject({private:true,outcome:{status:'uncertain'}});
+  expect(dispatch).toHaveBeenCalledTimes(1);
+ });
+});
+
+it('fails closed on an invalid objective graph before observing, planning or dispatching',async()=>{
+ const {input}=fixture([]);
+ const observe=vi.fn(input.observe);
+ const diagnostic=vi.fn();
+ const result=await runBrowserAgent({...input,observe,diagnostic,modelObjectives:[
+  {id:'o1',requirement:'tab',dependsOn:['o2'],source:'Open a tab',authority:{kind:'tab',operation:'new'}},
+  {id:'o2',requirement:'tab',dependsOn:['o1'],source:'Mute the tab',authority:{kind:'tab',operation:'mute'}},
+ ]});
+ expect(result.message).toContain('No browser action ran');
+ expect(observe).not.toHaveBeenCalled();
+ expect(input.decide).not.toHaveBeenCalled();
+ expect(input.tools.tab).not.toHaveBeenCalled();
+ expect(diagnostic).toHaveBeenCalledWith(expect.objectContaining({stage:'validation',terminalReason:'blocked',sideEffect:'none'}));
+});
+
+describe('journaled section and list discovery',()=>{
+ it('reserves bounded list scrolls independently of the actual verified read',async()=>{
+  const {input}=fixture([]);
+  const events:JournalEvent[]=[];
+  const dispatch=vi.fn(async()=>{
+   expect(events.at(-1)).toMatchObject({phase:'dispatching',operation:'discovery_scroll',objectiveId:'o1'});
+   return 'verified' as const;
+  });
+  const answer=await runBrowserAgent({...input,taskId:'discovery-test',goal:'Show the first two items',
+   journal:async e=>{events.push(e)},listOutcome:{requiresSearch:false,expectedCount:2,
+    verify:async (obs,_,scroll)=>{
+     expect(await scroll(dispatch)).toBe('verified');
+     expect(await scroll(dispatch)).toBe('verified');
+     expect(await scroll(dispatch)).toBe('not_dispatched');
+     return {observationId:obs.id,titles:['First','Second']};
+    }}});
+  expect(answer).toMatchObject({outcome:{status:'completed',verified:1}});
+  expect(dispatch).toHaveBeenCalledTimes(2);
+  expect(events.filter(e=>e.phase==='verified').map(e=>[e.operation,e.actionId,e.objectiveVerified])).toEqual([
+   ['discovery_scroll',2,undefined],['discovery_scroll',3,undefined],['list_items',4,true],
+  ]);
+ });
+ it.each(['uncertain','throw'] as const)('does not retry or summarize when the section scroll is %s',async outcome=>{
+  const {input}=fixture([]);
+  const events:JournalEvent[]=[];
+  const dispatch=vi.fn(async()=>{
+   if(outcome==='throw')throw Error('Chrome lost the response');
+   return 'uncertain' as const;
+  });
+  const summarizePage=vi.fn<NonNullable<Parameters<typeof runBrowserAgent>[0]['summarizePage']>>(async(_obs,_signal,scroll)=>{
+   await scroll(dispatch);
+   expect(await scroll(dispatch)).toBe('not_dispatched');
+   return 'This summary must not be accepted';
+  });
+  const result=await runBrowserAgent({...input,taskId:'summary-scroll-test',goal:'Summarize this page',
+   modelObjectives:[{id:'o1',requirement:'summarize_page',dependsOn:[],source:'Summarize this page',authority:{kind:'summary'}}],
+   journal:async e=>{events.push(e)},summarizePage});
+  expect(result.message).toContain('movement could not be verified');
+  expect(summarizePage).toHaveBeenCalledTimes(1);
+  expect(dispatch).toHaveBeenCalledTimes(1);
+  expect(events.map(e=>[e.operation,e.phase])).toEqual([['discovery_scroll','dispatching'],['discovery_scroll','uncertain']]);
+ });
+ it('settles cancellation before entering the scroll without calling Chrome',async()=>{
+  const {controller,input}=fixture([]);
+  const events:JournalEvent[]=[];
+  const dispatch=vi.fn(async()=> 'verified' as const);
+  await expect(runBrowserAgent({...input,taskId:'cancelled-scroll',goal:'Show the first two items',
+   journal:async e=>{events.push(e);if(e.phase==='dispatching')controller.abort()},
+   listOutcome:{requiresSearch:false,expectedCount:2,verify:async(_obs,_signal,scroll)=>{await scroll(dispatch);return undefined}},
+  })).rejects.toThrow();
+  expect(dispatch).not.toHaveBeenCalled();
+  expect(events.map(e=>e.phase)).toEqual(['dispatching','not_dispatched']);
+ });
+});
+
+it.each(['verified','replaced','uncertain'] as const)('binds the later read to %s playback evidence',async mode=>{
+ const {input}=fixture([]);
+ const player={tabId:9,windowId:1,documentId:'video-doc',sourceKey:'a'.repeat(64)};
+ const play=vi.fn(async()=>mode==='uncertain'?{status:'uncertain' as const,summary:'Playback unverified'}:
+  {status:'verified' as const,summary:'Playing',contextualTargetVerified:true as const,browserTabId:9});
+ const capture=vi.fn(async()=>({outputKey:'playback_page' as const,page:player}));
+ const validate=vi.fn(async()=>mode==='verified');
+ const summarizePage=vi.fn(async()=> 'Visible playback page details');
+ const result=await runBrowserAgent({...input,goal:'Play the first video; then summarize this page',
+  modelObjectives:[
+   {id:'o1',requirement:'play_media',dependsOn:[],source:'Play the first video',authority:{kind:'item',action:'play',position:1,placement:'current'}},
+   {id:'o2',requirement:'summarize_page',dependsOn:['o1'],source:'summarize this page',authority:{kind:'summary'},
+    input:{type:'objective_output',outputKey:'playback_page',objectiveId:'o1',revision:1}},
+  ],observe:async()=>({...observation,resolvedItem:'video',elements:[{id:'video',kind:'link',purpose:'video_result'}],
+   items:[{id:'video',observationId:'o',title:'First video',kind:'video',position:1,groupId:'g1',collection:'content'}]}),
+  deterministicPlan:ctx=>ctx.observation.resolvedItem==='video'?
+   {kind:'play_media',observation:ctx.observation.id,element:'video'}:undefined,
+  tools:{...input.tools,play_media:play},captureResourceOutput:capture,validateResourceOutput:validate,summarizePage});
+ expect(input.decide).not.toHaveBeenCalled();
+ expect(play).toHaveBeenCalledTimes(1);
+ if(mode!=='uncertain'){
+  expect(capture).toHaveBeenCalledWith('playback_page',9);
+  expect(validate).toHaveBeenCalledWith(expect.objectContaining({outputKey:'playback_page',page:player,objectiveId:'o1',actionId:1,revision:1}),'o2','active');
+ }else expect(capture).not.toHaveBeenCalled();
+ if(mode==='verified'){
+  expect(summarizePage).toHaveBeenCalledTimes(1);
+  expect(result).toMatchObject({outcome:{status:'completed',verified:2}});
+ }else{
+  expect(summarizePage).not.toHaveBeenCalled();
+  expect(result).not.toMatchObject({outcome:{status:'completed'}});
+ }
+});
+
+it.each(['verified','replaced','unbound','not_found'] as const)('requires a verified and %s document read before changing the tab',async mode=>{
+ const {input}=fixture([]);
+ const page={tabId:9,windowId:1,documentId:'docs',sourceKey:'a'.repeat(64)};
+ const read={kind:'page_match' as const,count:2};
+ const capture=vi.fn(async()=>mode==='unbound'?undefined:{outputKey:'read_page' as const,page,read});
+ const validate=vi.fn(async()=>mode!=='replaced');
+ const summarizePage=vi.fn(async()=>mode==='not_found'?undefined:'Two verified page matches');
+ const result=await runBrowserAgent({...input,goal:'Find caches on this page; then mute this tab',
+  modelObjectives:[
+   {id:'o1',requirement:'summarize_page',dependsOn:[],source:'Find caches on this page',authority:{kind:'page_discovery',query:'caches'}},
+   {id:'o2',requirement:'tab',dependsOn:['o1'],source:'mute this tab',authority:{kind:'tab',operation:'mute'},
+    input:{type:'objective_output',outputKey:'read_page',objectiveId:'o1',revision:1}},
+  ],captureResourceOutput:capture,validateResourceOutput:validate,summarizePage});
+ if(mode==='not_found')expect(capture).not.toHaveBeenCalled();
+ else expect(capture).toHaveBeenCalledWith('read_page',undefined,'o');
+ if(mode==='verified'||mode==='replaced')expect(validate).toHaveBeenCalledWith(expect.objectContaining({page,read,objectiveId:'o1',observationId:'o'}),'o2','active');
+ else expect(validate).not.toHaveBeenCalled();
+ if(mode==='verified'){
+  expect(input.tools.tab).toHaveBeenCalledOnce();
+  expect(result).toMatchObject({outcome:{status:'completed',verified:2}});
+ }else{
+  expect(input.tools.tab).not.toHaveBeenCalled();
+  expect(result).not.toMatchObject({outcome:{status:'completed'}});
+ }
+});
+
+it('records cancellation after browser dispatch as uncertain, with no repeat or dependent read',async()=>{
+ const {controller,input}=fixture([{kind:'navigate',candidate:'site-1'},{kind:'navigate',candidate:'site-1'}]);
+ const events:JournalEvent[]=[];
+ const navigate=vi.fn(async()=>{
+  expect(events.at(-1)).toMatchObject({operation:'navigate',phase:'dispatching'});
+  controller.abort();
+  controller.signal.throwIfAborted();
+  return {status:'verified' as const,summary:'Unexpected success'};
+ });
+ const summarizePage=vi.fn(async()=> 'This read should not happen');
+ await expect(runBrowserAgent({...input,taskId:'cancel-after-dispatch',goal:'Open example.com; then summarize this page',
+  navigationTargets:['site-1'],tools:{...input.tools,navigate},summarizePage,journal:async e=>{events.push(e)},
+  modelObjectives:[
+   {id:'o1',requirement:'navigate',dependsOn:[],source:'Open example.com',target:'site-1',authority:{kind:'navigate',destination:{reference:'example.com',key:'example com',tab:'new',literal:'https://example.com',follow:undefined,explicitSite:true}}},
+   {id:'o2',requirement:'summarize_page',dependsOn:['o1'],source:'summarize this page',authority:{kind:'summary'},
+    input:{type:'objective_output',objectiveId:'o1',revision:1,outputKey:'page'}},
+  ],
+ })).rejects.toThrow();
+ expect(navigate).toHaveBeenCalledOnce();
+ expect(summarizePage).not.toHaveBeenCalled();
+ expect(events.map(e=>[e.operation,e.phase])).toEqual([['navigate','dispatching'],['navigate','uncertain']]);
+ expect(input.checkpoint).toHaveBeenLastCalledWith(expect.objectContaining({inFlight:true}));
+});
+
+it('reports deterministic counts, observation and dispatch timings, and the exact terminal state without page text',async()=>{
+ const {input}=fixture([]);
+ const diagnostic=vi.fn();
+ const result=await runBrowserAgent({...input,goal:'Mute this tab',taskId:'diagnostic-test',diagnostic,
+  tabObjective:{operation:'mute',count:1},observe:async()=>({...observation,text:['PAGE_TEXT_UNSAFE_TO_EXPORT']})});
+ expect(result).toMatchObject({outcome:{status:'completed'}});
+ const events=diagnostic.mock.calls.map(([e])=>e);
+ expect(events).toEqual(expect.arrayContaining([
+  expect.objectContaining({stage:'observation',durationMs:expect.any(Number)}),
+  expect.objectContaining({stage:'execution',dispatchState:'verified',durationMs:expect.any(Number),objectiveId:'o1'}),
+  expect.objectContaining({stage:'completion',terminalReason:'verified',providerDecisions:0,deterministicDecisions:1,durationMs:expect.any(Number)}),
+ ]));
+ expect(JSON.stringify(events)).not.toMatch(/PAGE_TEXT_UNSAFE_TO_EXPORT|Mute this tab/);
+});
+
+it('records an acknowledged legacy handoff without crediting its browser objective',async()=>{
+ const {input}=fixture([{kind:'research',text:'local fixtures'},{kind:'finish',status:'done',message:'Finished.'}]);
+ const journal=vi.fn(async (_event:JournalEvent)=>{});
+ const diagnostic=vi.fn();
+ const research=vi.fn(async()=>({status:'verified' as const,summary:'Handoff acknowledged.',handoff:true as const}));
+ const result=await runBrowserAgent({...input,goal:'Research local fixtures',taskId:crypto.randomUUID(),journal,diagnostic,
+  tools:{...input.tools,research}});
+ expect(result).toEqual({kind:'handoff'});
+ expect(research).toHaveBeenCalledTimes(1);
+ expect(journal.mock.calls.map(([event])=>[event.phase,event.objectiveVerified])).toEqual([
+  ['dispatching',undefined],['verified',undefined],
+ ]);
+ expect(diagnostic.mock.calls.some(([event])=>event.sideEffect==='confirmed')).toBe(false);
+ expect(input.checkpoint.mock.lastCall?.[0]).toEqual({history:[],inFlight:false});
+ expect(input.decide).toHaveBeenCalledTimes(1);
+});
+
+it.each(['verified','missing-topic','missing-content','stale','no-receipt','wrong-kind','wrong-count'] as const)('dispatches related search only from a %s typed section output',async mode=>{
+ const {localObjectiveProposal,bindObjectiveAuthority}=await import('./objective-authority');
+ const {input}=fixture([]);
+ const goal='Summarize the section about useEffect in two points; then search YouTube for tutorials about that section in a new tab';
+ const plan=bindObjectiveAuthority(localObjectiveProposal(goal)!,goal,()=>undefined);
+ const page={tabId:9,windowId:1,documentId:'docs',sourceKey:'a'.repeat(64)};
+ const outcome=await runBrowserAgent({...input,goal,modelObjectives:plan,
+  summarizePage:async()=> 'A summary of the verified section',
+  captureResourceOutput:async()=>mode==='no-receipt'?undefined:{outputKey:'read_page',page,
+   read:{kind:mode==='wrong-kind'?'page_summary':'section_summary',count:mode==='wrong-count'?1:2,...(mode==='missing-topic'?{}:{topicKey:'b'.repeat(64),
+    ...(['missing-content','wrong-kind'].includes(mode)?{}:{contentKey:'c'.repeat(64)})})}},
+  validateResourceOutput:async()=>mode!=='stale'});
+ expect(input.decide).not.toHaveBeenCalled();
+ if(mode==='verified'){
+  expect(input.tools.youtube_search).toHaveBeenCalledOnce();
+  expect(input.tools.youtube_search).toHaveBeenCalledWith(expect.objectContaining({text:'useEffect tutorials',placement:'new'}));
+  expect(outcome).toMatchObject({outcome:{status:'completed',verified:2}});
+ }else{
+  expect(input.tools.youtube_search).not.toHaveBeenCalled();
+  expect(outcome).not.toMatchObject({outcome:{status:'completed'}});
+  if(mode==='wrong-kind'||mode==='wrong-count'){
+   expect(outcome).toMatchObject({outcome:{verified:0}});
+   expect(JSON.stringify(outcome)).toContain('did not match the requested kind or quantity');
+  }
+ }
+});
+
+it.each(['verified','uncertain'] as const)('accounts for reviewed catalog expansion %s before resolving the named link',async phase=>{
+ const {input}=fixture([]);
+ const journal=vi.fn(async(_event:JournalEvent)=>{});
+ const goal='Open the link titled Advanced on this page';
+ const modelObjectives=[{id:'o1',requirement:'open_link' as const,dependsOn:[],source:goal,
+  authority:{kind:'named_item' as const,action:'open' as const,title:'Advanced',placement:'current' as const}}];
+ let expanded=false;
+ const click=vi.fn(async()=>phase);
+ const outcome=await runBrowserAgent({...input,taskId:crypto.randomUUID(),goal,modelObjectives,journal,
+  observe:async()=>({...observation,elements:[...observation.elements,{id:'e3',kind:'link' as const}]}),
+  discoverMore:async(_observation,_signal,reserve)=>{
+   if(expanded)return;
+   expanded=true;
+   return reserve(click);
+  },
+  deterministicPlan:async()=>({kind:'open_link',observation:observation.id,element:'e3',placement:'current'}),
+  tools:{...input.tools,open_link:vi.fn(async()=>({status:'verified' as const,contextualTargetVerified:true as const,summary:'Opened'}))}});
+ expect(click).toHaveBeenCalledOnce();
+ const expansion=journal.mock.calls.map(([event])=>event).filter(event=>event.operation==='expand');
+ expect(expansion.map(event=>event.phase)).toEqual(['dispatching',phase]);
+ expect(expansion.every(event=>!event.objectiveVerified)).toBe(true);
+ if(phase==='verified')expect(outcome).toMatchObject({outcome:{status:'completed'}});
+ else {
+  expect(outcome.message).toContain('nothing was opened');
+  expect(journal.mock.calls.some(([event])=>event.operation==='open_link')).toBe(false);
+ }
+});
+
+it('allows separately requested reads on verified page evidence after a miss but never a later browser write',async()=>{
+ const {localObjectiveProposal,bindObjectiveAuthority}=await import('./objective-authority');
+ const {input}=fixture([]);
+ const goal='Open https://example.com/notes in this tab; then find teardown on this page; separately find cache rules on this page; separately find refresh on this page; then mute this tab';
+ const plan=bindObjectiveAuthority(localObjectiveProposal(goal)!,goal,()=> 'site-1');
+ expect(plan.map(o=>o.authority.kind)).toEqual(['navigate','page_discovery','page_discovery','page_discovery','tab']);
+ const taskId=crypto.randomUUID();
+ const journal=vi.fn(async(_event:JournalEvent)=>{});
+ const page={tabId:7,windowId:1,documentId:'same-document',sourceKey:'f'.repeat(64)};
+ let current='';
+ const prepareSectionNavigation=vi.fn(async()=>undefined);
+ const unexpectedMovement=vi.fn(async()=> 'verified' as const);
+ const outcome=await runBrowserAgent({...input,goal,taskId,modelObjectives:plan,journal,prepareSectionNavigation,
+  focus:async objective=>{current=objective?.id??''},
+  deterministicPlan:async()=>current==='o1'?{kind:'navigate',candidate:'site-1'}:undefined,
+  captureResourceOutput:async kind=>kind==='read_page'?{outputKey:'read_page',page,read:{kind:'page_match',count:1}}:{outputKey:'page',page},
+  validateResourceOutput:async()=>true,
+  summarizePage:async(_obs,_signal,scroll)=>{
+   if(current==='o2')return;
+   expect(await scroll(unexpectedMovement)).toBe('not_dispatched');
+   return current==='o3'?'Cache rules verified.':'Refresh verified.';
+  },
+ });
+ expect(input.tools.navigate).toHaveBeenCalledTimes(1);
+ expect(input.tools.tab).not.toHaveBeenCalled();
+ expect(input.decide).not.toHaveBeenCalled();
+ expect(prepareSectionNavigation).toHaveBeenCalledTimes(1);
+ expect(unexpectedMovement).not.toHaveBeenCalled();
+ expect(journal.mock.calls.filter(([event])=>event.phase==='verified').map(([event])=>[event.objectiveId,event.operation])).toEqual([
+  ['o1','navigate'],['o3','page_summary'],['o4','page_summary'],
+ ]);
+ expect(outcome).toMatchObject({message:expect.stringContaining('No later action was taken.'),
+  outcome:{status:'partially_completed',verified:3,required:5}});
+ expect(outcome.message).toContain('Cache rules verified.');
+ expect(outcome.message).toContain('Refresh verified.');
+});
+
+it.each(['verified','uncertain'] as const)('accounts for catalog page navigation without claiming the item is open (%s)',async phase=>{
+ const {input}=fixture([]);
+ const events:JournalEvent[]=[];
+ const move=vi.fn(async()=>{
+  expect(events.at(-1)).toMatchObject({operation:'navigate',phase:'dispatching',objectiveId:'o1'});
+  return phase;
+ });
+ let attempted=false;
+ const result=await runBrowserAgent({...input,goal:'Open the link titled Fault tolerance',taskId:'catalog-page-lookup',
+  modelObjectives:[{id:'o1',requirement:'open_link',dependsOn:[],source:'Open the link titled Fault tolerance',
+   authority:{kind:'named_item',action:'open',title:'Fault tolerance',placement:'current'}}],
+  journal:async event=>{events.push(event)},
+  discoverMore:async(_observation,_signal,reserve)=>{
+   if(attempted)return;
+   attempted=true;
+   const outcome=await reserve(move,'catalog_page');
+   expect(await reserve(move,'catalog_page')).toBe('not_dispatched');
+   return outcome;
+  },deterministicPlan:()=>({kind:'finish',status:'partial',message:'Requested link was not found.'})});
+ expect(move).toHaveBeenCalledTimes(1);
+ expect(events).toMatchObject([{operation:'navigate',phase:'dispatching'},{operation:'navigate',phase}]);
+ expect(events.some(row=>row.objectiveVerified)).toBe(false);
+ expect(result).toMatchObject({kind:'result'});
+ if(result.kind==='result')expect(result.outcome?.status).not.toBe('completed');
+ expect(input.tools.open_link).not.toHaveBeenCalled();
+ expect(input.decide).not.toHaveBeenCalled();
+});
+
+
+it.each(['document','rank'] as const)('does not credit a mismatched typed list %s before opening an item',async mode=>{
+ const {input}=fixture([]);
+ const page={tabId:1,windowId:1,documentId:'original',sourceKey:'a'.repeat(64)};
+ const result=await runBrowserAgent({...input,goal:'Search Google for React; then list the first two results; then open the second result',
+  modelObjectives:[
+   {id:'o1',requirement:'catalog_search',dependsOn:[],source:'Search Google for React',authority:{kind:'search',engine:'google',query:'React',placement:'current'}},
+   {id:'o2',requirement:'list_items',dependsOn:['o1'],source:'list the first two results',authority:{kind:'list',count:2},
+    input:{type:'objective_output',objectiveId:'o1',revision:1,outputKey:'page'}},
+   {id:'o3',requirement:'open_link',dependsOn:['o2','o1'],source:'open the second result',authority:{kind:'item',action:'open',position:2,placement:'current'},
+    input:{type:'objective_output',objectiveId:'o2',revision:1,outputKey:'collection'},
+    additionalInputs:[{type:'objective_output',objectiveId:'o1',revision:1,outputKey:'page'}]},
+  ],captureResourceOutput:async()=>({outputKey:'page',page}),validateResourceOutput:async()=>true,
+  listOutcome:{expectedCount:2,requiresSearch:true,verify:async obs=>({
+   observationId:obs.id,titles:['First','Second'],positions:[1,2],
+   collection:{id:crypto.randomUUID(),kind:'search_results',tabId:1,documentId:mode==='document'?'replacement':'original',
+    sourceKey:page.sourceKey,createdAt:Date.now(),items:[
+     {id:crypto.randomUUID(),identity:'b'.repeat(64),position:1},
+     {id:crypto.randomUUID(),identity:'c'.repeat(64),position:mode==='rank'?3:2},
+    ]},
+  })}});
+ expect(input.tools.search).toHaveBeenCalledTimes(1);
+ expect(input.tools.open_link).not.toHaveBeenCalled();
+ expect(result).toMatchObject({outcome:{status:'partially_completed',verified:1,required:3}});
+});
+
+
+it('rejects a substituted page discovery receipt before its dependent list runs',async()=>{
+ const {input}=fixture([]);
+ const page={tabId:1,windowId:1,documentId:'original',sourceKey:'a'.repeat(64)};
+ const verifyList=vi.fn(async()=>undefined);
+ const result=await runBrowserAgent({...input,goal:'Search Google for React; then find React on this page; then list the first two results',
+  modelObjectives:[
+   {id:'o1',requirement:'catalog_search',dependsOn:[],source:'Search Google for React',authority:{kind:'search',engine:'google',query:'React',placement:'current'}},
+   {id:'o2',requirement:'summarize_page',dependsOn:['o1'],source:'find React on this page',authority:{kind:'page_discovery',query:'React'},
+    input:{type:'objective_output',objectiveId:'o1',revision:1,outputKey:'page'}},
+   {id:'o3',requirement:'list_items',dependsOn:['o2'],source:'list the first two results',authority:{kind:'list',count:2},
+    input:{type:'objective_output',objectiveId:'o2',revision:1,outputKey:'read_page'}},
+  ],captureResourceOutput:async kind=>kind==='read_page'?
+   {outputKey:'read_page',page:{...page,documentId:'replacement'},read:{kind:'page_match',count:1}}:{outputKey:'page',page},
+  validateResourceOutput:async()=>true,summarizePage:async()=> 'React found.',
+  listOutcome:{expectedCount:2,requiresSearch:true,verify:verifyList}});
+ expect(input.tools.search).toHaveBeenCalledTimes(1);
+ expect(verifyList).not.toHaveBeenCalled();
+ expect(result).toMatchObject({outcome:{status:'partially_completed',verified:1,required:3}});
+});
+
+
+it.each([{tabId:2},{windowId:2},{documentId:'replacement'},{sourceKey:'d'.repeat(64)}])(
+ 'rejects substituted dependent paragraph proof before a later list (%j)',async mutation=>{
+ const {input}=fixture([]);
+ const page={tabId:1,windowId:1,documentId:'original',sourceKey:'a'.repeat(64)};
+ const verifyList=vi.fn(async()=>undefined);
+ let current='';
+ const result=await runBrowserAgent({...input,goal:'Find the heading Install; quote the next two paragraphs under that heading; then list two items',
+  modelObjectives:[
+   {id:'o1',requirement:'summarize_page',dependsOn:[],source:'Find the heading Install',authority:{kind:'exact_heading',heading:'Install'}},
+   {id:'o2',requirement:'summarize_page',dependsOn:['o1'],source:'quote the next two paragraphs under that heading',
+    authority:{kind:'heading_paragraphs',heading:'Install',producer:'o1',count:2},
+    input:{type:'objective_output',objectiveId:'o1',revision:1,outputKey:'read_page'}},
+   {id:'o3',requirement:'list_items',dependsOn:['o2'],source:'list two items',authority:{kind:'list',count:2},
+    input:{type:'objective_output',objectiveId:'o2',revision:1,outputKey:'read_page'}},
+  ],focus:async objective=>{current=objective?.id??''},
+  captureResourceOutput:async()=>current==='o1'?
+   {outputKey:'read_page',page,read:{kind:'exact_heading',count:1,topicKey:'b'.repeat(64)}}:
+   {outputKey:'read_page',page:{...page,...mutation},read:{kind:'bound_paragraphs',count:2,topicKey:'c'.repeat(64)}},
+  validateResourceOutput:async()=>true,summarizePage:async()=> 'Verified read.',
+  listOutcome:{expectedCount:2,requiresSearch:false,verify:verifyList}});
+ expect(verifyList).not.toHaveBeenCalled();
+ expect(result).toMatchObject({outcome:{status:'partially_completed',verified:1,required:3}});
+});
+
+it.each(['verified','foreign-task','wrong-observation'] as const)('gates response reads on the %s submission receipt',async mode=>{
+ const {input}=fixture([{kind:'navigate',candidate:'site-1'},{kind:'draft',observation:'o',element:'e1',text:'Summarize this page.'},
+  {kind:'send_prompt',observation:'o',element:'e2'}]);
+ const taskId=crypto.randomUUID();
+ const verifyPromptResponse=vi.fn(async()=>({status:'verified' as const}));
+ await runBrowserAgent({...input,taskId,goal:'Open ChatGPT and ask for a summary',verifyPromptResponse,
+  observe:async()=>({...observation,elements:[{id:'e1',kind:'editable',purpose:'composer'},observation.elements[1]]}),
+  captureSubmissionEvidence:()=>({taskId:mode==='foreign-task'?crypto.randomUUID():taskId,
+   submitObservationId:mode==='wrong-observation'?'other':'o',turnKey:crypto.randomUUID(),previousUserCount:0,
+   page:{tabId:7,windowId:2,documentId:'pinned-document',sourceKey:'b'.repeat(64)}})});
+ expect(input.tools.send_prompt).toHaveBeenCalledTimes(1);
+ if(mode==='verified')expect(verifyPromptResponse).toHaveBeenCalledWith(input.signal,expect.objectContaining({
+  taskId,actionId:3,revision:1,submitObservationId:'o',
+ }));
+ else expect(verifyPromptResponse).not.toHaveBeenCalled();
+});
+
+it('does not consult a provider when a bound action has no locally verified input path',async()=>{
+ const {input}=fixture([{kind:'open_link',observation:'o',element:'e3',placement:'current'}]);
+ const result=await runBrowserAgent({...input,goal:'Open the second item',modelObjectives:[
+  {id:'o1',requirement:'open_link',source:'Open the second item',dependsOn:[],authority:{kind:'item',action:'open',position:2,placement:'current'}},
+ ],observe:async()=>({...observation,elements:[...observation.elements,{id:'e3',kind:'link'}]})});
+ expect(result).toMatchObject({outcome:{status:'failed',verified:0}});
+ expect(input.decide).not.toHaveBeenCalled();
+ expect(input.tools.open_link).not.toHaveBeenCalled();
+});
+
+it('schedules exact authored composer text and its separately authorized send through the registry',async()=>{
+ const {input}=fixture([]);
+ const diagnostic=vi.fn(),journal=vi.fn(async(_e:JournalEvent)=>{});
+ const literal='Grounded text, not a reconstruction.';
+ const result=await runBrowserAgent({...input,goal:'Type a prompt: “'+literal+'”; then submit it',taskId:crypto.randomUUID(),diagnostic,journal,
+  modelObjectives:[
+   {id:'o1',requirement:'draft',source:'Type a prompt',dependsOn:[],authority:{kind:'draft'}},
+   {id:'o2',requirement:'send_prompt',source:'Submit it',dependsOn:['o1'],authority:{kind:'send'}},
+  ],
+  composer:objective=>({literal,verifiedDraft:objective?.id==='o2'}),
+  observe:async()=>({...observation,elements:[{id:'e1',kind:'editable',purpose:'composer'},observation.elements[1]]}),
+ });
+ expect(result).toMatchObject({outcome:{status:'completed',verified:2}});
+ expect(input.decide).not.toHaveBeenCalled();
+ expect(input.tools.draft).toHaveBeenCalledExactlyOnceWith({kind:'draft',observation:'o',element:'e1',text:literal});
+ expect(input.tools.send_prompt).toHaveBeenCalledExactlyOnceWith({kind:'send_prompt',observation:'o',element:'e2'});
+ expect(journal.mock.calls.map(([e])=>[e.operation,e.phase])).toEqual([
+  ['draft','dispatching'],['draft','verified'],['send_prompt','dispatching'],['send_prompt','verified'],
+ ]);
+ expect(JSON.stringify(diagnostic.mock.calls)).not.toContain(literal);
+});
+
+it('settles a reserved action as not dispatched if its typed resource changes during reservation',async()=>{
+ const {input}=fixture([]);
+ let replaced=false;
+ const events:JournalEvent[]=[];
+ const page={tabId:5,windowId:1,documentId:'original',sourceKey:'d'.repeat(64)};
+ const result=await runBrowserAgent({...input,goal:'Open example.com in this tab; then mute this tab',taskId:crypto.randomUUID(),
+  modelObjectives:[
+   {id:'o1',requirement:'navigate',source:'Open example.com in this tab',target:'site-1',dependsOn:[],
+    authority:{kind:'navigate',destination:{reference:'example.com',key:'example com',tab:'current',literal:'https://example.com',follow:undefined,explicitSite:true}}},
+   {id:'o2',requirement:'tab',source:'Mute this tab',dependsOn:['o1'],authority:{kind:'tab',operation:'mute'},
+    input:{type:'objective_output',objectiveId:'o1',revision:1,outputKey:'page'}},
+  ],
+  captureResourceOutput:async()=>({outputKey:'page',page}),
+  validateResourceOutput:async()=>!replaced,
+  journal:async e=>{events.push(e);if(e.operation==='tab'&&e.phase==='dispatching')replaced=true},
+ });
+ expect(input.tools.navigate).toHaveBeenCalledOnce();
+ expect(input.tools.tab).not.toHaveBeenCalled();
+ expect(input.decide).not.toHaveBeenCalled();
+ expect(result).toMatchObject({outcome:{status:'partially_completed',verified:1}});
+ expect(events.slice(-2).map(e=>e.phase)).toEqual(['dispatching','not_dispatched']);
 });

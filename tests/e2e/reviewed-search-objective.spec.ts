@@ -1,3 +1,4 @@
+import {measureCommand} from './command-metrics';
 import {chromium,expect,test} from '@playwright/test';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -40,6 +41,7 @@ test('a model can suggest a relevant public result but only a fresh review opens
   await expect(page).toHaveURL(/www\.google\.com\/search/);
   expect(searches).toBe(1);expect(visits).toBe(0);
   const requests=await panel.evaluate(()=>(globalThis as any).reviewedSearchCalls);
+  expect(requests.map((request:{mode:string})=>request.mode)).toEqual(['agent']);
   expect(requests.at(-1).publicSearch).toEqual({provider:'google',items:[{id:'e1',title:'Framework Documentation',domain:'example.org'}]});
   expect(JSON.stringify(requests)).not.toMatch(/PRIVATE-TEST-CONTENT|NEVER-TRANSMIT|example\.org\/docs/);
   await approve.evaluate((button:HTMLButtonElement)=>button.click());
@@ -49,7 +51,10 @@ test('a model can suggest a relevant public result but only a fresh review opens
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
 
-test('benchmark BA-08: list the first three and open the second observed result in the same new tab',async()=>{
+for(const startingPage of ['https://example.com/start','https://agents-kart.com/','https://www.youtube.com/']){
+ const primary=startingPage==='https://example.com/start';
+ const withHistory=startingPage==='https://agents-kart.com/';
+ test((primary?'benchmark BA-08':withHistory?'R10/R11 with competing history from '+startingPage:'R11 from '+startingPage)+': list the first three and open the second observed result in the same new tab',async({},testInfo)=>{
  const dir=await mkdtemp(resolve(tmpdir(),'assistant-list-then-open-'));
  const extension=resolve('apps/extension/.output/chrome-mv3-test');
  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
@@ -61,11 +66,17 @@ test('benchmark BA-08: list the first three and open the second observed result 
    visits.push(route.request().url());return route.fulfill({contentType:'text/html; charset=utf-8',body});
   };
   await context.route('https://www.google.com/',r=>deliver(r,'<main>Google fixture</main>'));
-  await context.route('https://www.google.com/search?**',r=>deliver(r,'<main><div id="search">'+
-   ['First','Second','Third'].map((title,index)=>'<a href="https://example.org/result-'+(index+1)+'"><h3>'+title+' NestJS result</h3></a>').join('')+'</div></main>'));
+  await context.route('https://www.google.com/search?**',r=>{
+   const query=new URL(r.request().url()).searchParams.get('q');
+   const historical=query==='EarlierAlpha'||query==='EarlierBeta';
+   const prefix=historical?query:'result';
+   const label=historical?query:'NestJS result';
+   return deliver(r,'<main><div id="search">'+['First','Second','Third'].map((title,index)=>
+    '<a href="https://example.org/'+prefix+'-'+(index+1)+'"><h3>'+title+' '+label+'</h3></a>').join('')+'</div></main>');
+  });
   await context.route('https://example.org/**',r=>deliver(r,'<main>Verified public destination</main>'));
-  await context.route('https://example.com/start',r=>r.fulfill({contentType:'text/html',body:'<main>Origin</main>'}));
-  const starter=await context.newPage();await starter.goto('https://example.com/start');
+  await context.route(startingPage,r=>r.fulfill({contentType:'text/html',body:'<main>Origin</main>'}));
+  const starter=await context.newPage();await starter.goto(startingPage);
   const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
   await panel.evaluate(()=>{
    const state={homeUrl:'',release:undefined as undefined|(()=>void)};
@@ -89,6 +100,24 @@ test('benchmark BA-08: list the first three and open the second observed result 
     return Response.json({decision:{kind:'search',text:'NestJS documentation',placement:'current'}});
    };
   });
+  if(withHistory){
+   for(const query of ['EarlierAlpha','EarlierBeta']){
+    const earlier=await context.newPage();
+    await earlier.goto('https://www.google.com/search?q='+query);
+    await panel.getByRole('textbox',{name:'Command'}).fill('Show the first three results.');
+    await earlier.bringToFront();
+    await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+    await expect(panel.getByRole('status')).toContainText('2. Second '+query);
+   }
+   await expect.poll(()=>panel.evaluate(async()=>{
+    const window=await chrome.windows.getCurrent();
+    const key='assistant.chat.'+window.id;
+    const state=(await chrome.storage.session.get(key))[key];
+    return state?.turns.filter((turn:{note?:{collection?:unknown}})=>turn.note?.collection).length;
+   })).toBe(2);
+   visits.length=0;
+  }
+  const sample=measureCommand();
   const goal='Open Google in a new tab, search for NestJS documentation, list the first three results, and open the second result.';
   await panel.getByRole('textbox',{name:'Command'}).fill(goal);
   await starter.bringToFront();
@@ -106,8 +135,11 @@ test('benchmark BA-08: list the first three and open the second observed result 
   await expect(resultPage).toHaveURL('https://example.org/result-2');
   await expect(panel.locator('.task-outcome summary')).toContainText('completed (4/4 verified)');
   await expect(panel.locator('.result-message')).toContainText('2. Second NestJS result');
-  await expect(starter).toHaveURL('https://example.com/start');
+  await expect(panel.getByRole('region',{name:'Choose an earlier result list'})).toHaveCount(0);
+  await expect(starter).toHaveURL(startingPage);
   expect(context.pages()).toHaveLength(before+1);
   expect(visits).toEqual(['https://www.google.com/','https://www.google.com/search?q=NestJS%20documentation','https://example.org/result-2']);
+  if(primary)await sample(testInfo,'BA-08','completed',{verifiedObjectives:4,tabsCreated:context.pages().length-before,navigationsObserved:visits.length});
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
+}

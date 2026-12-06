@@ -1,14 +1,23 @@
+import {privateInferenceIntent} from '../agent/data-policy';
+import {semanticOrdinalAnchor} from '../agent/semantic-ordinal';
+import {localObjectiveProposal,namedItemIntent} from '../agent/objective-authority';
+import {objectiveClauseMask,StructuredTurnIntent,type TurnIntentKind} from '@browser-assistant/shared';
 import {chatSources,cloudConversation,modelContext,pendingQuestion,type PresentedCollection,type WorkingChat} from '../working-chat';
-import {contextualOrdinal,contextualItemPhrase,ownedGuideReference} from '../agent/item-catalog';
+import {contextualOrdinal,historicalCollectionQualifier,contextualItemPhrase,ownedGuideReference} from '../agent/item-catalog';
+import {currentRankReference} from '../agent/structured-rank';
 import {readyChanges,type ReversibleTurn} from './reversible';
+import {groundedDestination} from '../agent/site-resolver';
+import {publicSearchAuthority} from '../agent/search-authority';
+import {returnAndSelect} from './navigation-provenance';
+import {retainedSourceReadIntent} from '../agent/retained-source-read';
 import type {ContextJournal,TurnTaskRelation} from './contracts';
+import {readResumeCommand} from './session-read-resume';
 
 type WorkingTurn=WorkingChat['turns'][number];
-export type TurnIntent='new_task'|'continue_task'|'clarification_answer'|'correct_task'|'undo_action'|
- 'reference_previous_item'|'reference_previous_page'|'question_about_previous_work';
+export type TurnIntent=TurnIntentKind;
 export type ReferenceCandidate={reference:string;kind:'turn'|'question'|'collection';objectives:readonly string[];collectionKind?:PresentedCollection['kind']};
 export type ReferenceProposal={reference:string};
-export type WorkingContextOptions={tabId?:number;documentId?:string;now?:number;maxAgeMs?:number;proposal?:ReferenceProposal;selectedByUser?:string;taskReferences?:ReadonlyMap<string,string>;pendingReferences?:ReadonlySet<string>};
+export type WorkingContextOptions={historicalPages?:ReadonlyMap<string,{title?:string;restoreUrl?:string}>;tabId?:number;documentId?:string;now?:number;maxAgeMs?:number;proposal?:ReferenceProposal;selectedByUser?:string;taskReferences?:ReadonlyMap<string,string>;pendingReferences?:ReadonlySet<string>};
 export type WorkingContextResolution=
  |{status:'none'|'ambiguous';intent:TurnIntent;candidates:ReferenceCandidate[]}
  |{status:'selected';intent:TurnIntent;candidates:ReferenceCandidate[];chat:WorkingChat;turn:WorkingTurn;collections:PresentedCollection[]};
@@ -24,9 +33,36 @@ const termTokens=(value:string)=>[...new Set(value.toLowerCase().match(/[\p{L}\p
 const stopTerms=new Set(['about','after','again','and','ask','before','change','changes','continue','correct','earlier','find','first','from','give','last','later','now','okay','one','open','please','previous','result','results','revert','second','show','showed','summarize','task','tell','that','the','them','then','there','third','this','use','using','want','what','when','where','which','write','you','your']);
 const terms=(value:string)=>termTokens(value).filter(word=>!stopTerms.has(word));
 
+/** Classification only: this never grants search or navigation authority.
+ * A new search creates an in-task result scope, not an earlier collection. */
+export function isSelfContainedSearchTask(input:string){
+ const authored=objectiveClauseMask(input);
+ if(authored===undefined||previous.test(authored)||/\b(?:undo|revert|reverse|instead of|go back|return to|switch back|continue|resume)\b/i.test(authored))return false;
+ const destination=groundedDestination(input);
+ if(destination?.explicitSite&&destination.follow&&publicSearchAuthority(destination.follow,undefined,true))return true;
+ return !!publicSearchAuthority(input,undefined,true);
+}
+
+/** An explicit list and a consumer of the items just shown create references
+ * in this turn, even when the working chat still contains older collections. */
+function selfContainedPresentation(input:string){
+ if(previous.test(input)||!(/\b(?:list|show)\b/i.test(input)&&/\b(?:just )?shown\b/i.test(input)))return false;
+ const plan=localObjectiveProposal(input);
+ return !!plan?.some((step,i)=>step.capability==='list_items'&&
+  (plan[i+1]?.capability==='open_link'||plan[i+1]?.capability==='play_media'));
+}
+
 export function classifyWorkingTurn(chat:WorkingChat,input:string):TurnIntent{
+ const named=namedItemIntent(input);
+ if(named?.kind==='bound')return named.scope==='historical_collection'?'reference_previous_item':'new_task';
+ if(named?.kind==='clarify')return 'new_task';
+ if(readResumeCommand(input))return 'continue_task';
  if(/\b(?:undo|revert|reverse)\b/i.test(input))return 'undo_action';
  if(/\b(?:open (?:a|two|three|[0-9]+) new tabs?|search (?:google|youtube) for)\b/i.test(input)&&!previous.test(input))return 'new_task';
+ // A fresh, explicitly grounded search creates its own collection. An ordinal
+ // in a later clause cannot make that new collection a historical reference.
+ if(currentRankReference(input)||semanticOrdinalAnchor(input)||isSelfContainedSearchTask(input)||selfContainedPresentation(input))return 'new_task';
+ if(returnAndSelect(input)||retainedSourceReadIntent(input))return 'reference_previous_page';
  if(ownedGuideReference(input))return 'reference_previous_page';
  if(contextualOrdinal(input)||contextualItemPhrase(input)||itemSelection.test(input)&&itemReference.test(input)||/\b(?:the|that) (?:result|link|video) you (?:showed|found|listed)\b/i.test(input))return 'reference_previous_item';
  if(pendingQuestion(chat)&&(pendingAnswer.test(input)||/^(?:the|a|an)\s+[\p{L}\p{N} -]{2,70}[.!]?$/iu.test(input.trim()))&&!(/\b(?:new tab|new search|instead|then|open|search|click|scroll|send|undo|show|summari[sz]e)\b/i.test(input)))return 'clarification_answer';
@@ -35,6 +71,23 @@ export function classifyWorkingTurn(chat:WorkingChat,input:string):TurnIntent{
  if(/\b(?:what|which|when|where|why|how)\b/i.test(input)&&previous.test(input))return 'question_about_previous_work';
  if(/\b(?:continue|resume|remaining|finish (?:that|the)|draft you|the draft|the same|hit the button to|now (?:hit|click|send|submit))\b/i.test(input))return 'continue_task';
  return 'new_task';
+}
+
+/** Resolve relationship and reference scope independently. This is a local
+ * interpretation of supported explicit phrases, not semantic authorization. */
+export function resolveStructuredTurnIntent(chat:WorkingChat,input:string):StructuredTurnIntent{
+ const relationship=classifyWorkingTurn(chat,input);
+ const ordinal=contextualOrdinal(input);
+ const named=namedItemIntent(input);
+ const scope=named?.kind==='bound'?named.scope:relationship==='new_task'?(isSelfContainedSearchTask(input)||selfContainedPresentation(input)?'task_output':
+  ordinal?.scope==='current'||semanticOrdinalAnchor(input)||currentPage.test(input)?'current_page':'none'):
+  relationship==='continue_task'&&readResumeCommand(input)?'current_page':
+  relationship==='reference_previous_page'?'previous_resource':
+  relationship==='reference_previous_item'?(ordinal?.scope==='user_presented'?'user_presented':
+   ordinal?.scope==='current'||currentPage.test(input)?'current_page':
+   ordinal?.scope==='presented'||previous.test(input)?'historical_collection':'unresolved'):
+  'none';
+ return StructuredTurnIntent.parse({version:1,relationship,reference:{scope}});
 }
 
 function usableCollection(value:PresentedCollection|undefined,options:WorkingContextOptions,requireCurrent:boolean){
@@ -57,16 +110,46 @@ function relatedTurns(chat:WorkingChat,selected:WorkingTurn){
 }
 
 export function resolveWorkingContext(chat:WorkingChat,input:string,options:WorkingContextOptions={}):WorkingContextResolution{
- const intent=classifyWorkingTurn(chat,input);
+ const {relationship:intent,reference:structuredReference}=resolveStructuredTurnIntent(chat,input);
+ const retained=retainedSourceReadIntent(input);
+ // Exact saved-read continuation uses a signed Run task checkpoint, not unrelated history.
+ if(readResumeCommand(input)||!retained&&returnAndSelect(input)||retained?.kind==='provenance')return {status:'none',intent,candidates:[]};
  if(intent==='new_task'||intent==='undo_action')return {status:'none',intent,candidates:[]};
- const query=terms(input),current=currentPage.test(input),historic=previous.test(input);
+ const qualifier=historicalCollectionQualifier(input);
+ const historicalTarget=retained?.kind==='historical'?retained.target:intent==='reference_previous_page'?
+  /^(?:(?:please|okay|ok)[, ]+)*(?:go back|return|switch back) to (.{1,140}?)$/i.exec(input.trim())?.[1]:undefined;
+ const reference=historicalTarget??input;
+ const exactUrl=historicalTarget?.match(/https:\/\/[^\s<>"]+/i)?.[0]?.replace(/[),.;]+$/,'');
+ const exactId=historicalTarget?.match(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i)?.[0];
+ const topic=qualifier?termTokens(qualifier.topic):[];
+ if(qualifier&&!topic.length)return {status:'none',intent,candidates:[]};
+ const priorRead=retained?.kind==='historical'&&/\b(?:we|i) (?:were|was) reading (?:before|earlier)\b/i.test(reference);
+ const query=terms(reference).filter(term=>!historicalTarget||
+  !['page','tab','site','website','original',...(priorRead?['were','was','reading']:[])].includes(term));
+ const named=namedItemIntent(input);
+ const current=qualifier?false:named?.kind==='bound'?structuredReference.scope==='current_page':currentPage.test(reference);
+ const historic=structuredReference.scope==='historical_collection'||previous.test(reference);
  const question=pendingQuestion(chat);
  const latest=chat.turns.at(-1);
  const eligible=chat.turns.flatMap((turn)=>{
   const collection=usableCollection(turn.note?.collection,options,current);
+  if(qualifier){
+   if(!collection||privateInferenceIntent(turn.input))return [];
+   const search=publicSearchAuthority(turn.input,undefined,true);
+   const authored=termTokens(search?.query??turn.input);
+   if(!topic.every(word=>authored.includes(word)))return [];
+  }
   const samePage=turn.note?.page?.tabId===options.tabId&&!!options.documentId&&turn.note?.page?.documentId===options.documentId;
-  const evidence=[...terms(turn.input),...terms(turn.note?.result??'')];
+  const resourceId=turn.note?.resourceId;
+  const page=resourceId?options.historicalPages?.get(resourceId):undefined;
+  const titleTerms=terms(page?.title??'');
+  const evidence=historicalTarget?terms(turn.input):[...terms(turn.input),...terms(turn.note?.result??'')];
+  const titleMatch=query.length>0&&query.every(word=>titleTerms.includes(word));
   const matches=query.filter(word=>evidence.includes(word)).length;
+  if(historicalTarget&&(!resourceId||(exactId?resourceId!==exactId.toLowerCase():
+      exactUrl?page?.restoreUrl!==exactUrl:!titleMatch&&matches!==query.length)))return [];
+  if(priorRead&&(!turn.note?.objectiveKinds?.includes('page_task')||
+     !turn.note.outcomeKinds?.some(outcome=>outcome.status==='verified')))return [];
   const earlier=historic||matches>0;
   if(intent==='clarification_answer'&&(!question||turn.id!==question.id&&turn.resumes!==question.id||turn.note?.kind!=='question'))return [];
   if(intent==='reference_previous_item'&&(!collection||!earlier&&!current&&turn.id!==latest?.id))return [];
@@ -76,13 +159,13 @@ export function resolveWorkingContext(chat:WorkingChat,input:string,options:Work
   if(current&&intent!=='reference_previous_item'&&!samePage)return [];
   const pendingMatch=intent==='continue_task'&&options.pendingReferences?.has(turn.id);
   if(intent==='continue_task'&&!historic&&!matches&&turn.id!==latest?.id&&!samePage&&!pendingMatch)return [];
-  const score=(intent==='clarification_answer'?10+Number(turn.id===latest?.id):0)+matches*10+(samePage&&current?4:0)+
+  const score=qualifier?0:(intent==='clarification_answer'?10+Number(turn.id===latest?.id):0)+(titleMatch?query.length:matches)*10+(samePage&&current?4:0)+
    (turn.note?.outcomeKinds?.some(o=>o.status==='pending'||o.status==='partial')&&intent==='continue_task'?2:0)+(pendingMatch?4:0);
   const summary:ReferenceCandidate={reference:turn.id,kind:collection?'collection':turn.note?.kind==='question'?'question':'turn',
    objectives:turn.note?.objectiveKinds??[],...(collection?{collectionKind:collection.kind}:{})};
   return [{turn,collection,score,summary}];
  }).reverse().sort((a,b)=>b.score-a.score).slice(0,MAX_CANDIDATES);
- if(!eligible.length&&intent==='reference_previous_item'&&!current&&!historic&&contextualOrdinal(input)&&/\bresults?\b/i.test(input)){
+ if(!qualifier&&!eligible.length&&intent==='reference_previous_item'&&!current&&!historic&&contextualOrdinal(input)&&/\bresults?\b/i.test(input)){
   // Expose choices, not a guessed winner, when independent result lists compete.
   const competing=new Map<string,typeof eligible[number]>();
   for(const turn of [...chat.turns].reverse()){
@@ -106,7 +189,7 @@ export function resolveWorkingContext(chat:WorkingChat,input:string,options:Work
    !(intent==='continue_task'&&options.taskReferences?.has(first.turn.id)&&options.taskReferences.get(first.turn.id)===options.taskReferences.get(other.turn.id))&&
    (!first.turn.note?.resourceId||first.turn.note.resourceId!==other.turn.note?.resourceId)&&
    (other.collection||first.collection?other.collection?.id!==first.collection?.id:
-    (other.turn.resumes??other.turn.id)!==(first.turn.resumes??first.turn.id))))
+    (historicalTarget||(other.turn.resumes??other.turn.id)!==(first.turn.resumes??first.turn.id)))))
   return {status:'ambiguous',intent,candidates};
  // A model may rank other eligible summaries, but not overrule explicit matching evidence.
  if(!user&&proposed&&proposed.score<first.score)return {status:'ambiguous',intent,candidates};
@@ -120,15 +203,15 @@ export function projectWorkingContext(resolution:WorkingContextResolution,provid
  return provider==='cloud'?cloudConversation(resolution.chat,resolution.collections):modelContext(resolution.chat);
 }
 
-function workingProjection(resolved:WorkingContextResolution){
+function workingProjection(resolved:WorkingContextResolution,minimal=false){
  const selected=resolved.status==='selected'?resolved:undefined;
- return {resolved,local:selected?modelContext(selected.chat):undefined,
+ return {resolved,local:selected&&!minimal?modelContext(selected.chat):undefined,
   continuity:selected?cloudConversation(selected.chat,selected.collections):undefined,
   collections:selected?.collections??[],question:selected?pendingQuestion(selected.chat):undefined,
-  sources:selected?chatSources(selected.chat):[]};
+  sources:selected&&!minimal?chatSources(selected.chat):[]};
 }
 export function scopedWorkingContext(chat:WorkingChat,input:string,options:WorkingContextOptions={}){
- return workingProjection(resolveWorkingContext(chat,input,options));
+ return workingProjection(resolveWorkingContext(chat,input,options),!!historicalCollectionQualifier(input));
 }
 
 export type ContextRelationshipReader=Pick<ContextJournal,'linksByTurn'|'linksByTask'|'listObjectives'|'receipts'>;
@@ -140,10 +223,13 @@ const executionRelation=new Set<TurnTaskRelation>(['originated','continued','cor
 export async function resolveRunTaskContext(chat:WorkingChat,input:string,options:WorkingContextOptions={},
  history?:()=>Promise<ContextRelationshipReader|undefined>){
  let initial=resolveWorkingContext(chat,input,options);
- if(!history||initial.intent==='new_task'||initial.intent==='undo_action')return workingProjection(initial);
+ const minimal=!!historicalCollectionQualifier(input);
+ const project=(resolved:WorkingContextResolution)=>workingProjection(resolved,minimal);
+ if(!history||initial.status==='none'&&initial.intent!=='continue_task'||initial.intent==='new_task'||initial.intent==='undo_action'||readResumeCommand(input)||
+    retainedSourceReadIntent(input)?.kind==='provenance')return project(initial);
  try{
   const repository=await history();
-  if(!repository)return workingProjection(initial);
+  if(!repository)return project(initial);
   const references=initial.intent==='continue_task'?chat.turns.map(t=>t.id):initial.candidates.map(c=>c.reference);
   const linksByTurn=new Map(await Promise.all(references.map(async turnId=>[turnId,(await repository.linksByTurn(chat.id,turnId)).filter(link=>link.turnId===turnId&&executionRelation.has(link.relation))] as const)));
   const taskReferences=new Map<string,string>();
@@ -159,10 +245,10 @@ export async function resolveRunTaskContext(chat:WorkingChat,input:string,option
    }
   }
   initial=resolveWorkingContext(chat,input,{...options,taskReferences,pendingReferences});
-  if(initial.status!=='selected')return workingProjection(initial);
+  if(initial.status!=='selected')return project(initial);
   const selectedLinks=linksByTurn.get(initial.turn.id)??[];
   const taskIds=[...new Set(selectedLinks.map(link=>link.taskId))];
-  if(taskIds.length!==1)return workingProjection(initial);
+  if(taskIds.length!==1)return project(initial);
   const scope={taskId:taskIds[0],conversationId:chat.id,turnId:initial.turn.id};
   const [links,objectives,receipts]=await Promise.all([
    repository.linksByTask(scope),repository.listObjectives(scope),repository.receipts(scope.taskId),
@@ -178,10 +264,10 @@ export async function resolveRunTaskContext(chat:WorkingChat,input:string,option
   const selectedTurnId=initial.turn.id;
   const matching=chat.turns.filter(turn=>linked.has(turn.id)&&turn.id!==selectedTurnId).slice(1-MAX_LINKED_TURNS);
   const allowed=new Set([...matching.map(t=>t.id),initial.turn.id]);
-  return workingProjection({...initial,chat:{id:chat.id,turns:chat.turns.filter(turn=>allowed.has(turn.id))}});
+  return project({...initial,chat:{id:chat.id,turns:chat.turns.filter(turn=>allowed.has(turn.id))}});
  }catch{
   // Disabled/corrupt durable history cannot grant authority or broaden the selection.
-  return workingProjection(initial);
+  return project(initial);
  }
 }
 

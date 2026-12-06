@@ -490,3 +490,198 @@ test('an inverse receipt requires a distinct linked verified original action',as
  expect(result).toMatchObject({noLink:true,wrongTask:true,wrongReceipt:true,status:'completed'});
  expect(result.reverse).toBe(result.original);
 });
+
+test('a corrected navigation can save a fresh downstream read proof without granting the later write',async({page})=>{
+ const result=await page.evaluate(async(moduleUrl)=>{
+  const {createIndexedJournal}=await import(moduleUrl);
+  const journal:ContextJournal=createIndexedJournal(indexedDB,'corrected-read-rebind');
+  const start={taskId:crypto.randomUUID(),conversationId:crypto.randomUUID(),turnId:crypto.randomUUID()};
+  const graph=[
+   {id:'o1',requirement:'navigate',dependsOn:[]},
+   {id:'o2',requirement:'summarize_page',dependsOn:['o1']},
+   {id:'o3',requirement:'draft',dependsOn:['o2']},
+  ];
+  await journal.begin(start);await journal.stageObjectives(start,graph);
+  await journal.bindReadOnlyIntent(start,'o2','1'.repeat(64));
+  const first={taskId:start.taskId,actionId:1,objectiveId:'o1',objectives:graph,operation:'navigate'};
+  await journal.record(start,{...first,phase:'dispatching'});
+  await journal.record(start,{...first,phase:'not_dispatched'});
+  await journal.finish(start,'partial');
+  const fixed={...start,turnId:crypto.randomUUID()};
+  await journal.linkTurn(fixed,'corrected');
+  await journal.reviseObjectives(fixed,{expectedRevision:1,objectives:graph,changedObjectiveIds:['o1']});
+  const retry={...first,actionId:2,objectiveRevision:2};
+  await journal.record(fixed,{...retry,phase:'dispatching'});
+  await journal.record(fixed,{...retry,phase:'verified',objectiveVerified:true});
+  await journal.bindReadOnlyIntent(fixed,'o2','2'.repeat(64));
+  await journal.finish(fixed,'partial');
+  const oldDenied=await journal.beginReadOnlyContinuation(start.taskId,crypto.randomUUID(),'summarize_page','1'.repeat(64)).then(()=>false,()=>true);
+  const history=(await journal.recentInterrupted()).find(row=>row.taskId===start.taskId)!;
+  const {requirement,...selected}=history.readOnlyContinuation!;
+  const pin={...selected,conversationId:history.conversationId};
+  const claimWith=(expect:typeof pin)=>journal.beginReadOnlyContinuation(start.taskId,crypto.randomUUID(),'summarize_page','2'.repeat(64),expect);
+  const staleDenied=await Promise.all([
+   {...pin,objectiveRevision:1},
+   {...pin,activeTurnId:start.turnId},
+   {...pin,conversationId:crypto.randomUUID()},
+   {...pin,objectiveId:'o3'},
+  ].map(stale=>claimWith(stale).then(()=>false,()=>true)));
+  const claim=await claimWith(pin);
+  const read={taskId:start.taskId,actionId:3,objectiveId:claim.objectiveId,objectiveRevision:claim.objectiveRevision,
+   objectives:graph,operation:'page_summary'};
+  const draftDenied=await journal.record(claim.scope,{...read,operation:'draft',objectiveId:'o3',phase:'dispatching'}).then(()=>false,()=>true);
+  await journal.record(claim.scope,{...read,phase:'dispatching'});
+  await journal.record(claim.scope,{...read,phase:'verified',objectiveVerified:true});
+  await journal.finish(claim.scope,'partial');
+  return {oldDenied,staleDenied,draftDenied,rev:claim.objectiveRevision,prior:claim.verifiedObjectiveIds,
+   selected:{requirement,revision:pin.objectiveRevision,scopeMatches:pin.activeTurnId===fixed.turnId&&pin.conversationId===fixed.conversationId},
+   receipts:(await journal.receipts(start.taskId)).map(({operation})=>operation)};
+ },journalModule);
+ expect(result).toEqual({oldDenied:true,staleDenied:[true,true,true,true],draftDenied:true,rev:2,prior:['o1'],selected:{requirement:'summarize_page',revision:2,scopeMatches:true},receipts:['navigate','page_summary']});
+});
+
+test('a protected three-read chain cannot skip, substitute, or replay a saved objective',async({page})=>{
+ const result=await page.evaluate(async(moduleUrl)=>{
+  const {createIndexedJournal}=await import(moduleUrl);
+  const journal:ContextJournal=createIndexedJournal(indexedDB,'successive-read-pins');
+  const origin={taskId:crypto.randomUUID(),conversationId:crypto.randomUUID(),turnId:crypto.randomUUID()};
+  const graph=[{id:'o1',requirement:'navigate',dependsOn:[]},
+   {id:'o2',requirement:'summarize_page',dependsOn:['o1']},
+   {id:'o3',requirement:'summarize_page',dependsOn:['o2']},
+   {id:'o4',requirement:'summarize_page',dependsOn:['o3']}];
+  const denied=(p:Promise<unknown>)=>p.then(()=>false,()=>true);
+  await journal.begin(origin);
+  await journal.stageObjectives(origin,graph);
+  for(const n of [2,3,4])await journal.bindReadOnlyIntent(origin,'o'+n,String(n).repeat(64));
+  const first={taskId:origin.taskId,objectiveId:'o1',objectiveRevision:1,actionId:1,operation:'navigate',objectives:graph};
+  await journal.record(origin,{...first,phase:'dispatching'});
+  await journal.record(origin,{...first,phase:'verified',objectiveVerified:true});
+  await journal.finish(origin,'partial');
+  let active=origin;
+  const claim=(n:number,pin=n,scope=active)=>journal.beginReadOnlyContinuation(origin.taskId,crypto.randomUUID(),'summarize_page',
+   String(pin).repeat(64),{conversationId:scope.conversationId,activeTurnId:scope.turnId,objectiveId:'o'+n,objectiveRevision:1});
+  const rejected=[await denied(claim(3)),await denied(claim(2,4))];
+  const progression=[];
+  for(const n of [2,3,4]){
+   const read=await claim(n);
+   if(n!==2)rejected.push(await denied(claim(n,n,origin)));
+   const action={taskId:origin.taskId,objectiveId:read.objectiveId,objectiveRevision:read.objectiveRevision,
+    actionId:read.previousActionId+1,operation:'page_summary',objectives:graph};
+   await journal.record(read.scope,{...action,phase:'dispatching'});
+   await journal.record(read.scope,{...action,phase:'verified',objectiveVerified:true});
+   await journal.finish(read.scope,'completed');
+   const status=(await journal.recent(origin.conversationId))[0]?.status;
+   progression.push({id:read.objectiveId,prior:read.verifiedObjectiveIds,status});
+   active=read.scope;
+  }
+  rejected.push(await denied(claim(4)));
+  return {rejected,progression,operations:(await journal.receipts(origin.taskId)).map(row=>row.operation)};
+ },journalModule);
+ expect(result).toEqual({rejected:[true,true,true,true,true],progression:[
+  {id:'o2',prior:['o1'],status:'partial'},{id:'o3',prior:['o1','o2'],status:'partial'},
+  {id:'o4',prior:['o1','o2','o3'],status:'completed'},
+ ],operations:['navigate','page_summary','page_summary','page_summary']});
+});
+
+test('exact active-turn read pins disambiguate ready siblings without authorizing a pending effect',async({page})=>{
+ const result=await page.evaluate(async(moduleUrl)=>{
+  const {createIndexedJournal}=await import(moduleUrl);
+  const journal:ContextJournal=createIndexedJournal(indexedDB,'independent-read-pins');
+  const origin={taskId:crypto.randomUUID(),conversationId:crypto.randomUUID(),turnId:crypto.randomUUID()};
+  const graph=[
+   {id:'o1',requirement:'navigate',dependsOn:[]},
+   {id:'o2',requirement:'summarize_page',dependsOn:['o1']},
+   {id:'o3',requirement:'summarize_page',dependsOn:['o1']},
+   {id:'o4',requirement:'send_prompt',dependsOn:['o3']},
+  ];
+  const denied=(p:Promise<unknown>)=>p.then(()=>false,()=>true);
+  await journal.begin(origin);
+  await journal.stageObjectives(origin,graph);
+  await journal.bindReadOnlyIntent(origin,'o2','2'.repeat(64));
+  await journal.bindReadOnlyIntent(origin,'o3','3'.repeat(64));
+  const navigate={taskId:origin.taskId,objectiveId:'o1',actionId:1,operation:'navigate',objectives:graph};
+  await journal.record(origin,{...navigate,phase:'dispatching'});
+  await journal.record(origin,{...navigate,phase:'verified',objectiveVerified:true});
+  await journal.finish(origin,'partial');
+  const claim=(fingerprint:string,pin?:{conversationId:string;activeTurnId:string;objectiveId:string;objectiveRevision:number})=>
+   journal.beginReadOnlyContinuation(origin.taskId,crypto.randomUUID(),'summarize_page',fingerprint.repeat(64),pin);
+  const pin={conversationId:origin.conversationId,activeTurnId:origin.turnId,objectiveId:'o2',objectiveRevision:1};
+  const refused=await Promise.all([
+   denied(claim('2')),denied(claim('3',pin)),denied(claim('2',{...pin,objectiveId:'o4'})),
+   denied(claim('2',{...pin,objectiveRevision:2})),denied(claim('2',{...pin,conversationId:crypto.randomUUID()})),
+  ]);
+  const read=await claim('2',pin);
+  const finishRead={taskId:origin.taskId,objectiveId:read.objectiveId,objectiveRevision:read.objectiveRevision,
+   actionId:read.previousActionId+1,operation:'page_summary',objectives:graph};
+  const sendDenied=await denied(journal.record(read.scope,{...finishRead,objectiveId:'o4',operation:'send_prompt',phase:'dispatching'}));
+  await journal.record(read.scope,{...finishRead,phase:'dispatching'});
+  await journal.record(read.scope,{...finishRead,phase:'verified',objectiveVerified:true});
+  await journal.finish(read.scope,'partial');
+  const staleDenied=await denied(claim('3',{...pin,objectiveId:'o3'}));
+  const next=await claim('3',{...pin,activeTurnId:read.scope.turnId,objectiveId:'o3'});
+  return {refused,sendDenied,staleDenied,prior:next.verifiedObjectiveIds,target:next.objectiveId,
+   receipts:(await journal.receipts(origin.taskId)).map(row=>row.operation)};
+ },journalModule);
+ expect(result).toEqual({refused:[true,true,true,true,true],sendDenied:true,staleDenied:true,prior:['o1','o2'],target:'o3',
+  receipts:['navigate','page_summary']});
+});
+
+test('reclaims an interrupted pre-dispatch read only with exact live-document proof and verified ancestor receipts',async({page})=>{
+ const name='interrupted-preflight-read';
+ const first=await page.evaluate(async({url,name})=>{
+  const {createIndexedJournal}=await import(url);
+  const journal:ContextJournal=createIndexedJournal(indexedDB,name);
+  const graph=[
+   {id:'o1',requirement:'navigate',dependsOn:[]},
+   {id:'o2',requirement:'summarize_page',dependsOn:['o1']},
+   {id:'o3',requirement:'tab',dependsOn:['o1']},
+  ];
+  const sessions=[];
+  for(const mode of ['safe','pending','missing-receipt']){
+   const scope={taskId:crypto.randomUUID(),conversationId:crypto.randomUUID(),turnId:crypto.randomUUID()};
+   await journal.begin(scope);await journal.stageObjectives(scope,graph);
+   const dispatch={taskId:scope.taskId,actionId:1,objectiveId:'o1',operation:'navigate',objectives:graph};
+   await journal.record(scope,{...dispatch,phase:'dispatching'});
+   await journal.record(scope,{...dispatch,phase:'verified',objectiveVerified:true});
+   await journal.bindReadOnlyIntent(scope,'o2',{fingerprint:'1'.repeat(64),restart:{epoch:'2'.repeat(64),fingerprint:'3'.repeat(64)}});
+   if(mode==='pending')await journal.record(scope,{...dispatch,actionId:2,objectiveId:'o3',operation:'tab',phase:'dispatching'});
+   if(mode==='missing-receipt'){
+    const open=indexedDB.open(name);
+    const db=await new Promise<IDBDatabase>((resolve,reject)=>{open.onsuccess=()=>resolve(open.result);open.onerror=()=>reject(open.error)});
+    try{
+     const tx=db.transaction('actionReceipts','readwrite');
+     tx.objectStore('actionReceipts').delete(scope.taskId+':1');
+     await new Promise<void>((resolve,reject)=>{tx.oncomplete=()=>resolve();tx.onerror=()=>reject(tx.error)});
+    }finally{db.close()}
+   }
+   // No terminal status: the pane was interrupted after the checkpoint and
+   // before dispatch of its pending read.
+   sessions.push(scope);
+  }
+  return {sessions,graph};
+ },{url:journalModule,name});
+ await page.reload();
+ const result=await page.evaluate(async({url,name,first})=>{
+  const {createIndexedJournal}=await import(url);
+  const journal:ContextJournal=createIndexedJournal(indexedDB,name);
+  const [safe,pending,missing]=first.sessions;
+  const denied=(p:Promise<unknown>)=>p.then(()=>false,()=>true);
+  const claim=(scope:typeof safe,live=true,pinned=true)=>journal.beginReadOnlyContinuation(scope.taskId,crypto.randomUUID(),'summarize_page',
+   live?'1'.repeat(64):{fingerprint:'5'.repeat(64),restart:{epoch:'4'.repeat(64),fingerprint:'3'.repeat(64)}},
+   pinned?{conversationId:scope.conversationId,activeTurnId:scope.turnId,objectiveId:'o2',objectiveRevision:1}:undefined);
+  const refused=await Promise.all([denied(claim(safe,false)),denied(claim(safe,true,false)),denied(claim(pending)),denied(claim(missing))]);
+  const visible=(await journal.recentInterrupted()).find(row=>row.taskId===safe.taskId);
+  const resumed=await claim(safe);
+  const staleDenied=await denied(claim(safe));
+  const effect={taskId:safe.taskId,actionId:2,objectiveId:'o2',objectiveRevision:1,operation:'page_summary',objectives:first.graph};
+  const tabDenied=await denied(journal.record(resumed.scope,{...effect,objectiveId:'o3',operation:'tab',phase:'dispatching'}));
+  await journal.record(resumed.scope,{...effect,phase:'dispatching'});
+  await journal.record(resumed.scope,{...effect,phase:'verified',objectiveVerified:true});
+  await journal.finish(resumed.scope,'completed');
+  return {refused,staleDenied,tabDenied,genericHistoryOffered:!!visible?.readOnlyContinuation,
+   verified:resumed.verifiedObjectiveIds,status:(await journal.recent(safe.conversationId)).find(task=>task.id===safe.taskId)?.status,
+   receipts:(await journal.receipts(safe.taskId)).map(row=>row.operation)};
+ },{url:journalModule,name,first});
+ expect(result).toEqual({refused:[true,true,true,true],staleDenied:true,tabDenied:true,genericHistoryOffered:false,
+  verified:['o1'],status:'partial',receipts:['navigate','page_summary']});
+});

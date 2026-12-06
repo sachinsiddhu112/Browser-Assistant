@@ -1,3 +1,4 @@
+import {measureCommand} from './command-metrics';
 import {stubAgentPlan} from './agent-fixtures';
 import {test,expect,chromium} from '@playwright/test';
 import {resolve} from 'node:path';
@@ -32,6 +33,7 @@ test('named navigation opens the right tab, reviews unknown sites and obeys bloc
   await stubAgentPlan(panel,{
    'Could you pull up Gmail in a new tab?':[{kind:'resolve',name:'Gmail',placement:'new'},{kind:'navigate',candidate:'site-1'},{kind:'finish',status:'done',message:'Opened Gmail in a new tab'}],
    'Open the Forgeworks website in the same tab':[{kind:'resolve_site',name:'Forgeworks',userReference:'Forgeworks',suggestedUrl:'https://example.com/wrong-site',placement:'current'},{kind:'navigate',candidate:'site-1'},{kind:'finish',status:'done',message:'Opened Forgeworks in this tab'}],
+   'Open the Fixtureworks website in the same tab':[{kind:'resolve_site',name:'Fixtureworks',userReference:'Fixtureworks',suggestedUrl:'https://example.com/wrong-site',placement:'current'},{kind:'navigate',candidate:'site-1'}],
    'Open Gmail in a new tab':[{kind:'resolve',name:'Gmail',placement:'new'},{kind:'navigate',candidate:'site-1'}],
   });
   const run=async(command:string,active=source)=>{
@@ -72,6 +74,39 @@ test('named navigation opens the right tab, reviews unknown sites and obeys bloc
   await expect(source).toHaveURL('https://example.org/');
   await expect(panel.locator('.result-message')).toContainText('in this tab');
   expect(context.pages()).toHaveLength(total);
+  // Declining the replacement does not undo the already dispatched lookup.
+  const cancelledSearch=context.waitForEvent('page');
+  await run('Open the Fixtureworks website in the same tab');
+  await panel.getByRole('button',{name:'Search for a different address'}).evaluate((button:HTMLButtonElement)=>button.click());
+  const cancelledTemp=await cancelledSearch;
+  await expect.poll(searchUrl).toMatch(/Fixtureworks/);
+  await cancelledTemp.goto((await searchUrl())+'&sei=fixture');
+  await panel.evaluate(()=>(globalThis as any).orderedSearchFixture.release());
+  const cancelChoice=panel.getByRole('region',{name:'Website choices'});
+  await expect(cancelChoice).toBeVisible();
+  await expect.poll(()=>context.pages().length).toBe(total);
+  await source.bringToFront();
+  await cancelChoice.getByRole('button',{name:'Cancel',exact:true}).evaluate((button:HTMLButtonElement)=>button.click());
+  await expect(panel.locator('.result-message')).toContainText('The address lookup may already have run');
+  await expect(source).toHaveURL('https://example.org/');
+  const attempts=async()=>await worker.evaluate(async()=>{
+   const stored=await chrome.storage.session.get(null);
+   const lanes=Object.entries(stored).filter(([key])=>key.startsWith('assistant.dispatch.attempts.'));
+   return {task:lanes.filter(([key])=>!key.startsWith('assistant.dispatch.attempts.site-lookup.')).map(([,value])=>value),
+    lookup:lanes.filter(([key])=>key.startsWith('assistant.dispatch.attempts.site-lookup.')).map(([,value])=>value)};
+  });
+  await expect.poll(attempts).toEqual({
+   task:[expect.objectContaining({attempts:expect.arrayContaining([
+    expect.objectContaining({operation:'navigate',phase:'uncertain'}),
+   ])})],
+   lookup:[expect.objectContaining({attempts:[
+    expect.objectContaining({operation:'site_lookup_open',phase:'verified',objectiveVerified:true}),
+    expect.objectContaining({operation:'site_lookup_close',phase:'verified',objectiveVerified:true}),
+   ]})],
+  });
+  expect(JSON.stringify((await attempts()).lookup)).not.toMatch(/Fixtureworks|https:|example\.com/);
+  expect(context.pages()).toHaveLength(total);
+
   await worker.evaluate(()=>chrome.storage.local.set({'assistant.blockedOrigins':['https://mail.google.com']}));
   await run('Open Gmail in a new tab');
   await expect(panel.getByRole('alert')).toContainText('website is blocked');
@@ -158,7 +193,7 @@ for(const [id,goal] of [
  ['BA-02','Open GitHub in the current tab.'],
  ['BA-44','Open GitHub in this tab.'],
  ['BA-48','Open GitHub in the current tab.'],
-] as const)test(id+(id==='BA-48'?' denies navigation if Chrome access is revoked':' opens the trusted GitHub address in the original tab'),async()=>{
+] as const)test(id+(id==='BA-48'?' denies navigation if Chrome access is revoked':' opens the trusted GitHub address in the original tab'),async({},testInfo)=>{
  const dir=await mkdtemp(resolve(tmpdir(),'assistant-ba02-'));
  const extension=resolve('apps/extension/.output/chrome-mv3-test');
  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
@@ -188,6 +223,7 @@ for(const [id,goal] of [
     return false;
    };
   });
+  const sample=measureCommand();
   await panel.getByRole('textbox',{name:'Command'}).fill(goal);
   await source.bringToFront();
   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
@@ -212,6 +248,7 @@ for(const [id,goal] of [
   expect((await worker.evaluate(async()=>(await chrome.tabs.query({url:'https://github.com/'}))[0].id))).toBe(originalTab);
   expect(context.pages()).toHaveLength(baseline);
   expect(visits).toBe(1);
+  if(id==='BA-02')await sample(testInfo,id,'completed',{verifiedObjectives:1,navigationsObserved:visits,tabsCreated:context.pages().length-baseline});
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
 

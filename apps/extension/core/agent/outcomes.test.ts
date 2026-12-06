@@ -93,3 +93,28 @@ it('a historical receipt cannot satisfy transitive dependencies when an upstream
  expect(report.objectives[1].evidence).toEqual(receipt);
  expect(report.verified).toBe(0);
 });
+
+it('normalizes unverified dependency claims even in a direct completion report',()=>{
+ const rows:import('./outcomes').ObjectiveOutcome[]=[
+  {id:'o1',label:'Original read',requirement:'item_identity_matches',dependsOn:[],mandatory:true,status:'verified',revision:2,checks:1,evidence:{kind:'read',revision:1,attempt:1}},
+  {id:'o2',label:'Dependent action',requirement:'submission_confirmed',dependsOn:['o1'],mandatory:true,status:'verified',revision:1,checks:1,evidence:{kind:'action',actionId:2,observationId:'opaque'}},
+ ];
+ const report=outcomeReport(rows);
+ expect(report.verified).toBe(0);
+ expect(report.objectives[1].status).toBe('invalidated');
+ expect(report.objectives[1].evidence).toEqual(rows[1].evidence);
+ expect(report.status).not.toBe('completed');
+});
+
+it('labels missing or stale receipts as uncertain and keeps independent verified work',()=>{
+ const base={label:'Read',requirement:'observed_page_summarized' as const,dependsOn:[],mandatory:true,
+  status:'verified' as const,revision:2,checks:1};
+ const report=outcomeReport([
+  {...base,id:'o1',evidence:{kind:'read',revision:1,attempt:1}},
+  {...base,id:'o2',evidence:{kind:'read',revision:2,attempt:1}},
+  {...base,id:'o3',dependsOn:['o1'],evidence:{kind:'action',actionId:2,observationId:'observation'}},
+ ]);
+ expect(report).toMatchObject({status:'uncertain',verified:1,required:3});
+ expect(report.objectives.map(row=>row.status)).toEqual(['uncertain','verified','invalidated']);
+ expect(outcomeReport(report.objectives,true)).toMatchObject({status:'accepted_by_user',verified:1,required:3});
+});

@@ -18,3 +18,6 @@ export const OverlayMessage = z.object({type:z.literal('SHOW_OVERLAY')}).strict(
 export * from './agent';
 
 export * from './objective-plan';
+
+export * from './intent';
+export * from './objective-outputs';

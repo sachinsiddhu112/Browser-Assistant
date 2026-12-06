@@ -1,6 +1,9 @@
-import type {AgentContext,AgentDecision} from '@browser-assistant/shared';
+import {correctedReadChain} from '../context/read-only-continuation';
+import {SECTION_LINK_OPERATION,ZOOM_SETTINGS_OPERATION,MEDIA_NAVIGATION_OPERATION} from '../context/contracts';
+import {BrowserResourceOutput,SubmissionReceipt,type SubmittedTurnEvidence,type AgentContext,type AgentDecision,type VerifiedObjectiveOutput} from '@browser-assistant/shared';
+import {ObjectiveOutputStore,type ObjectiveResourceRole,matchesReadOutputCriteria,requiresSameReadSource,sameReadSource,matchesAllocatedTab} from './objective-output-store';
 import {ExecutableToolRegistry,type ToolHandlers,type ToolOutcome as Outcome,type NavigationCorrection} from './tool-registry';
-import type {BoundObjective} from './objective-authority';
+import {objectiveInputs,type BoundObjective} from './objective-authority';
 import type {PublicSearchAuthority} from './search-authority';
 import type {JournalEvent} from '../context/contracts';
 
@@ -8,16 +11,19 @@ import {capabilityRegistry,verifiesCapability} from './capabilities';
 import {authorizedTabPlan,type TabObjective} from './browser-objectives';
 import {TaskState} from './task-state';
 import {BrowserPreflightFailure,classifyBrowserPreflight,RecoveryBudget} from './recovery';
-import {PlannerFailure,type Diagnostic,type PlannerProvider} from './diagnostics';
+import {PlannerFailure,type Diagnostic,type InferenceReason,type PlannerProvider} from './diagnostics';
+import type {VisibleApplicationReview} from '../private-mail';
 import type {ChatNote} from '../working-chat';
-import {evaluateOutcomes,outcomeReport,type OutcomeCheck,type OutcomeDefinition,type ObjectiveRequirement,
+import {evaluateOutcomes,outcomeReport,type OutcomeCheck,type PromptResponseCheck,type OutcomeDefinition,type ObjectiveRequirement,
  type TaskOutcomeReport,type ObjectiveOutcome} from './outcomes';
 
 export class InvalidAgentDecision extends Error {}
+export type AuxiliaryDispatch='verified'|'not_dispatched'|'uncertain';
+export type DiscoveryScroll=(dispatch:()=>Promise<AuxiliaryDispatch>,kind?:'catalog_page')=>Promise<AuxiliaryDispatch>;
 type ListRead={observationId:string;titles:readonly string[];positions?:readonly number[];collection?:ChatNote['collection']};
 type ListVerification={
  expectedCount:number;requiresSearch:boolean;
- verify(observation:AgentContext['observation'],signal:AbortSignal):Promise<ListRead|undefined>;
+ verify(observation:AgentContext['observation'],signal:AbortSignal,scroll:DiscoveryScroll):Promise<ListRead|undefined>;
  /** Trusted adapter must rebind to the original document and only read: no scroll or provider call. */
  recheck?(signal:AbortSignal):Promise<ListRead|undefined>;
 };
@@ -48,29 +54,42 @@ type Input={
  initialSequence?:number;
  stageObjectives?(objectives:JournalEvent['objectives']):Promise<void>;
  journal?(event:JournalEvent):Promise<void>;
- journalCorrection?(event:JournalEvent,taskStatus?:'completed'|'partial'|'uncertain'|'blocked'):Promise<void>;
+ journalCorrection?(event:JournalEvent,taskStatus?:'completed'|'partial'|'uncertain'|'blocked',readPage?:CorrectedPageOutput):Promise<void>;
+ captureCorrectedPage?(signal:AbortSignal):Promise<Extract<BrowserResourceOutput,{outputKey:'page'}>|undefined>;
  /** Read-only, document-bound post-send observation. Never dispatches or retries a browser write. */
- verifyPromptResponse?(signal:AbortSignal):Promise<OutcomeCheck>;
+ captureSubmissionEvidence?():SubmittedTurnEvidence|undefined;
+ verifyPromptResponse?(signal:AbortSignal,submission?:SubmissionReceipt):Promise<PromptResponseCheck>;
  reconcileSubmission?(signal:AbortSignal):Promise<OutcomeCheck & {observationId?:string}>;
  listOutcome?:ListVerification;
  summaryFailureMessage?():string|undefined;
  retrySummary?(signal:AbortSignal):Promise<{summary:string;observationId:string}|undefined>;
- summarizePage?(observation:AgentContext['observation'],signal:AbortSignal):Promise<string|undefined>;
+ summarizePage?(observation:AgentContext['observation'],signal:AbortSignal,scroll:DiscoveryScroll):Promise<string|undefined>;
+ /** Local, trusted read may bind one eligible section navigation candidate. */
+ prepareSectionNavigation?(observation:AgentContext['observation'],signal:AbortSignal):Promise<string|undefined>;
  tabObjective?:TabObjective;
  standaloneNavigation?:boolean;
  modelObjectives?:readonly BoundObjective[];
- focus?(objective:BoundObjective|undefined,active?:{id:string;requirement:string}):void|Promise<void>;
+ captureResourceOutput?(kind:BrowserResourceOutput['outputKey'],browserTabId?:number,readObservationId?:string):Promise<BrowserResourceOutput|undefined>;
+ discoverMore?(observation:AgentContext['observation'],signal:AbortSignal,
+  dispatch:DiscoveryScroll):Promise<AuxiliaryDispatch|undefined>;
+ validateResourceOutput?(output:VerifiedObjectiveOutput,consumerId:string,role:ObjectiveResourceRole):Promise<boolean>;
+ focus?(objective:BoundObjective|undefined,active?:{id:string;requirement:string},dependencyOutput?:VerifiedObjectiveOutput,
+  inputs?:readonly VerifiedObjectiveOutput[],deferredReadPending?:boolean):void|Promise<void>;
  actualProvider?():PlannerProvider;
  authorizedSearch?:PublicSearchAuthority;
  requiredNavigation?:boolean;
- mailApplications?(signal:AbortSignal):Promise<{message:string;complete:boolean;verified:boolean}>;
+ mailApplications?(signal:AbortSignal,advance:(dispatch:()=>Promise<MailPageDispatch>,kind?:MailDispatchKind)=>Promise<MailPageDispatch>):Promise<{message:string;complete:boolean;verified:boolean;visibleReview?:VisibleApplicationReview}>;
  navigationPlacement?:'new'|'current';
- deterministicPlan?(context:AgentContext):AgentDecision|undefined;
+ composer?(objective:BoundObjective|undefined):{literal?:string;verifiedDraft:boolean}|undefined;
+ deterministicPlan?(context:AgentContext):AgentDecision|undefined|Promise<AgentDecision|undefined>;
+ ordinalDiscovery?:boolean;
  contextualAction?:'open_link'|'play_media';
  contextualFailure?():{message:string;code:Diagnostic['code']}|undefined;
  navigationTargets?:readonly string[];
  candidates():AgentContext['candidates'];
- decide(context:AgentContext,signal:AbortSignal):Promise<AgentDecision>;
+ decide(context:AgentContext,signal:AbortSignal,reason:InferenceReason):Promise<AgentDecision>;
+ preparePlayback?(decision:Extract<AgentDecision,{kind:'play_media'}>,dispatch:(effect:()=>Promise<AuxiliaryDispatch>)=>Promise<AuxiliaryDispatch>):Promise<Outcome|undefined>;
+ prepareZoom?(decision:Extract<AgentDecision,{kind:'tab'}>,dispatch:(effect:()=>Promise<AuxiliaryDispatch>)=>Promise<AuxiliaryDispatch>):Promise<Outcome|undefined>;
  tools:ToolHandlers;
  progress(message:string):void;
  provider?:PlannerProvider;
@@ -82,10 +101,13 @@ type Input={
 type OutcomeContinuation={message:string;outcome:TaskOutcomeReport;collection?:ChatNote['collection'];recheckOutcome?:RecheckOutcome;reconcileOutcome?:RecheckOutcome};
 export type RecheckOutcome=(signal:AbortSignal)=>Promise<OutcomeContinuation>;
 export type CorrectOutcome=(objectiveIds:readonly string[],signal:AbortSignal)=>Promise<OutcomeContinuation>;
+type MailDispatchKind='mail_page_advance'|'mail_native_search';
+type MailPageDispatch='verified'|'not_dispatched'|'uncertain';
+type CorrectedPageOutput=Extract<VerifiedObjectiveOutput,{outputKey:'page'}>;
 export type AgentRunResult=
  |{kind:'handoff';message?:never}
- |{kind:'result';message:string;private?:true;outcome?:TaskOutcomeReport;collection?:ChatNote['collection'];recheckOutcome?:RecheckOutcome;reconcileOutcome?:RecheckOutcome;correctOutcome?:CorrectOutcome}
- |{kind:'question';message:string;mail?:NonNullable<ChatNote['mail']>;page?:NonNullable<ChatNote['page']>};
+ |{kind:'result';message:string;private?:true;visibleReview?:VisibleApplicationReview;outcome?:TaskOutcomeReport;collection?:ChatNote['collection'];recheckOutcome?:RecheckOutcome;reconcileOutcome?:RecheckOutcome;correctOutcome?:CorrectOutcome}
+ |{kind:'question';message:string;outcome?:TaskOutcomeReport;mail?:NonNullable<ChatNote['mail']>;page?:NonNullable<ChatNote['page']>};
 export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
  const tools=new ExecutableToolRegistry(input.tools);
  const tabPlan=input.modelObjectives?.length?input.modelObjectives.flatMap(o=>o.authority.kind==='tab'?[{operation:o.authority.operation,count:1}]:[]):input.tabObjective?[input.tabObjective]:authorizedTabPlan(input.goal);
@@ -96,16 +118,87 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
  const approvedTabSteps=tabPlan.flatMap(({operation,count})=>Array<TabObjective['operation']>(count).fill(operation));
  const history:AgentContext['history']=[];
  const performed=new Set<string>();
- const state=new TaskState(input.goal,input.navigationTargets,{tabPlan,modelObjectives:input.modelObjectives,authorizedSearch:input.authorizedSearch,standaloneNavigation:input.standaloneNavigation,requiredNavigation:input.requiredNavigation,mailApplications:!!input.mailApplications,list:input.listOutcome,contextualAction:input.contextualAction});
+ const outputTaskId=input.taskId??crypto.randomUUID();
+ let outputs:ObjectiveOutputStore;
+ try{outputs=new ObjectiveOutputStore(outputTaskId,input.modelObjectives??[])}
+ catch{
+  input.diagnostic?.({provider:'deterministic',action:'plan',stage:'validation',verification:'stopped',recovery:0,
+   sideEffect:'none',code:'OUTCOME_UNVERIFIED',terminalReason:'blocked'});
+  return {kind:'result',message:'The proposed objective graph was invalid. No browser action ran.'};
+ }
+ const state=new TaskState(input.goal,input.navigationTargets,{tabPlan,ordinalDiscovery:input.ordinalDiscovery,modelObjectives:input.modelObjectives,authorizedSearch:input.authorizedSearch,standaloneNavigation:input.standaloneNavigation,requiredNavigation:input.requiredNavigation,mailApplications:!!input.mailApplications,list:input.listOutcome,contextualAction:input.contextualAction});
+ const verifiedIds=()=>new Set(state.objectives.filter(o=>o.status==='verified').map(o=>o.id));
+ const invalidateCorrection=(id:string)=>{
+  if(!input.modelObjectives?.some(o=>o.id===id))return;
+  for(const affected of outputs.invalidate(id,(outputs.revision(id)??1)+1)){
+   const revision=outputs.revision(affected);
+   if(affected===id)outcomeOverrides.set(id,{...outcomeOverrides.get(id),revision});
+   else outcomeOverrides.set(affected,{status:'invalidated',revision,checks:0,code:'DEPENDENCY_INVALIDATED',evidence:undefined,retryEligible:undefined});
+  }
+ };
  const budget=new RecoveryBudget();
  let draftPending=false,sent=false,lastDraftStale=false,actions=0,sequence=input.initialSequence??0;
+ // A missed read can relax ordering only for explicitly separate reads
+ // on its already-verified page, never for an effect later in the plan.
+ let independentReadGate:{nextId?:string;pageProducer:string;pageRevision:number}|undefined;
+ const independentOnPage=(step:BoundObjective|undefined,producer:string,revision:number)=>{
+  if(!step||step.requirement!=='summarize_page'||
+     (step.authority.kind!=='page_discovery'&&step.authority.kind!=='summary'))return false;
+  const inputs=objectiveInputs(step);
+  return inputs.length===1&&inputs[0].outputKey==='page'&&inputs[0].objectiveId===producer&&inputs[0].revision===revision&&
+   step.dependsOn.length===1&&step.dependsOn[0]===producer;
+ };
  let displayList:{message:string;collection?:ChatNote['collection']}|undefined;
- let deterministic=false;
+ const startedAt=performance.now();
+ const elapsed=(since:number)=>Math.max(0,Math.round(performance.now()-since));
+ let deterministic=false,providerDecisions=0,deterministicDecisions=0;
  let correlationId:string|undefined,listReadAttempts=0;
  let lastListObservationId:string|undefined;
  const outcomeOverrides=new Map<string,Partial<ObjectiveOutcome>>();
- const emit=(event:Omit<Diagnostic,'provider'|'recovery'>)=>input.diagnostic?.({provider:deterministic?'deterministic':input.actualProvider?.()??input.provider??'on-device',
-  recovery:budget.total,taskId:input.taskId,actionId:sequence,objective:state.active??state.objective,objectiveId:state.current?.id,...event});
+ const emit=(event:Omit<Diagnostic,'provider'|'recovery'>,provider?:PlannerProvider)=>{
+  const id=event.objectiveId??state.current?.id;
+  input.diagnostic?.({provider:provider??(deterministic?'deterministic':input.actualProvider?.()??input.provider??'on-device'),
+   ...(event.stage==='authorization'&&event.verification==='stopped'?{authorization:'blocked' as const}:
+    event.dispatchState==='dispatching'?{authorization:'admitted' as const}:{}),
+   recovery:budget.total,taskId:input.taskId,actionId:sequence,objective:state.active??state.objective,objectiveId:id,
+   ...(id?{objectiveRevision:outcomeOverrides.get(id)?.revision??1}:{}),providerDecisions,deterministicDecisions,...event});
+ };
+ // Nested DOM effects have their own action IDs. A verified scroll is not
+ // evidence that the list or summary itself was verified.
+ const scrollCounts=new Map<string,number>();
+ let uncertainScroll:string|undefined;
+ const discoveryScroll=(objectiveId:string,loadMore=false):DiscoveryScroll=>async (dispatch,kind)=>{
+  if(!input.journal||!input.taskId||independentReadGate||uncertainScroll||state.current?.id!==objectiveId||kind&&!loadMore||
+    (loadMore?state.active!=='open_link':state.active!=='list_items'&&state.active!=='summarize_page')||
+    (scrollCounts.get(objectiveId)??0)>=(loadMore?1:2))
+   return 'not_dispatched';
+  input.signal.throwIfAborted();
+  scrollCounts.set(objectiveId,(scrollCounts.get(objectiveId)??0)+1);
+  const action=kind==='catalog_page'?'navigate' as const:loadMore?'expand' as const:'scroll' as const;
+  const event={taskId:input.taskId,actionId:++sequence,objectiveId,operation:kind==='catalog_page'?'navigate' as const:loadMore?'expand' as const:'discovery_scroll' as const,
+   objectives:state.objectives.map(({id,requirement,dependsOn})=>({id,requirement,dependsOn}))};
+  await input.journal({...event,phase:'dispatching'});
+  const discoveryKind=kind==='catalog_page'?'catalog_page':loadMore?'load_more':'scroll';
+  emit({action,stage:'execution',dispatchState:'dispatching',verification:'not_attempted',discoveryKind},'deterministic');
+  let phase:AuxiliaryDispatch='not_dispatched';
+  let invocationStarted:number|undefined,invocationMs:number|undefined;
+  try{
+   await input.checkpoint({history,inFlight:true});
+   input.signal.throwIfAborted();
+   phase='uncertain';
+   invocationStarted=performance.now();
+   try{phase=await dispatch()}finally{invocationMs=elapsed(invocationStarted)}
+  }finally{
+   if(phase==='uncertain')uncertainScroll=objectiveId;
+   try{await input.journal({...event,phase})}
+   catch(error){if(phase!=='not_dispatched')uncertainScroll=objectiveId;throw error}
+   await input.checkpoint({history,inFlight:phase==='uncertain'});
+   emit({action,stage:'execution',dispatchState:phase,discoveryKind,
+    ...(invocationMs===undefined?{}:{durationMs:invocationMs}),sideEffect:phase==='verified'?'confirmed':phase==='uncertain'?'possible':'none',
+    verification:phase==='verified'?'verified':phase==='uncertain'?'uncertain':'stopped'},'deterministic');
+  }
+  return phase;
+ };
  const actionObjectives=(code?:Diagnostic['code']):Array<OutcomeDefinition & {action:NonNullable<OutcomeDefinition['action']>}>=>{
   return state.objectives.map(o=>{
    const {label,requirement}=capabilityRegistry[o.requirement];
@@ -134,12 +227,13 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
     status:code==='UNVERIFIED'||code==='RECONCILIATION_REQUIRED'?'uncertain':'blocked',revision:1,checks:0,message}]);
   const verified=report?report.status==='completed'&&!code:!code;
   const uncertain=code==='UNVERIFIED'||code==='RECONCILIATION_REQUIRED'||report?.status==='uncertain';
-  state.complete(input.signal.aborted?'cancelled':code==='POLICY_BLOCKED'||code==='BROWSER_CONTEXT_CHANGED'?'blocked':verified?'verified':'partial');
-  emit({action:'finish',stage:'completion',verification:verified?'verified':uncertain?'uncertain':'stopped',code});
+  const terminal=input.signal.aborted?'cancelled':code==='POLICY_BLOCKED'||code==='BROWSER_CONTEXT_CHANGED'?'blocked':verified?'verified':'partial';
+  state.complete(terminal);
+  emit({action:'finish',stage:'completion',verification:terminal==='verified'?'verified':uncertain?'uncertain':'stopped',code,terminalReason:uncertain&&terminal==='partial'?'uncertain':terminal,durationMs:elapsed(startedAt)});
   return {kind:'result' as const,message:(displayList&&displayList.message!==message?displayList.message+'\n\n':'')+message,
    ...(displayList?.collection?{collection:displayList.collection}:{}),...(report?{outcome:report}:{})};
  };
- async function verifyAfterSend(receipt:{actionId:number;observationId:string;read?:true},checkSignal=input.signal){
+ async function verifyAfterSend(receipt:{actionId:number;observationId:string;read?:true},checkSignal=input.signal,originalObservationId=receipt.observationId){
   const actions=actionObjectives();
   // A legacy/general task can submit without having a Phase 1 send objective.
   // The actual verified send receipt still gates outcome observation.
@@ -150,19 +244,27 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   const sentId=actions.find(o=>o.requirement==='submission_confirmed')!.id;
   const generated='o'+(actions.length+1),review='o'+(actions.length+2);
   const responseRequirement:ObjectiveRequirement='response_generation_completed';
-  const definitions=(signal:AbortSignal):OutcomeDefinition[]=>[...actions,
+  const browserEvidence=input.captureSubmissionEvidence?.();
+  const submission=browserEvidence&&browserEvidence.taskId===outputTaskId&&
+   browserEvidence.submitObservationId===originalObservationId?
+   SubmissionReceipt.safeParse({...browserEvidence,actionId:receipt.actionId,revision:1}):undefined;
+  const readResult=async(signal:AbortSignal,readBudget:RecoveryBudget)=>{
+   let criteria:OutcomeCheck|undefined;
+   const definitions:OutcomeDefinition[]=[...actions,
    {id:generated,label:'Verify that a new response finished',requirement:responseRequirement,dependsOn:[sentId],mandatory:true,
     read:async()=>{
      if(!input.verifyPromptResponse)return {status:'uncertain'};
-     const observed=await input.verifyPromptResponse(signal);
+     if(input.captureSubmissionEvidence&&!submission?.success)return {status:'uncertain',
+      message:'The submitted turn could not be pinned for response verification. Check the AI tab.'};
+     const observed=submission?.success?await input.verifyPromptResponse(signal,submission.data):await input.verifyPromptResponse(signal);
+     criteria=observed.status==='verified'?observed.criteria:undefined;
      return observed.status==='cancelled'&&!signal.aborted?{...observed,code:observed.code??'RESPONSE_GENERATION_CANCELLED'}:observed;
     }},
    {id:review,label:'Check the response against your request',requirement:'requested_criteria_satisfied',
-    dependsOn:[generated],mandatory:true,read:async()=>({status:'review',message:'Review the response in the destination tab.'})},
-  ];
-  const readResult=async(signal:AbortSignal,readBudget:RecoveryBudget)=>{
+    dependsOn:[generated],mandatory:true,read:async()=>criteria??{status:'review',message:'Review the response in the destination tab.'}},
+   ];
    input.progress('Prompt submitted. Checking for a response…');
-   const evaluated=await evaluateOutcomes(definitions(signal),{signal,budget:readBudget,maxChecksPerObjective:2,checked:(objective:ObjectiveOutcome,retry)=>{
+   const evaluated=await evaluateOutcomes(definitions,{signal,budget:readBudget,maxChecksPerObjective:2,checked:(objective:ObjectiveOutcome,retry)=>{
     emit({action:'send_prompt',stage:'verification',objective:objective.requirement,objectiveId:objective.id,
      verification:objective.status==='verified'?'verified':retry?'not_attempted':objective.status==='uncertain'?'uncertain':'stopped',
      sideEffect:'none',requirementId:objective.requirement,outcomeAttempt:objective.checks,code:objective.code,correlationId});
@@ -170,7 +272,9 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    const report=receipt.read?outcomeReport(evaluated.objectives.map(row=>row.id===sentId?
     {...row,evidence:{kind:'read',observationId:receipt.observationId,revision:row.revision,attempt:1}}:row)):evaluated;
    const observation=report.objectives.find(o=>o.id===generated)!;
-   const message='Prompt submission verified. '+(observation.status==='verified'?'A new response finished. Review whether it meets your request.':
+   const criterion=report.objectives.find(o=>o.id===review);
+   const message='Prompt submission verified. '+(observation.status==='verified'?
+    'A new response finished. '+(criterion?.message??'Review whether it meets your request.'):
     observation.status==='cancelled'?(signal.aborted?'Response checking was cancelled. Nothing was sent again.':
      observation.message??'The site cancelled response generation. Nothing was sent again.'):
     observation.message??'A completed response could not be verified. Check the destination tab. Nothing was sent again.');
@@ -218,7 +322,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
     history.push({kind:'send_prompt',status:'verified',summary:'Confirmed the earlier prompt by a read-only transcript check.'});
     await input.checkpoint({history,inFlight:false,receipt:{actionId:sequence,kind:'send_prompt',objectiveId:receipt.objectiveId,read:true}});
     emit({action:'send_prompt',stage:'verification',objectiveId:receipt.objectiveId,requirementId:'submission_confirmed',verification:'verified',sideEffect:'none'});
-    const verified=await verifyAfterSend(receipt,signal);
+    const verified=await verifyAfterSend(receipt,signal,originalObservationId);
     return {message:verified.message,outcome:verified.outcome!,recheckOutcome:verified.recheckOutcome};
    }finally{checking=false}
   };
@@ -245,6 +349,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    try{
     await input.checkpoint({history,inFlight:true});
     await input.journalCorrection?.({...event,phase:'dispatching'});
+    invalidateCorrection(id);
    }
    catch{return {message:'The correction could not be recorded safely. No navigation was attempted.',outcome:currentReport()}}
    if(signal.aborted){
@@ -256,13 +361,23 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    try{correction=await correct(signal)}
    catch{correction={status:'uncertain',message:'I couldn’t verify the correction. Check the destination before trying again.'}}
    if(correction.status==='verified'&&correction.observationId){
-    outcomeOverrides.set(id,{revision:2});
+    const revision=outputs.revision(id)??2;
+    outcomeOverrides.set(id,{revision});
     const receipt=state.verify('navigate',correction.observationId,actionId,candidate);
     history.push({kind:'navigate',status:'verified',summary:'Verified the selected corrected navigation.'});
+    let readPage:CorrectedPageOutput|undefined;
+    const first=correctedReadChain(input.modelObjectives??[],id)[0];
+    if(first?.input&&input.captureCorrectedPage&&!signal.aborted)try{
+     const captured=BrowserResourceOutput.safeParse(await input.captureCorrectedPage(signal));
+     if(captured.success&&captured.data.outputKey==='page'&&!signal.aborted){
+      outputs.publish({...captured.data,taskId:outputTaskId,objectiveId:id,revision,actionId,observationId:correction.observationId},verifiedIds());
+      readPage=outputs.rebindCorrectedRead(first.id,first.input,verifiedIds())?.receipt;
+     }
+    }catch{/* Missing proof never authorizes continuation after the verified navigation. */}
     const report=currentReport();
     const saved=await Promise.all([
      input.checkpoint({history,inFlight:false,receipt:{actionId,kind:'navigate',objectiveId:receipt.objectiveId}}),
-     input.journalCorrection?.({...event,phase:'verified',objectiveVerified:true},report.status==='completed'?'completed':'partial'),
+     input.journalCorrection?.({...event,phase:'verified',objectiveVerified:true},report.status==='completed'?'completed':'partial',readPage),
     ]).then(()=>true,()=>false);
     emit({action:'navigate',stage:'verification',objectiveId:id,requirementId:'destination_matches',verification:'verified',sideEffect:'confirmed'});
     return {message:correction.message+(!saved?' The confirmed result could not be recorded for later use.':'')+
@@ -296,7 +411,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    const actionId=++sequence;
    const event={taskId:input.taskId??'',actionId,objectiveId:id,operation:'page_summary',
     objectives:state.objectives.map(({id,requirement,dependsOn})=>({id,requirement,dependsOn}))};
-   try{await input.journalCorrection?.({...event,phase:'dispatching'})}
+   try{await input.journalCorrection?.({...event,phase:'dispatching'});invalidateCorrection(id)}
    catch{return {message:'The summary retry could not be recorded safely.',outcome:currentReport()}}
    if(signal.aborted){
     await input.journalCorrection?.({...event,phase:'not_dispatched'},'partial').catch(()=>{});
@@ -347,7 +462,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
     const actionId=++sequence;
     const event={taskId:input.taskId??'',actionId,objectiveId:id,operation:'list_items',
      objectives:state.objectives.map(({id,requirement,dependsOn})=>({id,requirement,dependsOn}))};
-    try{await input.journalCorrection?.({...event,phase:'dispatching'})}
+    try{await input.journalCorrection?.({...event,phase:'dispatching'});invalidateCorrection(id)}
     catch{return unchanged('Could not safely record the corrected list.')}
     if(signal.aborted){
      await input.journalCorrection?.({...event,phase:'not_dispatched'},'partial').catch(()=>{});
@@ -394,7 +509,10 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
  await input.stageObjectives?.(state.objectives.map(({id,requirement,dependsOn})=>({id,requirement,dependsOn})));
  for(let i=0;i<15&&actions<10;i++){
   input.signal.throwIfAborted();
-  sequence++;correlationId=undefined;deterministic=!!input.tabObjective;
+  if(independentReadGate&&state.current&&state.current.id!==independentReadGate.nextId)
+   return result('An earlier read is still unfinished. No later action was taken.','OUTCOME_UNVERIFIED');
+  sequence++;correlationId=undefined;deterministic=true;
+  const observeStarted=performance.now();
   let observation:AgentContext['observation'];
   try{
    observation=await input.observe();
@@ -422,11 +540,53 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    throw error;
   }
   input.signal.throwIfAborted();
-  await input.focus?.(input.modelObjectives?.find(o=>o.id===state.current?.id),state.current);
+  const activeBound=input.modelObjectives?.find(o=>o.id===state.current?.id);
+  const references=activeBound?objectiveInputs(activeBound):[];
+  const schedule=activeBound?outputs.scheduleInputs(activeBound.id,verifiedIds()):[];
+  if(!schedule)return result('The required verified objective output is missing or stale. No dependent action ran.','OUTCOME_UNVERIFIED');
+  const dependencyOutputs=schedule.map(row=>row.output);
+  const validateScheduledInputs=async()=>{
+   for(const {output,role} of schedule){
+    if(output.outputKey==='collection'&&!input.validateResourceOutput)continue;
+    if(!await input.validateResourceOutput?.(output,activeBound!.id,role))return false;
+   }
+   return true;
+  };
+  if(!await validateScheduledInputs())return result('The verified tab or page changed. No dependent action ran.','BROWSER_CONTEXT_CHANGED');
+  const dependencyOutput=dependencyOutputs[0];
+  const section=activeBound?.authority.kind==='search'?activeBound.authority.section:undefined;
+  if(section&&!dependencyOutputs.some(row=>row.objectiveId===section.producer&&row.outputKey==='read_page'&&
+    row.read.kind==='section_summary'&&!!row.read.topicKey&&
+    (section.position===undefined||row.read.sectionPosition===section.position&&!!row.read.contentKey)))
+   return result('The verified public section is unavailable. No related search was sent.','OUTCOME_UNVERIFIED');
+  const collectionInput=dependencyOutputs.find(row=>row.outputKey==='collection');
+  const pageInput=dependencyOutputs.find(row=>row.outputKey==='page'||row.outputKey==='read_page'||row.outputKey==='playback_page');
+  if(collectionInput&&pageInput&&(collectionInput.collection.tabId!==pageInput.page.tabId||
+   collectionInput.collection.documentId!==pageInput.page.documentId||collectionInput.collection.sourceKey!==pageInput.page.sourceKey))
+   return result('The list does not belong to the verified source page. No item was opened.','BROWSER_CONTEXT_CHANGED');
+  await input.focus?.(activeBound,state.current,dependencyOutput,dependencyOutputs,!!independentReadGate);
   if(input.modelObjectives&&state.active==='unverified_follow_up')return result(state.partial()!,'OUTCOME_UNVERIFIED');
+  if(state.active==='open_link'&&activeBound?.authority.kind==='named_item'&&input.discoverMore){
+   const reserve=discoveryScroll(activeBound.id,true);
+   let catalogPage=false;
+   const expansion=await input.discoverMore(observation,input.signal,(dispatch,kind)=>{
+    if(kind==='catalog_page')catalogPage=true;
+    return reserve(dispatch,kind);
+   });
+   input.signal.throwIfAborted();
+   if(expansion==='verified')continue; // Observe and resolve the new item independently.
+   if(expansion==='not_dispatched')return result('Catalog expansion was not run. No item was opened.','INVALID_TARGET');
+   if(expansion==='uncertain')return result(catalogPage?
+    'The catalog may have changed, but the next result set could not be verified. No item was opened and the action was not repeated.':
+    'Load more may have run, but the result order could not be verified. It was not repeated and nothing was opened.','RECONCILIATION_REQUIRED');
+  }
+  const sectionCandidate=state.active==='summarize_page'&&!independentReadGate?await input.prepareSectionNavigation?.(observation,input.signal):undefined;
+  input.signal.throwIfAborted();
   const allCandidates=input.candidates(),candidates=state.candidatesFor(allCandidates);
-  const taskState=state.projection(observation,candidates,input.provider==='cloud');
-  emit({action:'observe',stage:'observation',verification:'verified',eligibleControls:observation.elements.length});
+  if(sectionCandidate&&!candidates.some(c=>c.id===sectionCandidate))return result('The section destination is no longer available.','INVALID_TARGET');
+  const projected=state.projection(observation,candidates,input.provider==='cloud');
+  const taskState=sectionCandidate&&!projected.availableActions.includes('navigate')?{...projected,availableActions:[...projected.availableActions,'navigate' as const]}:projected;
+  emit({action:'observe',stage:'observation',verification:'verified',eligibleControls:observation.elements.length,durationMs:elapsed(observeStarted)});
   if(state.active==='list_items'&&input.listOutcome){
    const objective=state.current!;
    const {expectedCount}=input.listOutcome;
@@ -440,15 +600,18 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
     await (input.pause??(ms=>new Promise<void>(resolve=>setTimeout(resolve,ms))))(250);
     return true;
    };
+   const readSequence=sequence;
    let read:Awaited<ReturnType<ListVerification['verify']>>;
-   try{read=await input.listOutcome.verify(observation,input.signal)}
+   try{read=await input.listOutcome.verify(observation,input.signal,discoveryScroll(objective.id))}
    catch(error){
     input.signal.throwIfAborted();
+    if(uncertainScroll===objective.id)return result('The list may have scrolled, but the movement could not be verified. It was not repeated.','RECONCILIATION_REQUIRED');
     const classified=classifyBrowserPreflight(error);
     if(classified?.code==='OBSERVATION_TRANSIENT'&&await retryListRead(classified.message))continue;
     return result('The visible list could not be checked safely on this page.',classified?.code??'OUTCOME_UNVERIFIED');
    }
    input.signal.throwIfAborted();
+   if(uncertainScroll===objective.id)return result('The list may have scrolled, but the movement could not be verified. It was not repeated.','RECONCILIATION_REQUIRED');
    if(!read){
     if(await retryListRead('The requested list has not been verified yet.'))continue;
     return result('I couldn’t verify one unambiguous list of visible items.','OUTCOME_UNVERIFIED');
@@ -456,16 +619,32 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    if(read.observationId!==observation.id||!validListRead(read,expectedCount))
     return result('The list evidence did not match the browser observation.','OBSERVATION_MISMATCH');
    const actualCount=read.titles.length,match=actualCount===expectedCount;
+   const requiredOutput=input.modelObjectives?.some(o=>objectiveInputs(o).some(ref=>ref.objectiveId===objective.id&&ref.outputKey==='collection'));
+   if(match&&requiredOutput&&(!read.collection||read.collection.items.length!==actualCount))
+    return result('The requested list has no verified collection identity for the next objective. No item was opened.','OUTCOME_UNVERIFIED');
+   if(match&&requiredOutput&&read.collection){
+    const collection=read.collection;
+    const source=dependencyOutputs.find(row=>row.outputKey==='page'||row.outputKey==='playback_page'||row.outputKey==='read_page');
+    if(source&&
+     (source.page.tabId!==collection.tabId||source.page.documentId!==collection.documentId||
+      source.page.sourceKey!==collection.sourceKey))
+     return result('The list evidence did not match the verified source document. No item was opened.','BROWSER_CONTEXT_CHANGED');
+    if(collection.items.some((item,index)=>item.position!==undefined&&item.position!==rankAt(read,index)))
+     return result('The list evidence did not match the observed item ranks. No item was opened.','OBSERVATION_MISMATCH');
+   }
    if(!match&&await retryListRead('The visible list is shorter than requested. Checking the current page again.'))continue;
    const code=match?undefined:'EXPECTED_COUNT_MISMATCH' as const;
    const evidence={kind:'read' as const,revision:1,attempt:listReadAttempts,observationId:observation.id};
    outcomeOverrides.set(objective.id,{status:match?'verified':actualCount?'partial':'failed',expectedCount,actualCount,code,
     checks:listReadAttempts,...(match?{evidence}:{})});
    emit({action:'list_items',stage:'verification',objectiveId:objective.id,requirementId:'result_count_matches',
-    verification:match?'verified':'stopped',code,outcomeAttempt:listReadAttempts,sideEffect:'none'});
+    verification:match?'verified':'stopped',code,outcomeAttempt:listReadAttempts,requestedCount:expectedCount,observedItemCount:actualCount,sideEffect:'none'});
    if(match){
+    if(sequence!==readSequence)sequence++;
     await journalRead('list_items',objective.id);
     const receipt=state.verify('list_items',observation.id,sequence,undefined,false,true);
+    if(requiredOutput&&read.collection)outputs.publish({taskId:outputTaskId,objectiveId:objective.id,revision:outputs.revision(objective.id)??1,
+     actionId:sequence,observationId:observation.id,outputKey:'collection',collection:read.collection},verifiedIds());
     await input.checkpoint({history,inFlight:false,receipt:{actionId:sequence,kind:'list_items',objectiveId:receipt.objectiveId,read:true}});
    }
    const message=listOutput(read,expectedCount);
@@ -473,20 +652,52 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    if(!code&&input.modelObjectives&&state.current)continue;
    return code?offerListCorrection(objective.id,read,expectedCount,message):result(message);
   }
-  if(state.active==='summarize_page'||state.active==='compare_repositories'){
+  if((state.active==='summarize_page'&&!sectionCandidate)||state.active==='compare_repositories'){
    if(!input.summarizePage)return result(state.partial()!,'OUTCOME_UNVERIFIED');
    const objective=state.current!;
-   const summary=await input.summarizePage(observation,input.signal);
+   const readSequence=sequence;
+   let summary:string|undefined;
+   try{summary=await input.summarizePage(observation,input.signal,discoveryScroll(objective.id))}
+   catch(error){if(uncertainScroll!==objective.id||input.signal.aborted)throw error}
    input.signal.throwIfAborted();
+   if(uncertainScroll===objective.id)return result('The page may have scrolled, but the movement could not be verified. It was not repeated.','RECONCILIATION_REQUIRED');
    if(!summary){
     const message=input.summaryFailureMessage?.()??'I couldn’t summarize the verified page with an available private model. No page text was sent to the cloud.';
+    const independent=input.modelObjectives?.find(step=>step.independentReadAfter===objective.id);
+    if(independent&&activeBound&&references.length===1&&references[0].outputKey==='page'&&
+       independentOnPage(independent,references[0].objectiveId,references[0].revision)&&sequence===readSequence&&
+       !history.some(step=>step.kind==='navigate'&&step.status==='verified'&&state.receipts.some(r=>r.kind==='navigate'&&r.objectiveId===objective.id))&&
+       state.deferReadForIndependentWork(objective.id,independent.id)){
+     independentReadGate={nextId:independent.id,pageProducer:references[0].objectiveId,pageRevision:references[0].revision};
+     outcomeOverrides.set(objective.id,{status:'failed',code:'OUTCOME_UNVERIFIED'});
+     displayList={message:displayList?displayList.message+'\n\n'+message:message,collection:displayList?.collection};
+     continue;
+    }
     return objective.requirement==='summarize_page'?offerSummaryCorrection(objective.id,observation.id,message):result(message,'OUTCOME_UNVERIFIED');
    }
+   const requiresTypedRead=input.modelObjectives?.some(o=>objectiveInputs(o).some(ref=>ref.objectiveId===objective.id&&ref.outputKey==='read_page'));
+   const readCandidate=requiresTypedRead?await input.captureResourceOutput?.('read_page',undefined,observation.id):undefined;
+   input.signal.throwIfAborted();
+   const captured=BrowserResourceOutput.safeParse(readCandidate);
+   const typedRead=captured.success&&captured.data.outputKey==='read_page'?captured.data:undefined;
+   if(readCandidate!==undefined&&(!typedRead||!activeBound||!matchesReadOutputCriteria(activeBound,typedRead.read)))
+    return result('The read evidence did not match the requested kind or quantity. No dependent action ran.','OUTCOME_UNVERIFIED');
+   if(typedRead&&activeBound&&requiresSameReadSource(activeBound)&&dependencyOutputs.some(source=>
+    source.outputKey!=='tab'&&source.outputKey!=='collection'&&!sameReadSource(source.page,typedRead.page)))
+    return result('The read evidence did not match its verified source document. No dependent action ran.','BROWSER_CONTEXT_CHANGED');
+   if(sequence!==readSequence)sequence++;
    await journalRead('page_summary',objective.id);
    const receipt=state.verify('page_summary',observation.id,sequence,undefined,false,true);
+   if(typedRead)outputs.publish({...typedRead,taskId:outputTaskId,objectiveId:objective.id,revision:outputs.revision(objective.id)??1,actionId:sequence,observationId:observation.id},verifiedIds());
    await input.checkpoint({history,inFlight:false,receipt:{actionId:sequence,kind:'page_summary',objectiveId:receipt.objectiveId,read:true}});
+   if(requiresTypedRead&&!typedRead)return result(summary+'\n\nThe read could not be bound to the same document. No later action ran.','BROWSER_CONTEXT_CHANGED');
    if(!state.current)return result(summary);
    if(state.current.id===objective.id)return result(summary,'OUTCOME_UNVERIFIED');
+   if(independentReadGate){
+    const next=input.modelObjectives?.find(step=>step.id===state.current?.id);
+    independentReadGate.nextId=next?.independentReadAfter===objective.id&&
+     independentOnPage(next,independentReadGate.pageProducer,independentReadGate.pageRevision)?next.id:undefined;
+   }
    // A summary is an observable output; do not lose it if more actions follow.
    displayList={message:displayList?displayList.message+'\n\n'+summary:summary,collection:displayList?.collection};
    continue;
@@ -494,8 +705,32 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   if(state.active==='mail_applications'&&input.mailApplications){
    deterministic=true;
    const objectiveId=state.current!.id;
-   let mail;
-   try{mail=await input.mailApplications(input.signal)}
+   let mail,uncertainPage=false,advances=0,nativeSearch=false;
+   const advance=async(dispatch:()=>Promise<MailPageDispatch>,operation:MailDispatchKind='mail_page_advance'):Promise<MailPageDispatch>=>{
+    if(!input.journal||!input.taskId||uncertainPage||(operation==='mail_native_search'?nativeSearch:advances>=2))return 'not_dispatched';
+    input.signal.throwIfAborted();
+    if(operation==='mail_native_search')nativeSearch=true;else advances++;
+    const event={taskId:input.taskId,actionId:++sequence,objectiveId,operation,
+     objectives:state.objectives.map(({id,requirement,dependsOn})=>({id,requirement,dependsOn}))};
+    await input.journal({...event,phase:'dispatching'});
+    emit({action:'mail_applications',stage:'execution',dispatchState:'dispatching',verification:'not_attempted'});
+    let phase:MailPageDispatch='not_dispatched';
+    try{
+     await input.checkpoint({history,inFlight:true});
+     input.signal.throwIfAborted();
+     phase='uncertain'; // after calling the dispatcher, an exception cannot prove no click
+     phase=await dispatch();
+    }finally{
+     uncertainPage=phase==='uncertain';
+     try{await input.journal({...event,phase})}
+     catch(error){uncertainPage=phase!=='not_dispatched';throw error}
+     await input.checkpoint({history,inFlight:uncertainPage});
+     emit({action:'mail_applications',stage:'execution',dispatchState:phase,sideEffect:phase==='verified'?'confirmed':phase==='uncertain'?'possible':'none',
+      verification:phase==='verified'?'verified':phase==='uncertain'?'uncertain':'stopped'});
+    }
+    return phase;
+   };
+   try{mail=await input.mailApplications(input.signal,advance)}
    catch(error){
     input.signal.throwIfAborted();
     const code=classifyBrowserPreflight(error)?.code??'OUTCOME_UNVERIFIED';
@@ -503,24 +738,41 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
     mail={message:'The Gmail list could not be verified safely.',complete:false,verified:false};
    }
    input.signal.throwIfAborted();
+   if(uncertainPage){
+    outcomeOverrides.set(objectiveId,{status:'uncertain',code:'RECONCILIATION_REQUIRED',retryEligible:undefined});
+    return {...result(mail.message+' The Gmail page change could not be verified and was not repeated.','RECONCILIATION_REQUIRED'),private:true};
+   }
    if(mail.complete){
+    sequence++;
     await journalRead('mail_applications',objectiveId);
     state.verify('mail_applications',observation.id,sequence,undefined,false,true);
     await input.checkpoint({history,inFlight:false,receipt:{actionId:sequence,kind:'mail_applications',objectiveId,read:true}});
    }else outcomeOverrides.set(objectiveId,{status:mail.verified?'partial':'failed',code:'OUTCOME_UNVERIFIED'});
    emit({action:'mail_applications',stage:'verification',verification:mail.complete?'verified':'stopped',sideEffect:'none',
     code:mail.complete?undefined:'OUTCOME_UNVERIFIED'});
-   return {...result((state.has('navigate')?'Gmail opened. ':'')+mail.message,mail.complete?undefined:'OUTCOME_UNVERIFIED'),private:true};
+   return {...result((state.has('navigate')?'Gmail opened. ':'')+mail.message,mail.complete?undefined:'OUTCOME_UNVERIFIED'),private:true,visibleReview:mail.visibleReview};
   }
-  let decision:AgentDecision;
+  let decision:AgentDecision,inferenceReason:InferenceReason|undefined;
   const plannerStarted=performance.now();
   try{
    const context={goal:input.goal,observation,candidates,history:history.slice(-6),previous:input.previous,draftPending,recovery:nextRecovery,taskState};
-   const plannedTab=input.modelObjectives?.find(o=>o.id===state.current?.id)?.authority;
-   const trusted:AgentDecision|undefined=state.active==='tab'&&plannedTab?.kind==='tab'?{kind:'tab',operation:plannedTab.operation}:
-    input.tabObjective&&state.active==='tab'?{kind:'tab',operation:input.tabObjective.operation}:input.deterministicPlan?.(context);
-   deterministic=!!trusted;
-   decision=trusted??await input.decide(context,input.signal);
+   const nextTab=approvedTabSteps[state.receipts.filter(r=>r.kind==='tab').length];
+   const authority=activeBound?.authority;
+   const search=authority?.kind==='search'?authority:!input.modelObjectives?.length?input.authorizedSearch:undefined;
+   const schedule=await tools.schedule({context,objective:activeBound,requirement:state.active,
+    sectionCandidate,tab:nextTab,search,composer:input.composer?.(activeBound),localDecision:()=>input.deterministicPlan?.(context)});
+   deterministic=schedule.kind!=='needs_semantic_inference';
+   if(schedule.kind==='blocked'){
+    emit({action:'plan',stage:'authorization',verification:'stopped',code:'ACTION_UNAVAILABLE',sideEffect:'none'});
+    return result(input.contextualFailure?.()?.message??schedule.message,'ACTION_UNAVAILABLE');
+   }
+   if(schedule.kind==='needs_observation'){
+    if(!recover('observe','observation','PAGE_NOT_READY',schedule.message))return result(schedule.message,'PAGE_NOT_READY');
+    await (input.pause??(ms=>new Promise<void>(resolve=>setTimeout(resolve,ms))))(250);
+    continue;
+   }
+   if(schedule.kind==='ready'){deterministicDecisions++;decision=schedule.decision}
+   else{providerDecisions++;inferenceReason=schedule.reason;decision=await input.decide(context,input.signal,inferenceReason)}
   }
   catch(error){
    input.signal.throwIfAborted();
@@ -537,14 +789,18 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    continue;
   }
   input.signal.throwIfAborted();
-  correlationId=input.correlation?.();
-  emit({action:decision.kind,stage:'planning',verification:'not_attempted',correlationId,durationMs:Math.round(performance.now()-plannerStarted)});
+  correlationId=deterministic?undefined:input.correlation?.();
+  const itemAuthority=input.modelObjectives?.find(o=>o.id===state.current?.id)?.authority;
+   emit({action:decision.kind,stage:'planning',verification:'not_attempted',correlationId,inferenceReason,planningMode:deterministic?'deterministic':input.actualProvider?.()??input.provider??'on-device',
+    candidateCount:candidates.length,durationMs:Math.round(performance.now()-plannerStarted),observedItemCount:observation.items?.length,requestedPosition:itemAuthority?.kind==='item'?itemAuthority.position:input.authorizedSearch?.result?.position});
   if(sent&&decision.kind!=='finish'&&decision.kind!=='wait')return result('Prompt submission verified. No further action ran.');
   if(decision.kind==='ask'){
    if(/\?\s*$/.test(decision.message)&&!/^\s*(?:(?:please|can you|could you|would you)\s+)*(?:write|draft|compose|generate|create|tell me|explain|summari[sz]e)\b/i.test(decision.message)){
     state.complete('partial');
-    emit({action:'ask',stage:'completion',verification:'stopped'});
-    return {kind:'question' as const,message:decision.message};
+    emit({action:'ask',stage:'completion',verification:'stopped',terminalReason:'partial',durationMs:elapsed(startedAt)});
+    const objective=state.current;
+    if(objective)outcomeOverrides.set(objective.id,{status:'needs_clarification'});
+    return {kind:'question' as const,message:decision.message,...(objective?{outcome:currentReport()}:{})};
    }
    if(!recover('ask','validation','INVALID_TARGET','That is not a question for the user. Draft the intended prompt or report what is unsupported.'))break;
    continue;
@@ -559,7 +815,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
     return result(partial!+summary,'OUTCOME_UNVERIFIED');
    }
    if(partial){
-    const referenceFailure=input.contextualAction?input.contextualFailure?.():undefined;
+    const referenceFailure=input.contextualAction||itemAuthority?.kind==='named_item'||itemAuthority?.kind==='item'?input.contextualFailure?.():undefined;
     if(referenceFailure)return result(referenceFailure.message,referenceFailure.code);
     if(decision.status==='partial')return result(partial,'PREMATURE_FINISH');
     if(!recover('finish','validation','PREMATURE_FINISH',partial+' Continue the unfinished objective, or report a partial result.'))return result(partial,'PREMATURE_FINISH');
@@ -572,6 +828,8 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
     !hasEvidence?'OUTCOME_UNVERIFIED':decision.status==='partial'?'PREMATURE_FINISH':undefined);
   }
   const kind=decision.kind;
+  if(kind==='scroll'&&input.ordinalDiscovery&&(state.active==='open_link'||state.active==='play_media')&&!deterministic)
+   return result('Only bounded local discovery may scroll for the requested item. Nothing was opened.','POLICY_BLOCKED');
   const tabStep=state.receipts.filter(r=>r.kind==='tab').length;
   if(kind==='tab'&&(state.active!=='tab'||approvedTabSteps[tabStep]!==decision.operation)){
    const code=approvedTabSteps.length&&tabStep>=approvedTabSteps.length?'OBJECTIVE_ALREADY_COMPLETE':'ACTION_UNAVAILABLE';
@@ -580,7 +838,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   }
   const repeatableKey=kind==='navigate'?'navigate:'+decision.candidate:kind==='resolve'||kind==='resolve_site'?'resolve:'+decision.name.normalize('NFKC').trim().toLowerCase():undefined;
   const dup=repeatableKey&&performed.has(repeatableKey)||state.navigationComplete&&
-   (kind==='navigate'||kind==='resolve_site'||kind==='resolve');
+   (kind==='navigate'||kind==='resolve_site'||kind==='resolve')&&!(decision.kind==='navigate'&&decision.candidate===sectionCandidate&&deterministic);
   if(dup){
    if(!recover(kind,'validation','OBJECTIVE_ALREADY_COMPLETE','The destination is already verified. Continue on the current page instead of reopening it.'))break;
    continue;
@@ -624,19 +882,84 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   state.status='running';
   input.progress('Working on step '+actions+': '+kind.replace('_',' '));
   await input.checkpoint({history,inFlight:true});
-  const actionId=sequence,objectiveId=state.current?.id;
-  const journalScope=input.journal&&input.taskId?{taskId:input.taskId,actionId,operation:kind,objectiveId,objectives:
+  const playbackPrerequisite=decision.kind==='play_media'&&input.preparePlayback;
+  if(playbackPrerequisite&&!state.objectives.length)
+   state.objectives.push({id:'o1',requirement:'play_media',dependsOn:[],status:'in_progress'});
+  const objectiveId=state.current?.id;
+  const zoomPrerequisite=decision.kind==='tab'&&decision.operation.startsWith('zoom_')&&input.prepareZoom;
+  let transitionedToPlayer=false;
+  if(playbackPrerequisite||zoomPrerequisite){
+   const setupJournal=input.journal,taskId=input.taskId;
+   let reserved=false;
+   const dispatchPrerequisite=async(effect:()=>Promise<AuxiliaryDispatch>):Promise<AuxiliaryDispatch>=>{
+    if(!setupJournal||!taskId||!objectiveId||reserved||!await validateScheduledInputs())return 'not_dispatched';
+    input.signal.throwIfAborted();
+    reserved=true;
+    const event={taskId,actionId:sequence,objectiveId,operation:playbackPrerequisite?MEDIA_NAVIGATION_OPERATION:ZOOM_SETTINGS_OPERATION,
+     objectives:state.objectives.map(({id,requirement,dependsOn})=>({id,requirement,dependsOn}))};
+    await setupJournal({...event,phase:'dispatching'});
+    emit({action:kind,stage:'execution',verification:'not_attempted',dispatchState:'dispatching',objectiveId},'deterministic');
+    let phase:AuxiliaryDispatch='not_dispatched';
+    const started=performance.now();
+    try{if(!input.signal.aborted){phase='uncertain';phase=await effect()}}
+    finally{
+     await setupJournal({...event,phase});
+     emit({action:kind,stage:'execution',objectiveId,dispatchState:phase,durationMs:elapsed(started),
+      verification:phase==='verified'?'verified':phase==='uncertain'?'uncertain':'stopped',
+      sideEffect:phase==='verified'?'confirmed':phase==='uncertain'?'possible':'none'},'deterministic');
+     sequence++;
+    }
+    transitionedToPlayer=!!playbackPrerequisite&&phase==='verified';
+    return phase;
+   };
+   const setup=decision.kind==='play_media'?await input.preparePlayback!(decision,dispatchPrerequisite):
+    await input.prepareZoom!(decision as Extract<AgentDecision,{kind:'tab'}>,dispatchPrerequisite);
+   if(setup){
+    await input.checkpoint({history,inFlight:setup.status==='uncertain'});
+    return result(setup.summary,setup.status==='uncertain'?'UNVERIFIED':'POLICY_BLOCKED');
+   }
+  }
+  const actionId=sequence;
+  const operation=decision.kind==='navigate'&&deterministic&&decision.candidate===sectionCandidate?SECTION_LINK_OPERATION:kind;
+  const journalScope=input.journal&&input.taskId?{taskId:input.taskId,actionId,operation,objectiveId,objectives:
    state.objectives.map(({id,requirement,dependsOn})=>({id,requirement,dependsOn}))}:undefined;
+  let dispatchStarted:number|undefined;
   const journalPhase=async(phase:JournalEvent['phase'],objectiveVerified?:true)=>{
    if(journalScope)await input.journal?.({...journalScope,phase,objectiveVerified});
+   if(phase==='verified'||phase==='not_dispatched'||phase==='uncertain')emit({action:kind,stage:'execution',objectiveId,dispatchState:phase,verification:phase==='verified'?'verified':phase==='not_dispatched'?'stopped':'uncertain',
+    ...(dispatchStarted===undefined?{}:{durationMs:elapsed(dispatchStarted)}),
+    sideEffect:phase==='uncertain'?'possible':phase==='not_dispatched'?'none':
+     ['resolve_item','mail_find','mail_preview','wait'].includes(kind)?'none':undefined});
   };
+  if(!transitionedToPlayer&&!await validateScheduledInputs()){
+   await input.checkpoint({history,inFlight:false});
+   return result('The verified tab or page changed before dispatch. No dependent action ran.','BROWSER_CONTEXT_CHANGED');
+  }
   input.signal.throwIfAborted();
   await journalPhase('dispatching');
+  emit({action:kind,stage:'execution',verification:'not_attempted',dispatchState:'dispatching',objectiveId});
   if(input.signal.aborted){await journalPhase('not_dispatched');input.signal.throwIfAborted()}
+  // Reserving the attempt may yield to browser changes or revoked access.
+  // Nothing reached the handler yet: settle a failed recheck as no dispatch.
+  if(schedule.length&&!transitionedToPlayer){
+   let current=false;
+   try{current=await validateScheduledInputs()}catch{/* Invalid input never reaches the executor. */}
+   if(!current||input.signal.aborted){
+    await journalPhase('not_dispatched');
+    await input.checkpoint({history,inFlight:false});
+    input.signal.throwIfAborted();
+    return result('The verified resource changed while reserving the browser action. No dependent action ran.','BROWSER_CONTEXT_CHANGED');
+   }
+  }
   let outcome:Outcome;
+  dispatchStarted=performance.now();
   try{outcome=await invocation.execute()}
   catch(error){
-   input.signal.throwIfAborted();
+   if(input.signal.aborted){
+    await journalPhase(error instanceof BrowserPreflightFailure?'not_dispatched':'uncertain');
+    await input.checkpoint({history,inFlight:!(error instanceof BrowserPreflightFailure)});
+    input.signal.throwIfAborted();
+   }
    if(error instanceof BrowserPreflightFailure){
     await journalPhase('not_dispatched');
     await input.checkpoint({history,inFlight:false});
@@ -670,6 +993,15 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    await input.checkpoint({history,inFlight:true});
    return result('The browser action did not verify the originally listed item. It was not repeated.','OUTCOME_UNVERIFIED');
   }
+  if(verified&&outcome.handoff){
+   // The reviewed workflow was handed off, not verified as a browser outcome.
+   // Never credit an objective or unlock a dependent tool on the handoff acknowledgment.
+   await journalPhase('verified');
+   await input.checkpoint({history,inFlight:false});
+   state.complete('partial');
+   emit({action:kind,stage:'completion',verification:'stopped',terminalReason:'partial',durationMs:elapsed(startedAt)});
+   return {kind:'handoff' as const};
+  }
   emit({action:kind,stage:verified||outcome.status==='uncertain'?'verification':'authorization',
    code:outcome.code??(outcome.status==='uncertain'?'UNVERIFIED':outcome.status==='blocked'?'POLICY_BLOCKED':undefined),
    verification:verified?'verified':outcome.status==='uncertain'?'uncertain':'stopped',sideEffect:verified?'confirmed':outcome.status==='uncertain'?'possible':'none',correlationId});
@@ -685,6 +1017,14 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   await journalPhase('verified',objectiveId&&state.objectives.find(o=>o.id===objectiveId)?.status==='verified'?true:undefined);
   history.push({kind,status:'verified',summary:outcome.summary});
   await input.checkpoint({history,inFlight:false,receipt:{actionId:sequence,kind,objectiveId:receipt.objectiveId}});
+  const outputKey=input.modelObjectives?.flatMap(objectiveInputs).find(ref=>ref.objectiveId===objectiveId)?.outputKey;
+  if(objectiveId&&verifiedIds().has(objectiveId)&&outputKey&&outputKey!=='collection'){
+   const captured=BrowserResourceOutput.safeParse(await input.captureResourceOutput?.(outputKey,outcome.browserTabId));
+   if(!captured.success||captured.data.outputKey!==outputKey)return result('The action was verified, but its resource could not be bound. No dependent action ran.','OUTCOME_UNVERIFIED');
+   if(captured.data.outputKey==='page'&&!matchesAllocatedTab(captured.data.page,dependencyOutputs))
+    return result('The action was verified, but its page did not belong to the allocated tab. No dependent action ran.','BROWSER_CONTEXT_CHANGED');
+   outputs.publish({...captured.data,taskId:outputTaskId,objectiveId,revision:outputs.revision(objectiveId)??1,actionId:sequence,observationId:observation.id},verifiedIds());
+  }
   if(kind==='send_prompt'&&input.verifyPromptResponse)return await verifyAfterSend(receipt);
   input.signal.throwIfAborted();
   nextRecovery=undefined;
@@ -692,7 +1032,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   if(repeatableKey)performed.add(repeatableKey);
   if(outcome.question||outcome.mailQuestion){
    state.complete('partial');
-   emit({action:kind,stage:'completion',verification:'stopped'});
+   emit({action:kind,stage:'completion',verification:'stopped',terminalReason:'partial',durationMs:elapsed(startedAt)});
    return outcome.mailQuestion?{kind:'question' as const,message:outcome.summary,...outcome.mailQuestion}:{kind:'question' as const,message:outcome.question!};
   }
   if(kind==='tab')emit({action:'tab',stage:'verification',verification:'verified',objectiveId:receipt.objectiveId,
@@ -703,10 +1043,11 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
     'Opened '+count+' new tabs':outcome.summary);
   }
   if(!state.current&&input.modelObjectives)return result(kind==='draft'?'Draft verified, not sent.':outcome.summary);
+  if(!state.current&&kind==='draft'&&input.composer?.(activeBound)?.literal!==undefined)
+   return result('Draft verified, not sent.');
   if(!state.current&&input.authorizedSearch&&(kind==='search'||kind==='youtube_search'||kind==='open_link'||kind==='play_media'))return result(outcome.summary);
   if(!state.current&&input.standaloneNavigation)
    return result('Opened the verified website in '+(input.navigationPlacement==='current'?'this tab.':'a new tab.'));
-  if(outcome.handoff){state.complete('partial');emit({action:kind,stage:'completion',verification:'stopped'});return {kind:'handoff' as const}}
   if(outcome.finalResult!==undefined&&(!input.modelObjectives||!state.current))return result(outcome.finalResult);
   if(outcome.privateResult!==undefined)return {...result(outcome.privateResult,state.current?'OUTCOME_UNVERIFIED':undefined),private:true as const};
   if(kind==='draft'){draftPending=true;lastDraftStale=false}
@@ -716,8 +1057,8 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   }
  }}catch(error){
   state.complete(input.signal.aborted?'cancelled':'blocked');
-  if(input.signal.aborted)emit({action:'finish',stage:'completion',code:input.signal.reason==='timeout'?'BUDGET_EXHAUSTED':'TASK_CANCELLED',verification:'stopped'});
-  else emit({action:'finish',stage:'completion',code:terminalCode??'EXECUTION_STOPPED',verification:'stopped'});
+  if(input.signal.aborted)emit({action:'finish',stage:'completion',code:input.signal.reason==='timeout'?'BUDGET_EXHAUSTED':'TASK_CANCELLED',verification:'stopped',terminalReason:'cancelled',durationMs:elapsed(startedAt)});
+  else emit({action:'finish',stage:'completion',code:terminalCode??'EXECUTION_STOPPED',verification:terminalCode==='UNVERIFIED'?'uncertain':'stopped',terminalReason:terminalCode==='UNVERIFIED'?'uncertain':'blocked',durationMs:elapsed(startedAt)});
   throw error;
  }
  const partial=state.partial();

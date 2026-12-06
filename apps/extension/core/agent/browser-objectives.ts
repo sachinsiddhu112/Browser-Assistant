@@ -1,5 +1,5 @@
-// Narrow, whole-request authority for browser-level operations. A compound
-// request still goes through the planner; it never matches a substring here.
+// Narrow, whole-request authority for one browser-level operation. Match
+// a sequence only through authorizedTabPlan, never from a substring.
 type TabAction='new'|'next'|'previous'|'zoom_in'|'zoom_out'|'zoom_reset'|'mute'|'unmute'|'back';
 export type TabObjective={operation:TabAction;count:number};
 const counts:Readonly<Record<string,number>>={a:1,one:1,two:2,three:3,four:4,five:5,six:6,seven:7,eight:8,nine:9,ten:10,eleven:11,twelve:12};
@@ -21,13 +21,13 @@ export function tabObjective(goal:string):TabObjective|undefined{
  if(audio)return {operation:audio[1]==='unmute'?'unmute':'mute',count:1};
 }
 
-// The planner may pick the next operation, but it cannot grant browser-level
-// authority or increase its quantity. Ground a whole bounded sequence before
-// the first dispatch; unrecognized or ambiguous scope is not executable.
+// Ground the ordered sequence before provider routing and dispatch. A partially
+// recognized sequence grants no tab authority; the runtime enforces the total
+// operation limit before issuing any effect.
 export function authorizedTabPlan(goal:string):TabObjective[]{
  const normalized=goal.trim().toLowerCase().replace(/[.!?]+$/,'').replace(/\s+/g,' ')
   .replace(/^(?:please |could you |can you |would you )+/,'').replace(/ please$/,'');
- const parts=normalized.split(/,\s*(?:(?:and )?then )?|(?:;\s*|\s+)(?:and then |then |and )/);
+ const parts=normalized.split(/[,;]\s*(?:(?:and\s+)?then\s+|and\s+)?|\s+(?:and\s+then|then|and)\s+/);
  const plan=parts.map(part=>{
   const exact=tabObjective(part);
   if(exact)return exact;

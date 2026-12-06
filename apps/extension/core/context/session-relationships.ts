@@ -1,5 +1,5 @@
 import {z} from 'zod';
-import {validateJournalEvent,type JournalEvent,type TaskScope,type Objective,type Receipt,type Link,type ObjectiveSpec} from './contracts';
+import {validateJournalEvent,type JournalEvent,type TaskScope,type Objective,type Receipt,type Link,type ObjectiveSpec,type ReadOnlyContinuationRequirement,type ReadOnlyContinuation} from './contracts';
 import type {ContextRelationshipReader} from './context-manager';
 import {chatKey} from '../working-chat';
 
@@ -24,7 +24,8 @@ const sameChat=(raw:unknown,id:string)=>!!raw&&typeof raw==='object'&&'id' in ra
 
 /** Reference metadata only, written after the mandatory session dispatch ledger
  * validates the event. No commands, arguments, approvals or page content. */
-export async function rememberSessionRelationship(storage:Storage,windowId:number,scope:TaskScope,event:JournalEvent,continuedFrom?:string){
+export async function rememberSessionRelationship(storage:Storage,windowId:number,scope:TaskScope,event:JournalEvent,
+ continuedFrom?:string,corrected=false){
  validateJournalEvent(scope,event);
  const key=sessionRelationshipsKey(windowId),ck=chatKey(windowId);
  const stored=await storage.get([key,ck]);
@@ -32,18 +33,28 @@ export async function rememberSessionRelationship(storage:Storage,windowId:numbe
  const all=rows(stored[key],scope.conversationId);
  const prior=all.find(r=>r.taskId===scope.taskId&&r.turnId===scope.turnId);
  const earlier=all.filter(r=>r.taskId===scope.taskId&&r.turnId!==scope.turnId);
- const origin=continuedFrom?earlier.find(r=>r.turnId===continuedFrom):undefined;
+ const origin=continuedFrom&&earlier.at(-1)?.turnId===continuedFrom?earlier.at(-1):undefined;
  if(earlier.length&&(!origin||prior&&prior.continuedFrom!==continuedFrom))return;
  if(continuedFrom&&!origin)return;
  if(origin&&JSON.stringify(origin.objectives.map(({id,requirement,dependsOn})=>({id,requirement,dependsOn})))!==JSON.stringify(event.objectives))throw Error('The continued objective graph changed.');
  const previous=prior??origin;
+ const oldObjective=prior?.objectives.find(o=>o.id===event.objectiveId);
+ const amended=new Set<string>();
+ if(corrected&&event.phase==='dispatching'){
+  if(!event.objectiveId||!oldObjective||oldObjective.status==='needs_review'||event.objectiveRevision!==oldObjective.revision+1||
+     JSON.stringify(prior!.objectives.map(({id,requirement,dependsOn})=>({id,requirement,dependsOn})))!==JSON.stringify(event.objectives))
+   throw Error('The objective correction no longer matches this turn.');
+  amended.add(event.objectiveId);
+  for(const spec of event.objectives)if(spec.dependsOn.some(dep=>amended.has(dep)))amended.add(spec.id);
+ }
  const current=event.objectives.map(spec=>{
   const old=previous?.objectives.find(o=>o.id===spec.id);
   const active=event.objectiveId===spec.id;
-  const revision=active?event.objectiveRevision??1:old?.revision??1;
+  const revision=active?event.objectiveRevision??1:(old?.revision??1)+Number(amended.has(spec.id));
   const status=active&&event.phase==='verified'&&event.objectiveVerified===true?'verified':
    active&&(event.phase==='uncertain'||event.phase==='dispatching')?'needs_review':
-   old?.revision===revision&&old.status==='verified'?'verified':'pending';
+   !active&&amended.has(spec.id)?old?.status==='verified'||old?.status==='needs_review'?'needs_review':'pending':
+   old?.revision===revision&&(!active||old.status==='verified')?old.status:'pending';
   return {...spec,dependsOn:[...spec.dependsOn],revision,status};
  });
  const receipts=prior?.receipts??[];
@@ -52,6 +63,7 @@ export async function rememberSessionRelationship(storage:Storage,windowId:numbe
    revision:event.objectiveRevision??1,operation:event.operation,createdAt:Date.now()}].slice(-48):receipts;
  const next=row.parse({...scope,createdAt:prior?.createdAt??Date.now(),objectives:current,receipts:nextReceipts,lastActionId:Math.max(previous?.lastActionId??0,event.actionId),...(continuedFrom?{continuedFrom}:{})});
  await storage.set({[key]:[...all.filter(r=>r!==prior),next].slice(-24)});
+ return next;
 }
 export async function sessionRelationshipReader(storage:Storage,windowId:number,conversationId:string):Promise<ContextRelationshipReader>{
  const key=sessionRelationshipsKey(windowId),ck=chatKey(windowId),stored=await storage.get([key,ck]);
@@ -105,4 +117,27 @@ export async function sessionSubmissionClaim(storage:Storage,windowId:number,con
  if(!ready(sends[0])||!ancestors.has(drafts[0].id))return;
  const objectives:ObjectiveSpec[]=original.objectives.map(({id,requirement,dependsOn})=>({id,requirement,dependsOn}));
  return {objectives,verifiedObjectiveIds:[...verifiedIds],claim:{actionId:original.lastActionId+1,objectiveId:sends[0].id,objectiveRevision:sends[0].revision}};
+}
+
+/** Use only original session receipts: a saved clause cannot grant access
+ * to an unrelated task, bypass dependencies or retry an uncertain effect. */
+export async function sessionReadClaim(storage:Storage,windowId:number,scope:TaskScope,originalTurnId:string,
+ originalObjectiveId:string,requirement:ReadOnlyContinuationRequirement,expectedRevision?:number):Promise<ReadOnlyContinuation|undefined>{
+ const key=sessionRelationshipsKey(windowId),ck=chatKey(windowId),stored=await storage.get([key,ck]);
+ if(!sameChat(stored[ck],scope.conversationId))return;
+ const task=rows(stored[key],scope.conversationId).filter(r=>r.taskId===scope.taskId);
+ const prior=task.at(-1);
+ if(!prior?.lastActionId||prior.turnId!==originalTurnId||task.some(r=>r.turnId===scope.turnId)||
+    task.length>=20||prior.lastActionId>=48||prior.objectives.some(o=>o.status==='needs_review'))return;
+ const verified=new Set(prior.objectives.filter(o=>o.status==='verified'&&task.some(turn=>turn.receipts.some(r=>
+  r.objectiveId===o.id&&r.revision===o.revision))).map(o=>o.id));
+ const proven=(id:string,seen=new Set<string>()):boolean=>{
+  const row=prior.objectives.find(o=>o.id===id);
+  return !!row&&!seen.has(id)&&verified.has(id)&&row.dependsOn.every(p=>proven(p,new Set(seen).add(id)));
+ };
+ const target=prior.objectives.find(o=>o.id===originalObjectiveId&&o.requirement===requirement&&o.status==='pending');
+ if(!target||expectedRevision!==undefined&&target.revision!==expectedRevision||!target.dependsOn.every(id=>proven(id)))return;
+ const objectives=prior.objectives.map(({id,requirement,dependsOn})=>({id,requirement,dependsOn}));
+ return {scope,objectiveId:target.id,objectiveRevision:target.revision,requirement,objectives,
+  verifiedObjectiveIds:[...verified].filter(id=>proven(id)),previousActionId:prior.lastActionId};
 }

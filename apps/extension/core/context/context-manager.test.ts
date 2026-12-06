@@ -1,6 +1,6 @@
 import {describe,expect,it} from 'vitest';
 import {addChatNote,beginChatTurn,freshChat,type ChatNote,type PresentedCollection,type WorkingChat} from '../working-chat';
-import {resolveWorkingContext,scopedWorkingContext,resolveReversibleContext,resolveRunTaskContext} from './context-manager';
+import {resolveWorkingContext,scopedWorkingContext,resolveReversibleContext,resolveRunTaskContext,resolveStructuredTurnIntent} from './context-manager';
 import type {ReversibleTurn} from './reversible';
 
 const now=5_000_000;
@@ -147,4 +147,145 @@ it('uses pending linked requirements before selecting a recent unrelated turn',a
  expect(resolved.local).toContain('Original draft');
  expect(resolved.local).not.toContain('Unrelated video');
  expect(other.id).not.toBe(origin.id);
+});
+
+it('does not load historical collections for a fresh named-site search with an internal ordinal',async()=>{
+ const command='Open Google in a new tab, search for NestJS documentation, list the first three results, and open the second result.';
+ let chat=append(freshChat(),command,{kind:'result',result:'First earlier list',collection:collection(1,'old-1')});
+ chat=append(chat,command,{kind:'result',result:'Second earlier list',collection:collection(2,'old-2')});
+ let accesses=0;
+ const result=await resolveRunTaskContext(chat,command,{now},async()=>{accesses++;return undefined});
+ expect(result.resolved).toMatchObject({status:'none',intent:'new_task'});
+ expect(result.collections).toEqual([]);
+ expect(accesses).toBe(0);
+ expect(resolveWorkingContext(chat,'Open the second result you showed earlier',{now}).status).toBe('ambiguous');
+});
+
+it.each([
+ 'Search Google for NestJS documentation, list the first three results, and open the second result.',
+ 'Search YouTube for JavaScript event loop and play the first video.',
+ 'Search for React documentation and open the first result.',
+ 'Open a new tab and search for Redis Sentinel, then open the third result.',
+])('isolates the new result scope for %s',async command=>{
+ let chat=append(freshChat(),'Find NestJS documentation',{kind:'result',result:'Earlier list',collection:collection(1,'old-1')});
+ chat=append(chat,'Find React documentation',{kind:'result',result:'Another list',collection:collection(2,'old-2')});
+ let accessed=0;
+ const scoped=await resolveRunTaskContext(chat,command,{now},async()=>{accessed++;return undefined});
+ expect(scoped.resolved).toMatchObject({status:'none',intent:'new_task'});
+ expect(scoped.collections).toEqual([]);
+ expect(accessed).toBe(0);
+});
+
+it('distinguishes fresh task outputs, current pages and earlier collections',()=>{
+ const chat=freshChat();
+ expect(resolveStructuredTurnIntent(chat,'Search Google for NestJS documentation, then open the second result.')).toMatchObject({relationship:'new_task',reference:{scope:'task_output'}});
+ expect(resolveStructuredTurnIntent(chat,'Open first item from current page')).toMatchObject({relationship:'reference_previous_item',reference:{scope:'current_page'}});
+ expect(resolveStructuredTurnIntent(chat,'Open the second result you showed earlier')).toMatchObject({relationship:'reference_previous_item',reference:{scope:'historical_collection'}});
+});
+
+it('keeps authored current-document references out of historical resolution',()=>{
+ const chat=append(freshChat(),'Show documentation results',{kind:'result',result:'Results listed',collection:collection(3,'old-doc')});
+ for(const command of [
+  'Within this page, open the article whose title contains “previous results”',
+  'Open the link with the title “Undo the previous change”',
+ ]){
+  expect(resolveStructuredTurnIntent(chat,command)).toMatchObject({relationship:'new_task',reference:{scope:'current_page'}});
+  expect(scopedWorkingContext(chat,command,{now}).collections).toEqual([]);
+ }
+ expect(resolveStructuredTurnIntent(chat,'Search Google for “Python previous releases”, then open the second result.')).toMatchObject({
+  relationship:'new_task',reference:{scope:'task_output'},
+ });
+});
+
+it('routes explicitly named references to the earlier list even when title words look like tab instructions',()=>{
+ const earlier=collection(3,'old-doc');
+ const chat=append(freshChat(),'Show documentation results',{kind:'result',result:'Results listed',collection:earlier});
+ const command='Open the link titled “Current tab settings” from the earlier list';
+ expect(resolveStructuredTurnIntent(chat,command)).toMatchObject({relationship:'reference_previous_item',reference:{scope:'historical_collection'}});
+ expect(scopedWorkingContext(chat,command,{now}).collections).toEqual([earlier]);
+});
+it('treats a list produced and consumed in the same command as fresh even with old lists',()=>{
+ const first=append(freshChat(),'Show TypeScript results',{kind:'result',result:'Results listed',collection:collection(3,'doc-a')});
+ const chat=append(first,'Show React results',{kind:'result',result:'Results listed',collection:collection(4,'doc-b')});
+ const command='Show the first four videos and play the last one shown';
+ expect(resolveStructuredTurnIntent(chat,command)).toMatchObject({relationship:'new_task',reference:{scope:'task_output'}});
+ expect(scopedWorkingContext(chat,command,{now}).collections).toEqual([]);
+});
+
+it('keeps retained-source reads out of working history and does not use read terms to pick a historical tab',async()=>{
+ const id1=crypto.randomUUID(),id2=crypto.randomUUID();
+ const original=append(freshChat(),'Open React documentation',{kind:'result',result:'Page opened',resourceId:id1});
+ const chat=append(original,'Open closures guide',{kind:'result',result:'Page opened',resourceId:id2});
+ const history=async()=>{throw Error('A navigation-source read must not touch historical task storage')};
+ expect((await resolveRunTaskContext(chat,'Return to the original source tab and find closures on this page',{},history)).resolved)
+  .toEqual({status:'none',intent:'reference_previous_page',candidates:[]});
+ expect(resolveWorkingContext(chat,'Return to the React documentation tab and find closures on this page'))
+  .toMatchObject({status:'selected',turn:{note:{resourceId:id1}}});
+ expect(resolveWorkingContext(chat,'Return to the Redis documentation tab and find closures on this page').status).toBe('none');
+ expect(resolveWorkingContext(chat,'Return to a previous website and find closures on this page').status).toBe('ambiguous');
+ expect(resolveWorkingContext(chat,'Return to a previous website and find closures on this page',{selectedByUser:original.turns[0].id}))
+  .toMatchObject({status:'selected',turn:{note:{resourceId:id1}}});
+});
+
+it('classifies exact saved-read continuations without loading unrelated history or a pending clarification',async()=>{
+ const earlier=append(freshChat(),'Show TypeScript results',{kind:'result',result:'Found results',collection:collection(7,'doc')});
+ const chat=append(earlier,'Continue ChatGPT',{kind:'question',result:'Should I use the draft?'});
+ let queries=0;
+ for(const input of ['Retry only the failed step.','Use the corrected result and continue.','Continue the unfinished task without opening another tab.']){
+  expect(resolveStructuredTurnIntent(chat,input)).toMatchObject({relationship:'continue_task',reference:{scope:'current_page'}});
+  const scoped=await resolveRunTaskContext(chat,input,{now},async()=>{queries++;return undefined});
+  expect(scoped.resolved).toEqual({status:'none',intent:'continue_task',candidates:[]});
+  expect(scoped.local).toBeUndefined();
+  expect(scoped.continuity).toBeUndefined();
+ }
+ expect(queries).toBe(0);
+});
+
+it('binds a topic-qualified ordinal only to a collection from the requested topic',async()=>{
+ const redis=collection(8,'redis');
+ const older=append(freshChat(),'Search Google for Redis streams',{kind:'result',result:'Redis list shown',collection:redis});
+ const chat=append(older,'Search Google for React hooks',{kind:'result',result:'React list shown',collection:collection(9,'react')});
+ const command='Open the second result from the earlier search about Redis streams';
+ expect(resolveStructuredTurnIntent(chat,command)).toMatchObject({reference:{scope:'historical_collection'}});
+ const scope=scopedWorkingContext(chat,command,{now});
+ expect(scope.collections).toEqual([redis]);
+ expect(scope.local).toBeUndefined();
+ expect(scope.sources).toEqual([]);
+ expect(scopedWorkingContext(chat,'Open the second result from the earlier search about Kafka',{now}).collections).toEqual([]);
+ const unexpectedHistory=async()=>{throw Error('An unresolved topic must not look up unrelated history');};
+ const result=await resolveRunTaskContext(chat,'Open the second result from the earlier search about Kafka',{now},unexpectedHistory);
+ expect(result.resolved.status).toBe('none');
+});
+
+it('keeps competing same-topic references ambiguous and ignores a stale selection',()=>{
+ const first=append(freshChat(),'Find Redis docs',{kind:'result',result:'Results listed',collection:collection(7,'r1')});
+ const chat=append(first,'Find Redis tutorials',{kind:'result',result:'Results listed',collection:collection(8,'r2')});
+ const command='Open the second result from the list about Redis';
+ expect(resolveWorkingContext(chat,command,{now}).status).toBe('ambiguous');
+ expect(resolveWorkingContext(chat,command,{now:now+6*60_000,selectedByUser:first.turns[0].id}).status).toBe('none');
+});
+
+it('filters an indirect reading reference to earlier resources with verified read evidence',()=>{
+ const resourceId=crypto.randomUUID();
+ const read=append(freshChat(),'Find indexes on this documentation page',{
+  kind:'result',result:'Found indexes',resourceId,objectiveKinds:['page_task'],outcomeKinds:[{kind:'action',status:'verified'}],
+ });
+ const chat=append(read,'Open another documentation page',{
+  kind:'result',result:'Opened the page',resourceId:crypto.randomUUID(),objectiveKinds:['navigation'],outcomeKinds:[{kind:'action',status:'verified'}],
+ });
+ const resolved=resolveWorkingContext(chat,'Return to the documentation page we were reading before; then find retries on this page',{now});
+ expect(resolved).toMatchObject({status:'selected',turn:{note:{resourceId}}});
+});
+
+it('matches an earlier page title or exact resource identity and preserves ambiguous titles',()=>{
+ const alpha=crypto.randomUUID(),beta=crypto.randomUUID();
+ const first=append(freshChat(),'Open https://example.com/alpha in this tab',{kind:'result',result:'Opened',resourceId:alpha});
+ const chat=append(first,'Open https://example.com/beta in this tab',{kind:'result',result:'Opened',resourceId:beta});
+ const options={historicalPages:new Map([
+  [alpha,{title:'Storage handbook',restoreUrl:'https://example.com/alpha'}],
+  [beta,{title:'Storage handbook',restoreUrl:'https://example.com/beta'}],
+ ])};
+ expect(resolveWorkingContext(chat,'Return to the Storage handbook page and list the first two links',options).status).toBe('ambiguous');
+ expect(resolveWorkingContext(chat,'Return to page '+alpha+' and list the first two links',options)).toMatchObject({status:'selected',turn:{note:{resourceId:alpha}}});
+ expect(resolveWorkingContext(chat,'Return to https://example.com/beta',options)).toMatchObject({status:'selected',turn:{note:{resourceId:beta}}});
 });

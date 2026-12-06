@@ -2,7 +2,7 @@ import 'reflect-metadata';
 import {Controller,Get,Header,Module} from '@nestjs/common';
 import {NestFactory} from '@nestjs/core';
 import type {NestExpressApplication} from '@nestjs/platform-express';
-import {CloudPlannerController} from './cloud-planner';
+import {CloudPlannerController,plannerMetadataHeaders} from './cloud-planner';
 import {browserAssistantHealth} from './health';
 @Controller()
 class HealthController {
@@ -16,7 +16,7 @@ async function bootstrap(){
  const origin=process.env.PLANNER_EXTENSION_ORIGIN;
  if(origin){
   if(!/^chrome-extension:\/\/[a-p]{32}$/.test(origin))throw new Error('PLANNER_EXTENSION_ORIGIN must be the precise Chrome extension origin');
-  app.enableCors({origin,methods:['POST','OPTIONS'],allowedHeaders:['authorization','content-type'],exposedHeaders:['X-Planner-Correlation-Id']});
+  app.enableCors({origin,methods:['POST','OPTIONS'],allowedHeaders:['authorization','content-type'],exposedHeaders:[...plannerMetadataHeaders]});
  }
  const port=Number(process.env.PORT??3000);
  if(!Number.isInteger(port)||port<1||port>65535)throw new Error('PORT must be an integer from 1 to 65535');
