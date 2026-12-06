@@ -2397,14 +2397,18 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     const {id,url}=expected;
     if(!restart&&!protectsInference&&!privateSurface()&&url&&publicResearchUrl(url)===url)headingPlanPage=await bindLanding(id);
     if(!headingPlanPage)return {kind:'result',private:true,message:'I couldn’t bind the condition to an eligible current document. No tab setting changed.'};
+    const operations=conditionalSetting.consequent.operations;
     inferred=[
      {id:'o1',requirement:'summarize_page',dependsOn:[],source:goal,
       authority:{kind:'exact_heading',heading:conditionalSetting.predicate.heading}},
-     ...conditionalSetting.consequent.operations.map((operation,index):BoundObjective=>({
-      id:'o'+(index+2),requirement:'tab',dependsOn:index===0?['o1']:['o1','o'+(index+1)],source:goal,
-      authority:{kind:'tab',operation},
-      input:{type:'objective_output',objectiveId:'o1',revision:1,outputKey:'read_page'},
-     })),
+     ...operations.map((operation,index):BoundObjective=>{
+      const id='o'+(index+2),previous='o'+(index+1);
+      const countedSetting=operations[index-1]===operation?{group:previous,step:2}:
+       operations[index+1]===operation?{group:id,step:1}:undefined;
+      return {id,requirement:'tab',dependsOn:index===0?['o1']:['o1',previous],source:goal,
+       authority:{kind:'tab',operation},countedSetting,
+       input:{type:'objective_output',objectiveId:'o1',revision:1,outputKey:'read_page'}};
+     }),
     ];
     searchScope=undefined;
    }else if(effectReflow){
