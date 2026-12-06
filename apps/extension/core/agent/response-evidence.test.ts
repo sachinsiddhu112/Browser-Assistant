@@ -54,6 +54,10 @@ it('exports only stable private-safe metrics on the terminal assistant turn afte
   const initial=read();
   expect(initial?.metrics).toEqual({asciiLength:17});
   expect(initial?.responseTurnKey).toBe(read()?.responseTurnKey);
+  response.innerText='A short response.';
+  expect(read()?.metrics).toEqual(initial?.metrics);
+  expect(read()?.responseTurnKey).not.toBe(initial?.responseTurnKey);
+  response.innerText='A clear response.';
   expect(JSON.stringify(initial)).not.toMatch(/A clear response|exact approved prompt/);
   expect(read('different prompt')?.metrics).toBeUndefined();
   busy=true;expect(read()?.metrics).toBeUndefined();busy=false;

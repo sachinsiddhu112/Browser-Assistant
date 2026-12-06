@@ -77,7 +77,7 @@ export function historicalCollectionQualifier(goal:string){
  const boundary=/\s+from (?:the|our) (?:(?:earlier|previous) )?(?:list|results|search) (?:about|for|on)\s+/i.exec(masked);
  if(!boundary||/[;]|\b(?:then|and (?:open|search|play|visit|send))\b/i.test(masked))return;
  const start=boundary.index+boundary[0].length;
- const tail=/\s+in (?:a|the|this) (?:(?:new|another|same|current) )?tab$/i.exec(masked.slice(start));
+ const tail=/\s+in (?:a|the|this) (?:(?:new|another|separate|same|current|existing) )?tab$/i.exec(masked.slice(start));
  const end=tail?start+tail.index:source.length;
  const topic=source.slice(start,end).trim().replace(/^["“]|["”]$/g,'').trim();
  if(!topic||topic.length>100||/[@<>;\r\n]|https?:/i.test(topic))return;
@@ -221,7 +221,7 @@ export function contextualItemPhrase(goal:string){
  const qualified=historicalCollectionQualifier(goal);
  const input=qualified?qualified.itemCommand+' from the earlier list':goal.trim().replace(/[.!?]+$/,'');
  if(/\b(?:not|never|unless|except|instead)\b/i.test(input))return;
- const match=/^(?:(?:please|could you|can you|would you)\s+)*(open|visit|view|play|watch)\s+(.{3,120}?)\s+from\s+(?:the|that|my)\s+(?:earlier|previous|last)\s+(?:list|results)(?:\s+in\s+(?:a|the|this)\s+(?:new|another|same|current)\s+tab)?$/iu.exec(input);
+ const match=/^(?:(?:please|could you|can you|would you)\s+)*(open|visit|view|play|watch)\s+(.{3,120}?)\s+from\s+(?:the|that|my)\s+(?:earlier|previous|last)\s+(?:list|results)(?:\s+in\s+(?:a|the|this)\s+(?:new|another|separate|same|current|existing)\s+tab)?$/iu.exec(input);
  if(!match)return;
  const phrase=norm(match[2]).replace(/^the /,'');
  if(!phrase||/^(?:first|second|third|last|it|that one|one|result)(?: (?:one|item|result|link|video))?$/.test(phrase))return;

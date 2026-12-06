@@ -10,7 +10,7 @@ export function captureResponseEvidence(expectedUrl:string,expectedPrompt:string
  const tail=turns.at(-1);
  const normalize=(text:string)=>text.replace(/\s+/g,' ').trim();
  const lastUser=user.at(-1);
- const scope=globalThis as typeof globalThis&{baObservedUserTurns?:WeakMap<Element,string>;baObservedResponseTurns?:WeakMap<Element,string>};
+ const scope=globalThis as typeof globalThis&{baObservedUserTurns?:WeakMap<Element,string>;baObservedResponseTurns?:WeakMap<Element,{key:string;value:string}>};
  const keys=scope.baObservedUserTurns??=new WeakMap<Element,string>();
  let userTurnKey=lastUser?keys.get(lastUser):undefined;
  if(lastUser&&!userTurnKey){userTurnKey=crypto.randomUUID();keys.set(lastUser,userTurnKey)}
@@ -22,11 +22,6 @@ export function captureResponseEvidence(expectedUrl:string,expectedPrompt:string
   output?.querySelector('[data-testid="response-error"], [data-testid="message-error"]')?'error':null;
  const busy=!!document.querySelector('[data-testid="stop-button"], [aria-label="Stop generating"]');
  let metrics:ResponseMetrics|undefined,responseTurnKey:string|undefined;
- if(criteria&&output){
-  const responses=scope.baObservedResponseTurns??=new WeakMap<Element,string>();
-  responseTurnKey=responses.get(output);
-  if(!responseTurnKey){responseTurnKey=crypto.randomUUID();responses.set(output,responseTurnKey)}
- }
  if(criteria&&output&&promptMatches&&followingUser&&terminal==='complete'&&!busy){
   // Bound plain rendered content only. No raw response leaves this script.
   const marked=[...output.querySelectorAll(':scope > [data-message-content], :scope > .markdown')];
@@ -61,9 +56,19 @@ export function captureResponseEvidence(expectedUrl:string,expectedPrompt:string
     // Domains/URLs, non-ASCII, and unrecognized layout need manual review.
     else if(/^[\x20-\x7e]+$/.test(value)&&!/[a-z0-9-]+\.[a-z]{2,}|\bhttps?:|\bwww\./i.test(value))
      metrics={asciiLength:value.length};
+    if(metrics){
+     // A same-node edit can preserve the measured length. Compare only in
+     // the isolated document and export a fresh opaque key when text changes.
+     const responses=scope.baObservedResponseTurns??=new WeakMap<Element,{key:string;value:string}>();
+     const previous=responses.get(output);
+     const observed=previous?.value===value?previous:{key:crypto.randomUUID(),value};
+     responses.set(output,observed);
+     responseTurnKey=observed.key;
+    }
    }
   }
  }
+ if(criteria&&output&&!metrics)scope.baObservedResponseTurns?.delete(output);
  return {users:user.length,assistants:assistant.length,promptMatches,followingUser,userTurnKey,
   hasContent:!!output?.textContent?.trim(),terminal,
   busy,...(metrics?{metrics,responseTurnKey}:{})};
