@@ -493,7 +493,7 @@ it('independently grounds the source and placement of an unfamiliar cross-tab se
   {id:'o1',capability:'catalog_search',dependsOn:[],source:search,args:{query:'React documentation',placement:'current'}},
   {id:'o2',capability:'open_link',dependsOn:['o1'],source:selection,args:{reference:'position four',placement:'new'}},
  ];
- const bind=(entries=proposal,request=goal)=>bindObjectiveAuthority(entries,request,()=> 's1',{allowPublicEffectReflow:true});
+ const bind=(entries:Parameters<typeof bindObjectiveAuthority>[0]=proposal,request=goal)=>bindObjectiveAuthority(entries,request,()=> 's1',{allowPublicEffectReflow:true});
  expect(bind()).toMatchObject([
   {authority:{kind:'search',placement:'current'}},
   {authority:{kind:'item',position:4,placement:'new'},input:{objectiveId:'o1',outputKey:'page'}},
