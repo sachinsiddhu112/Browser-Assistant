@@ -53,8 +53,9 @@ export function conditionalReadIntent(goal:string):ConditionalIntent|undefined{
    delimiter?command.slice(delimiter.index+delimiter[0].length).trim():'';
   const action=leadingAction.exec(follow);
   const plan=authorizedTabPlan(follow);
-  const operations=plan.flatMap(({operation,count})=>isConditionalTabOperation(operation)&&count===1?[operation]:[]);
-  const settingPlan=operations.length>0&&operations.length===plan.length;
+  const eligible=plan.filter(({operation,count})=>isConditionalTabOperation(operation)&&
+   (count===1||count===2&&(operation==='zoom_in'||operation==='zoom_out')));
+  const settingPlan=eligible.length>0&&eligible.length===plan.length;
   const condition=settingFirst?command.slice(trailing.index).trim().replace(/^only\s+/i,''):
    delimiter?command.slice(0,delimiter.index).trim():'';
   const first=/^if (?:the )?heading\s+(.+?)\s+is (?:visible|rendered) on (?:this|the current) page$/i.exec(condition);
@@ -62,12 +63,12 @@ export function conditionalReadIntent(goal:string):ConditionalIntent|undefined{
   if((action||settingPlan)&&(first||second)){
    heading=literalHeading((first??second)![1]);value=action?.[1];
    if(heading&&settingPlan){
-    const audio=operations.filter(operation=>operation==='mute'||operation==='unmute');
-    if(new Set(audio).size>1)return {kind:'clarify',message:'If that heading is visible, should I mute or unmute this tab?'};
-    const zoom=operations.filter(operation=>operation!=='mute'&&operation!=='unmute');
-    if(new Set(zoom).size>1)return {kind:'clarify',message:'If that heading is visible, should I zoom in, zoom out, or reset zoom?'};
+    const audio=eligible.filter(({operation})=>operation==='mute'||operation==='unmute');
+    if(new Set(audio.map(({operation})=>operation)).size>1)return {kind:'clarify',message:'If that heading is visible, should I mute or unmute this tab?'};
+    const zoom=eligible.filter(({operation})=>operation!=='mute'&&operation!=='unmute');
+    if(new Set(zoom.map(({operation})=>operation)).size>1)return {kind:'clarify',message:'If that heading is visible, should I zoom in, zoom out, or reset zoom?'};
     if(audio.length>1||zoom.length>1)return {kind:'unsupported'};
-    settings=operations;
+    settings=eligible.flatMap(({operation,count})=>isConditionalTabOperation(operation)?Array<ConditionalTabOperation>(count).fill(operation):[]);
    }
   }
  }

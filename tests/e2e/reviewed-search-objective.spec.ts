@@ -51,7 +51,9 @@ test('a model can suggest a relevant public result but only a fresh review opens
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
 
-test('benchmark BA-08: list the first three and open the second observed result in the same new tab',async({},testInfo)=>{
+for(const startingPage of ['https://example.com/start','https://agents-kart.com/','https://www.youtube.com/']){
+ const primary=startingPage==='https://example.com/start';
+ test((primary?'benchmark BA-08':'R11 from '+startingPage)+': list the first three and open the second observed result in the same new tab',async({},testInfo)=>{
  const dir=await mkdtemp(resolve(tmpdir(),'assistant-list-then-open-'));
  const extension=resolve('apps/extension/.output/chrome-mv3-test');
  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
@@ -66,8 +68,8 @@ test('benchmark BA-08: list the first three and open the second observed result 
   await context.route('https://www.google.com/search?**',r=>deliver(r,'<main><div id="search">'+
    ['First','Second','Third'].map((title,index)=>'<a href="https://example.org/result-'+(index+1)+'"><h3>'+title+' NestJS result</h3></a>').join('')+'</div></main>'));
   await context.route('https://example.org/**',r=>deliver(r,'<main>Verified public destination</main>'));
-  await context.route('https://example.com/start',r=>r.fulfill({contentType:'text/html',body:'<main>Origin</main>'}));
-  const starter=await context.newPage();await starter.goto('https://example.com/start');
+  await context.route(startingPage,r=>r.fulfill({contentType:'text/html',body:'<main>Origin</main>'}));
+  const starter=await context.newPage();await starter.goto(startingPage);
   const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
   await panel.evaluate(()=>{
    const state={homeUrl:'',release:undefined as undefined|(()=>void)};
@@ -109,9 +111,10 @@ test('benchmark BA-08: list the first three and open the second observed result 
   await expect(resultPage).toHaveURL('https://example.org/result-2');
   await expect(panel.locator('.task-outcome summary')).toContainText('completed (4/4 verified)');
   await expect(panel.locator('.result-message')).toContainText('2. Second NestJS result');
-  await expect(starter).toHaveURL('https://example.com/start');
+  await expect(starter).toHaveURL(startingPage);
   expect(context.pages()).toHaveLength(before+1);
   expect(visits).toEqual(['https://www.google.com/','https://www.google.com/search?q=NestJS%20documentation','https://example.org/result-2']);
-  await sample(testInfo,'BA-08','completed',{verifiedObjectives:4,tabsCreated:context.pages().length-before,navigationsObserved:visits.length});
+  if(primary)await sample(testInfo,'BA-08','completed',{verifiedObjectives:4,tabsCreated:context.pages().length-before,navigationsObserved:visits.length});
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
+}

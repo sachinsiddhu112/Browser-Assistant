@@ -61,7 +61,7 @@ test('Run task distinguishes a matched heading, bounded negative and unknown wit
  }finally{await context.close();await rm(temp,{recursive:true,force:true})}
 });
 
-test('one explicit conditional mute consumes the same verified rendered heading before writing',async()=>{
+test('conditional tab settings consume the same verified rendered heading before writing',async()=>{
  const directory=await mkdtemp(resolve(tmpdir(),'assistant-conditional-setting-'));
  const extension=resolve('apps/extension/.output/chrome-mv3-test');
  const context=await chromium.launchPersistentContext(directory,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
@@ -75,7 +75,7 @@ test('one explicit conditional mute consumes the same verified rendered heading 
   const tabId=await worker.evaluate(async url=>(await chrome.tabs.query({url}))[0].id!,url);
   const muted=()=>worker.evaluate(async tabId=>(await chrome.tabs.get(tabId)).mutedInfo?.muted??false,tabId);
   await panel.evaluate(()=>{
-   const state={reads:0,displaced:false,mutate:false,local:0,cloud:0,writes:0};
+   const state={reads:0,displaced:false,mutate:false,local:0,cloud:0,writes:0,zoomWrites:[] as number[]};
    Object.assign(globalThis,{conditionalSettingFixture:state});
    Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{availability:async()=> 'available',
     create:async()=>{state.local++;throw Error('Conditional settings must not use a model')}}});
@@ -91,6 +91,11 @@ test('one explicit conditional mute consumes the same verified rendered heading 
     }
     return execute(details);
    }) as typeof chrome.scripting.executeScript;
+   const setZoom=chrome.tabs.setZoom.bind(chrome.tabs);
+   chrome.tabs.setZoom=(async (tabId:number,factor:number)=>{
+    state.zoomWrites.push(factor);
+    return setZoom(tabId,factor);
+   }) as typeof chrome.tabs.setZoom;
    const update=chrome.tabs.update.bind(chrome.tabs);
    chrome.tabs.update=(async (tabId:number,properties:chrome.tabs.UpdateProperties)=>{
     if(properties.muted!==undefined)state.writes++;
@@ -125,12 +130,12 @@ test('one explicit conditional mute consumes the same verified rendered heading 
    const state=(globalThis as any).conditionalSettingFixture;state.reads=0;state.mutate=false;
   });
   await panel.getByRole('textbox',{name:'Command'}).fill(
-   'If this page has a rendered heading titled “Install”, make this page a little larger and unmute this tab.');
+   'If this page has a rendered heading titled “Install”, zoom in twice and unmute this tab.');
   await page.bringToFront();await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
-  await expect(outcome).toContainText('completed (3/3 verified)');
+  await expect(outcome).toContainText('completed (4/4 verified)');
   expect(await muted()).toBe(false);
-  expect(await worker.evaluate(tabId=>chrome.tabs.getZoom(tabId),tabId)).toBeGreaterThan(1);
+  expect(await worker.evaluate(tabId=>chrome.tabs.getZoom(tabId),tabId)).toBeCloseTo(1.25);
   expect(await panel.evaluate(()=>(globalThis as any).conditionalSettingFixture)).toMatchObject(
-   {reads:5,writes:2,local:0,cloud:0});
+   {writes:2,zoomWrites:[1.1,1.25],local:0,cloud:0});
  }finally{await context.close();await rm(directory,{recursive:true,force:true})}
 });

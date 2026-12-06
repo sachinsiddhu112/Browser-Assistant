@@ -338,3 +338,5 @@ The existing tool registry schedules ready actions, bounded observation, or expl
 - PR #29 Phase 12 adds an exact-build acceptance summary and the TypeScript decorators five-result cross-tab regression. The original benchmark ledger stays unchanged.
 
 The retained-list parser recognizes “in a separate tab” for both topic-qualified and named historical results. Response measurements now require two captures of the same rendered text as well as the same response node. A same-length edit invalidates the measurement, and raw response text remains in the isolated page world.
+
+Conditional tab settings now preserve an explicit two-step zoom count. Each increment is a distinct objective and rechecks the original heading and document before applying the setting. The exact NestJS search regression also runs from Agents-Kart and YouTube fixture pages.

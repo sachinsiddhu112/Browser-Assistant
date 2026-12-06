@@ -42,8 +42,13 @@ describe('bounded structured conditional read',()=>{
    kind:'conditional_setting',consequent:{kind:'tab_settings',operations:['zoom_in','mute']},
   });
  });
+ it('preserves an explicit two-step zoom count and the next authored operation',()=>{
+  expect(conditionalReadIntent('If the heading “Install” is visible on this page, zoom in twice and unmute this tab.')).toMatchObject({
+   kind:'conditional_setting',consequent:{kind:'tab_settings',operations:['zoom_in','zoom_in','unmute']},
+  });
+ });
  it.each([
-  'If the heading “Install” is visible on this page, zoom in twice.',
+  'If the heading “Install” is visible on this page, zoom in twice and zoom in.',
   'If the heading “Install” is visible on this page, mute the other tab.',
   'If the heading “Install” is visible on this page, mute this tab and open a tab.',
   'If the heading “Install” is visible on another page, mute this tab.',
