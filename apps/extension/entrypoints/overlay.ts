@@ -45,8 +45,11 @@ export default defineUnlistedScript(()=>{
  .head{position:absolute;display:grid;place-content:center;inset:8px 15px 13px;border-radius:21px;background:#20255e;color:#f2f0ff;border:6px solid #c7bdff;box-shadow:0 3px 0 #a499ff;font-size:20px}
  .hand{position:absolute;top:40px;width:13px;height:20px;border-radius:10px;background:#d4cbff;transform-origin:50% 85%}
  .left{left:4px;rotate:22deg}.right{right:4px;rotate:-22deg}
- .move .compose{width:100%;display:grid;gap:6px}.compose textarea{width:100%;box-sizing:border-box;border:1px solid #d9e0ec;border-radius:10px;padding:8px;color:#17243a;background:#fff;font:inherit;resize:vertical;min-height:58px;max-height:140px}.primary{background:#2d43ac;color:#fff;justify-self:end}.toolbar .icon-button{display:grid;place-items:center;width:40px;height:36px}.status{color:#4d5d74}
- .avatar{cursor:move}.status{margin:0;text-align:center;min-height:20px}
+ .move .avatar{cursor:move}.status{margin:0;text-align:center;min-height:20px}
+ .launcher-controls{position:relative}
+ .close-control{display:grid;place-items:center;width:28px;height:28px;padding:0;border-radius:50%;font-size:19px;line-height:1}
+ .launcher-close{position:absolute;top:-9px;right:-9px;background:#fff}
+ .companion-close{position:absolute;top:8px;right:8px;z-index:1}
  @media(prefers-reduced-motion:no-preference){
   .companion[data-phase="thinking"] .right,.companion[data-phase="acting"] .right{animation:gesture .7s ease-in-out 2 alternate}
   .companion[data-phase="success"] .left,.companion[data-phase="answered"] .left{animation:gesture .45s ease-in-out 2 alternate}
@@ -76,7 +79,7 @@ export default defineUnlistedScript(()=>{
 
  let x=16,y=16,moving=false,origin={x,y};
  let drag:{id:number;dx:number;dy:number}|undefined;
- let removed=false;
+ let removed=false,launcherChanged=false;
  const notice=document.createElement('p');notice.className='menu status';notice.hidden=true;notice.setAttribute('role','status');
  const send=(action:string,extra:object={})=>browser.runtime.sendMessage({type:'PAGE_COMPANION',action,...extra});
  const openPanel=()=>{
@@ -168,11 +171,23 @@ export default defineUnlistedScript(()=>{
    .finally(()=>{sending=false;syncComposer()});
  });
  const open=button('Open side panel',openPanel);
- const hide=button('Hide',()=>{
-  speechAbort?.abort();finishMove(false);companion.hidden=true;launcher.focus();void send('hide').catch(()=>{});
+ const hide=button('×',()=>{
+  speechAbort?.abort();finishMove(false);companion.hidden=true;if(!launcherControls.hidden)launcher.focus();void send('hide').catch(()=>{});
  });
- toolbar.append(mic,chat,move,hide,open);
- companion.append(avatar,status,toolbar,composer);
+ hide.className='close-control companion-close';
+ hide.setAttribute('aria-label','Close character');hide.title='Close character';
+ const launcherControls=document.createElement('div');launcherControls.className='launcher-controls';
+ const dismissLauncher=button('×',()=>{
+  launcherChanged=true;
+  toggleMenu(false);notice.hidden=true;launcherControls.hidden=true;
+  if(!companion.hidden)avatar.focus();
+  void send('dismiss-launcher').catch(()=>{});
+ });
+ dismissLauncher.className='close-control launcher-close';
+ dismissLauncher.setAttribute('aria-label','Close floating launcher');dismissLauncher.title='Close floating launcher';
+ launcherControls.append(launcher,dismissLauncher);
+ toolbar.append(mic,chat,move,open);
+ companion.append(hide,avatar,status,toolbar,composer);
  function show(left?:number,top?:number){
   companion.hidden=false;
   position(left??innerWidth-companion.offsetWidth-16,top??innerHeight-companion.offsetHeight-80);
@@ -182,7 +197,7 @@ export default defineUnlistedScript(()=>{
   toggleMenu(false);avatar.focus();void send('show',{x,y}).catch(()=>{});
  });
  menu.append(showCharacter,button('Open side panel',()=>{toggleMenu(false);launcher.focus();openPanel()}));
- dock.append(notice,menu,launcher);
+ dock.append(notice,menu,launcherControls);
  root.append(style,companion,dock);document.documentElement.append(host);
  const resize=()=>{if(!companion.hidden)position(x,y)};
  window.addEventListener('resize',resize);
@@ -197,6 +212,7 @@ export default defineUnlistedScript(()=>{
  const listener=(raw:unknown,sender:{id?:string;tab?:unknown})=>{
   if(sender.id!==browser.runtime.id||sender.tab||!raw||typeof raw!=='object')return;
   const msg=raw as {type?:string;phase?:string};
+  if(msg.type==='PAGE_COMPANION_SHOW_LAUNCHER'){launcherChanged=true;launcherControls.hidden=false;return}
   if(msg.type==='PAGE_COMPANION_REMOVE'){
    removed=true;speechAbort?.abort();
    browser.runtime.onMessage.removeListener(listener);window.removeEventListener('resize',resize);host.remove();
@@ -207,7 +223,8 @@ export default defineUnlistedScript(()=>{
  browser.runtime.onMessage.addListener(listener);
  void send('get').then((value:unknown)=>{
   if(removed||!value||typeof value!=='object')return;
-  const prefs=value as {visible?:boolean;x?:number;y?:number};
+  const prefs=value as {visible?:boolean;launcherHidden?:boolean;x?:number;y?:number};
+  if(!launcherChanged)launcherControls.hidden=prefs.launcherHidden===true;
   if(prefs.visible&&companion.hidden)show(prefs.x,prefs.y);
  }).catch(()=>{});
 });

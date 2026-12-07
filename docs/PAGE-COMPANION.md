@@ -2,7 +2,7 @@
 
 This first slice adds a launcher and animated character to the existing page overlay. In the side panel, choose **More tools → Show assistant on page** to enable it in the current tab.
 
-- The launcher remains visible when the side panel closes. Its menu shows the character or opens the side panel directly from a click.
+- The launcher and character each have an independent close button. To restore the launcher, choose **More tools → Show assistant on page** again. The launcher remains visible when the side panel closes. Its menu shows the character or opens the side panel directly from a click.
 - The character reacts to observed task phases with brief hand gestures. The animations respect reduced-motion preferences.
 - Double-click the character, or choose **Move**, then drag it. Arrow keys and Enter provide keyboard positioning. Escape cancels the move.
 - The tab retains character visibility and position during the browser session. Reload restoration is limited to the opted-in origin with a persistent Chrome host permission. Blocked and revoked pages lose the overlay.

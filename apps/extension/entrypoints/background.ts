@@ -64,7 +64,7 @@ export default defineBackground(()=>{
  }
  async function inject(tabId:number){await browser.scripting.executeScript({target:await pageTarget({tabId}),files:['/overlay.js']})}
  const companionKey=(tabId:number)=>'assistant.companion.'+tabId;
- type CompanionPrefs={origin:string;visible:boolean;x?:number;y?:number};
+ type CompanionPrefs={origin:string;visible:boolean;launcherHidden?:boolean;x?:number;y?:number};
  async function readCompanion(tabId:number):Promise<CompanionPrefs|undefined>{
   const key=companionKey(tabId);
   return (await browser.storage.session.get(key))[key] as CompanionPrefs|undefined;
@@ -762,7 +762,7 @@ export default defineBackground(()=>{
   if(raw?.type==='PAGE_COMPANION'){
    const tab=sender.tab;
    if(sender.id!==browser.runtime.id||sender.frameId!==0||tab?.id===undefined||raw.action!=='get'&&!tab.active||!sender.url||sender.url!==tab.url||
-      !/^https?:\/\//.test(sender.url)||!['get','open','show','hide','position','draft'].includes(raw.action))return false;
+      !/^https?:\/\//.test(sender.url)||!['get','open','show','hide','position','draft','dismiss-launcher'].includes(raw.action))return false;
    const tabId=tab.id;
    if(raw.action==='draft'){
     const text=typeof raw.draft==='string'&&raw.draft.length<=1000?raw.draft.trim():'';
@@ -795,6 +795,7 @@ export default defineBackground(()=>{
     if(!prefs||prefs.origin!==new URL(sender.url!).origin)return null;
     if(raw.action==='get')return prefs;
     if(raw.action==='hide')prefs.visible=false;
+    else if(raw.action==='dismiss-launcher')prefs.launcherHidden=true;
     else{
      if(typeof raw.x!=='number'||typeof raw.y!=='number'||![raw.x,raw.y].every(n=>Number.isFinite(n)&&n>=0&&n<=32768))return null;
      prefs.x=raw.x;prefs.y=raw.y;
@@ -907,8 +908,11 @@ export default defineBackground(()=>{
    if(req.type==='SHOW_OVERLAY'){
     const tab=await activeTab(windowId),origin=new URL(requireWebTab(await browser.tabs.get(tab)).url).origin;
     const existing=await readCompanion(tab);
-    if(existing?.origin!==origin)await browser.storage.session.set({[companionKey(tab)]:{origin,visible:false}});
-    await inject(tab);const s=await read(windowId);if(s?.tabId===tab)await browser.tabs.sendMessage(tab,{type:'STATE',phase:s.phase}).catch(()=>{});return s}
+    const prefs=existing?.origin===origin?{...existing,launcherHidden:false}:{origin,visible:false};
+    await browser.storage.session.set({[companionKey(tab)]:prefs});
+    await inject(tab);
+    await browser.tabs.sendMessage(tab,{type:'PAGE_COMPANION_SHOW_LAUNCHER'}).catch(()=>{});
+    const s=await read(windowId);if(s?.tabId===tab)await browser.tabs.sendMessage(tab,{type:'STATE',phase:s.phase}).catch(()=>{});return s}
    if(req.type==='START'&&parseFormIntent(req.command)){
     const old=await read(windowId);
     if(old&&!terminal(old))throw new Error('Stop the current task first');
