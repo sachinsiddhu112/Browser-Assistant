@@ -861,7 +861,7 @@ test('temporary chat restores follow-up context, permits a different task and re
 
 test('dictation offers a local language pack without starting the microphone during setup',async()=>{
  const dir=await mkdtemp(resolve(tmpdir(),'assistant-dictation-'));
- const extension=resolve('apps/extension/.output/chrome-mv3');
+ const extension=resolve('apps/extension/.output/chrome-mv3-signed-in-test');
  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
   args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
  try{

@@ -1,4 +1,5 @@
-import {CloudAccountPanel} from './cloud-account-panel';
+import {accountUsage} from '../../core/cloud-account';
+import {CloudAccountPanel, type CloudUsage} from './cloud-account-panel';
 import {tabHeadingComparison} from '../../core/agent/tab-comparison';
 import {SessionResources} from '../../core/context/resource-registry';
 import {privateInferenceIntent,privateInferenceSurface} from '../../core/agent/data-policy';
@@ -49,7 +50,7 @@ function Icon({name}:{name:'brand'|'mic'|'arrow'|'shield'|'settings'|'stop'}){
  };
  return <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">{paths[name]}</svg>;
 }
-function App(){
+function Workspace({usage,onUsage}:{usage:CloudUsage;onUsage:(value:CloudUsage|null)=>void}){
  const research=useResearch();
  const [activeTools,setActiveTools]=useState<ToolSection|null>(null);
  const [speakingEnabled,setSpeakingEnabled]=useState(false),[speechNotice,setSpeechNotice]=useState('');
@@ -722,13 +723,10 @@ function App(){
  const savedResult=(!session&&savedQuestion?.kind==='result'&&savedQuestion.result!=='A private inbox result was shown locally.')?savedQuestion.result:undefined;
  const result=(siteReview||siteChoices)?'Review the destination below.':guiding&&!running?(agentProgress||'Planning or verifying browser steps…'):question||(mailAnswer?.text??session?.message??savedResult??'Your result will appear here.');
  return <main className="panel">
-  <header className="hero">
-   <div className="brand-row"><span className="mark"><Icon name="brand"/></span><span className="eyebrow">CHROME EXTENSION</span></div>
-   <h1>Browser Assistant</h1>
-   <CloudAccountPanel />
-   <p>Give a typed or spoken command to navigate or work on a page.</p>
+  <AccountHeader signedIn>
+   <CloudAccountPanel usage={usage} onUsage={onUsage}/>
    <button className="quiet" type="button" disabled={resetting||pending} onClick={()=>void resetChat()}>New chat</button>
-  </header>
+  </AccountHeader>
 
   <aside className="card privacy-note" aria-label="Privacy note" hidden={noticeHidden}>
    <Icon name="shield"/>
@@ -907,6 +905,37 @@ function App(){
    </section>
   </div>
   <footer><Icon name="shield"/><span>You review links and form changes before they happen.</span></footer>
+ </main>;
+}
+function AccountHeader({children,signedIn=false}:{children:React.ReactNode;signedIn?:boolean}){
+ return <header className="hero">
+  {signedIn&&<div className="brand-row"><span className="mark"><Icon name="brand"/></span><span className="eyebrow">CHROME EXTENSION</span></div>}
+  <h1>Browser Assistant</h1>
+  <p>Give a typed or spoken command to navigate or work on a page.</p>
+  {children}
+ </header>;
+}
+
+function App(){
+ const [usage,onUsage]=useState<CloudUsage|null|undefined>(undefined);
+ const status=useRef(0);
+ useEffect(()=>{
+  let active=true;
+  const refresh=()=>{
+   const request=++status.current;
+   void accountUsage().then(value=>{if(active&&request===status.current)onUsage(value)})
+    .catch(()=>{if(active&&request===status.current)onUsage(current=>current===undefined?null:current)});
+  };
+  refresh();
+  const timer=window.setInterval(()=>{if(!document.hidden)refresh()},30_000);
+  return ()=>{active=false;window.clearInterval(timer)};
+ },[]);
+ const updateUsage=(value:CloudUsage|null)=>{++status.current;onUsage(value)};
+ if(usage)return <Workspace usage={usage} onUsage={updateUsage}/>;
+ return <main className="panel login-panel">
+  <AccountHeader>
+   {usage===undefined?<p role="status">Checking sign-in…</p>:<CloudAccountPanel usage={null} onUsage={updateUsage}/>}
+  </AccountHeader>
  </main>;
 }
 createRoot(document.getElementById('root')!).render(<App/>);

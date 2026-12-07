@@ -145,3 +145,20 @@ footer > svg { flex:none; }
 .task-outcome ol { padding-inline-start:1.4rem; line-height:1.5; }
 .task-outcome li+li { margin-top:.4rem; }
 .task-outcome small { display:block; }
+
+.login-panel .hero { text-align: center; padding: 28px 18px; }
+.login-panel .hero p { margin-inline: auto; max-width: 28ch; }
+.google-login {
+ display: inline-flex;
+ align-items: center;
+ justify-content: center;
+ min-height: 44px;
+ max-width: 100%;
+ padding: 9px 20px;
+ border: 1px solid #747775;
+ border-radius: 999px;
+ background: #fff;
+ color: #1f1f1f;
+ font-weight: 600;
+}
+.google-login:hover:enabled { background: #edf2fa; }

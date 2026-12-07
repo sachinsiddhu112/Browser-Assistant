@@ -84,7 +84,7 @@ async function recognizeFixture(page:Page,fixture:string){
 test('validate native setup and speech playback, and measure dictation capability',async({},info)=>{
  test.setTimeout(90_000);
  const dir=await mkdtemp(resolve(tmpdir(),'assistant-native-speech-'));
- const extension=resolve('apps/extension/.output/chrome-mv3');
+ const extension=resolve('apps/extension/.output/chrome-mv3-signed-in-test');
  const fixture=process.env.NATIVE_SPEECH_FIXTURE;
  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
   ignoreDefaultArgs:['--disable-component-update','--disable-background-networking'],
