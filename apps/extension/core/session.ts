@@ -43,6 +43,7 @@ export const Request=z.discriminatedUnion('type',[
  z.object({type:z.literal('STEP_GUIDED'),sessionId:z.string().uuid(),decision:GuidedDecision}).strict(),
  z.object({type:z.literal('FAIL_GUIDED'),sessionId:z.string().uuid()}).strict(),
  z.object({type:z.literal('STOP')}).strict(),
+ z.object({type:z.literal('COMPANION_DRAFT_TAKE')}).strict(),
  z.object({type:z.literal('SHOW_OVERLAY')}).strict()
 ]);
 export function terminal(s:Session){return ['success','answered','needs-input','error','cancelled'].includes(s.phase)}

@@ -1,4 +1,6 @@
-import {CloudAccountPanel} from './cloud-account-panel';
+import {companionDraftKey} from '../../core/companion-draft';
+import {accountUsage} from '../../core/cloud-account';
+import {CloudAccountPanel, type CloudUsage} from './cloud-account-panel';
 import {tabHeadingComparison} from '../../core/agent/tab-comparison';
 import {SessionResources} from '../../core/context/resource-registry';
 import {privateInferenceIntent,privateInferenceSurface} from '../../core/agent/data-policy';
@@ -15,7 +17,7 @@ import {runChromeAgent} from '../../core/agent/chrome-agent';
 import {readOnlyContinuationObjective,type ExplicitReadOnlySelection} from '../../core/context/read-only-continuation';
 import {approvesNextMailPage,privateMailbox,type VisibleApplicationReview} from '../../core/private-mail';
 import {chatKey,chatSources,modelContext,pendingQuestion,taskKey,WorkingChat,type ChatNote} from '../../core/working-chat';
-import React,{useEffect,useRef,useState} from 'react';
+import React,{useCallback,useEffect,useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {Session,terminal} from '../../core/session';
 import {DictationUnavailable,installEnglishSpeechPack,startLocalDictation,suggestOnDevice,MAX_DICTATION_CHARS,type DictationControls,type DictationStatus} from '../../core/on-device';
@@ -49,7 +51,7 @@ function Icon({name}:{name:'brand'|'mic'|'arrow'|'shield'|'settings'|'stop'}){
  };
  return <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">{paths[name]}</svg>;
 }
-function App(){
+function Workspace({usage,onUsage}:{usage:CloudUsage;onUsage:(value:CloudUsage|null)=>void}){
  const research=useResearch();
  const [activeTools,setActiveTools]=useState<ToolSection|null>(null);
  const [speakingEnabled,setSpeakingEnabled]=useState(false),[speechNotice,setSpeechNotice]=useState('');
@@ -713,6 +715,24 @@ function App(){
    if(!research.result)return;
   void noteChat({kind:research.result.question?'question':'result',result:research.result.answer.slice(0,600),sources:research.result.sources}).catch(()=>{});
  },[research.result?.id]);
+ const [incomingDraft,setIncomingDraft]=useState<string>();
+ useEffect(()=>{
+  let active=true;
+  let key:string|undefined;
+  const receive=()=>void rawMessage('COMPANION_DRAFT_TAKE',{},false).then(result=>{
+   if(active&&typeof result?.draft==='string')setIncomingDraft(result.draft);
+  }).catch(()=>{});
+  const listener=(changes:Record<string,unknown>,area:string)=>{
+   if(area==='session'&&key&&key in changes)receive();
+  };
+  browser.storage.onChanged.addListener(listener);
+  void browser.windows.getCurrent().then(window=>{
+   if(!active||window.id===undefined)return;
+   key=companionDraftKey(window.id);
+   receive();
+  }).catch(()=>{});
+  return()=>{active=false;browser.storage.onChanged.removeListener(listener)};
+ },[]);
  const running=!!session&&!terminal(session);
  const busy=resetting||pending||running||guiding||preparing||listening||research.busy||!!research.review||application.busy||!!application.review;
  const changeCommand=(value:string)=>{mailReviewGate.current=undefined;setMailAnswer(null);setIntentQuestion('');setCommand(value);research.clear();application.clear();setSiteReview(null);setSiteChoices(null);setDraftNotice('');setError('')};
@@ -722,13 +742,10 @@ function App(){
  const savedResult=(!session&&savedQuestion?.kind==='result'&&savedQuestion.result!=='A private inbox result was shown locally.')?savedQuestion.result:undefined;
  const result=(siteReview||siteChoices)?'Review the destination below.':guiding&&!running?(agentProgress||'Planning or verifying browser steps…'):question||(mailAnswer?.text??session?.message??savedResult??'Your result will appear here.');
  return <main className="panel">
-  <header className="hero">
-   <div className="brand-row"><span className="mark"><Icon name="brand"/></span><span className="eyebrow">CHROME EXTENSION</span></div>
-   <h1>Browser Assistant</h1>
-   <CloudAccountPanel />
-   <p>Give a typed or spoken command to navigate or work on a page.</p>
+  <AccountHeader signedIn>
+   <CloudAccountPanel usage={usage} onUsage={onUsage}/>
    <button className="quiet" type="button" disabled={resetting||pending} onClick={()=>void resetChat()}>New chat</button>
-  </header>
+  </AccountHeader>
 
   <aside className="card privacy-note" aria-label="Privacy note" hidden={noticeHidden}>
    <Icon name="shield"/>
@@ -738,6 +755,16 @@ function App(){
 
   <form className="composer card" noValidate onSubmit={e=>{e.preventDefault();if(!siteReview&&!siteChoices)void run()}}>
    <label htmlFor="command">Command</label>
+   {incomingDraft&&<div className="tool-stack">
+    <p>Draft from the page character</p>
+    <p>{incomingDraft}</p>
+    <button type="button" className="secondary" disabled={busy} onClick={()=>{
+     changeCommand(incomingDraft);setIncomingDraft(undefined);setDraftNotice('Review the draft and click Run task.');
+     document.getElementById('command')?.focus();
+    }}>Use draft</button>
+    <button type="button" className="quiet" onClick={()=>setIncomingDraft(undefined)}>Dismiss draft</button>
+   </div>}
+
    {continueReadOnly&&<div className="tool-stack" role="status">
     <p>Open the intended page and {continueReadOnly.requirement==='summarize_page'?'describe the summary again':'say how many current-page results to list'}. Run task confirms the active page. No previous action will be repeated.{continueReadOnly.requirement==='summarize_page'&&' For an earlier page search, repeat what to find on this page.'}</p>
     <button className="quiet" type="button" onClick={()=>setContinueReadOnly(undefined)}>Cancel continuation</button>
@@ -907,6 +934,44 @@ function App(){
    </section>
   </div>
   <footer><Icon name="shield"/><span>You review links and form changes before they happen.</span></footer>
+ </main>;
+}
+function AccountHeader({children,signedIn=false}:{children:React.ReactNode;signedIn?:boolean}){
+ return <header className="hero">
+  {signedIn&&<div className="brand-row"><span className="mark"><Icon name="brand"/></span><span className="eyebrow">CHROME EXTENSION</span></div>}
+  <h1>Browser Assistant</h1>
+  <p>Give a typed or spoken command to navigate or work on a page.</p>
+  {children}
+ </header>;
+}
+
+function App(){
+ const [usage,onUsage]=useState<CloudUsage|null|undefined>(undefined);
+ const [checkFailed,setCheckFailed]=useState(false);
+ const status=useRef(0);
+ const refresh=useCallback(()=>{
+  const request=++status.current;
+  setCheckFailed(false);
+  void accountUsage().then(value=>{
+   if(request===status.current)onUsage(value);
+  }).catch(()=>{
+   if(request===status.current)setCheckFailed(true);
+  });
+ },[]);
+ useEffect(()=>{
+  refresh();
+  const timer=window.setInterval(()=>{if(!document.hidden)refresh()},30_000);
+  return ()=>{++status.current;window.clearInterval(timer)};
+ },[refresh]);
+ const updateUsage=(value:CloudUsage|null)=>{++status.current;setCheckFailed(false);onUsage(value)};
+ if(usage)return <Workspace usage={usage} onUsage={updateUsage}/>;
+ return <main className="panel login-panel">
+  <AccountHeader>
+   {usage===undefined?(checkFailed?<>
+    <p role="alert">Could not verify your session. Try again.</p>
+    <button className="google-login" type="button" onClick={refresh}>Retry</button>
+   </>:<p role="status">Checking sign-in…</p>):<CloudAccountPanel usage={null} onUsage={updateUsage}/>}
+  </AccountHeader>
  </main>;
 }
 createRoot(document.getElementById('root')!).render(<App/>);

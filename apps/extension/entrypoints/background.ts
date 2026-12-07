@@ -1,3 +1,4 @@
+import {companionDraftKey,type CompanionDraft} from '../core/companion-draft';
 import {sessionReadResumeKey} from '../core/context/session-read-resume';
 import {readRouterReturn,routerReturnKey,routerReturnWitness} from '../core/context/router-return';
 import {applicationDispatchKey,guidedSessionAttemptsKey,interruptedGuidedAttempts,playbackDispatchKey,playbackEffects,researchDispatchKey,routerSessionAttemptsKey,SessionAttempts,sessionAttemptsKey,siteLookupDispatchKey,type GuidedEffect,type RouterEffect} from '../core/context/session-attempts';
@@ -62,6 +63,21 @@ export default defineBackground(()=>{
   return t.id;
  }
  async function inject(tabId:number){await browser.scripting.executeScript({target:await pageTarget({tabId}),files:['/overlay.js']})}
+ const companionKey=(tabId:number)=>'assistant.companion.'+tabId;
+ type CompanionPrefs={origin:string;visible:boolean;x?:number;y?:number};
+ async function readCompanion(tabId:number):Promise<CompanionPrefs|undefined>{
+  const key=companionKey(tabId);
+  return (await browser.storage.session.get(key))[key] as CompanionPrefs|undefined;
+ }
+ async function restoreCompanion(tabId:number){
+  const prefs=await readCompanion(tabId);
+  if(!prefs)return;
+  const tab=await browser.tabs.get(tabId);
+  const origin=new URL(requireWebTab(tab).url).origin;
+  if(prefs.origin!==origin)return;
+  await assertTabOriginAllowed(tab,true);
+  if(await browser.permissions.contains({origins:[origin+'/*']}))await inject(tabId);
+ }
  async function sendPage(tabId:number,documentId:string,message:Record<string,unknown>){
   const tab=await browser.tabs.get(tabId);
   const url=requireWebTab(tab).url;
@@ -708,17 +724,32 @@ export default defineBackground(()=>{
   }
  }).catch(()=>{});
  const resources=new SessionResources(browser.storage.session);
- browser.tabs.onRemoved.addListener(tabId=>{void resources.invalidate(p=>p.tabId===tabId,'closed').catch(()=>{})});
+ browser.tabs.onRemoved.addListener(tabId=>{
+  void resources.invalidate(p=>p.tabId===tabId,'closed').catch(()=>{});
+  void browser.storage.session.remove(companionKey(tabId)).catch(()=>{});
+ });
  browser.tabs.onUpdated.addListener((tabId,change)=>{
+  if(change.status==='complete')void restoreCompanion(tabId).catch(()=>{});
   if(change.url!==undefined||change.status==='loading')void resources.invalidate(p=>p.tabId===tabId,'navigated').catch(()=>{});
  });
- browser.permissions.onRemoved.addListener(removed=>{if(removed.origins?.length)void resources.invalidate(()=>true,'invalidated').catch(()=>{})});
+ async function removeCompanions(predicate:(tab:{url?:string})=>Promise<boolean>){
+  const tabs=await browser.tabs.query({});
+  for(const tab of tabs)if(tab.id!==undefined&&await readCompanion(tab.id)&&await predicate(tab))
+   await browser.tabs.sendMessage(tab.id,{type:'PAGE_COMPANION_REMOVE'}).catch(()=>{});
+ }
+ browser.permissions.onRemoved.addListener(removed=>{
+  if(!removed.origins?.length)return;
+  void resources.invalidate(()=>true,'invalidated').catch(()=>{});
+  void removeCompanions(async tab=>!!tab.url&&/^https?:\/\//.test(tab.url)&&
+   !await browser.permissions.contains({origins:[new URL(tab.url).origin+'/*']})).catch(()=>{});
+ });
  browser.storage.onChanged.addListener((changes,area)=>{
   if(area!=='local'||!(BLOCKED_ORIGINS_KEY in changes))return;
   const blocked:unknown=changes[BLOCKED_ORIGINS_KEY]?.newValue;
   void resources.invalidate(p=>!Array.isArray(blocked)||blocked.includes(p.origin),'invalidated').catch(()=>{});
+  void removeCompanions(async tab=>!Array.isArray(blocked)||!!tab.url&&blocked.includes(new URL(tab.url).origin)).catch(()=>{});
  });
- browser.windows.onRemoved.addListener(windowId=>{guidedAttempts.delete(windowId);routerAttempts.delete(windowId);playbackAttempts.delete(windowId);void serial(async()=>{await browser.storage.session.remove([taskKey(windowId),chatKey(windowId),sessionAttemptsKey(windowId),guidedSessionAttemptsKey(windowId),routerSessionAttemptsKey(windowId),sessionRelationshipsKey(windowId),navigationProvenanceKey(windowId),sessionReadResumeKey(windowId),routerReturnKey(windowId),researchDispatchKey(windowId),applicationDispatchKey(windowId),playbackDispatchKey(windowId),siteLookupDispatchKey(windowId)]);await resources.clear(windowId)}).catch(()=>{})});
+ browser.windows.onRemoved.addListener(windowId=>{guidedAttempts.delete(windowId);routerAttempts.delete(windowId);playbackAttempts.delete(windowId);void serial(async()=>{await browser.storage.session.remove([companionDraftKey(windowId),taskKey(windowId),chatKey(windowId),sessionAttemptsKey(windowId),guidedSessionAttemptsKey(windowId),routerSessionAttemptsKey(windowId),sessionRelationshipsKey(windowId),navigationProvenanceKey(windowId),sessionReadResumeKey(windowId),routerReturnKey(windowId),researchDispatchKey(windowId),applicationDispatchKey(windowId),playbackDispatchKey(windowId),siteLookupDispatchKey(windowId)]);await resources.clear(windowId)}).catch(()=>{})});
  // Chrome's automatic side-panel toggle intentionally skips the activeTab grant.
  // Use the normal action click, then open the panel during that same gesture.
  const canOpenPanel=typeof browser.sidePanel.open==='function';
@@ -728,6 +759,52 @@ export default defineBackground(()=>{
  // Clear the automatic toggle left by earlier versions. Keep a fallback for Chrome 114–115.
  void browser.sidePanel.setPanelBehavior({openPanelOnActionClick:!canOpenPanel}).catch(console.error);
  browser.runtime.onMessage.addListener((raw,sender,respond)=>{
+  if(raw?.type==='PAGE_COMPANION'){
+   const tab=sender.tab;
+   if(sender.id!==browser.runtime.id||sender.frameId!==0||tab?.id===undefined||raw.action!=='get'&&!tab.active||!sender.url||sender.url!==tab.url||
+      !/^https?:\/\//.test(sender.url)||!['get','open','show','hide','position','draft'].includes(raw.action))return false;
+   const tabId=tab.id;
+   if(raw.action==='draft'){
+    const text=typeof raw.draft==='string'&&raw.draft.length<=1000?raw.draft.trim():'';
+    const documentId=sender.documentId;
+    if(!canOpenPanel||tab.incognito||!text||!documentId)return false;
+    // Keep Chrome's activation for opening the panel. Store only after
+    // verifying that the exact source is still active and eligible.
+    const opened=browser.sidePanel.open({windowId:tab.windowId});
+    void opened.then(()=>serial(async()=>{
+     if(!await profileAccess)throw Error('Could not protect the draft.');
+     const prefs=await readCompanion(tabId);
+     const latest=await browser.tabs.get(tabId);
+     if(!prefs||prefs.origin!==new URL(sender.url!).origin||!latest.active||latest.url!==sender.url||latest.windowId!==tab.windowId)
+      throw Error('The companion page is unavailable.');
+     await pageTarget({tabId,documentIds:[documentId]});
+     const draft:CompanionDraft={text,tabId,url:sender.url!,documentId,expiresAt:Date.now()+60_000};
+     await browser.storage.session.set({[companionDraftKey(tab.windowId)]:draft});
+     return {accepted:true};
+    })).then(respond,()=>respond({accepted:false}));
+    return true;
+   }
+   if(raw.action==='open'){
+    if(!canOpenPanel)return false;
+    void browser.sidePanel.open({windowId:tab.windowId}).then(()=>respond({opened:true}),()=>respond({opened:false}));
+    return true;
+   }
+   void serial(async()=>{
+    await assertTabOriginAllowed(tab,true);
+    const prefs=await readCompanion(tabId);
+    if(!prefs||prefs.origin!==new URL(sender.url!).origin)return null;
+    if(raw.action==='get')return prefs;
+    if(raw.action==='hide')prefs.visible=false;
+    else{
+     if(typeof raw.x!=='number'||typeof raw.y!=='number'||![raw.x,raw.y].every(n=>Number.isFinite(n)&&n>=0&&n<=32768))return null;
+     prefs.x=raw.x;prefs.y=raw.y;
+     if(raw.action==='show')prefs.visible=true;
+    }
+    await browser.storage.session.set({[companionKey(tabId)]:prefs});
+    return prefs;
+   }).then(respond,()=>respond(null));
+   return true;
+  }
   if(sender.id!==browser.runtime.id||sender.url!==browser.runtime.getURL('/sidepanel.html'))return false;
   if(!raw||typeof raw!=='object')return false;
   const {windowId:requestedWindow,taskTurnId:requestedTurn,...payload}=raw as Record<string,unknown>;
@@ -815,7 +892,23 @@ export default defineBackground(()=>{
      return write({...cancel(s),message:'Stopped by user. '+guidedEffectFailure},{[guidedSessionAttemptsKey(windowId)]:accounting.ledger.interrupt()});
     return write(cancel(s),finishPlaybackLedger(s));
    }
-   if(req.type==='SHOW_OVERLAY'){const tab=await activeTab(windowId);await inject(tab);const s=await read(windowId);if(s?.tabId===tab)await browser.tabs.sendMessage(tab,{type:'STATE',phase:s.phase}).catch(()=>{});return s}
+   if(req.type==='COMPANION_DRAFT_TAKE'){
+    if(!await profileAccess)throw Error('Could not protect the draft.');
+    const key=companionDraftKey(windowId);
+    const draft=(await browser.storage.session.get(key))[key] as CompanionDraft|undefined;
+    if(!draft)return {draft:null};
+    await browser.storage.session.remove(key);
+    if(Date.now()>draft.expiresAt)return {draft:null};
+    const [tab]=await browser.tabs.query({active:true,windowId});
+    if(tab?.id!==draft.tabId||tab.url!==draft.url||tab.incognito)return {draft:null};
+    await pageTarget({tabId:draft.tabId,documentIds:[draft.documentId]});
+    return {draft:draft.text};
+   }
+   if(req.type==='SHOW_OVERLAY'){
+    const tab=await activeTab(windowId),origin=new URL(requireWebTab(await browser.tabs.get(tab)).url).origin;
+    const existing=await readCompanion(tab);
+    if(existing?.origin!==origin)await browser.storage.session.set({[companionKey(tab)]:{origin,visible:false}});
+    await inject(tab);const s=await read(windowId);if(s?.tabId===tab)await browser.tabs.sendMessage(tab,{type:'STATE',phase:s.phase}).catch(()=>{});return s}
    if(req.type==='START'&&parseFormIntent(req.command)){
     const old=await read(windowId);
     if(old&&!terminal(old))throw new Error('Stop the current task first');

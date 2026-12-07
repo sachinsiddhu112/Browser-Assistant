@@ -55,6 +55,7 @@ test('broad access is optional and revocable; checkout content does not reach th
   const tools=row.getByRole('button',{name:'More tools'});
   const panels=panel.locator('.tool-section:visible');
   await expect(panels).toHaveCount(0);
+  await expect(row.getByRole('button')).toHaveCount(3);
   const positions=await row.getByRole('button').evaluateAll(buttons=>buttons.map(button=>button.getBoundingClientRect().top));
   expect(positions).toHaveLength(3);
   expect(new Set(positions).size).toBe(1);

@@ -355,7 +355,7 @@ test('one Run task click uses automatic fallback and retains link review',async(
   expect(requests).toHaveLength(3);
   expect(requests[2].body).toMatchObject({mode:'agent',goal:'Tell me about the visible fixture.'});
   expect(requests[2].url).toBe('https://browser-assistant-api-production.up.railway.app/planner/next');
-  expect(requests[2].authorization).toBeNull();
+  expect(requests[2].authorization).toBe('Bearer '+'a'.repeat(43));
   expect(JSON.stringify(requests)).not.toContain('test-only-private-value');
   expect(JSON.stringify(requests)).not.toContain('Private fixture label');
   expect(JSON.stringify(requests)).not.toContain('Public fixture');
@@ -861,7 +861,7 @@ test('temporary chat restores follow-up context, permits a different task and re
 
 test('dictation offers a local language pack without starting the microphone during setup',async()=>{
  const dir=await mkdtemp(resolve(tmpdir(),'assistant-dictation-'));
- const extension=resolve('apps/extension/.output/chrome-mv3');
+ const extension=resolve('apps/extension/.output/chrome-mv3-signed-in-test');
  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
   args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
  try{

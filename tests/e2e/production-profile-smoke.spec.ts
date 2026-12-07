@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 
 test('production package prepares a profile draft and leaves submission to the user',async({},info)=>{
  const profile=await mkdtemp(resolve(tmpdir(),'assistant-production-'));
- const extension=resolve('apps/extension/.output/chrome-mv3');
+ const extension=resolve('apps/extension/.output/chrome-mv3-signed-in-test');
  const browser=await chromium.launchPersistentContext(profile,{channel:'chromium',
   headless:process.env.PW_HEADLESS==='1',args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
  try{
