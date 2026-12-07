@@ -1,3 +1,4 @@
+import {companionDraftKey} from '../../core/companion-draft';
 import {accountUsage} from '../../core/cloud-account';
 import {CloudAccountPanel, type CloudUsage} from './cloud-account-panel';
 import {tabHeadingComparison} from '../../core/agent/tab-comparison';
@@ -714,6 +715,24 @@ function Workspace({usage,onUsage}:{usage:CloudUsage;onUsage:(value:CloudUsage|n
    if(!research.result)return;
   void noteChat({kind:research.result.question?'question':'result',result:research.result.answer.slice(0,600),sources:research.result.sources}).catch(()=>{});
  },[research.result?.id]);
+ const [incomingDraft,setIncomingDraft]=useState<string>();
+ useEffect(()=>{
+  let active=true;
+  let key:string|undefined;
+  const receive=()=>void rawMessage('COMPANION_DRAFT_TAKE',{},false).then(result=>{
+   if(active&&typeof result?.draft==='string')setIncomingDraft(result.draft);
+  }).catch(()=>{});
+  const listener=(changes:Record<string,unknown>,area:string)=>{
+   if(area==='session'&&key&&key in changes)receive();
+  };
+  browser.storage.onChanged.addListener(listener);
+  void browser.windows.getCurrent().then(window=>{
+   if(!active||window.id===undefined)return;
+   key=companionDraftKey(window.id);
+   receive();
+  }).catch(()=>{});
+  return()=>{active=false;browser.storage.onChanged.removeListener(listener)};
+ },[]);
  const running=!!session&&!terminal(session);
  const busy=resetting||pending||running||guiding||preparing||listening||research.busy||!!research.review||application.busy||!!application.review;
  const changeCommand=(value:string)=>{mailReviewGate.current=undefined;setMailAnswer(null);setIntentQuestion('');setCommand(value);research.clear();application.clear();setSiteReview(null);setSiteChoices(null);setDraftNotice('');setError('')};
@@ -736,6 +755,16 @@ function Workspace({usage,onUsage}:{usage:CloudUsage;onUsage:(value:CloudUsage|n
 
   <form className="composer card" noValidate onSubmit={e=>{e.preventDefault();if(!siteReview&&!siteChoices)void run()}}>
    <label htmlFor="command">Command</label>
+   {incomingDraft&&<div className="tool-stack">
+    <p>Draft from the page character</p>
+    <p>{incomingDraft}</p>
+    <button type="button" className="secondary" disabled={busy} onClick={()=>{
+     changeCommand(incomingDraft);setIncomingDraft(undefined);setDraftNotice('Review the draft and click Run task.');
+     document.getElementById('command')?.focus();
+    }}>Use draft</button>
+    <button type="button" className="quiet" onClick={()=>setIncomingDraft(undefined)}>Dismiss draft</button>
+   </div>}
+
    {continueReadOnly&&<div className="tool-stack" role="status">
     <p>Open the intended page and {continueReadOnly.requirement==='summarize_page'?'describe the summary again':'say how many current-page results to list'}. Run task confirms the active page. No previous action will be repeated.{continueReadOnly.requirement==='summarize_page'&&' For an earlier page search, repeat what to find on this page.'}</p>
     <button className="quiet" type="button" onClick={()=>setContinueReadOnly(undefined)}>Cancel continuation</button>

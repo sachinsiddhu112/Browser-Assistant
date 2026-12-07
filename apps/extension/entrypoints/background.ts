@@ -1,3 +1,4 @@
+import {companionDraftKey,type CompanionDraft} from '../core/companion-draft';
 import {sessionReadResumeKey} from '../core/context/session-read-resume';
 import {readRouterReturn,routerReturnKey,routerReturnWitness} from '../core/context/router-return';
 import {applicationDispatchKey,guidedSessionAttemptsKey,interruptedGuidedAttempts,playbackDispatchKey,playbackEffects,researchDispatchKey,routerSessionAttemptsKey,SessionAttempts,sessionAttemptsKey,siteLookupDispatchKey,type GuidedEffect,type RouterEffect} from '../core/context/session-attempts';
@@ -748,7 +749,7 @@ export default defineBackground(()=>{
   void resources.invalidate(p=>!Array.isArray(blocked)||blocked.includes(p.origin),'invalidated').catch(()=>{});
   void removeCompanions(async tab=>!Array.isArray(blocked)||!!tab.url&&blocked.includes(new URL(tab.url).origin)).catch(()=>{});
  });
- browser.windows.onRemoved.addListener(windowId=>{guidedAttempts.delete(windowId);routerAttempts.delete(windowId);playbackAttempts.delete(windowId);void serial(async()=>{await browser.storage.session.remove([taskKey(windowId),chatKey(windowId),sessionAttemptsKey(windowId),guidedSessionAttemptsKey(windowId),routerSessionAttemptsKey(windowId),sessionRelationshipsKey(windowId),navigationProvenanceKey(windowId),sessionReadResumeKey(windowId),routerReturnKey(windowId),researchDispatchKey(windowId),applicationDispatchKey(windowId),playbackDispatchKey(windowId),siteLookupDispatchKey(windowId)]);await resources.clear(windowId)}).catch(()=>{})});
+ browser.windows.onRemoved.addListener(windowId=>{guidedAttempts.delete(windowId);routerAttempts.delete(windowId);playbackAttempts.delete(windowId);void serial(async()=>{await browser.storage.session.remove([companionDraftKey(windowId),taskKey(windowId),chatKey(windowId),sessionAttemptsKey(windowId),guidedSessionAttemptsKey(windowId),routerSessionAttemptsKey(windowId),sessionRelationshipsKey(windowId),navigationProvenanceKey(windowId),sessionReadResumeKey(windowId),routerReturnKey(windowId),researchDispatchKey(windowId),applicationDispatchKey(windowId),playbackDispatchKey(windowId),siteLookupDispatchKey(windowId)]);await resources.clear(windowId)}).catch(()=>{})});
  // Chrome's automatic side-panel toggle intentionally skips the activeTab grant.
  // Use the normal action click, then open the panel during that same gesture.
  const canOpenPanel=typeof browser.sidePanel.open==='function';
@@ -761,8 +762,28 @@ export default defineBackground(()=>{
   if(raw?.type==='PAGE_COMPANION'){
    const tab=sender.tab;
    if(sender.id!==browser.runtime.id||sender.frameId!==0||tab?.id===undefined||raw.action!=='get'&&!tab.active||!sender.url||sender.url!==tab.url||
-      !/^https?:\/\//.test(sender.url)||!['get','open','show','hide','position'].includes(raw.action))return false;
+      !/^https?:\/\//.test(sender.url)||!['get','open','show','hide','position','draft'].includes(raw.action))return false;
    const tabId=tab.id;
+   if(raw.action==='draft'){
+    const text=typeof raw.draft==='string'&&raw.draft.length<=1000?raw.draft.trim():'';
+    const documentId=sender.documentId;
+    if(!canOpenPanel||tab.incognito||!text||!documentId)return false;
+    // Keep Chrome's activation for opening the panel. Store only after
+    // verifying that the exact source is still active and eligible.
+    const opened=browser.sidePanel.open({windowId:tab.windowId});
+    void opened.then(()=>serial(async()=>{
+     if(!await profileAccess)throw Error('Could not protect the draft.');
+     const prefs=await readCompanion(tabId);
+     const latest=await browser.tabs.get(tabId);
+     if(!prefs||prefs.origin!==new URL(sender.url!).origin||!latest.active||latest.url!==sender.url||latest.windowId!==tab.windowId)
+      throw Error('The companion page is unavailable.');
+     await pageTarget({tabId,documentIds:[documentId]});
+     const draft:CompanionDraft={text,tabId,url:sender.url!,documentId,expiresAt:Date.now()+60_000};
+     await browser.storage.session.set({[companionDraftKey(tab.windowId)]:draft});
+     return {accepted:true};
+    })).then(respond,()=>respond({accepted:false}));
+    return true;
+   }
    if(raw.action==='open'){
     if(!canOpenPanel)return false;
     void browser.sidePanel.open({windowId:tab.windowId}).then(()=>respond({opened:true}),()=>respond({opened:false}));
@@ -870,6 +891,18 @@ export default defineBackground(()=>{
     if(!terminal(s)&&accounting?.id===s.id&&accounting.ledger.snapshot().attempts.some(row=>row.phase==='dispatching'))
      return write({...cancel(s),message:'Stopped by user. '+guidedEffectFailure},{[guidedSessionAttemptsKey(windowId)]:accounting.ledger.interrupt()});
     return write(cancel(s),finishPlaybackLedger(s));
+   }
+   if(req.type==='COMPANION_DRAFT_TAKE'){
+    if(!await profileAccess)throw Error('Could not protect the draft.');
+    const key=companionDraftKey(windowId);
+    const draft=(await browser.storage.session.get(key))[key] as CompanionDraft|undefined;
+    if(!draft)return {draft:null};
+    await browser.storage.session.remove(key);
+    if(Date.now()>draft.expiresAt)return {draft:null};
+    const [tab]=await browser.tabs.query({active:true,windowId});
+    if(tab?.id!==draft.tabId||tab.url!==draft.url||tab.incognito)return {draft:null};
+    await pageTarget({tabId:draft.tabId,documentIds:[draft.documentId]});
+    return {draft:draft.text};
    }
    if(req.type==='SHOW_OVERLAY'){
     const tab=await activeTab(windowId),origin=new URL(requireWebTab(await browser.tabs.get(tab)).url).origin;
