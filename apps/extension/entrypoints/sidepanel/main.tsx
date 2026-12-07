@@ -16,7 +16,7 @@ import {runChromeAgent} from '../../core/agent/chrome-agent';
 import {readOnlyContinuationObjective,type ExplicitReadOnlySelection} from '../../core/context/read-only-continuation';
 import {approvesNextMailPage,privateMailbox,type VisibleApplicationReview} from '../../core/private-mail';
 import {chatKey,chatSources,modelContext,pendingQuestion,taskKey,WorkingChat,type ChatNote} from '../../core/working-chat';
-import React,{useEffect,useRef,useState} from 'react';
+import React,{useCallback,useEffect,useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {Session,terminal} from '../../core/session';
 import {DictationUnavailable,installEnglishSpeechPack,startLocalDictation,suggestOnDevice,MAX_DICTATION_CHARS,type DictationControls,type DictationStatus} from '../../core/on-device';
@@ -918,23 +918,30 @@ function AccountHeader({children,signedIn=false}:{children:React.ReactNode;signe
 
 function App(){
  const [usage,onUsage]=useState<CloudUsage|null|undefined>(undefined);
+ const [checkFailed,setCheckFailed]=useState(false);
  const status=useRef(0);
+ const refresh=useCallback(()=>{
+  const request=++status.current;
+  setCheckFailed(false);
+  void accountUsage().then(value=>{
+   if(request===status.current)onUsage(value);
+  }).catch(()=>{
+   if(request===status.current)setCheckFailed(true);
+  });
+ },[]);
  useEffect(()=>{
-  let active=true;
-  const refresh=()=>{
-   const request=++status.current;
-   void accountUsage().then(value=>{if(active&&request===status.current)onUsage(value)})
-    .catch(()=>{if(active&&request===status.current)onUsage(current=>current===undefined?null:current)});
-  };
   refresh();
   const timer=window.setInterval(()=>{if(!document.hidden)refresh()},30_000);
-  return ()=>{active=false;window.clearInterval(timer)};
- },[]);
- const updateUsage=(value:CloudUsage|null)=>{++status.current;onUsage(value)};
+  return ()=>{++status.current;window.clearInterval(timer)};
+ },[refresh]);
+ const updateUsage=(value:CloudUsage|null)=>{++status.current;setCheckFailed(false);onUsage(value)};
  if(usage)return <Workspace usage={usage} onUsage={updateUsage}/>;
  return <main className="panel login-panel">
   <AccountHeader>
-   {usage===undefined?<p role="status">Checking sign-in…</p>:<CloudAccountPanel usage={null} onUsage={updateUsage}/>}
+   {usage===undefined?(checkFailed?<>
+    <p role="alert">Could not verify your session. Try again.</p>
+    <button className="google-login" type="button" onClick={refresh}>Retry</button>
+   </>:<p role="status">Checking sign-in…</p>):<CloudAccountPanel usage={null} onUsage={updateUsage}/>}
   </AccountHeader>
  </main>;
 }

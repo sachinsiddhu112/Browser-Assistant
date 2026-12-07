@@ -11,7 +11,9 @@ test('the unmodified build shows only the sign-in screen until an account is ver
  try{
   const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
   const origin='https://browser-assistant-api-production.up.railway.app';
-  await context.route(origin+'/accounts/usage',route=>route.fulfill({json:{remaining:99,resetsAt:'2030-01-01T00:00:00Z'}}));
+  let usageUnavailable=true;
+  await context.route(origin+'/accounts/usage',route=>usageUnavailable?route.fulfill({status:503}):
+   route.fulfill({json:{remaining:99,resetsAt:'2030-01-01T00:00:00Z'}}));
   await context.route(origin+'/accounts/session',route=>route.fulfill({status:204}));
   const panel=await context.newPage();
   const url='chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html';
@@ -24,6 +26,11 @@ test('the unmodified build shows only the sign-in screen until an account is ver
   await expect(command).toHaveCount(0);
   await worker.evaluate(()=>chrome.storage.session.set({'assistant.account.session':'a'.repeat(43)}));
   await panel.reload();
+  await expect(panel.getByRole('alert')).toHaveText('Could not verify your session. Try again.');
+  await expect(signIn).toHaveCount(0);
+  await expect(command).toHaveCount(0);
+  usageUnavailable=false;
+  await panel.getByRole('button',{name:'Retry',exact:true}).click();
   await expect(command).toBeVisible();
   await expect(signIn).toHaveCount(0);
   await expect(panel.getByText('99 of 100 cloud requests left.',{exact:false})).toBeVisible();

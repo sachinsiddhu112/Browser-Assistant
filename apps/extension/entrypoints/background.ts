@@ -760,7 +760,7 @@ export default defineBackground(()=>{
  browser.runtime.onMessage.addListener((raw,sender,respond)=>{
   if(raw?.type==='PAGE_COMPANION'){
    const tab=sender.tab;
-   if(sender.id!==browser.runtime.id||sender.frameId!==0||tab?.id===undefined||!tab.active||!sender.url||sender.url!==tab.url||
+   if(sender.id!==browser.runtime.id||sender.frameId!==0||tab?.id===undefined||raw.action!=='get'&&!tab.active||!sender.url||sender.url!==tab.url||
       !/^https?:\/\//.test(sender.url)||!['get','open','show','hide','position'].includes(raw.action))return false;
    const tabId=tab.id;
    if(raw.action==='open'){
