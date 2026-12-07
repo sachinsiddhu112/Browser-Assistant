@@ -355,7 +355,7 @@ test('one Run task click uses automatic fallback and retains link review',async(
   expect(requests).toHaveLength(3);
   expect(requests[2].body).toMatchObject({mode:'agent',goal:'Tell me about the visible fixture.'});
   expect(requests[2].url).toBe('https://browser-assistant-api-production.up.railway.app/planner/next');
-  expect(requests[2].authorization).toBeNull();
+  expect(requests[2].authorization).toBe('Bearer '+'a'.repeat(43));
   expect(JSON.stringify(requests)).not.toContain('test-only-private-value');
   expect(JSON.stringify(requests)).not.toContain('Private fixture label');
   expect(JSON.stringify(requests)).not.toContain('Public fixture');
