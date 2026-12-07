@@ -1,3 +1,4 @@
+import {CloudAccountPanel} from './cloud-account-panel';
 import {tabHeadingComparison} from '../../core/agent/tab-comparison';
 import {SessionResources} from '../../core/context/resource-registry';
 import {privateInferenceIntent,privateInferenceSurface} from '../../core/agent/data-policy';
@@ -724,6 +725,7 @@ function App(){
   <header className="hero">
    <div className="brand-row"><span className="mark"><Icon name="brand"/></span><span className="eyebrow">CHROME EXTENSION</span></div>
    <h1>Browser Assistant</h1>
+   <CloudAccountPanel />
    <p>Give a typed or spoken command to navigate or work on a page.</p>
    <button className="quiet" type="button" disabled={resetting||pending} onClick={()=>void resetChat()}>New chat</button>
   </header>
