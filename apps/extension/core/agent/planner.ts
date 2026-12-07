@@ -1,3 +1,4 @@
+import {plannerHeaders} from '../cloud-account';
 import {AgentDecisionError,agentActionKinds,agentTaskObjectives,agentContinuityStatuses,agentContinuityReferences,agentContinuityOutcomeKinds,agentContinuityOutcomeStatuses,agentContinuityTurnKinds,agentContinuityCollections,type AgentContinuity,bindAgentDecision,objectRecord,parseAgentDecision,parseDynamicAgentDecision,plannerErrorStages,plannerRecoveryCodes,plannerValidationRules,type AgentContext,type PlannerErrorStage,type PlannerValidationRule} from '@browser-assistant/shared';
 import {assertOriginAllowed} from '../blocked-origins';
 import {maskCloudText} from '../cloud-client';
@@ -131,10 +132,10 @@ export async function decideWithCloud(context:AgentContext,signal:AbortSignal,ob
  // The wire owns invocation-scoped aliases, never browser/persisted identities.
  const {payload,bind}=projectCloudAgent(context);
  const timeout=AbortSignal.timeout(16_000);
- const request=(input:unknown)=>{
+ const request=async(input:unknown)=>{
   const body=JSON.stringify(input);
   requestStarted?.(new TextEncoder().encode(body).byteLength);
-  return fetch(PLANNER_ORIGIN+'/planner/next',{method:'POST',headers:{'Content-Type':'application/json'},
+  return fetch(PLANNER_ORIGIN+'/planner/next',{method:'POST',headers:await plannerHeaders(),
    cache:'no-store',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',signal:AbortSignal.any([signal,timeout]),body});
  };
  let response:Response;
@@ -179,7 +180,7 @@ export async function proposeCloudObjectives(input:import('@browser-assistant/sh
  const payload=JSON.stringify(parseObjectivePlanInput(input));
  requestStarted?.(new TextEncoder().encode(payload).byteLength);
  const response=await fetch(PLANNER_ORIGIN+'/planner/next',{
-  method:'POST',headers:{'Content-Type':'application/json'},cache:'no-store',
+  method:'POST',headers:await plannerHeaders(),cache:'no-store',
   credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',
   body:payload,signal:AbortSignal.any([signal,AbortSignal.timeout(12_000)]),
  });

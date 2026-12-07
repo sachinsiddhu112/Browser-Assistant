@@ -724,3 +724,41 @@ test('objective planning cannot cite instructions buried in a quoted operand or 
  assert.throws(()=>parseObjectivePlanReply(reply({...list,source:'open GitHub',capability:'navigate',args:{destination:'GitHub',placement:'current'}}),input),{rule:'source'});
  assert.throws(()=>parseObjectivePlanReply(reply({...list,source:'list the first th'}),input),{rule:'source'});
 });
+
+test('account mode rejects unauthorized, over-quota, and duplicate requests before OpenAI',async t=>{
+ const env={PLANNER_ACCOUNT_MODE:'true',PLANNER_PUBLIC_ENABLED:'true',OPENAI_API_KEY:'fixture-key',OPENAI_MODEL:'fixture-model',
+  PLANNER_DAILY_CALL_CAP:'1000',ACCOUNT_PUBLIC_ORIGIN:'https://planner.example.org',
+  PLANNER_EXTENSION_ORIGIN:'chrome-extension://'+'a'.repeat(32),GOOGLE_CLIENT_ID:'fixture',
+  GOOGLE_CLIENT_SECRET:'fixture',ACCOUNT_STATE_SECRET:'s'.repeat(32),
+  SUPABASE_URL:'https://database.example.org',SUPABASE_SERVICE_ROLE_KEY:'server-fixture'};
+ const original=Object.fromEntries(Object.keys(env).map(key=>[key,process.env[key]]));
+ Object.assign(process.env,env);
+ t.after(()=>{for(const [key,value] of Object.entries(original)){if(value===undefined)delete process.env[key];else process.env[key]=value}});
+ let status='daily',upstreamCalls=0,reservations=0;
+ t.mock.method(globalThis,'fetch',async (url:string)=>{
+  if(url.endsWith('/ba_account_usage'))return Response.json({account_id:'pseudonym',remaining:0,resets_at:'2030-01-01T00:00:00Z'});
+  if(url.endsWith('/ba_reserve_cloud_call')){
+   reservations++;
+   return Response.json({status,remaining:0,resets_at:'2030-01-01T00:00:00Z'});
+  }
+  assert.equal(url,'https://api.openai.com/v1/responses');
+  upstreamCalls++;
+  return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',
+   text:'{"decision":{"type":"finish","answer":"Monday"}}'}]}]});
+ });
+ const controller=new CloudPlannerController();
+ const request={headers:{'x-planner-request-id':'valid_request_1234','x-real-ip':'192.0.2.42'},
+  socket:{remoteAddress:'192.0.2.42'}} as unknown as IncomingMessage;
+ const auth='Bearer '+'a'.repeat(43);
+ await assert.rejects(()=>controller.next(undefined,input,request),error=>(error as {getStatus():number}).getStatus()===401);
+ await assert.rejects(()=>controller.next(auth,{...input,model:'other'},request),error=>(error as {getStatus():number}).getStatus()===400);
+ await assert.rejects(()=>controller.next(auth,{...input,goal:'Write me an essay.'},request),error=>(error as {getStatus():number}).getStatus()===400);
+ assert.equal(reservations,0);
+ await assert.rejects(()=>controller.next(auth,input,request),error=>(error as {getStatus():number}).getStatus()===429);
+ status='duplicate';
+ await assert.rejects(()=>controller.next(auth,input,request),error=>(error as {getStatus():number}).getStatus()===409);
+ assert.equal(upstreamCalls,0);
+ status='ok';
+ assert.deepEqual(await controller.next(auth,input,request),{decision:{type:'finish',answer:'Monday'}});
+ assert.equal(upstreamCalls,1);
+});

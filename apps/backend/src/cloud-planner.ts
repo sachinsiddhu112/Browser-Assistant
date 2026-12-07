@@ -1,3 +1,4 @@
+import {accountsEnabled,accountUsage,reserveCloudCall} from './accounts';
 import {ObjectivePlanError,objectivePlanFormat,objectivePlanPrompt,parseObjectivePlanInput,parseObjectivePlanReply,type ObjectivePlanInput} from './objective-plan.generated';
 import {parseAgentPreview,parsePreviewDecision,previewFormat,previewPrompt,previewContext} from './agent-preview';
 import {adaptiveInstructions,adaptiveResponse,orderedInstructions,orderedResponse,parseOrderedInput,parseOrderedReply,type OrderedInput} from './ordered-plan';
@@ -254,6 +255,16 @@ export async function requestCloudStep(payload:PlanInput|IntentInput|OrderedInpu
  }
 }
 
+// This gate screens clearly out-of-scope requests before spend. Structured
+// validation and execution authorization remain independent of its decision.
+function hasBrowserIntent(goal:string,hasContinuation:boolean){
+ const action=/\b(?:open|visit|navigate|go to|search|find|scroll|click|play|pause|mute|unmute|zoom|switch|close|list|show|summari[sz]e|compare|read|inspect|check|type|enter|fill|submit|send|undo|revert)\b/i;
+ const target=/\b(?:tab|tabs|page|website|site|document|link|links|field|form|button|result|results|video|videos|repository|repositories|google|youtube|github|gmail|chatgpt|browser|section|heading|inbox|email)\b/i;
+ const implicit=/^(?:please\s+)?(?:open|visit|navigate to|go to|search for|find|scroll|click|zoom|switch to)\s+\S/i;
+ return action.test(goal)&&target.test(goal)||implicit.test(goal)||
+  hasContinuation&&/^(?:yes|no|okay|ok|continue|retry|the (?:first|second|third|last) one)[.!?]?$/i.test(goal.trim());
+}
+
 export const plannerMetadataHeaders=['X-Planner-Correlation-Id','X-Planner-Contract','X-Planner-Build-Commit'] as const;
 
 @Controller('planner')
@@ -277,9 +288,11 @@ export class CloudPlannerController{
   const failure=(status:number,message:string,code:PlannerErrorCode,retryable=false,stage:PlannerErrorStage='request')=>
    plannerFailure(status,message,code,retryable,stage,correlationId);
   const {OPENAI_API_KEY:apiKey,OPENAI_MODEL:model,PLANNER_ACCESS_TOKEN:token,PLANNER_PUBLIC_ENABLED:enabled}=process.env;
-  if(!apiKey||!model)throw failure(503,'Cloud planner is not configured','PLANNER_UNAVAILABLE');
-  const anonymous=enabled==='true';
-  if(!anonymous){
+  if(process.env.PLANNER_CLOUD_DISABLED==='true'||!apiKey||!model)throw failure(503,'Cloud planner is not configured','PLANNER_UNAVAILABLE');
+  const accountMode=accountsEnabled();
+  const anonymous=!accountMode&&enabled==='true';
+  const account=accountMode?await accountUsage(auth):undefined;
+  if(!accountMode&&!anonymous){
    if(!token||!/^[-_\w]{32,128}$/.test(token))throw failure(503,'Cloud planner is not configured','PLANNER_UNAVAILABLE');
    if(!bearerMatches(auth,token))throw failure(401,'Invalid planner access token','PLANNER_UNAUTHORIZED');
   }
@@ -288,34 +301,48 @@ export class CloudPlannerController{
    if(error instanceof ObjectivePlanError||error instanceof HttpException&&error.getStatus()===400)throw failure(400,'Invalid planner request','PLANNER_BAD_REQUEST');
    throw error;
   }
+  if(account&&!hasBrowserIntent(data.goal,'workingChat' in data&&Boolean(data.workingChat)))
+   throw failure(400,'Cloud planning requires a browser operation.','PLANNER_BAD_REQUEST');
   if(this.inFlight>=2)throw failure(429,'Planner is busy; try again shortly','PLANNER_BUSY',true,'budget');
-  if(anonymous){
-   const config=plannerBudgetConfig(process.env);
-   if(!config)throw failure(503,'Public planner budget is not configured','PLANNER_UNAVAILABLE',false,'budget');
-   const ip=plannerClientIp(request?.headers??{},request?.socket.remoteAddress,config.railway);
-   if(!ip)throw failure(400,'Could not determine client IP','PLANNER_BAD_REQUEST',false,'budget');
-   let outcome:ReturnType<PlannerBudget['take']>;
-   try{
-    if(this.budgetFile!==config.file){
-     this.budget?.close();
-     this.budget=undefined;
-     this.budgetFile=undefined;
-     this.budget=new PlannerBudget(config.file);
-     this.budgetFile=config.file;
-    }
-    if(!this.budget)throw new Error('No budget');
-    outcome=this.budget.take(ip,config.daily);
-   }catch{throw failure(503,'Public planner budget is unavailable','PLANNER_UNAVAILABLE',false,'budget')}
-   if(outcome==='ip')throw failure(429,'Per-IP limit reached (10 requests per minute)','PLANNER_RATE_LIMITED',false,'budget');
-   if(outcome==='daily')throw failure(429,'Public planner daily limit reached','PLANNER_RATE_LIMITED',false,'budget');
-  }else{
-   const now=Date.now();
-   this.usedAt=this.usedAt.filter(t=>now-t<60_000);
-   if(this.usedAt.length>=12)throw failure(429,'Planner limit reached; try again shortly','PLANNER_RATE_LIMITED',false,'budget');
-   this.usedAt.push(now);
-  }
   this.inFlight++;
   try{
+   if(account){
+    const ip=plannerClientIp(request?.headers??{},request?.socket.remoteAddress,!!process.env.RAILWAY_ENVIRONMENT_ID);
+    if(!ip)throw failure(400,'Could not determine client network.','PLANNER_BAD_REQUEST',false,'budget');
+    const reservation=await reserveCloudCall(account.account_id,request?.headers['x-planner-request-id'],data,ip);
+    if(reservation.status==='duplicate'||reservation.status==='conflict')
+     throw failure(409,'This planner request ID was already used.','PLANNER_BAD_REQUEST');
+    if(reservation.status!=='ok'){
+     if(reservation.status!=='burst')response?.setHeader('Retry-After',String(Math.max(1,Math.ceil((Date.parse(reservation.resets_at)-Date.now())/1000))));
+     throw failure(429,reservation.status==='daily'?'Daily cloud limit reached (100 requests).':
+      reservation.status==='global'?'Cloud planning has reached the service daily limit.':'Cloud request burst limit reached.',
+      'PLANNER_RATE_LIMITED',false,'budget');
+    }
+   }else if(anonymous){
+    const config=plannerBudgetConfig(process.env);
+    if(!config)throw failure(503,'Public planner budget is not configured','PLANNER_UNAVAILABLE',false,'budget');
+    const ip=plannerClientIp(request?.headers??{},request?.socket.remoteAddress,config.railway);
+    if(!ip)throw failure(400,'Could not determine client IP','PLANNER_BAD_REQUEST',false,'budget');
+    let outcome:ReturnType<PlannerBudget['take']>;
+    try{
+     if(this.budgetFile!==config.file){
+      this.budget?.close();
+      this.budget=undefined;
+      this.budgetFile=undefined;
+      this.budget=new PlannerBudget(config.file);
+      this.budgetFile=config.file;
+     }
+     if(!this.budget)throw new Error('No budget');
+     outcome=this.budget.take(ip,config.daily);
+    }catch{throw failure(503,'Public planner budget is unavailable','PLANNER_UNAVAILABLE',false,'budget')}
+    if(outcome==='ip')throw failure(429,'Per-IP limit reached (10 requests per minute)','PLANNER_RATE_LIMITED',false,'budget');
+    if(outcome==='daily')throw failure(429,'Public planner daily limit reached','PLANNER_RATE_LIMITED',false,'budget');
+   }else{
+    const now=Date.now();
+    this.usedAt=this.usedAt.filter(t=>now-t<60_000);
+    if(this.usedAt.length>=12)throw failure(429,'Planner limit reached; try again shortly','PLANNER_RATE_LIMITED',false,'budget');
+    this.usedAt.push(now);
+   }
    const decision=await requestCloudStep(data,{apiKey,model},fetch,correlationId);
    return 'mode' in data&&(data.mode==='objectives'||data.mode==='agent'&&data.diagnostics===1)?{decision,correlationId}:{decision};
   }finally{this.inFlight--}

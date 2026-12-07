@@ -1,3 +1,4 @@
+import {plannerHeaders} from './cloud-account';
 import type {AdaptiveState} from './adaptive-plan';
 import {parseGuidedDecision,type GuidedDecision,type GuidedSnapshot} from './guided-contract';
 import {PLANNER_ORIGIN} from './cloud-config';
@@ -17,7 +18,7 @@ export function cloudPayload(goal:string,snapshot:GuidedSnapshot,previous:Guided
   previousDirections:previous.flatMap(e=>e.type==='scroll'?[e.direction]:[])};
 }
 export async function askCloud(input:ReturnType<typeof cloudPayload>,signal:AbortSignal,send:typeof fetch=fetch){
- const request=async(body:unknown)=>{await assertOriginAllowed(PLANNER_ORIGIN);signal.throwIfAborted();return send(PLANNER_ORIGIN+'/planner/next',{method:'POST',headers:{'Content-Type':'application/json'},
+ const request=async(body:unknown)=>{await assertOriginAllowed(PLANNER_ORIGIN);signal.throwIfAborted();return send(PLANNER_ORIGIN+'/planner/next',{method:'POST',headers:await plannerHeaders(),
   cache:'no-store',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',body:JSON.stringify(body),signal})};
  let response=await request(input);
  if(response.status===400&&input.workingChat){
@@ -25,7 +26,7 @@ export async function askCloud(input:ReturnType<typeof cloudPayload>,signal:Abor
   response=await request(legacy);
  }
  if(!response.ok){
-  if(response.status===401)throw new Error('This deployment has not enabled public cloud access yet.');
+  if(response.status===401)throw new Error('Sign in to your Browser Assistant account to use cloud AI.');
   if(response.status===429){
    const error=await response.json().catch(()=>null) as {message?:unknown}|null;
    if(error?.message==='Per-IP limit reached (10 requests per minute)')throw new Error('This network reached 10 cloud requests in a minute. Try again shortly.');
@@ -47,7 +48,7 @@ export class UnsafeCloudRoutingReply extends Error {}
 // A separate mode on the same budgeted endpoint; no raw URLs.
 export async function askCloudIntent(goal:string,sites:{origin:string}[],signal:AbortSignal,send:typeof fetch=fetch,workingChat?:string){
  const payload={mode:'intent',goal:maskCloudText(goal),sites:sites.map(site=>new URL(site.origin).hostname)};
- const request=async(body:unknown)=>{await assertOriginAllowed(PLANNER_ORIGIN);signal.throwIfAborted();return send(PLANNER_ORIGIN+'/planner/next',{method:'POST',headers:{'Content-Type':'application/json'},
+ const request=async(body:unknown)=>{await assertOriginAllowed(PLANNER_ORIGIN);signal.throwIfAborted();return send(PLANNER_ORIGIN+'/planner/next',{method:'POST',headers:await plannerHeaders(),
   cache:'no-store',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',body:JSON.stringify(body),signal})};
  let response=await request({...payload,...(workingChat?{workingChat}:{})});
  if(response.status===400&&workingChat)response=await request(payload);
@@ -75,7 +76,7 @@ export async function askOrderedCloud(goal:string,source:'typed'|'dictated',site
  await assertOriginAllowed(PLANNER_ORIGIN);
  signal.throwIfAborted();
  const context=sanitizeOrderedContext(workingChat);
- const response=await send(PLANNER_ORIGIN+'/planner/next',{method:'POST',headers:{'Content-Type':'application/json'},cache:'no-store',
+ const response=await send(PLANNER_ORIGIN+'/planner/next',{method:'POST',headers:await plannerHeaders(),cache:'no-store',
   credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',signal,
   body:JSON.stringify({mode:'ordered',goal:maskCloudText(goal),source,sites:sites.map(site=>new URL(site.origin).hostname),...(context?{workingChat:context}:{}),...(state?{state}:{})})});
  if(response.status===400||response.status===404)throw new Error('The backend does not support ordered planning yet. Use on-device AI or update the backend.');
