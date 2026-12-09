@@ -1,5 +1,3 @@
-import {MAX_DICTATION_CHARS,startLocalDictation,type DictationControls} from '../core/on-device';
-
 const iconPaths={
  robot:'M12 3v3m-1-3h2M6 8h12a3 3 0 0 1 3 3v6a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3v-6a3 3 0 0 1 3-3Zm2 5h.01M16 13h.01m-6 3c1 1 3 1 4 0',
  mic:'M9 4a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0V4ZM5 10v1a7 7 0 0 0 14 0v-1m-7 8v4m-3 0h6',
@@ -40,7 +38,7 @@ export default defineUnlistedScript(()=>{
  .menu{display:grid;gap:6px}.menu button{text-align:left}
  .companion{position:absolute;left:0;top:0;display:grid;gap:8px;justify-items:center;width:min(280px,calc(100% - 24px));max-height:calc(100% - 12px);overflow:auto;box-sizing:border-box;pointer-events:auto}
  .toolbar{display:flex;gap:6px;flex-wrap:wrap;justify-content:center}.toolbar button{padding:5px 8px}
- .compose{width:100%;display:grid;gap:6px}.compose textarea{width:100%;box-sizing:border-box;border:1px solid #d9e0ec;border-radius:10px;padding:8px;color:#17243a;background:#fff;font:inherit;resize:vertical;min-height:58px;max-height:140px}.primary{background:#2d43ac;color:#fff;justify-self:end}.toolbar .icon-button{display:grid;place-items:center;width:40px;height:36px}.status{color:#4d5d74}
+ .compose{display:block;width:100%;height:165px;border:0}.toolbar .icon-button{display:grid;place-items:center;width:40px;height:36px}.status{color:#4d5d74}
  .avatar{position:relative;width:90px;height:74px;background:transparent;border:0;touch-action:none}
  .head{position:absolute;display:grid;place-content:center;inset:8px 15px 13px;border-radius:21px;background:#20255e;color:#f2f0ff;border:6px solid #c7bdff;box-shadow:0 3px 0 #a499ff;font-size:20px}
  .hand{position:absolute;top:40px;width:13px;height:20px;border-radius:10px;background:#d4cbff;transform-origin:50% 85%}
@@ -70,12 +68,9 @@ export default defineUnlistedScript(()=>{
  companion.setAttribute('aria-label','Browser Assistant character');
  const status=document.createElement('p');status.className='status';status.setAttribute('role','status');status.textContent=states.idle;
  const toolbar=document.createElement('div');toolbar.className='toolbar';
- const composer=document.createElement('form');composer.className='compose';composer.hidden=true;
- const input=document.createElement('textarea');input.id='companion-command';input.maxLength=MAX_DICTATION_CHARS;
- input.setAttribute('aria-label','Command');input.placeholder='Type a command';
- const submit=document.createElement('button');submit.type='submit';submit.className='primary';submit.textContent='Send';
- submit.disabled=true;submit.title='Send draft to the side panel';
- let speech:DictationControls|undefined,speechAbort:AbortController|undefined,sending=false;
+ const composer=document.createElement('iframe');composer.className='compose';composer.hidden=true;
+ composer.title='Browser Assistant command';
+ let editorToken:string|undefined;
 
  let x=16,y=16,moving=false,origin={x,y};
  let drag:{id:number;dx:number;dy:number}|undefined;
@@ -126,53 +121,15 @@ export default defineUnlistedScript(()=>{
  const move=button('Move',()=>{if(moving)finishMove(true);else{moveMode(true);avatar.focus()}});
  move.setAttribute('aria-pressed','false');
  function openComposer(){
-  composer.hidden=false;chat.setAttribute('aria-expanded','true');position(x,y);input.focus();
+  if(!editorToken){status.textContent='Could not load the command editor. Reopen the character and try again.';return}
+  if(!composer.src)composer.src=browser.runtime.getURL('/companion-editor.html')+'#editor='+editorToken;
+  composer.hidden=false;chat.setAttribute('aria-expanded','true');position(x,y);composer.focus();
  }
- function syncComposer(){
-  submit.disabled=sending||!!speechAbort||!input.value.trim();
-  mic.setAttribute('aria-pressed',String(!!speechAbort));
-  mic.setAttribute('aria-label',speechAbort?'Stop dictation':'Dictate');
-  input.readOnly=!!speechAbort||sending;
- }
- async function dictate(){
-  openComposer();
-  if(speechAbort){if(speech)speech.stop();else speechAbort.abort();return}
-  const controller=new AbortController();
-  speechAbort=controller;syncComposer();status.textContent='Starting the microphone…';
-  const finish=(reason?:string)=>{
-   if(speechAbort!==controller)return;
-   speechAbort=undefined;speech=undefined;syncComposer();status.textContent=reason??states.idle;
-  };
-  try{
-   const controls=await startLocalDictation(text=>{input.value=text},finish,{
-    signal:controller.signal,onAudioStart:()=>{status.textContent='Listening…'},
-   });
-   if(speechAbort===controller)speech=controls;
-  }catch(error){
-   finish(controller.signal.aborted?undefined:
-    (error instanceof Error?error.message+' Open the side panel for microphone setup.':'Could not start dictation.'));
-  }
- }
- const mic=button('',()=>void dictate());mic.className='icon-button';mic.append(icon('mic'));
- mic.setAttribute('aria-label','Dictate');mic.setAttribute('aria-pressed','false');mic.title='Dictate';
  const chat=button('',openComposer);chat.className='icon-button';chat.append(icon('chat'));
- chat.setAttribute('aria-label','Open command input');chat.setAttribute('aria-expanded','false');chat.title='Type a command';
- composer.append(input,submit);
- input.addEventListener('input',syncComposer);
- composer.addEventListener('submit',event=>{
-  event.preventDefault();
-  if(!event.isTrusted||submit.disabled)return;
-  const draft=input.value.trim();
-  sending=true;syncComposer();
-  void send('draft',{draft}).then((result:{accepted?:boolean}|undefined)=>{
-   if(!result?.accepted)throw Error();
-   input.value='';status.textContent='Draft is ready in the side panel.';
-  }).catch(()=>{status.textContent='Could not send the draft. Open the side panel and try again.'})
-   .finally(()=>{sending=false;syncComposer()});
- });
+ chat.setAttribute('aria-label','Open command input');chat.setAttribute('aria-expanded','false');chat.title='Type or dictate a command';
  const open=button('Open side panel',openPanel);
  const hide=button('×',()=>{
-  speechAbort?.abort();finishMove(false);companion.hidden=true;if(!launcherControls.hidden)launcher.focus();void send('hide').catch(()=>{});
+  finishMove(false);companion.hidden=true;if(!launcherControls.hidden)launcher.focus();void send('hide').catch(()=>{});
  });
  hide.className='close-control companion-close';
  hide.setAttribute('aria-label','Close character');hide.title='Close character';
@@ -186,7 +143,7 @@ export default defineUnlistedScript(()=>{
  dismissLauncher.className='close-control launcher-close';
  dismissLauncher.setAttribute('aria-label','Close floating launcher');dismissLauncher.title='Close floating launcher';
  launcherControls.append(launcher,dismissLauncher);
- toolbar.append(mic,chat,move,open);
+ toolbar.append(chat,move,open);
  companion.append(hide,avatar,status,toolbar,composer);
  function show(left?:number,top?:number){
   companion.hidden=false;
@@ -214,7 +171,7 @@ export default defineUnlistedScript(()=>{
   const msg=raw as {type?:string;phase?:string};
   if(msg.type==='PAGE_COMPANION_SHOW_LAUNCHER'){launcherChanged=true;launcherControls.hidden=false;return}
   if(msg.type==='PAGE_COMPANION_REMOVE'){
-   removed=true;speechAbort?.abort();
+   removed=true;
    browser.runtime.onMessage.removeListener(listener);window.removeEventListener('resize',resize);host.remove();
   }
   if(msg.type!=='STATE'||!msg.phase||!Object.hasOwn(states,msg.phase))return;
@@ -223,7 +180,8 @@ export default defineUnlistedScript(()=>{
  browser.runtime.onMessage.addListener(listener);
  void send('get').then((value:unknown)=>{
   if(removed||!value||typeof value!=='object')return;
-  const prefs=value as {visible?:boolean;launcherHidden?:boolean;x?:number;y?:number};
+  const prefs=value as {visible?:boolean;launcherHidden?:boolean;editorToken?:string;x?:number;y?:number};
+  editorToken=prefs.editorToken;
   if(!launcherChanged)launcherControls.hidden=prefs.launcherHidden===true;
   if(prefs.visible&&companion.hidden)show(prefs.x,prefs.y);
  }).catch(()=>{});

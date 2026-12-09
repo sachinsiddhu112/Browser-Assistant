@@ -11,7 +11,7 @@ test('a permitted background tab restores its previously visible character on re
  try{
   const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
   const origin='https://example.org';
-  await context.route(origin+'/**',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><title>Companion fixture</title>'}));
+  await context.route(origin+'/**',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><title>Companion fixture</title><input id=website value=unchanged><script>window.pageKeys=[]; document.addEventListener("keydown",event=>window.pageKeys.push(event.key),true)</script>'}));
   const page=await context.newPage();
   await page.goto(origin+'/companion');
   const tabId=await worker.evaluate(async url=>(await chrome.tabs.query({url}))[0]?.id!,page.url());
@@ -31,5 +31,21 @@ test('a permitted background tab restores its previously visible character on re
    return character?.attributes;
   }).toEqual(expect.arrayContaining(['aria-label','Browser Assistant character',expect.stringContaining('translate(25px, 40px)')]));
   expect(await isActive()).toBe(false);
+  await page.bringToFront();
+  const {nodes}=await cdp.send('DOM.getFlattenedDocument',{depth:-1,pierce:true});
+  const chat=nodes.find(node=>node.nodeName==='BUTTON'&&node.attributes?.includes('Open command input'));
+  expect(chat).toBeDefined();
+  await cdp.send('DOM.focus',{nodeId:chat!.nodeId});
+  await page.keyboard.press('Enter');
+  const editor=page.frames().find(frame=>frame.url().includes('/companion-editor.html'));
+  const frame=editor??await page.waitForEvent('framenavigated',{predicate:frame=>frame.url().includes('/companion-editor.html')});
+  const input=frame.getByRole('textbox',{name:'Command'});
+  await expect(input).toBeVisible();
+  await page.evaluate(()=>{(window as Window&{pageKeys:string[]}).pageKeys=[]});
+  await input.pressSequentially('Open GitHub');
+  await input.press('Enter');
+  await expect(input).toHaveValue('Open GitHub\n');
+  await expect(page.locator('#website')).toHaveValue('unchanged');
+  expect(await page.evaluate(()=>(window as Window&{pageKeys:string[]}).pageKeys)).toEqual([]);
  }finally{await context.close();await rm(directory,{recursive:true,force:true})}
 });
