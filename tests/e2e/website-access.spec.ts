@@ -121,6 +121,7 @@ test('blocked origins override broad site access and prevent local and guided op
   await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
   await panel.addInitScript(()=>{chrome.permissions.contains=async()=>true});
   await panel.reload();
+  await panel.getByRole('button',{name:'Open configuration'}).click();
   await panel.getByRole('button',{name:'Website access',exact:true}).click();
   const settings=panel.getByRole('region',{name:'Blocked websites'});
   const status=settings.getByRole('status',{name:'Blocked website status'});
@@ -161,6 +162,7 @@ test('blocked origins override broad site access and prevent local and guided op
   await expect(panel.getByRole('alert')).toContainText('website is blocked');
   await panel.reload();
   await mock();
+  await panel.getByRole('button',{name:'Open configuration'}).click();
   await panel.getByRole('button',{name:'Website access',exact:true}).click();
   await settings.getByRole('button',{name:'Remove https://example.org from blocked websites'}).click();
   await expect(status).toContainText('removed');

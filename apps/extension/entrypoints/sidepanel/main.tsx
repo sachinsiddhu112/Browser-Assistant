@@ -1015,7 +1015,7 @@ function Workspace({usage,onUsage}:{usage:CloudUsage;onUsage:(value:CloudUsage|n
    {taskOutcome&&<p className="muted helper">{taskOutcome.status==='completed'?'The requested steps were verified.':
     taskOutcome.verified?('Verified '+taskOutcome.verified+' of '+taskOutcome.required+' requested steps.'):
     'No requested step was verified.'}</p>}
-   {taskOutcome&&<details className="task-outcome">
+   {taskOutcome&&<details className="task-outcome" open={taskOutcome.status!=='completed'&&taskOutcome.status!=='accepted_by_user'}>
     <summary>Outcome: {taskOutcome.status.replaceAll('_',' ')} ({taskOutcome.verified}/{taskOutcome.required} verified)</summary>
     <ol>{taskOutcome.objectives.map(row=><li key={row.id}>
      <div>{row.label}</div><small>{row.status.replaceAll('_',' ')}{row.message&&<> · {row.message}</>}</small>

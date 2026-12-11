@@ -19,6 +19,10 @@ export async function interpretShortCommand(goal:string,url:string|undefined,sig
  // Eligibility only. The model decides whether the command is a question,
  // public search, delegation, or a task for the existing browser runner.
  if(!/^(?:(?:please|can (?:you|u)|could you|would you)\s+)*(?:what|who|where|when|why|how|is|are|search|ask)\b/i.test(goal))return;
+ // Keep explicit provider searches on the existing executor, which owns
+ // ordered search follow-ups and their verified result lists.
+ if(/^search\s+(?:google|youtube|you tube)\s+for\s+/i.test(goal)&&
+    !/\b(?:background|without switching)\b/i.test(goal))return;
  const host=url?new URL(url).hostname:'';
  const site=/^(?:www\.)?youtube\.com$/.test(host)?'youtube':host==='chatgpt.com'?'chatgpt':host==='www.google.com'?'google':'other';
  await assertOriginAllowed(PLANNER_ORIGIN);
