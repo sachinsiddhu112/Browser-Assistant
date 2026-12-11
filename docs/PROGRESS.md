@@ -1,5 +1,7 @@
 # Browser Assistant status
 
+Current-tab questions can read Chrome metadata locally. Approved public research can search, open selected sources, and summarize in background tabs using the verified tab and document identities for each step. Unsupported background workflows pause without switching tabs.
+
 Short public commands can use a bounded, quota-charged interpretation request. Simple factual answers appear in the side panel. Explicit searches and ChatGPT delegation proposals show the destination and exact text for confirmation. Configuration is available at the top of the panel, with opt-in task diagnostics.
 
 The beta floating launcher opens the side panel directly. The character UI is paused while its standalone command flow is developed.

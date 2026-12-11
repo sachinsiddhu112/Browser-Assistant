@@ -17,11 +17,15 @@ export const shortCommandFormat={type:'json_schema',name:'short_browser_command'
   object({kind:kind('clarify'),text}),
   object({kind:kind('search'),query:text,site:{type:'string',enum:['google','youtube']},placement:{type:'string',enum:['current','new','background']}}),
   object({kind:kind('delegate'),prompt:text}),
+  object({kind:kind('get_current_tab_details')}),
+  object({kind:kind('background_research'),query:text}),
   object({kind:kind('continue')}),
  ]},
 })};
 export const shortCommandPrompt=[
  'Interpret one short user request. The site field describes the active website and is context only.',
+ 'Use get_current_tab_details when the user asks which page, site or tab is currently open. The extension will read Chrome metadata locally.',
+ 'Use background_research only for an explicit request to search public sources and read or summarize results in the background. Copy the exact search query substring; the extension presents verified sources for approval. A search with no follow-up uses search.',
  'Use answer for a short stable factual question. Give a concise answer for display in the panel. For live or uncertain facts, use clarify and ask if the user wants a web search. Do not claim to have searched.',
  'Use search only for an explicitly requested Google or YouTube search with no follow-up action. Copy the exact query substring from the goal. Explicit destination wins. Default to YouTube on YouTube and Google elsewhere. Use background only when requested, new for an explicit new tab, otherwise current.',
  'Use delegate for an explicit request to ask ChatGPT. Copy the exact prompt substring. If the writing request lacks a topic, ask for it using clarify.',

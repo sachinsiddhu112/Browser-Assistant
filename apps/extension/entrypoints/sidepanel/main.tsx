@@ -1,3 +1,5 @@
+import {getCurrentTabDetails,requestsCurrentTabDetails} from '../../core/agent/current-tab-details';
+import {createChromeBrowserAdapter} from '../../core/agent/browser-adapter';
 import {interpretShortCommand} from '../../core/agent/short-command';
 import {companionDraftKey} from '../../core/companion-draft';
 import {accountUsage} from '../../core/cloud-account';
@@ -394,6 +396,13 @@ function Workspace({usage,onUsage}:{usage:CloudUsage;onUsage:(value:CloudUsage|n
     chatTurn.current=started.turn?.id;past=WorkingChat.parse(started.past);
     setChat(WorkingChat.parse(started.chat));
    }else chatTurn.current=undefined;
+   const reportCurrentTab=async()=>{
+    const text=await getCurrentTabDetails(window.id!,createChromeBrowserAdapter());
+    signal.throwIfAborted();
+    setMailAnswer({id:crypto.randomUUID(),text});
+    await noteChat({kind:'result',result:'Current tab details were checked locally.'});
+   };
+   if(!visibleReview&&!continueReadOnly&&requestsCurrentTabDetails(goal)){await reportCurrentTab();return}
    if(!visibleReview&&!continueReadOnly&&!window.incognito&&!privateInferenceIntent(goal,false,!!past&&approvesNextMailPage(goal))){
     const [anchor]=await browser.tabs.query({active:true,windowId:window.id});
     const followUp=shortClarification.current;
@@ -405,6 +414,29 @@ function Workspace({usage,onUsage}:{usage:CloudUsage;onUsage:(value:CloudUsage|n
     if(followUp)goal=followUp.goal+'\nUser clarification: '+goal;
     const proposal=await interpretShortCommand(goal,anchor?.url,signal).catch(()=>undefined);
     signal.throwIfAborted();
+    const backgroundRequested=/\b(?:in (?:the )?background|without switching (?:my |the )?tabs?)\b/i.test(goal);
+    if(proposal?.kind==='get_current_tab_details'){await reportCurrentTab();return}
+    if(proposal?.kind==='background_research'&&anchor?.id!==undefined&&
+       backgroundRequested&&goal.includes(proposal.query)&&!/@|https?:|[\r\n]/.test(proposal.query)){
+     const approved=await withApproval(()=>approveComposer({origin:'https://www.google.com',
+      label:'Search in a background tab, then review sources to summarize',text:proposal.query,operation:'short_command'},signal));
+     if(approved!==true){
+      if(!signal.aborted)setMailAnswer({id:crypto.randomUUID(),text:'Canceled. No browser action was taken.'});
+      return;
+     }
+     signal.throwIfAborted();
+     const original=await browser.tabs.get(anchor.id);
+     if(!original.active||original.windowId!==window.id||original.url!==anchor.url||original.pendingUrl){
+      setIntentQuestion('Your active page changed. Run the command again from the intended tab.');
+      return;
+     }
+     const cancel=()=>research.stop();
+     signal.addEventListener('abort',cancel,{once:true});
+     try{
+      await research.start({goal,query:proposal.query,direct:[]},undefined,{windowId:window.id,placement:'background'});
+     }finally{signal.removeEventListener('abort',cancel)}
+     return;
+    }
     if(proposal?.kind==='answer'||proposal?.kind==='clarify'){
      const kind=proposal.kind==='answer'?'result':'question';
      if(kind==='result')setMailAnswer({id:crypto.randomUUID(),text:proposal.text});
@@ -416,6 +448,10 @@ function Workspace({usage,onUsage}:{usage:CloudUsage;onUsage:(value:CloudUsage|n
       }
      }
      await noteChat({kind,result:proposal.text});
+     return;
+    }
+    if(backgroundRequested&&(proposal?.kind==='delegate'||proposal?.kind==='search'&&proposal.placement!=='background')){
+     setIntentQuestion('I couldn’t confirm a background route for this request. No tab was opened or switched.');
      return;
     }
     if(proposal?.kind==='search'||proposal?.kind==='delegate'){
@@ -468,6 +504,10 @@ function Workspace({usage,onUsage}:{usage:CloudUsage;onUsage:(value:CloudUsage|n
      }
      goal='Open ChatGPT and ask it to '+proposal.prompt;
     }
+   }
+   if(/\b(?:in (?:the )?background|without switching (?:my |the )?tabs?)\b/i.test(goal)){
+    setIntentQuestion('I couldn’t prepare this task to run in background tabs. Which public topic should I search and summarize in the background?');
+    return;
    }
    const interpreted=past?resolveStructuredTurnIntent(past,goal):undefined;
    const referenceIntent=interpreted?.relationship;

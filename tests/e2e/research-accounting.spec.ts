@@ -60,3 +60,51 @@ test('Run task research stops selected sources after losing a tab creation respo
   expect(JSON.stringify(outcome.snapshots)).not.toMatch(/example\.|validation|research-staging|https/);
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
+
+test('answers the current tab locally and completes reviewed research without activating work tabs',async()=>{
+ const dir=await mkdtemp(resolve(tmpdir(),'assistant-background-research-'));
+ const extension=resolve('apps/extension/.output/chrome-mv3-test');
+ const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
+  args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ try{
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  await context.route('https://www.google.com/search?*',r=>r.fulfill({contentType:'text/html',body:
+   '<main><a href="https://example.org/framework"><h3>Framework reference</h3></a></main>'}));
+  await context.route(/https:\/\/example\.(?:com|org)\//,r=>r.fulfill({contentType:'text/html',body:
+   '<title>Original workspace</title><main><h1>Framework reference</h1><p>Request validation checks a request against a declared schema before an application handler receives the input.</p></main>'}));
+  const source=await context.newPage();
+  await source.goto('https://example.com/');
+  const panel=await context.newPage();
+  await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  await panel.evaluate(()=>{
+   Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{availability:async()=> 'unavailable'}});
+   chrome.permissions.request=async()=>true;
+   (globalThis as typeof globalThis & {requests:string[]}).requests=[];
+   globalThis.fetch=async(_input,init)=>{
+    const body=JSON.parse(String(init?.body));
+    (globalThis as typeof globalThis & {requests:string[]}).requests.push(body.mode??'summary');
+    if(body.mode==='short_command')return Response.json({decision:{kind:'background_research',query:'request validation'}});
+    return Response.json({decision:{type:'finish',answer:'Request validation checks the input before its handler. Source 1.'}});
+   };
+  });
+  const submit=async(text:string)=>{
+   await panel.getByRole('textbox',{name:'Command'}).fill(text);
+   await source.bringToFront();
+   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  };
+  const activeUrl=()=>worker.evaluate(async()=>(await chrome.tabs.query({active:true,lastFocusedWindow:true}))[0]?.url);
+  await submit('What is the current page or tab?');
+  await expect(panel.locator('.result-message')).toContainText('Original workspace');
+  expect(await panel.evaluate(()=>(globalThis as typeof globalThis & {requests:string[]}).requests)).toEqual([]);
+  await submit('In the background, search Google for request validation and summarize a source');
+  await panel.getByRole('button',{name:'Yes, continue'}).click();
+  const review=panel.getByRole('region',{name:'Research sources'});
+  await expect(review).toContainText('Framework reference');
+  expect(await activeUrl()).toBe(source.url());
+  await review.getByRole('checkbox').check();
+  await review.getByRole('button',{name:'Open and read selected sources'}).click();
+  await expect(panel.getByRole('region',{name:'Research result'})).toContainText('Request validation checks the input');
+  expect(await activeUrl()).toBe(source.url());
+  expect(context.pages().some(page=>page.url()==='https://example.org/framework')).toBe(true);
+ }finally{await context.close();await rm(dir,{recursive:true,force:true})}
+});

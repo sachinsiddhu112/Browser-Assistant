@@ -34,14 +34,14 @@ export function useResearch(){
  useEffect(()=>()=>current.current?.abort(),[]);
  const clear=()=>{setReview(null);setResult(null);setStatus('');setError('')};
  function stop(){current.current?.abort();setReview(null);setStatus('Research stopped.')}
- async function start(plan:Plan,workingChat?:string){
+ async function start(plan:Plan,workingChat?:string,scope?:{windowId:number;placement:'background'}){
   if(current.current)return;
   clear();
   const ctl=new AbortController();current.current=ctl;
   try{
-   const [anchor]=await browser.tabs.query({active:true,currentWindow:true});
+   const [anchor]=await browser.tabs.query({active:true,...(scope?{windowId:scope.windowId}:{currentWindow:true})});
    if(anchor?.id===undefined||anchor.incognito)throw new Error('Select a regular browser window before starting research.');
-   const anchorId=anchor.id,dispatch=new ResearchDispatch(anchor.windowId,plan.direct.length?undefined:plan.query);
+   const anchorId=anchor.id,dispatch=new ResearchDispatch(anchor.windowId,plan.direct.length?undefined:plan.query,undefined,'research',undefined,scope?.placement);
    ctl.signal.throwIfAborted();
    if(plan.direct.length){
     setReview({plan,workingChat,sources:plan.direct,ids:plan.direct.map((_,i)=>i),dispatch});

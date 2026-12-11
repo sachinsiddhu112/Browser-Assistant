@@ -12,13 +12,15 @@ const decision=z.discriminatedUnion('kind',[
  z.object({kind:z.literal('clarify'),text:message}).strict(),
  z.object({kind:z.literal('search'),query:message.max(200),site:z.enum(['google','youtube']),placement:z.enum(['current','new','background'])}).strict(),
  z.object({kind:z.literal('delegate'),prompt:message.max(260)}).strict(),
+ z.object({kind:z.literal('get_current_tab_details')}).strict(),
+ z.object({kind:z.literal('background_research'),query:message.max(200)}).strict(),
  z.object({kind:z.literal('continue')}).strict(),
 ]);
 export async function interpretShortCommand(goal:string,url:string|undefined,signal:AbortSignal){
  if(goal.length>300||privateInferenceIntent(goal)||privateInferenceSurface(url)||(url?.startsWith('https:')&&paymentUrl(url))||maskCloudText(goal)!==goal)return;
  // Eligibility only. The model decides whether the command is a question,
  // public search, delegation, or a task for the existing browser runner.
- if(!/^(?:(?:please|can (?:you|u)|could you|would you)\s+)*(?:what|who|where|when|why|how|is|are|search|ask)\b/i.test(goal))return;
+ if(!/^(?:(?:please|can (?:you|u)|could you|would you|in (?:the )?background,?)\s+)*(?:what|which|identify|tell|show|who|where|when|why|how|is|are|search|research|find|ask)\b/i.test(goal))return;
  const host=url?new URL(url).hostname:'';
  const site=/^(?:www\.)?youtube\.com$/.test(host)?'youtube':host==='chatgpt.com'?'chatgpt':host==='www.google.com'?'google':'other';
  await assertOriginAllowed(PLANNER_ORIGIN);

@@ -23,8 +23,8 @@ export class ResearchDispatch {
  private claimed=false;
  private readonly search?:ResearchSlot;
  private sources?:ResearchSlot[];
- constructor(private readonly windowId:number, query?:string,private readonly storage:Storage=browser.storage.session,private readonly lane:'research'|'application'='research',private readonly lock:EffectLock=lockEffects){
-  if(query)this.search={url:'https://www.google.com/search?q='+encodeURIComponent(query),active:true,slot:0};
+ constructor(private readonly windowId:number, query?:string,private readonly storage:Storage=browser.storage.session,private readonly lane:'research'|'application'='research',private readonly lock:EffectLock=lockEffects,placement:'foreground'|'background'='foreground'){
+  if(query)this.search={url:'https://www.google.com/search?q='+encodeURIComponent(query),active:placement==='foreground',slot:0};
  }
  approveSources(urls:readonly string[]){
   if(this.lane!=='research'||this.sources||!urls.length||urls.length>3||new Set(urls).size!==urls.length||
