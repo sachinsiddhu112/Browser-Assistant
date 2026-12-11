@@ -2,7 +2,7 @@ import {ChatNote} from './working-chat';
 import {Profile,ProfileTarget} from './profile';
 import {z} from 'zod';
 import {DraftField,FieldTarget,LinkTarget,GuidedDecision} from './guided-contract';
-const GuidedBinding=z.object({documentId:z.string().min(1),url:z.string().url(),expiresAt:z.number().int(),steps:z.number().int().nonnegative(),followed:z.boolean().optional(),goal:z.string().max(1000).optional(),canScrollUp:z.boolean(),canScrollDown:z.boolean(),fields:z.array(FieldTarget).max(16),disclosures:z.array(FieldTarget).max(8).optional(),links:z.array(LinkTarget).max(12),visited:z.array(z.string().url()).max(6).optional(),mode:z.enum(['local','cloud'])}).strict();
+const GuidedBinding=z.object({backgroundProfile:z.literal(true).optional(),documentId:z.string().min(1),url:z.string().url(),expiresAt:z.number().int(),steps:z.number().int().nonnegative(),followed:z.boolean().optional(),goal:z.string().max(1000).optional(),canScrollUp:z.boolean(),canScrollDown:z.boolean(),fields:z.array(FieldTarget).max(16),disclosures:z.array(FieldTarget).max(8).optional(),links:z.array(LinkTarget).max(12),visited:z.array(z.string().url()).max(6).optional(),mode:z.enum(['local','cloud'])}).strict();
 const VideoChoice=z.object({id:z.string().regex(/^[\w-]{11}$/),title:z.string().min(1).max(160)});
 export const VideoApproval=z.object({sourceUrl:z.string().url(),documentId:z.string().min(1).optional(),expiresAt:z.number().int(),choices:z.array(VideoChoice).min(1).max(4)});
 const PlaybackPhase=z.enum(['dispatching','not_dispatched','verified','uncertain']);
@@ -33,7 +33,7 @@ export const Request=z.discriminatedUnion('type',[
  z.object({type:z.literal('GET_PROFILE')}).strict(),
  z.object({type:z.literal('SAVE_PROFILE'),profile:Profile}).strict(),
  z.object({type:z.literal('DELETE_PROFILE')}).strict(),
- z.object({type:z.literal('DRAFT_PROFILE'),expectedTab:z.object({id:z.number().int().nonnegative(),url:z.string().url(),documentId:z.string().min(1).max(128).optional()}).strict().optional()}).strict(),
+ z.object({type:z.literal('DRAFT_PROFILE'),backgroundProfile:z.literal(true).optional(),expectedTab:z.object({id:z.number().int().nonnegative(),url:z.string().url(),documentId:z.string().min(1).max(128).optional()}).strict().optional()}).strict(),
  z.object({type:z.literal('START'),command:z.string().trim().min(1).max(1000),expectedTab:z.object({id:z.number().int().nonnegative(),url:z.string().url()}).strict().optional()}).strict(),
  z.object({type:z.literal('PLAY_VIDEO'),sessionId:z.string().uuid(),videoId:z.string().regex(/^[\w-]{11}$/)}).strict(),
  z.object({type:z.literal('START_GUIDED'),catalogKey:z.string().regex(/^[a-f0-9]{64}$/).optional(),goal:z.string().trim().min(1).max(1000).optional(),resumePage:ChatNote.shape.page,mode:z.literal('local').default('local'),expectedTab:z.object({id:z.number().int().nonnegative(),url:z.string().url()}).strict().optional()}).strict(),

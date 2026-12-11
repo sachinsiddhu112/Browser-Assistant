@@ -1,3 +1,5 @@
+import {parseBackgroundProfileIntent} from '../../core/background-profile-intent';
+import {ResearchDispatch} from '../../core/research-dispatch';
 import {interpretShortCommand} from '../../core/agent/short-command';
 import {companionDraftKey} from '../../core/companion-draft';
 import {accountUsage} from '../../core/cloud-account';
@@ -89,6 +91,7 @@ function Workspace({usage,onUsage}:{usage:CloudUsage;onUsage:(value:CloudUsage|n
  const [installingSpeechPack,setInstallingSpeechPack]=useState(false);
  const [dictationNotice,setDictationNotice]=useState('');
  const [micSetupNeeded,setMicSetupNeeded]=useState(false);
+ const reviewingBackgroundForm=useRef(false);
  const [siteReview,setSiteReview]=useState<SiteIntent|null>(null);
  const choiceGate=useRef<((site:SiteIntent|null)=>void)|null>(null);
  const [rememberDestination,setRememberDestination]=useState(false);
@@ -394,6 +397,39 @@ function Workspace({usage,onUsage}:{usage:CloudUsage;onUsage:(value:CloudUsage|n
     chatTurn.current=started.turn?.id;past=WorkingChat.parse(started.past);
     setChat(WorkingChat.parse(started.chat));
    }else chatTurn.current=undefined;
+   const backgroundProfile=!visibleReview&&!continueReadOnly&&!window.incognito?parseBackgroundProfileIntent(goal):undefined;
+   if(backgroundProfile){
+    if(backgroundProfile.kind==='application'){
+     const cancel=()=>application.stop();
+     signal.addEventListener('abort',cancel,{once:true});
+     try{await application.start(backgroundProfile.application,{windowId:window.id,placement:'background'})}
+     finally{signal.removeEventListener('abort',cancel)}
+     return;
+    }
+    const url=backgroundProfile.url;
+    const origin=new URL(url).origin;
+    const [source]=await browser.tabs.query({active:true,windowId:window.id});
+    if(source?.id===undefined||source.incognito)throw new Error('Select a regular Chrome tab before opening a background form.');
+    await assertSiteAccess(url);
+    const needsAccess=!await browser.permissions.contains({origins:[origin+'/*']});
+    reviewingBackgroundForm.current=true;
+    try{await withApproval(()=>reviewPlanSite({url,origin,tab:'new'},needsAccess,signal))}
+    finally{reviewingBackgroundForm.current=false}
+    const dispatch=new ResearchDispatch(window.id,undefined,undefined,'application',undefined,'background');
+    const landing=await dispatch.openApprovedApplication(url,signal,async()=>{
+     const active=await browser.tabs.get(source.id!);
+     if(!active.active||active.windowId!==window.id||active.url!==source.url||active.pendingUrl)
+      throw new Error('Your active tab changed. No form was opened.');
+     await assertTabOriginAllowed(active);
+    });
+    await dispatch.verifyPage(landing);
+    signal.throwIfAborted();
+    const response=await rawMessage('DRAFT_PROFILE',{backgroundProfile:true,
+     expectedTab:{id:landing.tabId,url:landing.url,documentId:landing.documentId}});
+    if(signal.aborted){await rawMessage('STOP').catch(()=>{});return}
+    setSession(Session.parse(response.session));
+    return;
+   }
    if(!visibleReview&&!continueReadOnly&&!window.incognito&&!privateInferenceIntent(goal,false,!!past&&approvesNextMailPage(goal))){
     const [anchor]=await browser.tabs.query({active:true,windowId:window.id});
     const followUp=shortClarification.current;
@@ -924,7 +960,7 @@ function Workspace({usage,onUsage}:{usage:CloudUsage;onUsage:(value:CloudUsage|n
    <button type="button" className="quiet" onClick={()=>composerGate.current?.(false)}>{composerReview.operation==='short_command'?'No, cancel':'Cancel'}</button>
   </section>}
   {siteReview&&<section className="card review" aria-label="Website access review">
-   <h2>{siteReview.tab==='current'?'Open this site in the current tab?':'Open this site in a new tab?'}</h2><p className="target">{siteReview.url}</p>
+   <h2>{reviewingBackgroundForm.current?'Open this form in a background tab?':siteReview.tab==='current'?'Open this site in the current tab?':'Open this site in a new tab?'}</h2><p className="target">{siteReview.url}</p>
    {reviewGate.current?.rememberEligible&&<p className="muted">Check this address. A suggested site is not necessarily official.</p>}
    {reviewGate.current?.rememberEligible&&<label><input type="checkbox" checked={rememberDestination} onChange={e=>setRememberDestination(e.target.checked)}/> Save this website on this device</label>}
    {siteReview.goal&&<p>After it loads: {siteReview.goal}</p>}
@@ -1016,7 +1052,7 @@ function Workspace({usage,onUsage}:{usage:CloudUsage;onUsage:(value:CloudUsage|n
    <ul className="choice-list">{session.videoApproval.choices.map(choice=><li key={choice.id}><button className="secondary full" type="button" disabled={pending} onClick={()=>void send('PLAY_VIDEO',{sessionId:session.id,videoId:choice.id})}>{choice.title}</button></li>)}</ul>
   </section>}
   {session?.draft&&<section className="card review" aria-label="Form draft">
-   <h2>Review form draft</h2>{session.guided&&<p className="target">{new URL(session.guided.url).origin}</p>}
+   <h2>{session.guided?.backgroundProfile?'Review background form draft':'Review form draft'}</h2>{session.guided&&<p className="target">{new URL(session.guided.url).origin}</p>}
    <div className="draft-fields">{session.draft.map((field,i)=><div className="draft-row" key={i}><label>{field.label}
     <input disabled={draftSkipped.includes(i)} type="text" value={draftValues[i]??field.value} maxLength={160} onChange={e=>{const value=e.currentTarget.value;setDraftValues(values=>values.map((v,j)=>j===i?value:v))}}/>
    </label>
