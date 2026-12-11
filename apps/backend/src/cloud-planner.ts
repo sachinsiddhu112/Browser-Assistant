@@ -1,3 +1,4 @@
+import {parseShortCommandInput,shortCommandFormat,shortCommandPrompt,type ShortCommandInput} from './short-command';
 import {accountsEnabled,accountUsage,reserveCloudCall} from './accounts';
 import {ObjectivePlanError,objectivePlanFormat,objectivePlanPrompt,parseObjectivePlanInput,parseObjectivePlanReply,type ObjectivePlanInput} from './objective-plan.generated';
 import {parseAgentPreview,parsePreviewDecision,previewFormat,previewPrompt,previewContext} from './agent-preview';
@@ -163,8 +164,9 @@ function parseDecisionText(text:string){
  try{return JSON.parse(text) as unknown}catch{throw new AgentDecisionError('json_parse')}
 }
 
-export async function requestCloudStep(payload:PlanInput|IntentInput|OrderedInput|ObjectivePlanInput|ReturnType<typeof parseAgentPreview>,config:{apiKey:string;model:string},send:typeof fetch=fetch,correlationId=randomUUID()){
+export async function requestCloudStep(payload:ShortCommandInput|PlanInput|IntentInput|OrderedInput|ObjectivePlanInput|ReturnType<typeof parseAgentPreview>,config:{apiKey:string;model:string},send:typeof fetch=fetch,correlationId=randomUUID()){
  const classifying='mode' in payload;
+ const short=classifying&&payload.mode==='short_command';
  const ordered=classifying&&payload.mode==='ordered';
  const objectives=classifying&&payload.mode==='objectives';
  // Validate again at the inference boundary: typed internal callers must not bypass the wire projection.
@@ -180,9 +182,9 @@ export async function requestCloudStep(payload:PlanInput|IntentInput|OrderedInpu
    method:'POST',redirect:'error',signal:AbortSignal.timeout(10_000),
    headers:{Authorization:'Bearer '+config.apiKey,'Content-Type':'application/json'},
    body:JSON.stringify({model:config.model,store:false,input:[
-    {role:'system',content:(objectives?objectivePlanPrompt:preview?previewPrompt(dynamicSites,taskState):ordered?(adaptive?adaptiveInstructions:orderedInstructions):classifying?intentInstructions:instructions)+'\nPut the reply inside the decision field.'+(preview||objectives?' Copy allowed opaque IDs exactly. Do not add optional or extra fields.':' Use null for fields the response schema requires but the request does not use.')},
+    {role:'system',content:(short?shortCommandPrompt:objectives?objectivePlanPrompt:preview?previewPrompt(dynamicSites,taskState):ordered?(adaptive?adaptiveInstructions:orderedInstructions):classifying?intentInstructions:instructions)+'\nPut the reply inside the decision field.'+(preview||objectives?' Copy allowed opaque IDs exactly. Do not add optional or extra fields.':' Use null for fields the response schema requires but the request does not use.')},
     {role:'user',content:'Task context (JSON):\n'+JSON.stringify(preview?previewContext(payload):workingChat?{...payload,workingChat:JSON.parse(workingChat)}:payload)},
-   ],max_output_tokens:objectives?2800:ordered||preview?1200:800,text:{format:objectives?objectivePlanFormat(payload):preview?previewFormat(dynamicSites,taskState,payload):ordered?(adaptive?adaptiveResponse:orderedResponse):replyFormat(classifying)}}),
+   ],max_output_tokens:short?350:objectives?2800:ordered||preview?1200:800,text:{format:short?shortCommandFormat:objectives?objectivePlanFormat(payload):preview?previewFormat(dynamicSites,taskState,payload):ordered?(adaptive?adaptiveResponse:orderedResponse):replyFormat(classifying)}}),
   });
  }catch(error){
   providerLog.warn('openai_request_failed kind=connection code='+networkReason(error)+' correlation_id='+correlationId);
@@ -226,6 +228,18 @@ export async function requestCloudStep(payload:PlanInput|IntentInput|OrderedInpu
   // JSON escapes can expand correctly bounded text (e.g. a multiline draft).
   // The decision parser remains the semantic length boundary.
   if(!bounded(text,objectives?24576:preview?8192:3000))throw new AgentDecisionError('output_length');
+  if(short){
+   stage='step_validation';
+   const wrapper=parseDecisionText(text);
+   if(!exact(wrapper,['decision']))throw new AgentDecisionError('decision_wrapper');
+   const d=wrapper.decision;
+   if(exact(d,['kind'])&&d.kind==='continue')return d;
+   if(exact(d,['kind','text'])&&(d.kind==='answer'||d.kind==='clarify')&&bounded(d.text,300))return d;
+   if(exact(d,['kind','query','site','placement'])&&d.kind==='search'&&bounded(d.query,200)&&payload.goal.includes(d.query)&&
+      (d.site==='google'||d.site==='youtube')&&(d.placement==='current'||d.placement==='new'||d.placement==='background'))return d;
+   if(exact(d,['kind','prompt'])&&d.kind==='delegate'&&bounded(d.prompt,260)&&payload.goal.includes(d.prompt))return d;
+   throw new AgentDecisionError('decision_object');
+  }
   if(objectives){stage='ordered_validation';return parseObjectivePlanReply(parseDecisionText(text),payload);}
   if(preview){stage='ordered_validation';return parsePreviewDecision(parseDecisionText(text),dynamicSites,taskState,payload);}
   if(ordered){
@@ -297,11 +311,13 @@ export class CloudPlannerController{
    if(!bearerMatches(auth,token))throw failure(401,'Invalid planner access token','PLANNER_UNAUTHORIZED');
   }
   let data:Parameters<typeof requestCloudStep>[0];
-  try{data=body&&typeof body==='object'&&'mode' in body?(body.mode==='objectives'?parseObjectivePlanInput(body):body.mode==='ordered'?parseOrderedInput(body):(body.mode==='agent-preview'||body.mode==='agent')?parseAgentPreview(body):parseIntentInput(body)):parsePlanInput(body)}catch(error){
+  try{data=body&&typeof body==='object'&&'mode' in body?(body.mode==='short_command'?parseShortCommandInput(body):body.mode==='objectives'?parseObjectivePlanInput(body):body.mode==='ordered'?parseOrderedInput(body):(body.mode==='agent-preview'||body.mode==='agent')?parseAgentPreview(body):parseIntentInput(body)):parsePlanInput(body)}catch(error){
    if(error instanceof ObjectivePlanError||error instanceof HttpException&&error.getStatus()===400)throw failure(400,'Invalid planner request','PLANNER_BAD_REQUEST');
    throw error;
   }
-  if(account&&!hasBrowserIntent(data.goal,'workingChat' in data&&Boolean(data.workingChat)))
+  const short='mode' in data&&data.mode==='short_command';
+  if(short&&!accountMode)throw failure(401,'Sign in to interpret this command','PLANNER_UNAUTHORIZED');
+  if(account&&!short&&!hasBrowserIntent(data.goal,'workingChat' in data&&Boolean(data.workingChat)))
    throw failure(400,'Cloud planning requires a browser operation.','PLANNER_BAD_REQUEST');
   if(this.inFlight>=2)throw failure(429,'Planner is busy; try again shortly','PLANNER_BUSY',true,'budget');
   this.inFlight++;

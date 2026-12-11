@@ -141,11 +141,15 @@ test('validate native setup and speech playback, and measure dictation capabilit
    console.log('REAL TRANSCRIPT '+JSON.stringify({text:micTranscript,status:await dictationStatus()}));
    if(await panel.getByRole('button',{name:'Stop listening'}).count())await panel.getByRole('button',{name:'Stop listening'}).click();
   }
+  await panel.getByRole('button',{name:'Open configuration'}).click();
+  await panel.getByRole('button',{name:'More tools'}).click();
   const toggle=panel.getByRole('button',{name:'Speak results',exact:true});
   await expect(toggle).toHaveAttribute('aria-pressed','false');
   await toggle.click();
   await expect(toggle).toHaveAttribute('aria-pressed','true');
   await panel.reload();
+  await panel.getByRole('button',{name:'Open configuration'}).click();
+  await panel.getByRole('button',{name:'More tools'}).click();
   await expect(toggle).toHaveAttribute('aria-pressed','true');
   await panel.evaluate(()=>{
    const g=globalThis as any;

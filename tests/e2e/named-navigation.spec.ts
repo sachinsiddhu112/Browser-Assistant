@@ -139,6 +139,7 @@ test('saved aliases resolve locally; blocked and deleted aliases never silently 
     return new Promise(resolve=>{(globalThis as any).discovery={url:options.url,release:()=>resolve(tab)}});
    };
   });
+  await panel.getByRole('button',{name:'Open configuration'}).click();
   const settings=panel.getByRole('button',{name:'Saved details'});
   await settings.click();
   await panel.getByLabel('Website name',{exact:true}).fill('Forgeworks');

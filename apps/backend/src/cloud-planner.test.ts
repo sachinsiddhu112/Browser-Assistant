@@ -762,3 +762,18 @@ test('account mode rejects unauthorized, over-quota, and duplicate requests befo
  assert.deepEqual(await controller.next(auth,input,request),{decision:{type:'finish',answer:'Monday'}});
  assert.equal(upstreamCalls,1);
 });
+
+test('scopes short-command inference and rejects an invented search operand',async()=>{
+ const input={mode:'short_command',goal:'Search for Honey Singh latest song',site:'youtube'} as const;
+ const valid={kind:'search',query:'Honey Singh latest song',site:'youtube',placement:'background'};
+ const config={apiKey:'fixture',model:'fixture'};
+ const mock=(decision:object):typeof fetch=>async(_url,init)=>{
+  const body=JSON.parse(String(init?.body));
+  assert.equal(body.max_output_tokens,350);
+  assert.equal(body.text.format.strict,true);
+  assert.match(body.input[1].content,/"site":"youtube"/);
+  return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify({decision})}]}]});
+ };
+ assert.deepEqual(await requestCloudStep(input,config,mock(valid)),valid);
+ await assert.rejects(()=>requestCloudStep(input,config,mock({...valid,query:'invented query'})),{status:502});
+});

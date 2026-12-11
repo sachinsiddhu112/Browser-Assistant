@@ -33,7 +33,7 @@ test('the unmodified build shows only the sign-in screen until an account is ver
   await panel.getByRole('button',{name:'Retry',exact:true}).click();
   await expect(command).toBeVisible();
   await expect(signIn).toHaveCount(0);
-  await expect(panel.getByText('99 of 100 cloud requests left.',{exact:false})).toBeVisible();
+  await expect(panel.getByText('99/100 cloud requests left',{exact:false})).toBeVisible();
   await panel.getByRole('button',{name:'Sign out',exact:true}).click();
   await expect(signIn).toBeVisible();
   await expect(command).toHaveCount(0);

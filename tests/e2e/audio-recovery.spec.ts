@@ -30,13 +30,8 @@ test('mic denial opens a permission tab and stops the test stream',async()=>{
    }
    Object.defineProperty(globalThis,'SpeechRecognition',{configurable:true,value:DeniedSpeech});
   });
-  const tabPromise=context.waitForEvent('page');
-  await panel.getByRole('button',{name:'Dictate locally (English)'}).click();
-  await panel.getByRole('button',{name:'Enable microphone'}).click();
-  const setup=await tabPromise;
-  await expect(setup).toHaveURL(origin+'/microphone.html');
-  await expect(setup.getByRole('status')).toBeEmpty();
-  await setup.evaluate(()=>{
+  await context.addInitScript(()=>{
+   if(location.pathname!=='/microphone.html')return;
    const media=navigator.mediaDevices;
    const original=media.getUserMedia.bind(media);
    media.getUserMedia=async constraints=>{
@@ -45,7 +40,11 @@ test('mic denial opens a permission tab and stops the test stream',async()=>{
     return stream;
    };
   });
-  await setup.getByRole('button',{name:'Allow microphone access'}).click();
+  const tabPromise=context.waitForEvent('page');
+  await panel.getByRole('button',{name:'Dictate locally (English)'}).click();
+  await panel.getByRole('button',{name:'Open microphone setup'}).click();
+  const setup=await tabPromise;
+  await expect(setup).toHaveURL(origin+'/microphone.html');
   await expect(setup.getByRole('status')).toContainText('Microphone access is ready');
   expect(await setup.evaluate(()=>(window as any).micTracks.map((track:MediaStreamTrack)=>track.readyState))).toEqual(['ended']);
   const closed=setup.waitForEvent('close');
@@ -86,6 +85,8 @@ test('Speak results produces real offline audio without any Chrome voices',async
    };
   });
   await stubAgentPlan(panel,{'Inspect page':[{kind:'finish',status:'done',message:'Observed offline result playback.'}]});
+  await panel.getByRole('button',{name:'Open configuration'}).click();
+  await panel.getByRole('button',{name:'More tools'}).click();
   const toggler=panel.getByRole('button',{name:'Speak results'});
   await toggler.click();
   await panel.getByRole('textbox',{name:'Command'}).fill('Inspect page');
@@ -106,6 +107,8 @@ test('Speak results produces real offline audio without any Chrome voices',async
   await expect.poll(()=>panel.evaluate(()=>(window as any).voiceStarts.length)).toBe(3);
   expect(await panel.evaluate(()=>(window as any).voiceFetches.at(-1))).toMatch(/assistant-voice-rms\.wasm$/);
   await panel.reload();
+  await panel.getByRole('button',{name:'Open configuration'}).click();
+  await panel.getByRole('button',{name:'More tools'}).click();
   await expect(choice).toHaveValue('bundled:rms');
 
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}

@@ -64,7 +64,7 @@ export default defineBackground(()=>{
  }
  async function inject(tabId:number){await browser.scripting.executeScript({target:await pageTarget({tabId}),files:['/overlay.js']})}
  const companionKey=(tabId:number)=>'assistant.companion.'+tabId;
- type CompanionPrefs={origin:string;visible:boolean;launcherHidden?:boolean;x?:number;y?:number};
+ type CompanionPrefs={origin:string;visible:boolean;launcherHidden?:boolean;editorToken?:string;editorDocumentId?:string;x?:number;y?:number};
  async function readCompanion(tabId:number):Promise<CompanionPrefs|undefined>{
   const key=companionKey(tabId);
   return (await browser.storage.session.get(key))[key] as CompanionPrefs|undefined;
@@ -759,31 +759,36 @@ export default defineBackground(()=>{
  // Clear the automatic toggle left by earlier versions. Keep a fallback for Chrome 114–115.
  void browser.sidePanel.setPanelBehavior({openPanelOnActionClick:!canOpenPanel}).catch(console.error);
  browser.runtime.onMessage.addListener((raw,sender,respond)=>{
+  if(raw?.type==='COMPANION_EDITOR_DRAFT'){
+   const tab=sender.tab;
+   const text=typeof raw.text==='string'&&raw.text.length<=1000?raw.text.trim():'';
+   if(sender.id!==browser.runtime.id||sender.origin!==browser.runtime.getURL('/').replace(/\/$/,'')||
+      sender.url!==browser.runtime.getURL('/companion-editor.html')+'#editor='+raw.token||
+      typeof raw.token!=='string'||!/^[-a-f0-9]{36}$/.test(raw.token)||!sender.frameId||
+      tab?.id===undefined||!tab.active||tab.incognito||!tab.url||!text)return false;
+   const tabId=tab.id,windowId=tab.windowId,url=tab.url;
+   // Request the panel during the click gesture. Keep a valid draft even if
+   // Chrome rejects opening the panel (for example, when activation is lost).
+   const opened=canOpenPanel?browser.sidePanel.open({windowId}).then(()=>true,()=>false):Promise.resolve(false);
+   void serial(async()=>{
+    if(!await profileAccess)throw Error('Could not protect the draft.');
+    const prefs=await readCompanion(tabId);
+    const latest=await browser.tabs.get(tabId);
+    if(!prefs||prefs.editorToken!==raw.token||!prefs.editorDocumentId||prefs.origin!==new URL(url).origin||
+       !latest.active||latest.url!==url||latest.windowId!==windowId)throw Error('The companion page is unavailable.');
+    const documentId=prefs.editorDocumentId;
+    await pageTarget({tabId,documentIds:[documentId]});
+    const draft:CompanionDraft={text,tabId,url,documentId,expiresAt:Date.now()+60_000};
+    await browser.storage.session.set({[companionDraftKey(windowId)]:draft});
+    return {accepted:true,opened:await opened};
+   }).then(respond,()=>respond({accepted:false}));
+   return true;
+  }
   if(raw?.type==='PAGE_COMPANION'){
    const tab=sender.tab;
    if(sender.id!==browser.runtime.id||sender.frameId!==0||tab?.id===undefined||raw.action!=='get'&&!tab.active||!sender.url||sender.url!==tab.url||
-      !/^https?:\/\//.test(sender.url)||!['get','open','show','hide','position','draft','dismiss-launcher'].includes(raw.action))return false;
+      !/^https?:\/\//.test(sender.url)||!['get','open','show','hide','position','dismiss-launcher'].includes(raw.action))return false;
    const tabId=tab.id;
-   if(raw.action==='draft'){
-    const text=typeof raw.draft==='string'&&raw.draft.length<=1000?raw.draft.trim():'';
-    const documentId=sender.documentId;
-    if(!canOpenPanel||tab.incognito||!text||!documentId)return false;
-    // Keep Chrome's activation for opening the panel. Store only after
-    // verifying that the exact source is still active and eligible.
-    const opened=browser.sidePanel.open({windowId:tab.windowId});
-    void opened.then(()=>serial(async()=>{
-     if(!await profileAccess)throw Error('Could not protect the draft.');
-     const prefs=await readCompanion(tabId);
-     const latest=await browser.tabs.get(tabId);
-     if(!prefs||prefs.origin!==new URL(sender.url!).origin||!latest.active||latest.url!==sender.url||latest.windowId!==tab.windowId)
-      throw Error('The companion page is unavailable.');
-     await pageTarget({tabId,documentIds:[documentId]});
-     const draft:CompanionDraft={text,tabId,url:sender.url!,documentId,expiresAt:Date.now()+60_000};
-     await browser.storage.session.set({[companionDraftKey(tab.windowId)]:draft});
-     return {accepted:true};
-    })).then(respond,()=>respond({accepted:false}));
-    return true;
-   }
    if(raw.action==='open'){
     if(!canOpenPanel)return false;
     void browser.sidePanel.open({windowId:tab.windowId}).then(()=>respond({opened:true}),()=>respond({opened:false}));
@@ -793,7 +798,14 @@ export default defineBackground(()=>{
     await assertTabOriginAllowed(tab,true);
     const prefs=await readCompanion(tabId);
     if(!prefs||prefs.origin!==new URL(sender.url!).origin)return null;
-    if(raw.action==='get')return prefs;
+    if(raw.action==='get'){
+     if(sender.documentId&&prefs.editorDocumentId!==sender.documentId){
+      prefs.editorToken=crypto.randomUUID();
+      prefs.editorDocumentId=sender.documentId;
+      await browser.storage.session.set({[companionKey(tabId)]:prefs});
+     }
+     return {visible:prefs.visible,launcherHidden:prefs.launcherHidden,x:prefs.x,y:prefs.y,editorToken:prefs.editorToken};
+    }
     if(raw.action==='hide')prefs.visible=false;
     else if(raw.action==='dismiss-launcher')prefs.launcherHidden=true;
     else{

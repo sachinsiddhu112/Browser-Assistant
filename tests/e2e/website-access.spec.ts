@@ -49,6 +49,7 @@ test('broad access is optional and revocable; checkout content does not reach th
   await panel.reload();
   const state=()=>panel.evaluate(()=>(globalThis as any).accessFixture);
   await panel.setViewportSize({width:280,height:800});
+  await panel.getByRole('button',{name:'Open configuration'}).click();
   const row=panel.getByRole('group',{name:'Assistant settings'});
   const access=row.getByRole('button',{name:'Website access'});
   const saved=row.getByRole('button',{name:'Saved details'});

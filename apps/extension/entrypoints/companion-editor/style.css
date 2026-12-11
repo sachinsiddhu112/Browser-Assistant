@@ -1,0 +1,9 @@
+:root { font: 14px system-ui; color: #17243a; background: #fff; }
+body { margin: 0; padding: 4px; }
+form { display: grid; gap: 6px; }
+textarea { box-sizing: border-box; width: 100%; min-height: 62px; resize: vertical; padding: 8px; color: inherit; background: #fff; border: 1px solid #d9e0ec; border-radius: 10px; font: inherit; }
+form div { display: flex; justify-content: space-between; gap: 8px; }
+button { font: inherit; border-radius: 10px; padding: 7px 12px; cursor: pointer; background: #f5f7fc; color: #2d43ac; border: 1px solid #d9e0ec; }
+#send { background: #2d43ac; color: white; }
+button:disabled { opacity: .55; }
+p { margin: 0; }

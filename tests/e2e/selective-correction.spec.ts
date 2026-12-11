@@ -138,6 +138,7 @@ for(const discovery of [false,true])test('a corrected destination saves its veri
   })).toEqual({steps:[['navigate',2,'verified',false],['summarize_page',2,'pending',true],...(discovery?[['summarize_page',2,'pending',true]]:[])],operations:['navigate']});
   if(discovery){
    const choose=async()=>{
+    if(await panel.getByRole('button',{name:'Open configuration'}).isVisible())await panel.getByRole('button',{name:'Open configuration'}).click();
     await panel.getByRole('button',{name:'More tools'}).click();
     await panel.getByRole('button',{name:'Review unfinished tasks'}).click();
     const history=panel.getByRole('region',{name:'Unfinished execution history'});
@@ -224,6 +225,9 @@ for(const mode of ['temporary','durable','replaced-document'] as const)test('use
      Object.assign(window,{resumedDiagnosticReport:value});
     }});
    });
+   if(await panel.getByRole('button',{name:'Open configuration'}).isVisible())await panel.getByRole('button',{name:'Open configuration'}).click();
+   if(!await panel.getByRole('checkbox',{name:'Show task diagnostics'}).isVisible())await panel.getByRole('button',{name:'More tools'}).click();
+   await panel.getByRole('checkbox',{name:'Show task diagnostics'}).check();
    await panel.locator('.execution-log summary').click();
    await panel.getByRole('button',{name:'Copy diagnostic report'}).click();
    await expect(panel.getByText('Copied.',{exact:true})).toBeVisible();

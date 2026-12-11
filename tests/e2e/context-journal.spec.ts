@@ -33,6 +33,7 @@ test('durable execution history is opt-in, relational, private, and deletable fr
     return create(params);
    };
   });
+  if(await panel.getByRole('button',{name:'Open configuration'}).isVisible())await panel.getByRole('button',{name:'Open configuration'}).click();
   await panel.getByRole('button',{name:'More tools'}).click();
   const optIn=panel.getByRole('checkbox',{name:'Keep execution history on this device'});
   await expect(optIn).not.toBeChecked();

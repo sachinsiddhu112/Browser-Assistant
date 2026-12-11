@@ -6,13 +6,13 @@ This first slice adds a launcher and animated character to the existing page ove
 - The character reacts to observed task phases with brief hand gestures. The animations respect reduced-motion preferences.
 - Double-click the character, or choose **Move**, then drag it. Arrow keys and Enter provide keyboard positioning. Escape cancels the move.
 - The tab retains character visibility and position during the browser session. Reload restoration is limited to the opted-in origin with a persistent Chrome host permission. Blocked and revoked pages lose the overlay.
-- The white character card includes chat and microphone controls. Chat opens the editable command box. Dictation uses local Chrome speech recognition, and the transcript stays editable before sending.
-- Send opens the side panel with a short-lived draft tied to the original tab and document. Choose **Use draft**, then **Run task**. Keep sensitive input in the extension side panel since the character is displayed on a website.
+- The white character card includes chat and microphone controls. Chat opens a separate extension document for typing. Dictate opens an extension microphone window, where Chrome can ask for permission. Choose **Use transcript** to copy the editable text back into the character.
+- Send opens the side panel with a short-lived draft tied to the original tab and document. Choose **Use draft**, then **Run task**. The editor passes the draft directly to the extension background.
 - The overlay runs in the isolated extension context and uses a shadow root for styling. It can hand off a draft and cannot execute commands or approve effects.
 
 ## Follow-up implementation
 
-Standalone task execution, approvals, and cancellation require a shared task controller independent of the side panel. Dictation on pages that block Chrome speech or microphone access still needs the side panel. Add character themes once the interaction controls share a stable state contract.
+Standalone task execution, approvals, and cancellation require a shared task controller independent of the side panel. Dictation requires on-device Chrome speech support and a microphone grant for the extension. Add character themes once the interaction controls share a stable state contract.
 
 ## Browser verification
 
