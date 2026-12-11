@@ -823,19 +823,26 @@ function Workspace({usage,onUsage}:{usage:CloudUsage;onUsage:(value:CloudUsage|n
  const savedQuestion=chat?.turns.at(-1)?.note;
  const question=intentQuestion||(!session&&savedQuestion?.kind==='question'?savedQuestion.result:'');
  const phase=(siteReview||siteChoices||itemChoices||referenceChoices||composerReview)?'waiting-confirmation':guiding&&!running?'thinking':question?'needs-input':mailAnswer?'answered':session?.phase??'idle';
+ const resultState=phase==='waiting-confirmation'?'Review needed':phase==='needs-input'?'Waiting for your reply':
+  phase==='thinking'?'Working on it':phase==='acting'?'Running task':phase==='cancelled'?'Stopped':
+  error||phase==='error'||taskOutcome?.status==='failed'?'Couldn’t finish':
+  taskOutcome?.status==='uncertain'?'Needs verification':taskOutcome?.status==='partially_completed'?'Partly complete':
+  session?.phase==='success'||phase==='answered'?'Done':'Ready';
  const savedResult=(!session&&savedQuestion?.kind==='result'&&savedQuestion.result!=='A private inbox result was shown locally.')?savedQuestion.result:undefined;
  const result=(siteReview||siteChoices)?'Review the destination below.':guiding&&!running?(agentProgress||'Planning or verifying browser steps…'):question||(mailAnswer?.text??session?.message??savedResult??'Your result will appear here.');
  return <main className="panel">
-  <AccountHeader signedIn>
+  <AccountHeader signedIn headerAction={
+   <button type="button" className="header-settings" aria-controls="assistant-configuration" aria-expanded={configurationOpen}
+    aria-label={configurationOpen?'Close configuration':'Open configuration'}
+    onClick={()=>{setConfigurationOpen(!configurationOpen);if(configurationOpen)setActiveTools(null)}}>
+    <Icon name="settings"/>{configurationOpen?'Close settings':'Settings'}
+   </button>
+  }>
    <CloudAccountPanel usage={usage} onUsage={onUsage} firstAction={
     <button type="button" disabled={resetting||pending} onClick={()=>void resetChat()}>New chat</button>
    }/>
   </AccountHeader>
 
-  <button type="button" className="secondary configuration-toggle" aria-controls="assistant-configuration" aria-expanded={configurationOpen}
-   onClick={()=>{setConfigurationOpen(!configurationOpen);if(configurationOpen)setActiveTools(null)}}>
-   <Icon name="settings"/>{configurationOpen?'Close configuration':'Open configuration'}
-  </button>
   <div id="assistant-configuration" className="tool-controls" hidden={!configurationOpen}>
    <div className="tool-buttons" role="group" aria-label="Assistant settings">
     {TOOL_SECTIONS.map(([id,label])=><button key={id} id={`tool-button-${id}`} className="secondary tool-button" type="button"
@@ -850,6 +857,16 @@ function Workspace({usage,onUsage}:{usage:CloudUsage;onUsage:(value:CloudUsage|n
    </section>
    <section id="tool-panel-tools" className="card tool-section" aria-labelledby="tool-button-tools" hidden={activeTools!=='tools'}>
     <div className="settings-body tool-stack">
+    <button className="quiet speech-toggle" type="button" aria-label="Speak results" aria-pressed={speakingEnabled} onClick={toggleSpeech}>Speak results: {speakingEnabled?'On':'Off'}</button>
+     <div className="voice-settings">
+      <label htmlFor="speaker-voice">Voice</label>
+      <select id="speaker-voice" value={preferredVoice} onChange={e=>changeVoice(e.target.value)}>
+       <option value="auto">Automatic</option>
+       {[...BUNDLED_VOICES,...installedVoices].map(voice=><option key={voice.id} value={voice.id}>{voice.label}</option>)}
+       {preferredVoice.startsWith('local:')&&!installedVoices.some(voice=>voice.id===preferredVoice)&&<option value={preferredVoice}>Saved voice unavailable (automatic fallback)</option>}
+      </select>
+      <button type="button" className="quiet" disabled={listening} onClick={previewVoice}>Preview</button>
+     </div>
      <label><input type="checkbox" checked={diagnosticsVisible} onChange={e=>setDiagnosticsVisible(e.target.checked)}/> Show task diagnostics</label>
      <button className="secondary" type="button" disabled={pending} onClick={()=>void send('SHOW_OVERLAY')}>Show assistant on page</button>
      <button className="secondary" type="button" disabled={busy||!command.trim()} onClick={()=>void prepare()}>{preparing?'Preparing…':'Suggest a supported command'}</button>
@@ -952,21 +969,11 @@ function Workspace({usage,onUsage}:{usage:CloudUsage;onUsage:(value:CloudUsage|n
    </li>)}</ul>
    <button className="quiet" type="button" onClick={()=>choiceGate.current?.(null)}>Cancel</button>
   </section>}
-  <section className="card result" aria-labelledby="result-title">
+  <section className="card result task-result" aria-labelledby="result-title">
    <div className="result-head"><h2 id="result-title">Task result</h2>
-    <button className="quiet speech-toggle" type="button" aria-label="Speak results" aria-pressed={speakingEnabled} onClick={toggleSpeech}>Speak results: {speakingEnabled?'On':'Off'}</button>
     {(running||guiding)&&<button className="quiet stop" type="button" onClick={stop}><Icon name="stop"/>Stop task</button>}
    </div>
-   <div className="voice-settings">
-    <label htmlFor="speaker-voice">Voice</label>
-    <select id="speaker-voice" value={preferredVoice} onChange={e=>changeVoice(e.target.value)}>
-     <option value="auto">Automatic</option>
-     {[...BUNDLED_VOICES,...installedVoices].map(voice=><option key={voice.id} value={voice.id}>{voice.label}</option>)}
-     {preferredVoice.startsWith('local:')&&!installedVoices.some(voice=>voice.id===preferredVoice)&&<option value={preferredVoice}>Saved voice unavailable (automatic fallback)</option>}
-    </select>
-    <button type="button" className="quiet" disabled={listening} onClick={previewVoice}>Preview</button>
-   </div>
-   <div className="result-status" role="status"><span className="phase" data-phase={phase}>{phase}</span><p className="result-message" key={phase}>{userTaskMessage(result)}</p></div>
+   <div className="result-status" role={error?undefined:'status'}><span className="phase" data-phase={error?'error':phase}>{resultState}</span><p className={error?'result-message error':'result-message'} role={error?'alert':undefined} key={phase}>{userTaskMessage(error||result)}</p></div>
    {mailAnswer?.visibleReview&&<button type="button" className="secondary full" disabled={busy}
     onClick={()=>void run(mailAnswer.visibleReview)}>{mailAnswer.visibleReview.targets?.some(target=>target.pageUrl!==mailAnswer.visibleReview!.url)?'Review ambiguous confirmations from scanned Gmail pages':'Review ambiguous confirmations on this Gmail page'}</button>}
    {taskOutcome&&<p className="muted helper">{taskOutcome.status==='completed'?'The requested steps were verified.':
@@ -986,7 +993,6 @@ function Workspace({usage,onUsage}:{usage:CloudUsage;onUsage:(value:CloudUsage|n
      <button type="button" className="quiet" disabled={guiding} onClick={()=>{clearOutcomeActions();setTaskOutcome(outcomeReport(taskOutcome.objectives,true))}}>Accept current result</button>}
    </details>}
    {!!session?.verifiedSteps&&<p className="muted helper">{session.verifiedSteps} verified browser {session.verifiedSteps===1?'step':'steps'}{phase==='error'?'. The next step did not finish.':'.'}</p>}
-   {error&&<p className="error" role="alert">{userTaskMessage(error)}</p>}
    {speechNotice&&<p className="muted helper" role="status">{speechNotice}</p>}
    {speakingEnabled&&answer&&<button className="quiet replay-result" type="button" disabled={listening} onClick={()=>{offlineVoice.arm();playResult(answer)}}>Play result</button>}
    {diagnosticsVisible&&!!executionLog.length&&<details className="execution-log">
@@ -1038,9 +1044,9 @@ function userTaskMessage(message:string){
   return 'I couldn’t confirm where to search or which words to use. No search was sent. Specify the website and the exact query.';
  return message;
 }
-function AccountHeader({children,signedIn=false}:{children:React.ReactNode;signedIn?:boolean}){
+function AccountHeader({children,headerAction,signedIn=false}:{children:React.ReactNode;headerAction?:React.ReactNode;signedIn?:boolean}){
  return <header className={signedIn?'hero hero-compact':'hero'}>
-  {signedIn?<div className="brand-row"><span className="mark"><Icon name="brand"/></span><h1>Browser Assistant</h1></div>:<>
+  {signedIn?<div className="brand-row"><span className="mark"><Icon name="brand"/></span><h1>Browser Assistant</h1>{headerAction}</div>:<>
    <h1>Browser Assistant</h1>
    <p>Give a typed or spoken command to navigate or work on a page.</p>
   </>}

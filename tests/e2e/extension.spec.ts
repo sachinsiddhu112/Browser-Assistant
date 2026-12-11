@@ -512,6 +512,8 @@ test('research selects two sites, compares verified evidence and speaks the resu
    };
   });
   const get=()=>panel.evaluate(()=>(globalThis as any).fixture);
+  await panel.getByRole('button',{name:'Open configuration'}).click();
+  await panel.getByRole('button',{name:'More tools'}).click();
   await expect(panel.getByRole('button',{name:'Speak results'})).toHaveAttribute('aria-pressed','false');
   await panel.getByRole('button',{name:'Speak results'}).evaluate((button:HTMLButtonElement)=>button.click());
   await expect(panel.getByRole('button',{name:'Speak results'})).toHaveAttribute('aria-pressed','true');

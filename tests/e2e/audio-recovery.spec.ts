@@ -85,6 +85,8 @@ test('Speak results produces real offline audio without any Chrome voices',async
    };
   });
   await stubAgentPlan(panel,{'Inspect page':[{kind:'finish',status:'done',message:'Observed offline result playback.'}]});
+  await panel.getByRole('button',{name:'Open configuration'}).click();
+  await panel.getByRole('button',{name:'More tools'}).click();
   const toggler=panel.getByRole('button',{name:'Speak results'});
   await toggler.click();
   await panel.getByRole('textbox',{name:'Command'}).fill('Inspect page');
@@ -105,6 +107,8 @@ test('Speak results produces real offline audio without any Chrome voices',async
   await expect.poll(()=>panel.evaluate(()=>(window as any).voiceStarts.length)).toBe(3);
   expect(await panel.evaluate(()=>(window as any).voiceFetches.at(-1))).toMatch(/assistant-voice-rms\.wasm$/);
   await panel.reload();
+  await panel.getByRole('button',{name:'Open configuration'}).click();
+  await panel.getByRole('button',{name:'More tools'}).click();
   await expect(choice).toHaveValue('bundled:rms');
 
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
