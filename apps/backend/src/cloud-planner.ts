@@ -233,7 +233,8 @@ export async function requestCloudStep(payload:ShortCommandInput|PlanInput|Inten
    const wrapper=parseDecisionText(text);
    if(!exact(wrapper,['decision']))throw new AgentDecisionError('decision_wrapper');
    const d=wrapper.decision;
-   if(exact(d,['kind'])&&d.kind==='continue')return d;
+   if(exact(d,['kind'])&&(d.kind==='continue'||d.kind==='get_current_tab_details'))return d;
+   if(exact(d,['kind','query'])&&d.kind==='background_research'&&bounded(d.query,200)&&payload.goal.includes(d.query))return d;
    if(exact(d,['kind','text'])&&(d.kind==='answer'||d.kind==='clarify')&&bounded(d.text,300))return d;
    if(exact(d,['kind','query','site','placement'])&&d.kind==='search'&&bounded(d.query,200)&&payload.goal.includes(d.query)&&
       (d.site==='google'||d.site==='youtube')&&(d.placement==='current'||d.placement==='new'||d.placement==='background'))return d;

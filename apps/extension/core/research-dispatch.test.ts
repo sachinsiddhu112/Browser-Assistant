@@ -141,3 +141,21 @@ it('does not invoke Chrome if the reservation is cleared during preflight',async
  expect(create).not.toHaveBeenCalled();
  expect(update).not.toHaveBeenCalled();
 });
+
+it('keeps the user tab independent while a background search and approved source are verified',async()=>{
+ const {tabs,create,storage,lock}=setup();
+ const task=new ResearchDispatch(4,'background sources',storage,'research',lock,'background');
+ tabs.set(90,{id:90,windowId:4,url:'https://example.net/watch',incognito:false,active:true,status:'complete'});
+ tabs.set(91,{id:91,windowId:4,url:'https://example.net/other',incognito:false,active:false,status:'complete'});
+ const search=await task.openSearch(signal,async()=>{});
+ expect(tabs.get(90)?.active).toBe(true);
+ tabs.get(90)!.active=false;
+ tabs.get(91)!.active=true;
+ task.approveSources([first]);
+ const source=await task.openSource(0,signal,async()=>{await task.verifyPage(search)});
+ expect(await task.verifyPage(source)).toMatchObject({tabId:source.tabId,documentIds:['witness']});
+ expect(create.mock.calls.map(([request])=>request.active)).toEqual([false,false]);
+ expect(tabs.get(91)?.active).toBe(true);
+ tabs.get(search.tabId)!.url='https://example.net/replaced';
+ await expect(task.verifyPage(search)).rejects.toThrow('The research page changed');
+});
