@@ -1,5 +1,5 @@
 import './style.css';
-import {MAX_DICTATION_CHARS,startLocalDictation,type DictationControls} from '../../core/on-device';
+import {DictationUnavailable,installEnglishSpeechPack,MAX_DICTATION_CHARS,startLocalDictation,type DictationControls} from '../../core/on-device';
 
 const input=document.querySelector<HTMLTextAreaElement>('#command')!;
 const submit=document.querySelector<HTMLButtonElement>('#send')!;
@@ -29,10 +29,24 @@ if(recording){
   }catch{status.textContent='Chrome did not grant microphone access. You can still type.'}
   finally{enable.disabled=false}
  });
+ const download=document.createElement('button');download.type='button';download.hidden=true;
+ download.textContent='Download English speech pack';status.after(download);
+ download.addEventListener('click',async event=>{
+  if(!event.isTrusted||download.disabled)return;
+  download.disabled=true;mic.disabled=true;
+  status.textContent='Downloading English speech pack…';
+  try{
+   if(!await installEnglishSpeechPack())throw Error();
+   download.hidden=true;
+   status.textContent='English speech pack ready. Click Dictate.';
+  }catch{status.textContent='Chrome couldn’t download the English speech pack. Try again or type your command.'}
+  finally{download.disabled=false;mic.disabled=false}
+ });
  let controls:DictationControls|undefined;
  let active:AbortController|undefined;
  async function dictate(){
   if(active){if(controls)controls.stop();else active.abort();return}
+  download.hidden=true;enable.hidden=true;
   const session=new AbortController();active=session;
   mic.textContent='Stop dictation';status.textContent='Starting the microphone…';
   try{
@@ -47,6 +61,7 @@ if(recording){
    if(active===session)controls=started;
   }catch(error){
    active=undefined;controls=undefined;mic.textContent='Dictate';
+   download.hidden=!(error instanceof DictationUnavailable&&error.status==='downloadable');
    status.textContent=error instanceof Error?error.message:'Could not start dictation.';
   }
  }
@@ -74,11 +89,13 @@ if(recording){
  form.addEventListener('submit',event=>{
   event.preventDefault();
   if(!event.isTrusted||submit.disabled||!token)return;
-  sending=true;sync();
+  sending=true;status.textContent='Sending draft to the side panel…';sync();
   void browser.runtime.sendMessage({type:'COMPANION_EDITOR_DRAFT',token,text:input.value.trim()})
    .then(result=>{
     if(!result?.accepted)throw Error();
-    input.value='';status.textContent='Draft is ready in the side panel.';
+    input.value='';
+    status.textContent=result.opened?'In the side panel, choose Use draft, then Run task.':
+     'Draft saved. Open the side panel and choose Use draft, then Run task.';
    }).catch(()=>{status.textContent='Could not send this draft. Check that the original tab is active.'})
    .finally(()=>{sending=false;sync()});
  });

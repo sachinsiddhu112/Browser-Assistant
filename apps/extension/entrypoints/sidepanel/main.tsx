@@ -1,3 +1,4 @@
+import {interpretShortCommand} from '../../core/agent/short-command';
 import {companionDraftKey} from '../../core/companion-draft';
 import {accountUsage} from '../../core/cloud-account';
 import {CloudAccountPanel, type CloudUsage} from './cloud-account-panel';
@@ -39,7 +40,6 @@ const SPEAK_KEY='assistant.speakResults';
 const SPEAKER_VOICE_KEY='assistant.speakerVoice';
 const TOOL_SECTIONS=[['website','Website access'],['profile','Saved details'],['tools','More tools']] as const;
 type ToolSection=(typeof TOOL_SECTIONS)[number][0];
-const QUICK_COMMANDS=['Scroll down','Zoom in','Mute this tab','YouTube in new tab'];
 function Icon({name}:{name:'brand'|'mic'|'arrow'|'shield'|'settings'|'stop'}){
  const paths={
   brand:<><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18M11 9v11m4-6 2 2-2 2"/></>,
@@ -53,6 +53,8 @@ function Icon({name}:{name:'brand'|'mic'|'arrow'|'shield'|'settings'|'stop'}){
 }
 function Workspace({usage,onUsage}:{usage:CloudUsage;onUsage:(value:CloudUsage|null)=>void}){
  const research=useResearch();
+ const [configurationOpen,setConfigurationOpen]=useState(false);
+ const [diagnosticsVisible,setDiagnosticsVisible]=useState(false);
  const [activeTools,setActiveTools]=useState<ToolSection|null>(null);
  const [speakingEnabled,setSpeakingEnabled]=useState(false),[speechNotice,setSpeechNotice]=useState('');
  const [offlineVoice]=useState(createBundledVoice);
@@ -199,10 +201,10 @@ function Workspace({usage,onUsage}:{usage:CloudUsage;onUsage:(value:CloudUsage|n
  const [executionLog,setExecutionLog]=useState<Diagnostic[]>([]);
  const [runElapsedMs,setRunElapsedMs]=useState<number>();
  const [diagnosticCopy,setDiagnosticCopy]=useState('');
- const [composerReview,setComposerReview]=useState<{origin:string;label:string;text:string;operation:'draft'|'send'|'select'|'expand'|'play'|'close_tab'|'open_unread_mail'|'open_mail'|'cloud_summary'|'cloud_objectives'|'site_search'}|null>(null);
+ const [composerReview,setComposerReview]=useState<{origin:string;label:string;text:string;operation:'draft'|'send'|'select'|'expand'|'play'|'close_tab'|'open_unread_mail'|'open_mail'|'cloud_summary'|'cloud_objectives'|'site_search'|'short_command'}|null>(null);
  const [composerText,setComposerText]=useState('');
  const composerGate=useRef<((allow:boolean|string)=>void)|null>(null);
- function approveComposer(draft:{origin:string;label:string;text:string;operation:'draft'|'send'|'select'|'expand'|'play'|'close_tab'|'open_unread_mail'|'open_mail'|'cloud_summary'|'cloud_objectives'|'site_search'},signal:AbortSignal){
+ function approveComposer(draft:{origin:string;label:string;text:string;operation:'draft'|'send'|'select'|'expand'|'play'|'close_tab'|'open_unread_mail'|'open_mail'|'cloud_summary'|'cloud_objectives'|'site_search'|'short_command'},signal:AbortSignal){
   signal.throwIfAborted();
   return new Promise<boolean|string>(resolve=>{
    const abort=()=>complete(false);
@@ -215,6 +217,8 @@ function Workspace({usage,onUsage}:{usage:CloudUsage;onUsage:(value:CloudUsage|n
   });
  }
  const [intentQuestion,setIntentQuestion]=useState('');
+ const shortClarification=useRef<{goal:string;tabId:number;url?:string}|null>(null);
+ const [clarifying,setClarifying]=useState(false);
  const [mailAnswer,setMailAnswer]=useState<{id:string;text:string;visibleReview?:VisibleApplicationReview}|null>(null);
  const mailReviewGate=useRef<VisibleApplicationReview|undefined>(undefined);
  const [chat,setChat]=useState<WorkingChat|null>(null);
@@ -302,7 +306,7 @@ function Workspace({usage,onUsage}:{usage:CloudUsage;onUsage:(value:CloudUsage|n
    (reason,code)=>{
     if(dictationAbort.current!==controller)return;
     dictationAbort.current=null;stopSpeech.current=null;setListening(false);
-    if(code==='not-allowed'){setMicSetupNeeded(true);setDictationNotice('Allow microphone access once, then return here and click Dictate.')}
+    if(code==='not-allowed'){setMicSetupNeeded(true);setDictationNotice('Microphone access is needed. Open microphone setup to allow it in a Chrome tab.')}
     else setDictationNotice(reason??'');
    },
    {signal:controller.signal,onAudioStart:()=>setDictationNotice('Listening… speak now. Stop when you’re done (up to 3 minutes).')},
@@ -317,7 +321,11 @@ function Workspace({usage,onUsage}:{usage:CloudUsage;onUsage:(value:CloudUsage|n
   }
  }
  async function openMicSetup(){
-  try{await browser.tabs.create({url:browser.runtime.getURL('/microphone.html'),active:true})}
+  try{
+   await browser.tabs.create({windowId:windowRef.current,url:browser.runtime.getURL('/microphone.html'),active:true});
+   setDictationNotice('Complete microphone setup in the new tab. Close it, then click Dictate here.');
+   setMicSetupNeeded(false);
+  }
   catch{setDictationNotice('Could not open microphone setup. Please try again.')}
  }
  async function installSpeechPack(){
@@ -336,7 +344,7 @@ function Workspace({usage,onUsage}:{usage:CloudUsage;onUsage:(value:CloudUsage|n
   try{const r=await rawMessage(type,extra);setSession(r.session??null)}catch(e){setError(e instanceof Error?e.message:'Request failed')}finally{setPending(false)}
  }
  async function run(visibleReview?:VisibleApplicationReview){
-  const goal=visibleReview?'Review ambiguous Gmail application confirmations':command.trim();
+  let goal=visibleReview?'Review ambiguous Gmail application confirmations':command.trim();
   if(startingChat.current||resetting||!goal||guidedAbort.current||research.busy||research.review||application.busy||application.review||pending||preparing||listening||session&&!terminal(session))return;
   if(visibleReview&&(continueReadOnly||mailReviewGate.current!==visibleReview))return;
   mailReviewGate.current=undefined;
@@ -386,6 +394,81 @@ function Workspace({usage,onUsage}:{usage:CloudUsage;onUsage:(value:CloudUsage|n
     chatTurn.current=started.turn?.id;past=WorkingChat.parse(started.past);
     setChat(WorkingChat.parse(started.chat));
    }else chatTurn.current=undefined;
+   if(!visibleReview&&!continueReadOnly&&!window.incognito&&!privateInferenceIntent(goal,false,!!past&&approvesNextMailPage(goal))){
+    const [anchor]=await browser.tabs.query({active:true,windowId:window.id});
+    const followUp=shortClarification.current;
+    shortClarification.current=null;setClarifying(false);
+    if(followUp&&(anchor?.id!==followUp.tabId||anchor.url!==followUp.url||anchor.pendingUrl)){
+     setIntentQuestion('Your active page changed. Restate the command on the intended tab.');
+     return;
+    }
+    if(followUp)goal=followUp.goal+'\nUser clarification: '+goal;
+    const proposal=await interpretShortCommand(goal,anchor?.url,signal).catch(()=>undefined);
+    signal.throwIfAborted();
+    if(proposal?.kind==='answer'||proposal?.kind==='clarify'){
+     const kind=proposal.kind==='answer'?'result':'question';
+     if(kind==='result')setMailAnswer({id:crypto.randomUUID(),text:proposal.text});
+     else {
+      setIntentQuestion(proposal.text);
+      if(anchor?.id!==undefined){
+       shortClarification.current={goal,tabId:anchor.id,url:anchor.url};
+       setClarifying(true);setCommand('');
+      }
+     }
+     await noteChat({kind,result:proposal.text});
+     return;
+    }
+    if(proposal?.kind==='search'||proposal?.kind==='delegate'){
+     const operand=proposal.kind==='search'?proposal.query:proposal.prompt;
+     if(!goal.includes(operand)||anchor?.id===undefined||anchor.pendingUrl){
+      setIntentQuestion('Please confirm the full search query or the prompt you want to send.');
+      return;
+     }
+     const origin=proposal.kind==='delegate'?'https://chatgpt.com':proposal.site==='youtube'?'https://www.youtube.com':'https://www.google.com';
+     const placement=proposal.kind==='search'?proposal.placement:'new';
+     const label=proposal.kind==='delegate'?'Open ChatGPT and prepare this prompt':
+      'Search '+(proposal.site==='youtube'?'YouTube':'Google')+' in '+(placement==='current'?'this tab':placement==='new'?'a new tab':'a background tab');
+     const document=proposal.kind==='search'&&placement==='current'&&anchor.url?.startsWith('https:')?await pageTarget({tabId:anchor.id}):undefined;
+     if(await withApproval(()=>approveComposer({origin,label,text:operand,operation:'short_command'},signal))!==true){
+      if(!signal.aborted)setMailAnswer({id:crypto.randomUUID(),text:'Canceled. No browser action was taken.'});
+      return;
+     }
+     signal.throwIfAborted();
+     const active=await browser.tabs.get(anchor.id);
+     if(!active.active||active.windowId!==window.id||active.url!==anchor.url||active.pendingUrl){
+      setIntentQuestion('Your active page changed. Run the command again from the intended tab.');
+      return;
+     }
+     await assertTabOriginAllowed(active);
+     await assertSiteAccess(origin);
+     if(document)await pageTarget(document);
+     signal.throwIfAborted();
+     if(proposal.kind==='search'){
+      const address=new URL(proposal.site==='youtube'?'/results':'/search',origin);
+      const key=proposal.site==='youtube'?'search_query':'q';
+      address.searchParams.set(key,proposal.query);
+      const tab=placement==='current'?await browser.tabs.update(anchor.id,{url:address.href}):
+       await browser.tabs.create({windowId:window.id,active:placement==='new',url:address.href});
+      let verified=false;
+      if(tab?.id!==undefined)for(let attempt=0;attempt<20;attempt++){
+       signal.throwIfAborted();
+       const reached=await browser.tabs.get(tab.id).catch(()=>undefined);
+       const url=reached?.url?new URL(reached.url):undefined;
+       if(reached?.status==='complete'&&url?.origin===origin&&url.pathname===address.pathname&&url.searchParams.get(key)===proposal.query){
+        verified=true;break;
+       }
+       await new Promise(resolve=>setTimeout(resolve,200));
+      }
+      const site=proposal.site==='youtube'?'YouTube':'Google';
+      const where=placement==='background'?' in a background tab':placement==='new'?' in a new tab':' in this tab';
+      const text=verified?'Opened '+site+' search results'+where+'.':'The search was requested, but I couldn’t verify that the results loaded.';
+      setMailAnswer({id:crypto.randomUUID(),text});
+      await noteChat({kind:'result',result:text});
+      return;
+     }
+     goal='Open ChatGPT and ask it to '+proposal.prompt;
+    }
+   }
    const interpreted=past?resolveStructuredTurnIntent(past,goal):undefined;
    const referenceIntent=interpreted?.relationship;
    const ordinalScope=interpreted?.reference.scope==='task_output'||referenceIntent==='new_task'?undefined:contextualOrdinal(goal)?.scope;
@@ -690,6 +773,7 @@ function Workspace({usage,onUsage}:{usage:CloudUsage;onUsage:(value:CloudUsage|n
   try{
    const r=await rawMessage('CHAT_RESET',{},false);
    setChat(WorkingChat.parse(r.chat));setSession(null);research.clear();application.clear();mailReviewGate.current=undefined;
+   shortClarification.current=null;setClarifying(false);
    setCommand('');setContinueReadOnly(undefined);setMailAnswer(null);setIntentQuestion('');setSiteReview(null);setSiteChoices(null);setError('');setDraftNotice('');setExecutionLog([]);setRunElapsedMs(undefined);setTaskOutcome(null);clearOutcomeActions();setDiagnosticCopy('');
   }catch(e){setError(e instanceof Error?e.message:'Could not clear the current chat.')}
   finally{setResetting(false)}
@@ -735,7 +819,7 @@ function Workspace({usage,onUsage}:{usage:CloudUsage;onUsage:(value:CloudUsage|n
  },[]);
  const running=!!session&&!terminal(session);
  const busy=resetting||pending||running||guiding||preparing||listening||research.busy||!!research.review||application.busy||!!application.review;
- const changeCommand=(value:string)=>{mailReviewGate.current=undefined;setMailAnswer(null);setIntentQuestion('');setCommand(value);research.clear();application.clear();setSiteReview(null);setSiteChoices(null);setDraftNotice('');setError('')};
+ const changeCommand=(value:string)=>{mailReviewGate.current=undefined;setMailAnswer(null);if(!shortClarification.current)setIntentQuestion('');setCommand(value);research.clear();application.clear();setSiteReview(null);setSiteChoices(null);setDraftNotice('');setError('')};
  const savedQuestion=chat?.turns.at(-1)?.note;
  const question=intentQuestion||(!session&&savedQuestion?.kind==='question'?savedQuestion.result:'');
  const phase=(siteReview||siteChoices||itemChoices||referenceChoices||composerReview)?'waiting-confirmation':guiding&&!running?'thinking':question?'needs-input':mailAnswer?'answered':session?.phase??'idle';
@@ -743,9 +827,38 @@ function Workspace({usage,onUsage}:{usage:CloudUsage;onUsage:(value:CloudUsage|n
  const result=(siteReview||siteChoices)?'Review the destination below.':guiding&&!running?(agentProgress||'Planning or verifying browser steps…'):question||(mailAnswer?.text??session?.message??savedResult??'Your result will appear here.');
  return <main className="panel">
   <AccountHeader signedIn>
-   <CloudAccountPanel usage={usage} onUsage={onUsage}/>
-   <button className="quiet" type="button" disabled={resetting||pending} onClick={()=>void resetChat()}>New chat</button>
+   <CloudAccountPanel usage={usage} onUsage={onUsage} firstAction={
+    <button type="button" disabled={resetting||pending} onClick={()=>void resetChat()}>New chat</button>
+   }/>
   </AccountHeader>
+
+  <button type="button" className="secondary configuration-toggle" aria-controls="assistant-configuration" aria-expanded={configurationOpen}
+   onClick={()=>{setConfigurationOpen(!configurationOpen);if(configurationOpen)setActiveTools(null)}}>
+   <Icon name="settings"/>{configurationOpen?'Close configuration':'Open configuration'}
+  </button>
+  <div id="assistant-configuration" className="tool-controls" hidden={!configurationOpen}>
+   <div className="tool-buttons" role="group" aria-label="Assistant settings">
+    {TOOL_SECTIONS.map(([id,label])=><button key={id} id={`tool-button-${id}`} className="secondary tool-button" type="button"
+     aria-label={label} aria-controls={`tool-panel-${id}`} aria-expanded={activeTools===id} onClick={()=>setActiveTools(current=>current===id?null:id)}>{label} · {activeTools===id?'Close':'Open'}</button>)}
+   </div>
+   <section id="tool-panel-website" className="card tool-section" aria-labelledby="tool-button-website" hidden={activeTools!=='website'}>
+    <WebsiteAccess disabled={busy||!!siteReview}/>
+   </section>
+   <section id="tool-panel-profile" className="card tool-section" aria-labelledby="tool-button-profile" hidden={activeTools!=='profile'}>
+    <SavedDetails active={activeTools==='profile'} disabled={busy} onFill={()=>{application.clear();research.clear();void send('DRAFT_PROFILE')}}/>
+    <SavedWebsites active={activeTools==='profile'} disabled={busy}/>
+   </section>
+   <section id="tool-panel-tools" className="card tool-section" aria-labelledby="tool-button-tools" hidden={activeTools!=='tools'}>
+    <div className="settings-body tool-stack">
+     <label><input type="checkbox" checked={diagnosticsVisible} onChange={e=>setDiagnosticsVisible(e.target.checked)}/> Show task diagnostics</label>
+     <button className="secondary" type="button" disabled={pending} onClick={()=>void send('SHOW_OVERLAY')}>Show assistant on page</button>
+     <button className="secondary" type="button" disabled={busy||!command.trim()} onClick={()=>void prepare()}>{preparing?'Preparing…':'Suggest a supported command'}</button>
+    </div>
+    <ExecutionHistory active={activeTools==='tools'} disabled={busy} conversationId={chat?.id} onContinueReadOnly={selection=>{
+     setContinueReadOnly(selection);setActiveTools(null);setConfigurationOpen(false);changeCommand('');document.getElementById('command')?.focus();
+    }}/>
+   </section>
+  </div>
 
   <aside className="card privacy-note" aria-label="Privacy note" hidden={noticeHidden}>
    <Icon name="shield"/>
@@ -769,29 +882,29 @@ function Workspace({usage,onUsage}:{usage:CloudUsage;onUsage:(value:CloudUsage|n
     <p>Open the intended page and {continueReadOnly.requirement==='summarize_page'?'describe the summary again':'say how many current-page results to list'}. Run task confirms the active page. No previous action will be repeated.{continueReadOnly.requirement==='summarize_page'&&' For an earlier page search, repeat what to find on this page.'}</p>
     <button className="quiet" type="button" onClick={()=>setContinueReadOnly(undefined)}>Cancel continuation</button>
    </div>}
+   {clarifying&&<button type="button" className="quiet" onClick={()=>{
+    shortClarification.current=null;setClarifying(false);setIntentQuestion('');
+   }}>Start a different command</button>}
    <textarea id="command" maxLength={MAX_DICTATION_CHARS} placeholder="Try Scroll down or Research a topic" value={command} disabled={preparing||listening||guiding||running||research.busy||application.busy} onChange={e=>changeCommand(e.target.value)}/>
-   <div className="examples" aria-label="Example commands">
-    {QUICK_COMMANDS.map(label=><button className="chip" key={label} type="button" disabled={busy} onClick={()=>changeCommand(label==='YouTube in new tab'?'Open YouTube in a new tab':label)}>{label}</button>)}
-   </div>
    <div className="composer-actions">
-    {!siteReview&&!siteChoices&&<button className="primary" type="submit" disabled={busy||!command.trim()}>Run task <Icon name="arrow"/></button>}
+    {!siteReview&&!siteChoices&&<button className="primary" type="submit" disabled={busy||!command.trim()}>{clarifying?'Send clarification':'Run task'} <Icon name="arrow"/></button>}
     <button className="secondary mic" type="button" disabled={installingSpeechPack||pending||running||guiding||preparing||research.busy||application.busy||!!application.review} onClick={()=>void dictate()} title={listening?'Stop listening':'Dictate locally (English)'} aria-label={listening?'Stop listening':'Dictate locally (English)'}><Icon name="mic"/>{listening?'Stop listening':'Dictate'}</button>
    </div>
    {dictationNotice&&<p className="muted helper" role="status" aria-label="Dictation status">{dictationNotice}</p>}
-   {micSetupNeeded&&<button className="secondary" type="button" disabled={busy} onClick={()=>void openMicSetup()}>Enable microphone</button>}
+   {micSetupNeeded&&<button className="secondary" type="button" disabled={busy} onClick={()=>void openMicSetup()}>Open microphone setup</button>}
    {speechPack==='downloadable'&&<button className="secondary" type="button" disabled={installingSpeechPack||busy}
     onClick={()=>void installSpeechPack()}>{installingSpeechPack?'Downloading English speech pack…':'Download English speech pack'}</button>}
    {draftNotice&&<p className="muted helper">{draftNotice}</p>}
   </form>
 
   {composerReview&&<section className="card review" aria-label={composerReview.operation==='site_search'?'Website search review':composerReview.operation==='cloud_objectives'?'Cloud intent review':composerReview.operation==='cloud_summary'?'Cloud excerpt review':composerReview.operation==='expand'?'Disclosure review':composerReview.operation==='play'?'Media review':composerReview.operation==='close_tab'?'Tab closure review':composerReview.operation==='open_unread_mail'?'Unread Gmail message review':composerReview.operation==='open_mail'?'Gmail confirmation review':'Review browser draft'}>
-   <h2>{composerReview.operation==='site_search'?'Send this exact query to the website?':composerReview.operation==='cloud_objectives'?'Use cloud AI to interpret this request?':composerReview.operation==='cloud_summary'?'Send this excerpt for cloud summarization?':composerReview.operation==='send'?'Send this prompt to the AI site?':composerReview.operation==='select'?'Select this option?':composerReview.operation==='expand'?'Expand this section?':composerReview.operation==='play'?'Play the selected video?':composerReview.operation==='close_tab'?'Close this tab?':composerReview.operation==='open_unread_mail'?'Open this unread message?':composerReview.operation==='open_mail'?'Open this Gmail message?':'Enter this draft without sending?'}</h2>
+   <h2>{composerReview.operation==='short_command'?'Proceed with this command?':composerReview.operation==='site_search'?'Send this exact query to the website?':composerReview.operation==='cloud_objectives'?'Use cloud AI to interpret this request?':composerReview.operation==='cloud_summary'?'Send this excerpt for cloud summarization?':composerReview.operation==='send'?'Send this prompt to the AI site?':composerReview.operation==='select'?'Select this option?':composerReview.operation==='expand'?'Expand this section?':composerReview.operation==='play'?'Play the selected video?':composerReview.operation==='close_tab'?'Close this tab?':composerReview.operation==='open_unread_mail'?'Open this unread message?':composerReview.operation==='open_mail'?'Open this Gmail message?':'Enter this draft without sending?'}</h2>
    <p>{composerReview.label} on {composerReview.origin}</p>
     {composerReview.operation==='cloud_objectives'&&<p className="muted">On-device AI is unavailable. Only the exact request below and a list of supported capability names will be sent to the configured cloud service and its AI provider. No page contents, history or browser controls are sent. Do not approve private or sensitive content.</p>}
     {composerReview.operation==='cloud_summary'&&<p className="muted">On-device summarization is unavailable. Only the text below will be sent to the configured cloud service and its AI provider. Do not approve private or sensitive content.</p>}
    {composerReview.operation==='draft'?<label>Draft text<textarea aria-label="Draft text" value={composerText} maxLength={800} onChange={e=>setComposerText(e.currentTarget.value)}/></label>:<p>{composerReview.text}</p>}
-   <button type="button" className="primary" disabled={composerReview.operation==='draft'&&!composerText.trim()} onClick={()=>composerGate.current?.(composerReview.operation==='draft'?composerText:true)}>{composerReview.operation==='site_search'?'Search this website once':composerReview.operation==='cloud_objectives'?'Send request once':composerReview.operation==='cloud_summary'?'Send excerpt once':composerReview.operation==='send'?'Send prompt':composerReview.operation==='select'?'Select option':composerReview.operation==='expand'?'Expand and continue':composerReview.operation==='play'?'Play this video':composerReview.operation==='close_tab'?'Close this tab':(composerReview.operation==='open_unread_mail'||composerReview.operation==='open_mail')?'Open this message':'Enter draft'}</button>
-   <button type="button" className="quiet" onClick={()=>composerGate.current?.(false)}>Cancel</button>
+   <button type="button" className="primary" disabled={composerReview.operation==='draft'&&!composerText.trim()} onClick={()=>composerGate.current?.(composerReview.operation==='draft'?composerText:true)}>{composerReview.operation==='short_command'?'Yes, continue':composerReview.operation==='site_search'?'Search this website once':composerReview.operation==='cloud_objectives'?'Send request once':composerReview.operation==='cloud_summary'?'Send excerpt once':composerReview.operation==='send'?'Send prompt':composerReview.operation==='select'?'Select option':composerReview.operation==='expand'?'Expand and continue':composerReview.operation==='play'?'Play this video':composerReview.operation==='close_tab'?'Close this tab':(composerReview.operation==='open_unread_mail'||composerReview.operation==='open_mail')?'Open this message':'Enter draft'}</button>
+   <button type="button" className="quiet" onClick={()=>composerGate.current?.(false)}>{composerReview.operation==='short_command'?'No, cancel':'Cancel'}</button>
   </section>}
   {siteReview&&<section className="card review" aria-label="Website access review">
    <h2>{siteReview.tab==='current'?'Open this site in the current tab?':'Open this site in a new tab?'}</h2><p className="target">{siteReview.url}</p>
@@ -853,10 +966,13 @@ function Workspace({usage,onUsage}:{usage:CloudUsage;onUsage:(value:CloudUsage|n
     </select>
     <button type="button" className="quiet" disabled={listening} onClick={previewVoice}>Preview</button>
    </div>
-   <div className="result-status" role="status"><span className="phase" data-phase={phase}>{phase}</span><p className="result-message" key={phase}>{result}</p></div>
+   <div className="result-status" role="status"><span className="phase" data-phase={phase}>{phase}</span><p className="result-message" key={phase}>{userTaskMessage(result)}</p></div>
    {mailAnswer?.visibleReview&&<button type="button" className="secondary full" disabled={busy}
     onClick={()=>void run(mailAnswer.visibleReview)}>{mailAnswer.visibleReview.targets?.some(target=>target.pageUrl!==mailAnswer.visibleReview!.url)?'Review ambiguous confirmations from scanned Gmail pages':'Review ambiguous confirmations on this Gmail page'}</button>}
-   {taskOutcome&&<details className="task-outcome" open={taskOutcome.status!=='completed'}>
+   {taskOutcome&&<p className="muted helper">{taskOutcome.status==='completed'?'The requested steps were verified.':
+    taskOutcome.verified?('Verified '+taskOutcome.verified+' of '+taskOutcome.required+' requested steps.'):
+    'No requested step was verified.'}</p>}
+   {taskOutcome&&<details className="task-outcome">
     <summary>Outcome: {taskOutcome.status.replaceAll('_',' ')} ({taskOutcome.verified}/{taskOutcome.required} verified)</summary>
     <ol>{taskOutcome.objectives.map(row=><li key={row.id}>
      <div>{row.label}</div><small>{row.status.replaceAll('_',' ')}{row.message&&<> · {row.message}</>}</small>
@@ -870,11 +986,12 @@ function Workspace({usage,onUsage}:{usage:CloudUsage;onUsage:(value:CloudUsage|n
      <button type="button" className="quiet" disabled={guiding} onClick={()=>{clearOutcomeActions();setTaskOutcome(outcomeReport(taskOutcome.objectives,true))}}>Accept current result</button>}
    </details>}
    {!!session?.verifiedSteps&&<p className="muted helper">{session.verifiedSteps} verified browser {session.verifiedSteps===1?'step':'steps'}{phase==='error'?'. The next step did not finish.':'.'}</p>}
-   {error&&<p className="error" role="alert">{error}</p>}
+   {error&&<p className="error" role="alert">{userTaskMessage(error)}</p>}
    {speechNotice&&<p className="muted helper" role="status">{speechNotice}</p>}
    {speakingEnabled&&answer&&<button className="quiet replay-result" type="button" disabled={listening} onClick={()=>{offlineVoice.arm();playResult(answer)}}>Play result</button>}
-   {!!executionLog.length&&<details className="execution-log">
+   {diagnosticsVisible&&!!executionLog.length&&<details className="execution-log">
     <summary>Execution log</summary>
+    {(error||result!==userTaskMessage(result))&&<p>{error||result}</p>}
     <p className="muted helper">This task only. No commands, draft text, or page contents are recorded here.</p>
     <button type="button" className="quiet" onClick={()=>void navigator.clipboard.writeText(JSON.stringify(diagnosticBuildReport(browser.runtime.getManifest().version,__ASSISTANT_BUILD_COMMIT__,executionLog,runElapsedMs),null,2)).then(()=>setDiagnosticCopy('Copied.'),()=>setDiagnosticCopy('Could not copy the report.'))}>Copy diagnostic report</button>
     {diagnosticCopy&&<small aria-live="polite">{diagnosticCopy}</small>}
@@ -911,36 +1028,22 @@ function Workspace({usage,onUsage}:{usage:CloudUsage;onUsage:(value:CloudUsage|n
    <button className="primary full" type="button" disabled={pending} onClick={()=>void approveLink()}>{session.review.play?'Play this video':'Open this link'} <Icon name="arrow"/></button>
   </section>}
 
-  <div className="tool-controls">
-   <div className="tool-buttons" role="group" aria-label="Assistant settings">
-    {TOOL_SECTIONS.map(([id,label])=><button key={id} id={`tool-button-${id}`} className="secondary tool-button" type="button"
-     aria-controls={`tool-panel-${id}`} aria-expanded={activeTools===id} onClick={()=>setActiveTools(current=>current===id?null:id)}>{label}</button>)}
-   </div>
-   <section id="tool-panel-website" className="card tool-section" aria-labelledby="tool-button-website" hidden={activeTools!=='website'}>
-    <WebsiteAccess disabled={busy||!!siteReview}/>
-   </section>
-   <section id="tool-panel-profile" className="card tool-section" aria-labelledby="tool-button-profile" hidden={activeTools!=='profile'}>
-    <SavedDetails active={activeTools==='profile'} disabled={busy} onFill={()=>{application.clear();research.clear();void send('DRAFT_PROFILE')}}/>
-    <SavedWebsites active={activeTools==='profile'} disabled={busy}/>
-   </section>
-   <section id="tool-panel-tools" className="card tool-section" aria-labelledby="tool-button-tools" hidden={activeTools!=='tools'}>
-    <div className="settings-body tool-stack">
-     <button className="secondary" type="button" disabled={pending} onClick={()=>void send('SHOW_OVERLAY')}>Show assistant on page</button>
-     <button className="secondary" type="button" disabled={busy||!command.trim()} onClick={()=>void prepare()}>{preparing?'Preparing…':'Suggest a supported command'}</button>
-    </div>
-    <ExecutionHistory active={activeTools==='tools'} disabled={busy} conversationId={chat?.id} onContinueReadOnly={selection=>{
-     setContinueReadOnly(selection);setActiveTools(null);changeCommand('');document.getElementById('command')?.focus();
-    }}/>
-   </section>
-  </div>
   <footer><Icon name="shield"/><span>You review links and form changes before they happen.</span></footer>
  </main>;
 }
+function userTaskMessage(message:string){
+ if(message.includes('The backend does not support this planner request.'))
+  return 'I couldn’t work out the requested browser action. No later steps ran. Try naming the website or the action you want.';
+ if(message.includes('I could not ground that public search'))
+  return 'I couldn’t confirm where to search or which words to use. No search was sent. Specify the website and the exact query.';
+ return message;
+}
 function AccountHeader({children,signedIn=false}:{children:React.ReactNode;signedIn?:boolean}){
- return <header className="hero">
-  {signedIn&&<div className="brand-row"><span className="mark"><Icon name="brand"/></span><span className="eyebrow">CHROME EXTENSION</span></div>}
-  <h1>Browser Assistant</h1>
-  <p>Give a typed or spoken command to navigate or work on a page.</p>
+ return <header className={signedIn?'hero hero-compact':'hero'}>
+  {signedIn?<div className="brand-row"><span className="mark"><Icon name="brand"/></span><h1>Browser Assistant</h1></div>:<>
+   <h1>Browser Assistant</h1>
+   <p>Give a typed or spoken command to navigate or work on a page.</p>
+  </>}
   {children}
  </header>;
 }

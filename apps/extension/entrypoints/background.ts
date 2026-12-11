@@ -765,10 +765,12 @@ export default defineBackground(()=>{
    if(sender.id!==browser.runtime.id||sender.origin!==browser.runtime.getURL('/').replace(/\/$/,'')||
       sender.url!==browser.runtime.getURL('/companion-editor.html')+'#editor='+raw.token||
       typeof raw.token!=='string'||!/^[-a-f0-9]{36}$/.test(raw.token)||!sender.frameId||
-      !canOpenPanel||tab?.id===undefined||!tab.active||tab.incognito||!tab.url||!text)return false;
+      tab?.id===undefined||!tab.active||tab.incognito||!tab.url||!text)return false;
    const tabId=tab.id,windowId=tab.windowId,url=tab.url;
-   const opened=browser.sidePanel.open({windowId});
-   void opened.then(()=>serial(async()=>{
+   // Request the panel during the click gesture. Keep a valid draft even if
+   // Chrome rejects opening the panel (for example, when activation is lost).
+   const opened=canOpenPanel?browser.sidePanel.open({windowId}).then(()=>true,()=>false):Promise.resolve(false);
+   void serial(async()=>{
     if(!await profileAccess)throw Error('Could not protect the draft.');
     const prefs=await readCompanion(tabId);
     const latest=await browser.tabs.get(tabId);
@@ -778,8 +780,8 @@ export default defineBackground(()=>{
     await pageTarget({tabId,documentIds:[documentId]});
     const draft:CompanionDraft={text,tabId,url,documentId,expiresAt:Date.now()+60_000};
     await browser.storage.session.set({[companionDraftKey(windowId)]:draft});
-    return {accepted:true};
-   })).then(respond,()=>respond({accepted:false}));
+    return {accepted:true,opened:await opened};
+   }).then(respond,()=>respond({accepted:false}));
    return true;
   }
   if(raw?.type==='PAGE_COMPANION'){

@@ -321,6 +321,9 @@ test(constraint==='weighted_over_limit'?'BA-07: X-weighted CJK crosses the limit
       Object.assign(window,{copiedDiagnosticReport:value});
      }});
     });
+    if(await panel.getByRole('button',{name:'Open configuration'}).isVisible())await panel.getByRole('button',{name:'Open configuration'}).click();
+    if(!await panel.getByRole('checkbox',{name:'Show task diagnostics'}).isVisible())await panel.getByRole('button',{name:'More tools'}).click();
+    await panel.getByRole('checkbox',{name:'Show task diagnostics'}).check();
     await panel.locator('.execution-log summary').click();
     await panel.getByRole('button',{name:'Copy diagnostic report'}).click();
     await expect(panel.getByText('Copied.',{exact:true})).toBeVisible();
@@ -365,6 +368,9 @@ test(constraint==='weighted_over_limit'?'BA-07: X-weighted CJK crosses the limit
   }
   await expect(destination.locator('body')).toHaveAttribute('data-sends','1');
   expect(await panel.evaluate(()=>(window as any).continuityFixture.creates)).toBe(1);
+  if(await panel.getByRole('button',{name:'Open configuration'}).isVisible())await panel.getByRole('button',{name:'Open configuration'}).click();
+  if(!await panel.getByRole('checkbox',{name:'Show task diagnostics'}).isVisible())await panel.getByRole('button',{name:'More tools'}).click();
+  await panel.getByRole('checkbox',{name:'Show task diagnostics'}).check();
   await panel.getByText('Execution log',{exact:true}).evaluate((summary:HTMLElement)=>summary.click());
   const logs=panel.locator('.execution-log');
   if(!benchmark){

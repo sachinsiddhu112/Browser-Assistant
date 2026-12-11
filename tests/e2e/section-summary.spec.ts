@@ -39,6 +39,9 @@ test('a counted on-device summary uses only the requested visible section and ve
     Object.assign(window,{sectionDiagnosticReport:value});
    }});
   });
+  if(await panel.getByRole('button',{name:'Open configuration'}).isVisible())await panel.getByRole('button',{name:'Open configuration'}).click();
+  if(!await panel.getByRole('checkbox',{name:'Show task diagnostics'}).isVisible())await panel.getByRole('button',{name:'More tools'}).click();
+  await panel.getByRole('checkbox',{name:'Show task diagnostics'}).check();
   await panel.locator('.execution-log summary').click();
   await panel.getByRole('button',{name:'Copy diagnostic report'}).click();
   await expect(panel.getByText('Copied.',{exact:true})).toBeVisible();
@@ -297,6 +300,7 @@ test('resumes the exact summary after reloading the side panel, not a changed to
   await panel.reload();
   await install(false);
   const select=async()=>{
+   if(await panel.getByRole('button',{name:'Open configuration'}).isVisible())await panel.getByRole('button',{name:'Open configuration'}).click();
    await panel.getByRole('button',{name:'More tools'}).click();
    await panel.getByRole('button',{name:'Review unfinished tasks'}).click();
    await panel.getByText('Unfinished read-only step').click();

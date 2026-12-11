@@ -30,13 +30,8 @@ test('mic denial opens a permission tab and stops the test stream',async()=>{
    }
    Object.defineProperty(globalThis,'SpeechRecognition',{configurable:true,value:DeniedSpeech});
   });
-  const tabPromise=context.waitForEvent('page');
-  await panel.getByRole('button',{name:'Dictate locally (English)'}).click();
-  await panel.getByRole('button',{name:'Enable microphone'}).click();
-  const setup=await tabPromise;
-  await expect(setup).toHaveURL(origin+'/microphone.html');
-  await expect(setup.getByRole('status')).toBeEmpty();
-  await setup.evaluate(()=>{
+  await context.addInitScript(()=>{
+   if(location.pathname!=='/microphone.html')return;
    const media=navigator.mediaDevices;
    const original=media.getUserMedia.bind(media);
    media.getUserMedia=async constraints=>{
@@ -45,7 +40,11 @@ test('mic denial opens a permission tab and stops the test stream',async()=>{
     return stream;
    };
   });
-  await setup.getByRole('button',{name:'Allow microphone access'}).click();
+  const tabPromise=context.waitForEvent('page');
+  await panel.getByRole('button',{name:'Dictate locally (English)'}).click();
+  await panel.getByRole('button',{name:'Open microphone setup'}).click();
+  const setup=await tabPromise;
+  await expect(setup).toHaveURL(origin+'/microphone.html');
   await expect(setup.getByRole('status')).toContainText('Microphone access is ready');
   expect(await setup.evaluate(()=>(window as any).micTracks.map((track:MediaStreamTrack)=>track.readyState))).toEqual(['ended']);
   const closed=setup.waitForEvent('close');

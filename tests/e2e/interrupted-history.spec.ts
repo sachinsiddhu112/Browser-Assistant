@@ -34,6 +34,7 @@ test('Chrome restart exposes unresolved execution evidence without replaying the
    chrome.tabs.create=async()=>{state.dispatches++;throw new Error('Unexpected replay')};
    globalThis.fetch=async()=>{state.inferences++;throw new Error('Unexpected inference')};
   });
+  if(await after.getByRole('button',{name:'Open configuration'}).isVisible())await after.getByRole('button',{name:'Open configuration'}).click();
   await after.getByRole('button',{name:'More tools'}).click();
   await after.getByRole('button',{name:'Review unfinished tasks'}).click();
   const history=after.getByRole('region',{name:'Unfinished execution history'});
@@ -103,6 +104,7 @@ test('an unfinished local summary can explicitly continue after Chrome restarts'
    globalThis.fetch=async()=>{state.fetches++;throw new Error('A private summary must not use the cloud')};
   });
   const select=async()=>{
+   if(await restored.getByRole('button',{name:'Open configuration'}).isVisible())await restored.getByRole('button',{name:'Open configuration'}).click();
    await restored.getByRole('button',{name:'More tools'}).click();
    await restored.getByRole('button',{name:'Review unfinished tasks'}).click();
    const history=restored.getByRole('region',{name:'Unfinished execution history'});

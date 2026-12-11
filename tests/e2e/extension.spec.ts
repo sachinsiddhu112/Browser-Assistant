@@ -341,7 +341,7 @@ test('one Run task click uses automatic fallback and retains link review',async(
   await panel.getByRole('button',{name:'Hide privacy note'}).evaluate((button:HTMLButtonElement)=>button.click());
   await expect(panel.getByRole('complementary',{name:'Privacy note'})).toBeHidden();
   expect(await calls()).toEqual([]);
-  await panel.getByRole('button',{name:'Scroll down',exact:true}).evaluate((button:HTMLButtonElement)=>button.click());
+  await command.fill('Scroll down');
   await expect(command).toHaveValue('Scroll down');
   await submit();
   await expect(panel.getByRole('status')).toContainText('Page scrolled');
@@ -599,6 +599,7 @@ test('application finder follows a reviewed link and only fills approved saved d
    globalThis.fetch=async()=>{throw new Error('Job preparation must not call the planner or send profile values.')};
   });
   const settings=panel.getByRole('region',{name:'Saved details'});
+  if(await panel.getByRole('button',{name:'Open configuration'}).isVisible())await panel.getByRole('button',{name:'Open configuration'}).click();
   await panel.getByRole('button',{name:'Saved details',exact:true}).click();
   await settings.getByRole('textbox',{name:'First name'}).fill('Casey');
   await settings.getByRole('textbox',{name:'Last name'}).fill('Applicant');
@@ -606,6 +607,7 @@ test('application finder follows a reviewed link and only fills approved saved d
   await settings.getByRole('textbox',{name:'Phone number'}).fill('+1 555 010 1234');
   await settings.getByRole('button',{name:'Save details'}).click();
   await expect(settings).toContainText('Saved on this device.');
+  if(await panel.getByRole('button',{name:'Open configuration'}).isVisible())await panel.getByRole('button',{name:'Open configuration'}).click();
   await panel.getByRole('button',{name:'Saved details',exact:true}).click();
   const jobPrompt='Apply for the Backend Engineer role at Acme in Noida using my saved profile';
   await stubAgentPlan(panel,{[jobPrompt]:[{kind:'application_lookup'}]});
@@ -632,6 +634,7 @@ test('application finder follows a reviewed link and only fills approved saved d
   await expect(form.getByLabel('Current salary')).toHaveValue('');
   expect(await form.locator('body').getAttribute('data-submitted')).toBeNull();
   expect(await panel.evaluate(()=>(globalThis as any).fixtureAccess)).toEqual([['https://example.com/*'],['https://example.org/*']]);
+  if(await panel.getByRole('button',{name:'Open configuration'}).isVisible())await panel.getByRole('button',{name:'Open configuration'}).click();
   await panel.getByRole('button',{name:'Saved details',exact:true}).click();
   await expect(settings.getByRole('textbox',{name:'Email address'})).toHaveValue('casey@example.org');
 

@@ -87,6 +87,7 @@ test('stopping after an issued navigation preserves uncertainty and blocks the d
   // A fresh panel exposes the durable uncertainty without replaying or
   // presenting the dependent summary as resumable.
   await panel.reload();
+  if(await panel.getByRole('button',{name:'Open configuration'}).isVisible())await panel.getByRole('button',{name:'Open configuration'}).click();
   await panel.getByRole('button',{name:'More tools'}).click();
   await panel.getByRole('button',{name:'Review unfinished tasks'}).click();
   const history=panel.getByRole('region',{name:'Unfinished execution history'});

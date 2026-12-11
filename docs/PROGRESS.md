@@ -1,5 +1,11 @@
 # Browser Assistant status
 
+Short public commands can use a bounded, quota-charged interpretation request. Simple factual answers appear in the side panel. Explicit searches and ChatGPT delegation proposals show the destination and exact text for confirmation. Configuration is available at the top of the panel, with opt-in task diagnostics.
+
+The beta floating launcher opens the side panel directly. The character UI is paused while its standalone command flow is developed.
+
+The page character offers English speech-pack installation in its microphone window. Its command editor sends a draft for review in the side panel, including when Chrome requires the user to open the panel manually.
+
 ## PR #29 expanded implementation
 
 The [current acceptance register](PR29-ACCEPTANCE.md#current-acceptance-register-expanded-review) is authoritative for expanded PR #29 requirements. It separates integrated behavior, fixture evidence and unsupported or externally blocked cases. Prior benchmark evidence remains in [the historical ledger](BROWSER-BENCHMARK-RESULTS.md).

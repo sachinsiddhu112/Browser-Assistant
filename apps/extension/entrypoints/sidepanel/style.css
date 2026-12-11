@@ -162,3 +162,16 @@ footer > svg { flex:none; }
  font-weight: 600;
 }
 .google-login:hover:enabled { background: #edf2fa; }
+
+.hero-compact { padding:10px 12px; }
+.hero-compact .brand-row { gap:8px; }
+.hero-compact .mark { width:26px; height:26px; }
+.hero-compact h1 { margin:0; font-size:1.125rem; }
+.account-actions { display:flex; gap:6px; margin-top:8px; }
+.account-actions button { flex:1; min-width:0; padding:4px 3px; font-size:.75rem; background:#ffffff14; color:inherit; border:1px solid #ffffff38; border-radius:8px; }
+.account-actions button:hover:enabled { background:#ffffff27; }
+.hero-compact .account-quota { margin-top:5px; color:#d7e1ff; font-size:.72rem; }
+.account-confirm { margin-top:8px; }
+
+.configuration-toggle { display:flex; align-items:center; justify-content:center; gap:8px; }
+.result-message { overflow-wrap:anywhere; }
