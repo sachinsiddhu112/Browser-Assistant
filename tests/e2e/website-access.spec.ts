@@ -87,7 +87,7 @@ test('broad access is optional and revocable; checkout content does not reach th
   const submit=async(input:string)=>{
    await panel.getByRole('textbox',{name:'Command'}).fill(input);
    await site.bringToFront();
-   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+   await panel.evaluate(()=>document.querySelector<HTMLFormElement>('form.composer')?.requestSubmit());
   };
   await submit('Summarize this page');
   await expect(panel.getByRole('alert')).toContainText('does not read or operate payment');
@@ -138,7 +138,7 @@ test('blocked origins override broad site access and prevent local and guided op
   const run=async(command:string)=>{
    await panel.getByRole('textbox',{name:'Command'}).fill(command);
    await source.bringToFront();
-   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+   await panel.evaluate(()=>document.querySelector<HTMLFormElement>('form.composer')?.requestSubmit());
   };
   await run('Open https://example.org/secret');
   await expect(panel.getByRole('alert')).toContainText('website is blocked');

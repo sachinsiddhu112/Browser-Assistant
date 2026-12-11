@@ -22,7 +22,7 @@ for(const reload of [false,true]){
    await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
    await panel.getByRole('textbox',{name:'Command'}).fill('Open '+url+' in the background and fill the form using my saved details');
    await source.bringToFront();
-   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+   await panel.evaluate(()=>document.querySelector<HTMLFormElement>('form.composer')?.requestSubmit());
    await expect(panel.getByRole('heading',{name:'Open this form in a background tab?'})).toBeVisible();
    await panel.getByRole('button',{name:'Open and continue'}).click();
    const draft=panel.getByRole('region',{name:'Form draft'});

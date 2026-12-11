@@ -885,7 +885,7 @@ function Workspace({usage,onUsage}:{usage:CloudUsage;onUsage:(value:CloudUsage|n
      aria-label={label} aria-controls={`tool-panel-${id}`} aria-expanded={activeTools===id} onClick={()=>setActiveTools(current=>current===id?null:id)}>{label} · {activeTools===id?'Close':'Open'}</button>)}
    </div>
    <section id="tool-panel-website" className="card tool-section" aria-labelledby="tool-button-website" hidden={activeTools!=='website'}>
-    <WebsiteAccess disabled={busy||!!siteReview}/>
+    {configurationOpen&&activeTools==='website'&&<WebsiteAccess disabled={busy||!!siteReview}/>}
    </section>
    <section id="tool-panel-profile" className="card tool-section" aria-labelledby="tool-button-profile" hidden={activeTools!=='profile'}>
     <SavedDetails active={activeTools==='profile'} disabled={busy} onFill={()=>{application.clear();research.clear();void send('DRAFT_PROFILE')}}/>
