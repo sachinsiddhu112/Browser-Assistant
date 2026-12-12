@@ -1,3 +1,4 @@
+import {approveSearch} from './review-destination';
 import {stubAgentPlan} from './agent-fixtures';
 import {test,expect,chromium} from '@playwright/test';
 import {resolve} from 'node:path';
@@ -36,6 +37,7 @@ test('plain search starts from Chrome New Tab without reading it or calling clou
   await expect(panel.locator('.result-message')).toContainText('Select a regular website');
   await expect(source).toHaveURL(startUrl);
   await run('search for agents-kart');
+  await approveSearch(panel,'https://www.google.com/search?q=agents-kart');
   await expect(source).toHaveURL('https://www.google.com/search?q=agents-kart');
   await expect(panel.getByRole('status')).toContainText('Google search results opened');
   await expect(panel.getByRole('alert')).toHaveCount(0);

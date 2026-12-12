@@ -1,3 +1,4 @@
+import {approveLink} from './review-destination';
 import {chromium,expect,test} from '@playwright/test';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -52,6 +53,7 @@ test('Run task follows two stable nested appends but never scrolls a stalled, ch
    });
   }
   await run();
+  await approveLink(panel,origin+'/target');
   await expect(site).toHaveURL(origin+'/target');
   await expect(panel.locator('.task-outcome summary')).toContainText('completed (1/1 verified)');
   expect(await site.evaluate(()=>sessionStorage.getItem('scrolls'))).toBe('2');

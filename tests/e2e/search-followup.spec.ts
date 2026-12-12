@@ -1,3 +1,4 @@
+import {approveLink,approveSearch} from './review-destination';
 import {test,expect,chromium} from '@playwright/test';
 import {resolve} from 'node:path';
 import {mkdtemp,rm} from 'node:fs/promises';
@@ -5,7 +6,7 @@ import {tmpdir} from 'node:os';
 
 for(const mode of ['legacy-cloud','context-cloud','context-local','context-chain','context-delay','context-lazy','context-reordered-lazy','context-retry','context-title','context-explicit-title','context-topic'] as const){
  const contextual=mode!=='legacy-cloud',chain=mode==='context-chain',delayed=mode==='context-delay',byTitle=mode==='context-title'||mode==='context-explicit-title',retry=mode==='context-retry',reordered=mode==='context-reordered-lazy',lazy=mode==='context-lazy'||reordered;
-test((contextual?'a presented search list survives DOM reordering and resolves very first item ('+mode+')':'a search follow-up uses observed results and opens the requested tab once without redundant review'),async()=>{
+test((contextual?'a presented search list survives DOM reordering and resolves very first item ('+mode+')':'a search follow-up uses observed results and opens the requested tab once after destination review'),async()=>{
  const dir=await mkdtemp(resolve(tmpdir(),'assistant-search-followup-'));
  const extension=resolve('apps/extension/.output/chrome-mv3-test');
  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
@@ -66,7 +67,7 @@ test((contextual?'a presented search list survives DOM reordering and resolves v
   const submit=()=>panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
   await command.fill(contextual?'Open a new tab and search for agents-kart and tell me what are the first 3 items.':'Search Google for agents-kart');
   const results= contextual?await (async()=>{
-   const next=context.waitForEvent('page');await submit();const page=await next;
+   const next=context.waitForEvent('page');await submit();await approveSearch(panel,'https://www.google.com/search?q=agents-kart');const page=await next;
    await expect.poll(()=>panel.evaluate(()=>typeof (globalThis as any).releaseGoogleFixture)).toBe('function');
    await page.goto('https://www.google.com/search?q=agents-kart');
    await panel.evaluate(()=>(globalThis as any).releaseGoogleFixture());
@@ -80,7 +81,7 @@ test((contextual?'a presented search list survives DOM reordering and resolves v
     });
    }
    return page;
-  })():(await submit(),search);
+  })():(await submit(),await approveSearch(panel,'https://www.google.com/search?q=agents-kart'),search);
   await expect(results).toHaveURL('https://www.google.com/search?q=agents-kart');
   if(retry){
    await expect(panel.locator('.task-outcome summary')).toHaveText('Outcome: partially completed (1/2 verified)');
@@ -140,6 +141,7 @@ test((contextual?'a presented search list survives DOM reordering and resolves v
   if(contextual&&!chain){
    const tabCount=context.pages().length;
    await submit();
+   await approveLink(panel,'https://example.com/agents');
    await expect(results).toHaveURL('https://example.com/agents');
    expect(context.pages()).toHaveLength(tabCount);
    await expect(panel.getByRole('status')).toContainText('Agents Kart in this tab');
@@ -150,6 +152,7 @@ test((contextual?'a presented search list survives DOM reordering and resolves v
   }else{
    const opened=context.waitForEvent('page');
    await submit();
+   await approveLink(panel,'https://example.com/agents');
    const result=await opened;
    await expect.poll(()=>panel.evaluate(()=>typeof (globalThis as any).releaseSearchFixture)).toBe('function');
    await result.route('https://example.com/agents',route=>route.fulfill({contentType:'text/html',body:'<main><h1>Agents Kart destination</h1></main>'}));
@@ -166,6 +169,7 @@ test((contextual?'a presented search list survives DOM reordering and resolves v
    await results.bringToFront();
    await command.fill('Open the second result.');
    await submit();
+   await approveLink(panel,'https://example.org/other');
    await expect(results).toHaveURL('https://example.org/other');
    await expect(panel.getByRole('status')).toContainText('Other result in this tab');
    await expect(panel.locator('.task-outcome summary')).toContainText('completed (1/1 verified)');
@@ -209,6 +213,7 @@ test('BA-19/43: delayed searches preserve ranks and do not repeat the search',as
   await panel.getByRole('textbox',{name:'Command'}).fill('Search Google for TypeScript decorators, then show the first two results.');
   await page.bringToFront();
   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  await approveSearch(panel,'https://www.google.com/search?q=TypeScript%20decorators');
   const status=panel.getByRole('status');
   await expect(page).toHaveURL('https://www.google.com/search?q=TypeScript%20decorators');
   await expect(status).toContainText('Rechecking the current step');
@@ -282,6 +287,7 @@ test('BA-21/22/23/24/37/50: preserve sparse ranks, clarify competing lists, and 
   await expect(page).toHaveURL(safety);
   expect(visits).toEqual([]);
   await submit('Open the last result you showed.');
+  await approveLink(panel,'https://example.org/third');
   await expect(page).toHaveURL('https://example.org/third');
   await expect(status).toContainText('Safety third in this tab');
   expect(visits).toEqual(['/third']);
@@ -305,11 +311,13 @@ test('BA-21/22/23/24/37/50: preserve sparse ranks, clarify competing lists, and 
   expect(visits).toEqual(['/third']);
   await submit('Open the first result.');
   await clarify.getByRole('button',{name:/current tab/}).evaluate((button:HTMLButtonElement)=>button.click());
+  await approveLink(panel,'https://example.org/intro');
   await expect(page).toHaveURL('https://example.org/intro');
   await expect(status).toContainText('Other first in this tab');
   expect(visits).toEqual(['/third','/intro']);
   await page.goto(safety);
   await submit('Okay now open first one item from current page.');
+  await approveLink(panel,'https://example.org/intro');
   await expect(page).toHaveURL('https://example.org/intro');
   await expect(status).toContainText('Safety first in this tab');
   await expect(panel.locator('.task-outcome summary')).toContainText('completed (1/1 verified)');
@@ -349,6 +357,7 @@ test('BA-45: bounded provider recovery makes one grounded browser search',async(
   const count=context.pages().length;
   await panel.getByRole('textbox',{name:'Command'}).fill('Search Google for Agent tool contracts.');
   await page.bringToFront();await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  await approveSearch(panel,'https://www.google.com/search?q=Agent%20tool%20contracts');
   await expect(page).toHaveURL('https://www.google.com/search?q=Agent%20tool%20contracts');
   await expect(panel.locator('.result-message')).toContainText('Search results opened.');
   const attempts=await panel.evaluate(()=>((window as any).providerFixture.attempts) as {id:string;recovery?:string}[]);

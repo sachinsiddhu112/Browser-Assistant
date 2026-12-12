@@ -118,7 +118,8 @@ for(const [provider,name,markup,button,mode] of [
      const payload=JSON.parse(String(init?.body));
      if(payload.mode!=='agent'||payload.siteResolution!==1||payload.previous||payload.observation.text||
         payload.observation.elements.some((e:Record<string,unknown>)=>Object.keys(e).some(k=>!['id','kind','purpose'].includes(k)))||
-        JSON.stringify(payload).includes('chatgpt.com'))throw Error('Unexpected cloud payload');
+        JSON.stringify({...payload,tabs:undefined}).includes('chatgpt.com')||
+        payload.tabs?.some((tab:any)=>Object.keys(tab).some(k=>!['id','origin','active','task'].includes(k))||tab.origin&&new URL(tab.origin).origin!==tab.origin))throw Error('Unexpected cloud payload');
      const navigated=payload.history.some((step:{kind:string;status:string})=>step.kind==='navigate'&&step.status==='verified');
      if(navigated&&!failedObservation){
       failedObservation=payload.observation.id;

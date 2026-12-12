@@ -1,3 +1,4 @@
+import {approveLink,approveSearch} from './review-destination';
 import {measureCommand} from './command-metrics';
 import {chromium,expect,test} from '@playwright/test';
 import {mkdtemp,rm} from 'node:fs/promises';
@@ -233,6 +234,7 @@ test('a search requested in one new tab ends after that exact verified search',a
   await panel.getByRole('textbox',{name:'Command'}).fill('Open a new tab and search Google for Agents-Kart.');
   await page.bringToFront();
   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  await approveSearch(panel,destination);
   const tab=await next;
   await expect.poll(()=>panel.evaluate(()=>typeof (globalThis as any).fixtureSearchScope.release)).toBe('function');
   await tab.route('https://www.google.com/search?**',r=>r.fulfill({contentType:'text/html',body:'<main>Search fixture</main>'}));
@@ -282,6 +284,8 @@ test('deterministic compound objectives need no cloud inputs and retain verified
   await panel.getByRole('textbox',{name:'Command'}).fill('Search Google for JavaScript; then open Example Lab in this tab');
   await page.bringToFront();
   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  await approveSearch(panel,'https://www.google.com/search?q=JavaScript');
+  await approveLink(panel,'https://example.org/');
   await expect(page).toHaveURL('https://example.org/');
   await expect(panel.locator('.task-outcome summary')).toContainText('completed (2/2 verified)');
   const calls=await panel.evaluate(()=>(globalThis as any).objectiveFixtureTrace);

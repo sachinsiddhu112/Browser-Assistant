@@ -1,3 +1,4 @@
+import {approveSearch} from './review-destination';
 import {stubAgentPlan} from './agent-fixtures';
 import {test,expect,chromium} from '@playwright/test';
 import {resolve} from 'node:path';
@@ -182,6 +183,8 @@ test('extension local navigation and scrolling',async()=>{
   await run('Does this page contain a link to YouTube?');
   await expect(panel.getByRole('status')).toContainText('Waiting for your reply');
   expect(context.pages()).toHaveLength(originalTabCount);
+  await panel.getByRole('button',{name:'Cancel task'}).evaluate((b:HTMLButtonElement)=>b.click());
+  await expect(panel.getByRole('button',{name:'Run task'})).toBeEnabled();
   const semantic=await openVideoPage('Could you pop YouTube into its own tab?');
   await expect(semantic).toHaveURL('https://www.youtube.com/');
   await expect(site).toHaveURL('https://example.com/');
@@ -465,7 +468,9 @@ test('compound site command opens a separate tab, then reads the verified destin
   await expect(panel.getByRole('region',{name:'Website access review'})).toContainText('https://example.com/redirect');
   await panel.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
   await expect(source).toHaveURL('https://example.com/login');
-  await expect(panel.getByRole('status')).toContainText('Could not verify the destination');
+  await expect(panel.getByRole('status')).toContainText('Finish signing in');
+  await panel.getByRole('button',{name:'Stop task'}).evaluate((b:HTMLButtonElement)=>b.click());
+  await expect(source).toHaveURL('https://example.com/login');
 
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
@@ -520,6 +525,7 @@ test('research selects two sites, compares verified evidence and speaks the resu
   await panel.getByRole('textbox',{name:'Command'}).fill('Could you look up the differences in request validation in two frameworks?');
   await source.bringToFront();
   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  await approveSearch(panel,'https://www.google.com/search?q=request%20validation%20in%20two%20frameworks');
   const review=panel.getByRole('region',{name:'Research sources'});
   await expect(review).toContainText('Framework one');
   expect((await get()).requests).toHaveLength(1);
@@ -739,6 +745,7 @@ test('YouTube uses verified results after a URL rewrite and attempts only select
   await input.fill('play '+song+' on youtbue,');
   await site.bringToFront();
   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  await approveSearch(panel,'https://www.youtube.com/results?search_query='+encodeURIComponent(song));
   const choices=panel.getByRole('region',{name:'YouTube choices'});
   await expect(choices.getByRole('button')).toHaveCount(1);
   await expect(site).toHaveURL(target);
@@ -771,6 +778,7 @@ test('YouTube uses verified results after a URL rewrite and attempts only select
   await input.fill('play '+song+' on youtbue,');
   await site.bringToFront();
   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  await approveSearch(panel,'https://www.youtube.com/results?search_query='+encodeURIComponent(song));
   await expect(choices.getByRole('button')).toHaveCount(1);
   await worker.evaluate(query=>{
    const execute=chrome.scripting.executeScript.bind(chrome.scripting);
@@ -792,6 +800,7 @@ test('YouTube uses verified results after a URL rewrite and attempts only select
   await input.fill('play '+song+' on youtbue,');
   await site.bringToFront();
   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  await approveSearch(panel,'https://www.youtube.com/results?search_query='+encodeURIComponent(song));
   await expect(choices.getByRole('button')).toHaveCount(1);
   await site.reload();
   await expect(site).toHaveURL(target);
@@ -802,6 +811,7 @@ test('YouTube uses verified results after a URL rewrite and attempts only select
   await input.fill('Play No fixture match on YouTube');
   await site.bringToFront();
   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  await approveSearch(panel,'https://www.youtube.com/results?search_query=No%20fixture%20match');
   await expect(panel.getByRole('status')).toContainText('could not find a playable result',{timeout:22_000});
   await expect(panel.getByRole('status')).toContainText('Waiting for your reply');
   expect(watchLoads).toBe(1);

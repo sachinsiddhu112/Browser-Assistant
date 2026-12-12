@@ -1,3 +1,4 @@
+import {approveSearch} from './review-destination';
 import {expect,test,chromium} from '@playwright/test';
 import {resolve} from 'node:path';
 import {mkdtemp,rm} from 'node:fs/promises';
@@ -37,6 +38,7 @@ test('Run task research stops selected sources after losing a tab creation respo
   await panel.getByRole('textbox',{name:'Command'}).fill('Could you look up the differences in request validation in two frameworks?');
   await source.bringToFront();
   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  await approveSearch(panel,'https://www.google.com/search?q=request%20validation%20in%20two%20frameworks');
   const review=panel.getByRole('region',{name:'Research sources'});
   await expect(review).toContainText('Framework one');
   await review.getByRole('checkbox').nth(0).check();

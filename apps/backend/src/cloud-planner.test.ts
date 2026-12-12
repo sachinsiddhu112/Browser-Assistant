@@ -761,6 +761,23 @@ test('account mode rejects unauthorized, over-quota, and duplicate requests befo
  status='ok';
  assert.deepEqual(await controller.next(auth,input,request),{decision:{type:'finish',answer:'Monday'}});
  assert.equal(upstreamCalls,1);
+
+ // A schema-bound browser request can use natural phrasing without any of the
+ // legacy browser keywords. The account budget still applies before inference.
+ status='daily';
+ const browserStep={
+  mode:'agent',goal:'Could you take me over to X?',diagnostics:1,siteResolution:1,draftPending:false,
+  observation:{id:'00000000-0000-4000-8000-000000000000',elements:[],canSend:false},
+  candidates:[],history:[],
+  taskState:{objective:'navigation',phase:'start',readiness:'ready',availableActions:['resolve_site','ask','finish']},
+ };
+ await assert.rejects(()=>controller.next(auth,browserStep,request),error=>(error as {getStatus():number}).getStatus()===429);
+ request.headers['x-planner-task-id']='not-a-task';
+ await assert.rejects(()=>controller.next(auth,browserStep,request),error=>(error as {getStatus():number}).getStatus()===400);
+ request.headers['x-planner-task-id']='d51af50a-1507-4b22-bbe4-bd5be50b55d3';
+ status='task';
+ await assert.rejects(()=>controller.next(auth,browserStep,request),error=>(error as {getStatus():number}).getStatus()===429);
+ assert.equal(upstreamCalls,1);
 });
 
 test('scopes short-command inference and rejects an invented search operand',async()=>{

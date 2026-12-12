@@ -14,7 +14,7 @@ export function objectiveCloudContext(context:AgentContext,goal:string,lane:Clou
   availableActions:context.taskState.availableActions.filter(action=>actions.includes(action)),
   completedActions:context.taskState.completedActions?.filter(action=>actions.includes(action)),
  }:context.taskState;
- const scope={goal,draftPending:context.draftPending,recovery:context.recovery,taskState};
+ const scope={goal,...(lane==='scoped'&&context.clarification?{clarification:context.clarification}:{}),...(lane==='scoped'&&context.tabs?{tabs:context.tabs}:{}),draftPending:context.draftPending,recovery:context.recovery,taskState};
  if(lane==='navigation')return {...scope,observation:{id,elements:[],canSend:false},history:[],
   draftPending:false,candidates:context.candidates.filter(c=>c.id===candidate).map(c=>({id:c.id}))};
  if(lane==='search_selection'){

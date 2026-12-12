@@ -1,3 +1,4 @@
+import {approveLink,approveSearch} from './review-destination';
 import {chromium,expect,test as base} from '@playwright/test';
 import type {BrowserContext,Page,Route,Worker} from '@playwright/test';
 import {mkdtemp,rm} from 'node:fs/promises';
@@ -142,6 +143,7 @@ test('Search Google for Rust lifetime elision; then find Handbook on this page',
  await f.route(search,'<main><div id="search"><a href="https://example.org/handbook"><h3>Rust Handbook</h3></a></div><p>Handbook notes on lifetime elision.</p></main>');
  const tabs=f.context.pages().length;
  await f.run('Search Google for Rust lifetime elision; then find Handbook on this page');
+ await approveSearch(f.panel,search);
  await f.verified(2);
  await expect(f.panel.locator('.result-message')).toContainText('Handbook');
  await expect(f.page).toHaveURL(search);
@@ -157,6 +159,8 @@ test('Search Google for CSS anchor positioning; then list the first three result
  await f.route(chosen,'<main><h1>Selected CSS guide</h1></main>');
  const tabs=f.context.pages().length;
  await f.run('Search Google for CSS anchor positioning; then list the first three results; then open the second result');
+ await approveSearch(f.panel,search);
+ await approveLink(f.panel,chosen);
  await f.verified(3);
  await expect(f.page.getByRole('heading')).toHaveText('Selected CSS guide');
  const output=f.panel.locator('.result-message');
@@ -227,6 +231,7 @@ test('Search YouTube for Berlin tram sounds; then play the second video; then fi
  await f.context.route(origin+'/fixture.wav',r=>r.fulfill({contentType:'audio/wav',body:audio}));
  const tabs=f.context.pages().length;
  await f.run('Search YouTube for Berlin tram sounds; then play the second video; then find Credits on this page');
+ await approveSearch(f.panel,search);
  const review=f.panel.getByRole('region',{name:'Media review'});
  await expect(review).toContainText('Second tram');
  expect(f.visits).toEqual([sourceUrl,search]);
@@ -264,6 +269,8 @@ test('Search Google for SQLite covering indexes; then open the third result in a
  const tabs=f.context.pages().length;
  const next=f.context.waitForEvent('page');
  await f.run('Search Google for SQLite covering indexes; then open the third result in a new tab; then summarize the second section in three points');
+ await approveSearch(f.panel,search);
+ await approveLink(f.panel,selected);
  const result=await next;
  await expect.poll(()=>f.panel.evaluate(()=>(globalThis as any).thirdResultFixture.target)).toBe(selected);
  await result.goto(selected);
@@ -339,6 +346,7 @@ test('on-device source segmentation composes a public search, a dependent page r
  expect(f.context.pages()).toHaveLength(tabs);
  await f.panel.evaluate(()=>(globalThis as any).effectReflowFixture.wrongPlacement=false);
  await f.run(command);
+ await approveSearch(f.panel,url);
  await f.verified(3);
  await expect(f.panel.locator('.result-message')).toContainText('Compiler Handbook');
  await expect(f.page).toHaveURL(url);
@@ -378,6 +386,8 @@ test('on-device semantic interpretation consumes every authored numbered instruc
  expect(await tabState(f.worker,f.tabId)).toEqual({muted:false,zoom:1});
  await f.panel.evaluate(()=>(globalThis as any).structuredSequenceFixture.omit=false);
  await f.run(command);
+ await approveSearch(f.panel,search);
+ await approveLink(f.panel,target);
  await f.verified(3);
  await expect(f.page).toHaveURL(target);
  expect(await tabState(f.worker,f.tabId)).toEqual({muted:true,zoom:1});
@@ -428,6 +438,7 @@ test('approved unavailable-device cloud intent uses the same source-complete loc
  await f.run(command);
  await expect(review).toBeVisible();
  await review.getByRole('button',{name:'Send request once'}).evaluate((b:HTMLButtonElement)=>b.click());
+ await approveSearch(f.panel,url);
  await f.verified(3);
  await expect(f.panel.locator('.result-message')).toContainText('Compiler Handbook');
  expect(f.visits).toEqual([sourceUrl,url]);
@@ -524,6 +535,8 @@ test('lists five TypeScript decorator results and opens the fourth in a separate
  const initialTabs=f.context.pages().length;
  const opening=f.context.waitForEvent('page',{timeout:15000});
  await f.run('Search Google for TypeScript decorators; then show the first five results; then open the fourth one in a separate tab.');
+ await approveSearch(f.panel,search);
+ await approveLink(f.panel,selected);
  const opened=await opening;
  await expect.poll(()=>f.panel.evaluate(()=>typeof (globalThis as any).releaseDecoratorGuide)).toBe('function');
  await opened.goto(selected);
@@ -569,6 +582,8 @@ test('a source-scoped conversational selection opens the authorized separate tab
  const tabs=f.context.pages().length;
  const opening=f.context.waitForEvent('page');
  await f.run(first+'; then '+second+'.');
+ await approveSearch(f.panel,search);
+ await approveLink(f.panel,selected);
  const opened=await opening;
  await expect.poll(()=>f.panel.evaluate(()=>typeof (globalThis as any).compoundOrdinalFixture.release)).toBe('function');
  await opened.goto(selected);

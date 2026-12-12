@@ -2,7 +2,7 @@ import {authorizedTabPlan} from './browser-objectives';
 import {requestedTab} from '../navigation-intent';
 import {parseNamedSite,type SiteIntent,type TabPlacement} from '../site-intent';
 
-export type DestinationRequest={name:string;userReference:string;suggestedUrl:string|null;placement:TabPlacement};
+export type DestinationRequest={name:string;userReference:string;suggestedUrl:string|null;placement:TabPlacement|'background'};
 export type VerifiedSite={key:string;url:string;at:number;name?:string;aliases?:string[];source?:'user_saved'|'verified_navigation'};
 export const SAVED_DESTINATIONS='assistant.approvedDestinations';
 const ttl=30*24*60*60*1000;
@@ -22,7 +22,7 @@ export function groundedDestination(goal:string,request?:DestinationRequest){
  if(!match)return null;
  const address=first.slice(match[0].length)
   .replace(/^(?:(?:a|another) )?new tab (?:for|to|with) /i,'')
-  .replace(/\s+(?:in|on|into)\s+(?:(?:a|another|the|its)\s+)?(?:new|fresh|same|current|this|existing|own|separate)\s+(?:browser\s+)?tab[.]?$/i,'')
+  .replace(/\s+(?:in|on|into)\s+(?:(?:a|another|the|its)\s+)?(?:new|fresh|same|current|this|existing|own|separate|background)\s+(?:browser\s+)?tab[.]?$/i,'')
   .replace(/\s+please$/i,'').trim();
  const savedOnly=/^(?:my |the )?saved\s+/i.test(address);
  const reference=clean(savedOnly?address.replace(/^(?:my |the )?saved\s+/i,''):address);
@@ -31,11 +31,13 @@ export function groundedDestination(goal:string,request?:DestinationRequest){
  let literal:string|undefined;
  if(!savedOnly&&/^(?:https:\/\/)?[A-Za-z0-9.-]+\.[A-Za-z]{2,63}(?:\/[^\s]*)?$/.test(reference))literal=/^https:\/\//i.test(reference)?reference:'https://'+reference;
  // For a supplied URL the user literal, not the model's URL, is authoritative.
- if(!literal&&(!/^[\p{L}\p{N}][\p{L}\p{N} &'.-]{1,79}$/u.test(reference)||request&&destinationKey(clean(request.userReference))!==destinationKey(reference)))return null;
+ if(!literal&&(!/^[\p{L}\p{N}][\p{L}\p{N} &'.()’-]{1,79}$/u.test(reference)||request&&destinationKey(clean(request.userReference))!==destinationKey(reference)))return null;
  const next=goal.match(sequence);
  const follow=next?.index===undefined?undefined:goal.slice(next.index+next[0].length).trim().slice(0,450);
- const tab=requestedTab(first,/\b(?:fresh|own) (?:browser )?tab\b/i.test(first)?'new':request?.placement??'new');
- return {reference,literal,tab,follow,...(savedOnly?{savedOnly:true as const}:{}),key:destinationKey(reference),explicitSite:!!literal||!!parseNamedSite(first)};
+ const background=request?.placement==='background'||/\bbackground (?:browser )?tab\b/i.test(first);
+ const placement=request?.placement==='current'?'current':'new';
+ const tab=requestedTab(first,background||/\b(?:fresh|own) (?:browser )?tab\b/i.test(first)?'new':placement);
+ return {reference,literal,tab,follow,...(background&&tab==='new'?{background:true as const}:{}),...(savedOnly?{savedOnly:true as const}:{}),key:destinationKey(reference),explicitSite:!!literal||!!parseNamedSite(first)};
 }
 
 /** Syntactic public HTTPS policy. This does not establish publisher identity. */
@@ -87,15 +89,16 @@ export function rememberSite(raw:unknown,key:string,url:string,now=Date.now(),pe
 /** One priority order for grounded names, independent of provider availability. */
 export function trustedDestination(request:NonNullable<ReturnType<typeof groundedDestination>>,
  saved:readonly VerifiedSite[],conversation:readonly VerifiedSite[]){
+ const place=(site:SiteIntent):SiteIntent=>request.background?{...site,background:true}:site;
  if(request.literal){
   const site=checkedSite(request.literal,request.tab,request.follow);
-  return site?{site,source:'explicit' as const}:undefined;
+  return site?{site:place(site),source:'explicit' as const}:undefined;
  }
  // A request for the named official publisher must not inherit a similarly
  // named saved or previously visited third-party destination.
  if(!request.savedOnly&&request.key==='official react documentation'){
   const site=checkedSite('https://react.dev/',request.tab,request.follow);
-  return site?{site,source:'known_origin' as const}:undefined;
+  return site?{site:place(site),source:'known_origin' as const}:undefined;
  }
  for(const [source,records] of [['saved',saved],['conversation',conversation]] as const){
   if(request.savedOnly&&source!=='saved')break;
@@ -104,13 +107,13 @@ export function trustedDestination(request:NonNullable<ReturnType<typeof grounde
   const record=matches[0];
   if(record){
    const site=checkedSite(record.url,request.tab,request.follow);
-   if(site)return {site,source};
+   if(site)return {site:place(site),source};
   }
  }
  if(request.savedOnly)return;
  const known=parseNamedSite('Open '+request.reference.replace(/^my (?=(?:gmail|google mail)$)/i,'')+' in a new tab')?.known;
  const site=known&&checkedSite(known.url,request.tab,request.follow);
- return site?{site,source:'known_origin' as const}:undefined;
+ return site?{site:place(site),source:'known_origin' as const}:undefined;
 }
 
 /** The Gmail home entry point commonly canonicalizes to the selected account's

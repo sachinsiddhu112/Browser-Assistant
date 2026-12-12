@@ -1,3 +1,4 @@
+import {approveLink} from './review-destination';
 import {chromium,expect,test} from '@playwright/test';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -45,6 +46,7 @@ test('an explicitly ranked recycled list opens only the fourth article and stops
    await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
   };
   await run();
+  await approveLink(panel,'https://example.com/ranked-article-4');
   await expect(panel.getByRole('status')).toContainText('Opened Catalog article 4');
   await expect(site).toHaveURL('https://example.com/ranked-article-4');
   await site.goto('https://example.com/ranked-catalog-drift');
