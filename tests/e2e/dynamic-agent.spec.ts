@@ -145,6 +145,7 @@ for(const [provider,name,markup,button,mode] of [
    await expect(site).toHaveURL('https://example.org/');
    const draft=panel.getByRole('region',{name:'Review browser draft'});
    if(provider==='cloud'){
+    await panel.getByRole('button',{name:/^(?:Open|Close) configuration$/}).waitFor();
     if(await panel.getByRole('button',{name:'Open configuration'}).isVisible())await panel.getByRole('button',{name:'Open configuration'}).click();
     if(!await panel.getByRole('checkbox',{name:'Show task diagnostics'}).isVisible())await panel.getByRole('button',{name:'More tools'}).click();
     await panel.getByRole('checkbox',{name:'Show task diagnostics'}).check();

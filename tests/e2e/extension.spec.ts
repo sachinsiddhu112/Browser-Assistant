@@ -100,7 +100,7 @@ test('extension local navigation and scrolling',async()=>{
   expect((await send('PLAY_VIDEO',{sessionId:stopped.session.id,videoId:'abcdefghijk'})).ok).toBe(false);
   await expect(site).toHaveURL('https://www.youtube.com/results?search_query=Example');
   await panel.reload();
-  await expect(panel.getByRole('status')).toContainText('cancelled');
+  await expect(panel.getByRole('status')).toContainText('Stopped');
   // The trusted background START entrypoint must not replay a tab creation
   // when Chrome creates the tab and then loses the result message.
   await worker.evaluate(()=>{
@@ -180,7 +180,7 @@ test('extension local navigation and scrolling',async()=>{
   expect(await site.evaluate(()=>scrollY)).toBeGreaterThan(0);
   const originalTabCount=context.pages().length;
   await run('Does this page contain a link to YouTube?');
-  await expect(panel.getByRole('status')).toContainText('needs-input');
+  await expect(panel.getByRole('status')).toContainText('Waiting for your reply');
   expect(context.pages()).toHaveLength(originalTabCount);
   const semantic=await openVideoPage('Could you pop YouTube into its own tab?');
   await expect(semantic).toHaveURL('https://www.youtube.com/');
@@ -601,6 +601,7 @@ test('application finder follows a reviewed link and only fills approved saved d
    globalThis.fetch=async()=>{throw new Error('Job preparation must not call the planner or send profile values.')};
   });
   const settings=panel.getByRole('region',{name:'Saved details'});
+  await panel.getByRole('button',{name:/^(?:Open|Close) configuration$/}).waitFor();
   if(await panel.getByRole('button',{name:'Open configuration'}).isVisible())await panel.getByRole('button',{name:'Open configuration'}).click();
   await panel.getByRole('button',{name:'Saved details',exact:true}).click();
   await settings.getByRole('textbox',{name:'First name'}).fill('Casey');
@@ -609,6 +610,7 @@ test('application finder follows a reviewed link and only fills approved saved d
   await settings.getByRole('textbox',{name:'Phone number'}).fill('+1 555 010 1234');
   await settings.getByRole('button',{name:'Save details'}).click();
   await expect(settings).toContainText('Saved on this device.');
+  await panel.getByRole('button',{name:/^(?:Open|Close) configuration$/}).waitFor();
   if(await panel.getByRole('button',{name:'Open configuration'}).isVisible())await panel.getByRole('button',{name:'Open configuration'}).click();
   await panel.getByRole('button',{name:'Saved details',exact:true}).click();
   const jobPrompt='Apply for the Backend Engineer role at Acme in Noida using my saved profile';
@@ -636,6 +638,7 @@ test('application finder follows a reviewed link and only fills approved saved d
   await expect(form.getByLabel('Current salary')).toHaveValue('');
   expect(await form.locator('body').getAttribute('data-submitted')).toBeNull();
   expect(await panel.evaluate(()=>(globalThis as any).fixtureAccess)).toEqual([['https://example.com/*'],['https://example.org/*']]);
+  await panel.getByRole('button',{name:/^(?:Open|Close) configuration$/}).waitFor();
   if(await panel.getByRole('button',{name:'Open configuration'}).isVisible())await panel.getByRole('button',{name:'Open configuration'}).click();
   await panel.getByRole('button',{name:'Saved details',exact:true}).click();
   await expect(settings.getByRole('textbox',{name:'Email address'})).toHaveValue('casey@example.org');
@@ -800,7 +803,7 @@ test('YouTube uses verified results after a URL rewrite and attempts only select
   await site.bringToFront();
   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
   await expect(panel.getByRole('status')).toContainText('could not find a playable result',{timeout:22_000});
-  await expect(panel.getByRole('status')).toContainText('needs-input');
+  await expect(panel.getByRole('status')).toContainText('Waiting for your reply');
   expect(watchLoads).toBe(1);
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });

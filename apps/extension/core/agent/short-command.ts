@@ -1,3 +1,6 @@
+import {hasNativeSearchScope} from './native-search';
+import {pageDiscoveryAuthority} from './page-discovery';
+import {summaryAuthority} from './objective-authority';
 import {z} from 'zod';
 import {plannerHeaders} from '../cloud-account';
 import {maskCloudText} from '../cloud-client';
@@ -15,6 +18,7 @@ const decision=z.discriminatedUnion('kind',[
  z.object({kind:z.literal('continue')}).strict(),
 ]);
 export async function interpretShortCommand(goal:string,url:string|undefined,signal:AbortSignal){
+ if(hasNativeSearchScope(goal)||pageDiscoveryAuthority(goal)||summaryAuthority(goal))return;
  if(goal.length>300||privateInferenceIntent(goal)||privateInferenceSurface(url)||(url?.startsWith('https:')&&paymentUrl(url))||maskCloudText(goal)!==goal)return;
  // Eligibility only. The model decides whether the command is a question,
  // public search, delegation, or a task for the existing browser runner.

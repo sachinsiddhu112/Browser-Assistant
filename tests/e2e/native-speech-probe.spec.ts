@@ -182,6 +182,8 @@ test('validate native setup and speech playback, and measure dictation capabilit
   await toggle.evaluate((btn:HTMLButtonElement)=>btn.click());
   await expect(toggle).toHaveAttribute('aria-pressed','false');
   await panel.reload();
+  await panel.getByRole('button',{name:'Open configuration'}).click();
+  await panel.getByRole('button',{name:'More tools'}).click();
   await expect(toggle).toHaveAttribute('aria-pressed','false');
   // Probe the same extension origin that installed the pack. Older Chromium
   // builds do not expose the native availability API on the HTTPS fixture.

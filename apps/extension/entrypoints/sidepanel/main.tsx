@@ -1009,7 +1009,7 @@ function Workspace({usage,onUsage}:{usage:CloudUsage;onUsage:(value:CloudUsage|n
    <div className="result-head"><h2 id="result-title">Task result</h2>
     {(running||guiding)&&<button className="quiet stop" type="button" onClick={stop}><Icon name="stop"/>Stop task</button>}
    </div>
-   <div className="result-status" role={error?undefined:'status'}><span className="phase" data-phase={error?'error':phase}>{resultState}</span><p className={error?'result-message error':'result-message'} role={error?'alert':undefined} key={phase}>{userTaskMessage(error||result)}</p></div>
+   <div className="result-status" role="status"><span className="phase" data-phase={error?'error':phase}>{resultState}</span><p className={error?'result-message error':'result-message'} role={error?'alert':undefined} key={phase}>{userTaskMessage(error||result)}</p></div>
    {mailAnswer?.visibleReview&&<button type="button" className="secondary full" disabled={busy}
     onClick={()=>void run(mailAnswer.visibleReview)}>{mailAnswer.visibleReview.targets?.some(target=>target.pageUrl!==mailAnswer.visibleReview!.url)?'Review ambiguous confirmations from scanned Gmail pages':'Review ambiguous confirmations on this Gmail page'}</button>}
    {taskOutcome&&<p className="muted helper">{taskOutcome.status==='completed'?'The requested steps were verified.':

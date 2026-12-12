@@ -39,6 +39,7 @@ test('a counted on-device summary uses only the requested visible section and ve
     Object.assign(window,{sectionDiagnosticReport:value});
    }});
   });
+  await panel.getByRole('button',{name:/^(?:Open|Close) configuration$/}).waitFor();
   if(await panel.getByRole('button',{name:'Open configuration'}).isVisible())await panel.getByRole('button',{name:'Open configuration'}).click();
   if(!await panel.getByRole('checkbox',{name:'Show task diagnostics'}).isVisible())await panel.getByRole('button',{name:'More tools'}).click();
   await panel.getByRole('checkbox',{name:'Show task diagnostics'}).check();
@@ -300,6 +301,7 @@ test('resumes the exact summary after reloading the side panel, not a changed to
   await panel.reload();
   await install(false);
   const select=async()=>{
+   await panel.getByRole('button',{name:/^(?:Open|Close) configuration$/}).waitFor();
    if(await panel.getByRole('button',{name:'Open configuration'}).isVisible())await panel.getByRole('button',{name:'Open configuration'}).click();
    await panel.getByRole('button',{name:'More tools'}).click();
    await panel.getByRole('button',{name:'Review unfinished tasks'}).click();
