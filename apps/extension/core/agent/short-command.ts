@@ -1,3 +1,6 @@
+import {hasNativeSearchScope} from './native-search';
+import {pageDiscoveryAuthority} from './page-discovery';
+import {summaryAuthority} from './objective-authority';
 import {z} from 'zod';
 import {plannerHeaders} from '../cloud-account';
 import {maskCloudText} from '../cloud-client';
@@ -15,10 +18,15 @@ const decision=z.discriminatedUnion('kind',[
  z.object({kind:z.literal('continue')}).strict(),
 ]);
 export async function interpretShortCommand(goal:string,url:string|undefined,signal:AbortSignal){
+ if(hasNativeSearchScope(goal)||pageDiscoveryAuthority(goal)||summaryAuthority(goal))return;
  if(goal.length>300||privateInferenceIntent(goal)||privateInferenceSurface(url)||(url?.startsWith('https:')&&paymentUrl(url))||maskCloudText(goal)!==goal)return;
  // Eligibility only. The model decides whether the command is a question,
  // public search, delegation, or a task for the existing browser runner.
  if(!/^(?:(?:please|can (?:you|u)|could you|would you)\s+)*(?:what|who|where|when|why|how|is|are|search|ask)\b/i.test(goal))return;
+ // Keep explicit provider searches on the existing executor, which owns
+ // ordered search follow-ups and their verified result lists.
+ if(/^search\s+(?:google|youtube|you tube)\s+for\s+/i.test(goal)&&
+    !/\b(?:background|without switching)\b/i.test(goal))return;
  const host=url?new URL(url).hostname:'';
  const site=/^(?:www\.)?youtube\.com$/.test(host)?'youtube':host==='chatgpt.com'?'chatgpt':host==='www.google.com'?'google':'other';
  await assertOriginAllowed(PLANNER_ORIGIN);

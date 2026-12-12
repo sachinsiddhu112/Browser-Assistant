@@ -1,5 +1,7 @@
 # Browser Assistant status
 
+Saved contact details can be reviewed and filled on a verified public form in a background tab. Open an exact URL and request the fill in the background, or ask for a supported job application in the background. Field matching and saved values stay local. The user reviews the draft before contact inputs are changed.
+
 Short public commands can use a bounded, quota-charged interpretation request. Simple factual answers appear in the side panel. Explicit searches and ChatGPT delegation proposals show the destination and exact text for confirmation. Configuration is available at the top of the panel, with opt-in task diagnostics.
 
 The beta floating launcher opens the side panel directly. The character UI is paused while its standalone command flow is developed.

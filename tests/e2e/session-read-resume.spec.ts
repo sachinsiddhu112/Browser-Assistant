@@ -130,6 +130,7 @@ for(const mode of ['temporary continuation','explicit durable history','later ef
    await site.evaluate(()=>{document.querySelector('main')!.innerHTML='<p>Teardown releases the subscription.</p>'});
    await panel.reload();await isolate();
    if(durable){
+    await panel.getByRole('button',{name:/^(?:Open|Close) configuration$/}).waitFor();
     if(await panel.getByRole('button',{name:'Open configuration'}).isVisible())await panel.getByRole('button',{name:'Open configuration'}).click();
     await panel.getByRole('button',{name:'More tools'}).click();
     await panel.getByRole('button',{name:'Review unfinished tasks'}).click();

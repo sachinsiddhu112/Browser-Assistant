@@ -8,7 +8,7 @@ import {Session} from '../../core/session';
 import {ResearchDispatch,ResearchEffectUncertain,type PublicLanding} from '../../core/research-dispatch';
 
 type Intent=NonNullable<ReturnType<typeof applicationIntent>>;
-type Review={intent:Intent;dispatch:ResearchDispatch;source:PublicLanding;choices:ResearchSource[];stage:'posting'|'form'};
+type Review={intent:Intent;dispatch:ResearchDispatch;source:PublicLanding;choices:ResearchSource[];stage:'posting'|'form';backgroundWindowId?:number};
 const jobPage=async(dispatch:ResearchDispatch,source:PublicLanding)=>{
  try{
   const target=await dispatch.verifyPage(source);
@@ -38,14 +38,14 @@ export function useApplication(onDraft:(s:Session)=>void){
  useEffect(()=>()=>ctl.current?.abort(),[]);
  function clear(){setReview(null);setMessage('');setError('')}
  function stop(){ctl.current?.abort();clear()}
- async function start(intent:Intent){
+ async function start(intent:Intent,scope?:{windowId:number;placement:'background'}){
   if(ctl.current)return;clear();
   const controller=new AbortController();ctl.current=controller;setBusy(true);
   try{
-   const [anchor]=await browser.tabs.query({active:true,currentWindow:true});
+   const [anchor]=await browser.tabs.query({active:true,...(scope?{windowId:scope.windowId}:{currentWindow:true})});
    if(anchor?.id===undefined||anchor.incognito)throw new Error('Open a regular Chrome window to find an application.');
    setMessage('Finding matching job postings…');
-   const dispatch=new ResearchDispatch(anchor.windowId,intent.query,browser.storage.session,'application');
+   const dispatch=new ResearchDispatch(anchor.windowId,intent.query,browser.storage.session,'application',undefined,scope?.placement);
    const anchorId=anchor.id;
    const result=await dispatch.openSearch(controller.signal,async()=>{
     const tab=await browser.tabs.get(anchorId);
@@ -56,7 +56,7 @@ export function useApplication(onDraft:(s:Session)=>void){
    const choices=await resultsPage(dispatch,result);
    controller.signal.throwIfAborted();
    if(!choices.length)throw new Error('No supported result was found. Open a verified application form and use Fill from my profile.');
-   setReview({intent,dispatch,source:{...result,active:false},choices,stage:'posting'});setMessage('');
+   setReview({intent,dispatch,source:{...result,active:false},choices,stage:'posting',...(scope?{backgroundWindowId:scope.windowId}:{})});setMessage('');
   }catch(e){if(!controller.signal.aborted||e instanceof ResearchEffectUncertain){setMessage('');setError(e instanceof Error?e.message:'Could not locate a job posting.')}}
   finally{ctl.current=null;setBusy(false)}
  }
@@ -90,7 +90,7 @@ export function useApplication(onDraft:(s:Session)=>void){
    }
    if(!page.inlineForm)throw new Error('There is no supported form on this page. If the site needs a manual step, finish it and use Fill from my profile.');
    setReview(null);setMessage('');
-   const response=await panelRequest('DRAFT_PROFILE',{expectedTab:{id:landing.tabId,url:landing.url,documentId:landing.documentId}});
+   const response=await panelRequest('DRAFT_PROFILE',{...(review.backgroundWindowId!==undefined?{backgroundProfile:true,windowId:review.backgroundWindowId}:{}),expectedTab:{id:landing.tabId,url:landing.url,documentId:landing.documentId}});
    if(controller.signal.aborted){await panelRequest('STOP').catch(()=>{});return}
    onDraft(Session.parse(response.session));
   }catch(e){

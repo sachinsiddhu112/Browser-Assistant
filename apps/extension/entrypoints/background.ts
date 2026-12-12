@@ -605,7 +605,7 @@ export default defineBackground(()=>{
   const g=s.guided!;
   const check=async()=>{
    const tab=await browser.tabs.get(s.tabId);
-   if(!tab.active||tab.windowId!==s.windowId||tab.url!==g.url||tab.pendingUrl||Date.now()>=g.expiresAt)
+   if((!tab.active&&!(g.backgroundProfile&&s.review?.type==='profile'))||tab.incognito||tab.windowId!==s.windowId||tab.url!==g.url||tab.pendingUrl||Date.now()>=g.expiresAt)
     throw new Error('The reviewed page changed.');
   };
   await check();
@@ -858,8 +858,12 @@ export default defineBackground(()=>{
    if(req.type==='GET_STATE')return read(windowId);
    if(req.type==='GET_PROFILE'||req.type==='SAVE_PROFILE'||req.type==='DELETE_PROFILE'||req.type==='DRAFT_PROFILE'){
     if(!await profileAccess)throw new Error('Chrome could not protect local profile storage.');
-    const tabId=await activeTab(windowId,false),tab=await browser.tabs.get(tabId);
-    if(tab.incognito)throw new Error('Saved details are unavailable in incognito.');
+    const background=req.type==='DRAFT_PROFILE'&&req.backgroundProfile===true;
+    if(background&&req.type==='DRAFT_PROFILE'&&!req.expectedTab?.documentId)
+     throw new Error('Background form review requires a verified task document.');
+    const tabId=background&&req.type==='DRAFT_PROFILE'?req.expectedTab!.id:await activeTab(windowId,false);
+    const tab=await browser.tabs.get(tabId);
+    if(tab.windowId!==windowId||tab.incognito)throw new Error('Saved details are unavailable in incognito.');
     if(req.type==='SAVE_PROFILE'){await browser.storage.local.set({[ProfileValuesKey]:req.profile});return {profile:req.profile}}
     if(req.type==='DELETE_PROFILE'){
      await browser.storage.local.remove(ProfileValuesKey);
@@ -885,14 +889,14 @@ export default defineBackground(()=>{
     if(expectedDocument)await formTarget();
     const after=await browser.tabs.get(tabId);
     if(r?.documentId!==target.documentIds[0]||expectedDocument&&r.documentId!==expectedDocument||
-     after.windowId!==windowId||!after.active||after.pendingUrl||after.url!==tab.url||r.result?.kind!=='profile-fields')
+     after.windowId!==windowId||(!background&&!after.active)||after.pendingUrl||after.url!==tab.url||r.result?.kind!=='profile-fields')
      throw new Error('The page changed while reading the form.');
     const fields=ProfileTarget.array().max(30).parse(r.result.fields);
     const items=matchSavedDetails(profile.data,fields);
     if(!items.length)throw new Error('No unambiguous empty contact fields were found in a supported form. The page is open for manual entry.');
     return {session:await write({id:crypto.randomUUID(),windowId,turnId,tabId,command:'Saved details draft',phase:'waiting-confirmation',
      message:'Review the saved details before filling. Nothing has been entered.',
-     guided:{documentId:r.documentId,url:tab.url,expiresAt:Date.now()+90_000,steps:0,mode:'local',fields:[],links:[],canScrollDown:false,canScrollUp:false},
+     guided:{...(background?{backgroundProfile:true as const}:{}),documentId:r.documentId,url:tab.url,expiresAt:Date.now()+90_000,steps:0,mode:'local',fields:[],links:[],canScrollDown:false,canScrollUp:false},
      draft:items.map(({label,value})=>({label,value})),review:{type:'profile',items}})};
    }
    if(req.type==='STOP'){
@@ -988,7 +992,7 @@ export default defineBackground(()=>{
     const failure=(message:string)=>write({...s,...clear,phase:'error',message});
     try{
      const t=await browser.tabs.get(s.tabId);
-     if(t.windowId!==s.windowId||!t.active||t.url!==g.url||Date.now()>=g.expiresAt)return failure('The page or review expired. Start again.');
+     if(t.windowId!==s.windowId||t.incognito||(!t.active&&!(g.backgroundProfile&&review.type==='profile'))||t.url!==g.url||t.pendingUrl||Date.now()>=g.expiresAt)return failure('The page or review expired. Start again.');
      const target={tabId:s.tabId,documentIds:[g.documentId]};
      if(req.values&&review.type!=='fill'&&review.type!=='profile')return failure('This review cannot accept field values.');
      if(review.type==='expand'){

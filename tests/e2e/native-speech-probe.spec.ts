@@ -96,7 +96,7 @@ test('validate native setup and speech playback, and measure dictation capabilit
    '--use-file-for-fake-audio-capture='+resolve(fixture),
   ]:[])]});
  try{
-  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker',{timeout:10_000});
   const site=await context.newPage();
   await site.route('https://www.google.com/browser-assistant-speech-test',r=>r.fulfill({contentType:'text/html',body:'<main style="height:3600px">Local scroll fixture</main>'}));
   await site.goto('https://www.google.com/browser-assistant-speech-test');
@@ -182,6 +182,8 @@ test('validate native setup and speech playback, and measure dictation capabilit
   await toggle.evaluate((btn:HTMLButtonElement)=>btn.click());
   await expect(toggle).toHaveAttribute('aria-pressed','false');
   await panel.reload();
+  await panel.getByRole('button',{name:'Open configuration'}).click();
+  await panel.getByRole('button',{name:'More tools'}).click();
   await expect(toggle).toHaveAttribute('aria-pressed','false');
   // Probe the same extension origin that installed the pack. Older Chromium
   // builds do not expose the native availability API on the HTTPS fixture.

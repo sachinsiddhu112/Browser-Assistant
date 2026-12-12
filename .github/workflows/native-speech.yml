@@ -19,6 +19,7 @@ jobs:
           node-version: 22
       - run: pnpm install --no-frozen-lockfile
       - run: pnpm build
+      - run: node tests/e2e/prepare-extension.mjs
       - run: pnpm exec playwright install --with-deps chromium
       - name: Set up a local voice and a prerecorded microphone sample
         run: |
