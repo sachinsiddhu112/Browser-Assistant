@@ -1,3 +1,4 @@
+import {approveSearch} from './review-destination';
 import {measureCommand} from './command-metrics';
 import {chromium,expect,test} from '@playwright/test';
 import {mkdtemp,rm} from 'node:fs/promises';
@@ -129,6 +130,7 @@ test('benchmark G: one new search tab, reviewed official documentation, and five
   await starter.bringToFront();
   const before=context.pages().length, next=context.waitForEvent('page');
   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  await approveSearch(panel,'https://www.google.com/search?q=React%20official%20documentation');
   const resultPage=await next;
   await expect.poll(()=>panel.evaluate(()=>typeof (globalThis as any).reactBenchmark.releaseSearch)).toBe('function');
   const searchUrl=await panel.evaluate(()=>(globalThis as any).reactBenchmark.searchUrl);

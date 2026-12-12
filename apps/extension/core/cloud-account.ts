@@ -10,10 +10,13 @@ async function token(){
  return typeof stored==='string'&&opaque.test(stored)?stored:undefined;
 }
 
-export async function plannerHeaders(){
+// One controller per submitted command. Never share identifiers across panel runs.
+const taskKeys=new WeakMap<AbortSignal,string>();
+export async function plannerHeaders(signal?:AbortSignal){
+ if(signal&&!taskKeys.has(signal))taskKeys.set(signal,crypto.randomUUID());
  const authorization=await token();
  return {'Content-Type':'application/json',...(authorization?{
-  Authorization:'Bearer '+authorization,'X-Planner-Request-Id':crypto.randomUUID(),
+  Authorization:'Bearer '+authorization,'X-Planner-Request-Id':crypto.randomUUID(),...(signal?{'X-Planner-Task-Id':taskKeys.get(signal)!}:{}),
  }:{})};
 }
 

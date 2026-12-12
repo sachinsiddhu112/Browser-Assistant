@@ -8,6 +8,10 @@ The beta floating launcher opens the side panel directly. The character UI is pa
 
 The page character offers English speech-pack installation in its microphone window. Its command editor sends a draft for review in the side panel, including when Chrome requires the user to open the panel manually.
 
+## Planner context and human continuation
+
+The cloud request can include bounded window-local tab aliases, with HTTPS origins for eligible pages and separate markers for the active and task tabs. Named-site navigation can bind a newly opened background tab as the task tab. A recognized sign-in redirect pauses approved navigation, search, or task-page observation and resumes when Chrome verifies the required landing on that same tab. Planner clarification can pause the live task in the side panel and resume from fresh browser evidence with the user’s answer. Model-proposed HTTPS destinations can use exact URL review when the literal destination parser cannot interpret the wording. Short commands and multi-step public searches share the same URL builder, single-dispatch handler, and exact result URL checks. Authenticated, schema-bound browser and objective requests no longer depend on browser keywords to pass backend admission. Account quotas and response limits still apply. Compatibility routes for earlier planner modes remain available.
+
 ## PR #29 expanded implementation
 
 The [current acceptance register](PR29-ACCEPTANCE.md#current-acceptance-register-expanded-review) is authoritative for expanded PR #29 requirements. It separates integrated behavior, fixture evidence and unsupported or externally blocked cases. Prior benchmark evidence remains in [the historical ledger](BROWSER-BENCHMARK-RESULTS.md).
@@ -350,3 +354,10 @@ The retained-list parser recognizes “in a separate tab” for both topic-quali
 Conditional tab settings now preserve an explicit two-step zoom count. Each increment is a distinct objective and rechecks the original heading and document before applying the setting. The exact NestJS search regression also runs from Agents-Kart and YouTube fixture pages.
 
 The structured public compound planner now keeps explicit ordinal source scope and destination placement separate. An unfamiliar ordinal instruction can select a result from the verified current catalog and open it in an explicitly requested new tab. The local authority binder rejects changed ranks, placement and incomplete source spans.
+
+## Planner loop and manual continuation
+The panel now sends short questions, searches and delegated prompts through the agent runtime. The legacy backend short-command endpoint remains for installed clients. A brief informational answer cannot complete an outstanding browser objective. The agent can propose a search with explicit placement, review the URL and query, bind the resulting foreground or background tab, and continue using verified receipts. Link and saved-site navigations show the destination. Manual sign-in waits for the approved landing in the original tab and window. An unrelated page is never proof of success. Only filtered tab origins and flags are projected, up to 24 per window.
+
+Rollout order: apply apps/backend/sql/002-planner-tasks.sql once after 001 in Supabase, deploy backend, then distribute the extension. The migration preserves calls from older clients and enforces 100 daily command groups per account, 10 calls per group and independent burst/global call limits. Grouping uses a fresh submission ID and the planner goal. A different scoped goal can consume a separate group. Never log raw commands or task IDs. No deployment has been performed for this branch.
+
+Local coverage includes planner answers, search review/refusal, background search receipts, clarification and tab return. Browser CI is required because the local Chromium process cannot create its profile socket. Specialized local/private flows and structured objective adapters remain. Real OAuth providers and live model behavior need staging verification.

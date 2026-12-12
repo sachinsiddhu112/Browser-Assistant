@@ -1,6 +1,6 @@
 import {parseBackgroundProfileIntent} from '../../core/background-profile-intent';
 import {ResearchDispatch} from '../../core/research-dispatch';
-import {interpretShortCommand} from '../../core/agent/short-command';
+import {type BrowserTab} from '../../core/agent/browser-adapter';
 import {companionDraftKey} from '../../core/companion-draft';
 import {accountUsage} from '../../core/cloud-account';
 import {CloudAccountPanel, type CloudUsage} from './cloud-account-panel';
@@ -220,8 +220,25 @@ function Workspace({usage,onUsage}:{usage:CloudUsage;onUsage:(value:CloudUsage|n
   });
  }
  const [intentQuestion,setIntentQuestion]=useState('');
- const shortClarification=useRef<{goal:string;tabId:number;url?:string}|null>(null);
- const [clarifying,setClarifying]=useState(false);
+ const [plannerQuestion,setPlannerQuestion]=useState('');
+ const [plannerAnswer,setPlannerAnswer]=useState('');
+ const plannerAnswerGate=useRef<((answer?:string)=>void)|null>(null);
+ function requestPlannerAnswer(question:string,signal:AbortSignal){
+  signal.throwIfAborted();
+  return new Promise<string|undefined>(resolve=>{
+   const abort=()=>finish();
+   function finish(answer?:string){
+    signal.removeEventListener('abort',abort);
+    plannerAnswerGate.current=null;
+    setPlannerQuestion('');setPlannerAnswer('');
+    resolve(answer);
+   }
+   plannerAnswerGate.current=finish;
+   setPlannerQuestion(question);
+   signal.addEventListener('abort',abort,{once:true});
+  });
+ }
+
  const [mailAnswer,setMailAnswer]=useState<{id:string;text:string;visibleReview?:VisibleApplicationReview}|null>(null);
  const mailReviewGate=useRef<VisibleApplicationReview|undefined>(undefined);
  const [chat,setChat]=useState<WorkingChat|null>(null);
@@ -430,81 +447,6 @@ function Workspace({usage,onUsage}:{usage:CloudUsage;onUsage:(value:CloudUsage|n
     setSession(Session.parse(response.session));
     return;
    }
-   if(!visibleReview&&!continueReadOnly&&!window.incognito&&!privateInferenceIntent(goal,false,!!past&&approvesNextMailPage(goal))){
-    const [anchor]=await browser.tabs.query({active:true,windowId:window.id});
-    const followUp=shortClarification.current;
-    shortClarification.current=null;setClarifying(false);
-    if(followUp&&(anchor?.id!==followUp.tabId||anchor.url!==followUp.url||anchor.pendingUrl)){
-     setIntentQuestion('Your active page changed. Restate the command on the intended tab.');
-     return;
-    }
-    if(followUp)goal=followUp.goal+'\nUser clarification: '+goal;
-    const proposal=await interpretShortCommand(goal,anchor?.url,signal).catch(()=>undefined);
-    signal.throwIfAborted();
-    if(proposal?.kind==='answer'||proposal?.kind==='clarify'){
-     const kind=proposal.kind==='answer'?'result':'question';
-     if(kind==='result')setMailAnswer({id:crypto.randomUUID(),text:proposal.text});
-     else {
-      setIntentQuestion(proposal.text);
-      if(anchor?.id!==undefined){
-       shortClarification.current={goal,tabId:anchor.id,url:anchor.url};
-       setClarifying(true);setCommand('');
-      }
-     }
-     await noteChat({kind,result:proposal.text});
-     return;
-    }
-    if(proposal?.kind==='search'||proposal?.kind==='delegate'){
-     const operand=proposal.kind==='search'?proposal.query:proposal.prompt;
-     if(!goal.includes(operand)||anchor?.id===undefined||anchor.pendingUrl){
-      setIntentQuestion('Please confirm the full search query or the prompt you want to send.');
-      return;
-     }
-     const origin=proposal.kind==='delegate'?'https://chatgpt.com':proposal.site==='youtube'?'https://www.youtube.com':'https://www.google.com';
-     const placement=proposal.kind==='search'?proposal.placement:'new';
-     const label=proposal.kind==='delegate'?'Open ChatGPT and prepare this prompt':
-      'Search '+(proposal.site==='youtube'?'YouTube':'Google')+' in '+(placement==='current'?'this tab':placement==='new'?'a new tab':'a background tab');
-     const document=proposal.kind==='search'&&placement==='current'&&anchor.url?.startsWith('https:')?await pageTarget({tabId:anchor.id}):undefined;
-     if(await withApproval(()=>approveComposer({origin,label,text:operand,operation:'short_command'},signal))!==true){
-      if(!signal.aborted)setMailAnswer({id:crypto.randomUUID(),text:'Canceled. No browser action was taken.'});
-      return;
-     }
-     signal.throwIfAborted();
-     const active=await browser.tabs.get(anchor.id);
-     if(!active.active||active.windowId!==window.id||active.url!==anchor.url||active.pendingUrl){
-      setIntentQuestion('Your active page changed. Run the command again from the intended tab.');
-      return;
-     }
-     await assertTabOriginAllowed(active);
-     await assertSiteAccess(origin);
-     if(document)await pageTarget(document);
-     signal.throwIfAborted();
-     if(proposal.kind==='search'){
-      const address=new URL(proposal.site==='youtube'?'/results':'/search',origin);
-      const key=proposal.site==='youtube'?'search_query':'q';
-      address.searchParams.set(key,proposal.query);
-      const tab=placement==='current'?await browser.tabs.update(anchor.id,{url:address.href}):
-       await browser.tabs.create({windowId:window.id,active:placement==='new',url:address.href});
-      let verified=false;
-      if(tab?.id!==undefined)for(let attempt=0;attempt<20;attempt++){
-       signal.throwIfAborted();
-       const reached=await browser.tabs.get(tab.id).catch(()=>undefined);
-       const url=reached?.url?new URL(reached.url):undefined;
-       if(reached?.status==='complete'&&url?.origin===origin&&url.pathname===address.pathname&&url.searchParams.get(key)===proposal.query){
-        verified=true;break;
-       }
-       await new Promise(resolve=>setTimeout(resolve,200));
-      }
-      const site=proposal.site==='youtube'?'YouTube':'Google';
-      const where=placement==='background'?' in a background tab':placement==='new'?' in a new tab':' in this tab';
-      const text=verified?'Opened '+site+' search results'+where+'.':'The search was requested, but I couldn’t verify that the results loaded.';
-      setMailAnswer({id:crypto.randomUUID(),text});
-      await noteChat({kind:'result',result:text});
-      return;
-     }
-     goal='Open ChatGPT and ask it to '+proposal.prompt;
-    }
-   }
    const interpreted=past?resolveStructuredTurnIntent(past,goal):undefined;
    const referenceIntent=interpreted?.relationship;
    const ordinalScope=interpreted?.reference.scope==='task_output'||referenceIntent==='new_task'?undefined:contextualOrdinal(goal)?.scope;
@@ -660,6 +602,8 @@ function Workspace({usage,onUsage}:{usage:CloudUsage;onUsage:(value:CloudUsage|n
     diagnostic:event=>setExecutionLog(items=>[...items.slice(-79),{...event,referenceScope:interpreted?.reference.scope,taskRelationship:referenceIntent,clientContractVersion:1}]),
     selectSite:(name,placement,onLookupDispatched)=>withApproval(()=>chooseSiteForPlan(name,placement,signal,onLookupDispatched,past?.id,chatTurn.current)),
     selectItem:items=>withApproval(()=>pickItem(items,signal)),
+    waitForHuman:work=>withApproval(work),
+    clarify:question=>withApproval(()=>requestPlannerAnswer(question,signal)),
     reviewSite:(site,permission,remember,discover)=>withApproval(()=>reviewPlanSite(site,permission,signal,remember,discover)),
     reviewDraft:draft=>withApproval(()=>approveComposer(draft,signal)),
      reviewCloudSummary:(preview,checkSignal)=>withApproval(async()=>await approveComposer({...preview,label:'Exact excerpt to be sent to the cloud AI provider',operation:'cloud_summary'},checkSignal)===true),
@@ -809,7 +753,6 @@ function Workspace({usage,onUsage}:{usage:CloudUsage;onUsage:(value:CloudUsage|n
   try{
    const r=await rawMessage('CHAT_RESET',{},false);
    setChat(WorkingChat.parse(r.chat));setSession(null);research.clear();application.clear();mailReviewGate.current=undefined;
-   shortClarification.current=null;setClarifying(false);
    setCommand('');setContinueReadOnly(undefined);setMailAnswer(null);setIntentQuestion('');setSiteReview(null);setSiteChoices(null);setError('');setDraftNotice('');setExecutionLog([]);setRunElapsedMs(undefined);setTaskOutcome(null);clearOutcomeActions();setDiagnosticCopy('');
   }catch(e){setError(e instanceof Error?e.message:'Could not clear the current chat.')}
   finally{setResetting(false)}
@@ -855,7 +798,7 @@ function Workspace({usage,onUsage}:{usage:CloudUsage;onUsage:(value:CloudUsage|n
  },[]);
  const running=!!session&&!terminal(session);
  const busy=resetting||pending||running||guiding||preparing||listening||research.busy||!!research.review||application.busy||!!application.review;
- const changeCommand=(value:string)=>{mailReviewGate.current=undefined;setMailAnswer(null);if(!shortClarification.current)setIntentQuestion('');setCommand(value);research.clear();application.clear();setSiteReview(null);setSiteChoices(null);setDraftNotice('');setError('')};
+ const changeCommand=(value:string)=>{mailReviewGate.current=undefined;setMailAnswer(null);setIntentQuestion('');setCommand(value);research.clear();application.clear();setSiteReview(null);setSiteChoices(null);setDraftNotice('');setError('')};
  const savedQuestion=chat?.turns.at(-1)?.note;
  const question=intentQuestion||(!session&&savedQuestion?.kind==='question'?savedQuestion.result:'');
  const phase=(siteReview||siteChoices||itemChoices||referenceChoices||composerReview)?'waiting-confirmation':guiding&&!running?'thinking':question?'needs-input':mailAnswer?'answered':session?.phase??'idle';
@@ -915,7 +858,7 @@ function Workspace({usage,onUsage}:{usage:CloudUsage;onUsage:(value:CloudUsage|n
 
   <aside className="card privacy-note" aria-label="Privacy note" hidden={noticeHidden}>
    <Icon name="shield"/>
-   <p>If on-device AI is unavailable, the assistant may send your command and basic control types, not page text or form values, to its online planner. Keep commands non-confidential.</p>
+   <p>If on-device AI is unavailable, the assistant may send your command, basic control types, and eligible website origins to its online planner. Keep commands non-confidential.</p>
    <button className="quiet" type="button" onClick={()=>setNoticeHidden(true)} aria-label="Hide privacy note">Hide</button>
   </aside>
 
@@ -935,12 +878,17 @@ function Workspace({usage,onUsage}:{usage:CloudUsage;onUsage:(value:CloudUsage|n
     <p>Open the intended page and {continueReadOnly.requirement==='summarize_page'?'describe the summary again':'say how many current-page results to list'}. Run task confirms the active page. No previous action will be repeated.{continueReadOnly.requirement==='summarize_page'&&' For an earlier page search, repeat what to find on this page.'}</p>
     <button className="quiet" type="button" onClick={()=>setContinueReadOnly(undefined)}>Cancel continuation</button>
    </div>}
-   {clarifying&&<button type="button" className="quiet" onClick={()=>{
-    shortClarification.current=null;setClarifying(false);setIntentQuestion('');
-   }}>Start a different command</button>}
+   {plannerQuestion&&<div className="tool-stack" role="group" aria-label="Planner clarification">
+    <p>{plannerQuestion}</p>
+    <label htmlFor="planner-answer">Your answer</label>
+    <input id="planner-answer" value={plannerAnswer} maxLength={300} onChange={e=>setPlannerAnswer(e.target.value)}/>
+    <button type="button" className="primary" disabled={!plannerAnswer.trim()}
+     onClick={()=>plannerAnswerGate.current?.(plannerAnswer.trim())}>Continue task</button>
+    <button type="button" className="quiet" onClick={()=>guidedAbort.current?.abort('stopped')}>Cancel task</button>
+   </div>}
    <textarea id="command" maxLength={MAX_DICTATION_CHARS} placeholder="Try Scroll down or Research a topic" value={command} disabled={preparing||listening||guiding||running||research.busy||application.busy} onChange={e=>changeCommand(e.target.value)}/>
    <div className="composer-actions">
-    {!siteReview&&!siteChoices&&<button className="primary" type="submit" disabled={busy||!command.trim()}>{clarifying?'Send clarification':'Run task'} <Icon name="arrow"/></button>}
+    {!siteReview&&!siteChoices&&<button className="primary" type="submit" disabled={busy||!command.trim()}>Run task <Icon name="arrow"/></button>}
     <button className="secondary mic" type="button" disabled={installingSpeechPack||pending||running||guiding||preparing||research.busy||application.busy||!!application.review} onClick={()=>void dictate()} title={listening?'Stop listening':'Dictate locally (English)'} aria-label={listening?'Stop listening':'Dictate locally (English)'}><Icon name="mic"/>{listening?'Stop listening':'Dictate'}</button>
    </div>
    {dictationNotice&&<p className="muted helper" role="status" aria-label="Dictation status">{dictationNotice}</p>}
@@ -960,7 +908,7 @@ function Workspace({usage,onUsage}:{usage:CloudUsage;onUsage:(value:CloudUsage|n
    <button type="button" className="quiet" onClick={()=>composerGate.current?.(false)}>{composerReview.operation==='short_command'?'No, cancel':'Cancel'}</button>
   </section>}
   {siteReview&&<section className="card review" aria-label="Website access review">
-   <h2>{reviewingBackgroundForm.current?'Open this form in a background tab?':siteReview.tab==='current'?'Open this site in the current tab?':'Open this site in a new tab?'}</h2><p className="target">{siteReview.url}</p>
+   <h2>{reviewingBackgroundForm.current?'Open this form in a background tab?':siteReview.background?'Open this site in a background tab?':siteReview.tab==='current'?'Open this site in the current tab?':'Open this site in a new tab?'}</h2><p className="target">{siteReview.url}</p>
    {reviewGate.current?.rememberEligible&&<p className="muted">Check this address. A suggested site is not necessarily official.</p>}
    {reviewGate.current?.rememberEligible&&<label><input type="checkbox" checked={rememberDestination} onChange={e=>setRememberDestination(e.target.checked)}/> Save this website on this device</label>}
    {siteReview.goal&&<p>After it loads: {siteReview.goal}</p>}

@@ -23,7 +23,7 @@ export function CloudAccountPanel({usage,onUsage,firstAction}:{usage:CloudUsage|
     <button type="button" disabled={busy} onClick={()=>void run(()=>endAccountSession())}>Sign out</button>
     <button type="button" disabled={busy||confirmDelete} onClick={()=>setConfirmDelete(true)}>Delete account</button>
    </div>
-   <p className="account-quota" title={'Resets '+new Date(usage.resetsAt).toLocaleString()+'.'}>{usage.remaining}/100 cloud requests left</p>
+   <p className="account-quota" title={'Resets '+new Date(usage.resetsAt).toLocaleString()+'.'}>{usage.remaining}/100 cloud commands left</p>
    {confirmDelete&&<div className="account-confirm">
     <p>Sign out on all devices and delete your account?</p>
     <button type="button" disabled={busy} onClick={()=>void run(()=>endAccountSession(true))}>Confirm account deletion</button>

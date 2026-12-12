@@ -269,9 +269,9 @@ export async function requestCloudStep(payload:ShortCommandInput|PlanInput|Inten
  }
 }
 
-// This gate screens clearly out-of-scope requests before spend. Structured
-// validation and execution authorization remain independent of its decision.
-function hasBrowserIntent(goal:string,hasContinuation:boolean){
+// Older free-form requests still use the original admission check. Structured
+// browser contracts constrain capabilities independently of wording.
+function hasLegacyBrowserIntent(goal:string,hasContinuation:boolean){
  const action=/\b(?:open|visit|navigate|go to|search|find|scroll|click|play|pause|mute|unmute|zoom|switch|close|list|show|summari[sz]e|compare|read|inspect|check|type|enter|fill|submit|send|undo|revert)\b/i;
  const target=/\b(?:tab|tabs|page|website|site|document|link|links|field|form|button|result|results|video|videos|repository|repositories|google|youtube|github|gmail|chatgpt|browser|section|heading|inbox|email)\b/i;
  const implicit=/^(?:please\s+)?(?:open|visit|navigate to|go to|search for|find|scroll|click|zoom|switch to)\s+\S/i;
@@ -317,7 +317,8 @@ export class CloudPlannerController{
   }
   const short='mode' in data&&data.mode==='short_command';
   if(short&&!accountMode)throw failure(401,'Sign in to interpret this command','PLANNER_UNAUTHORIZED');
-  if(account&&!short&&!hasBrowserIntent(data.goal,'workingChat' in data&&Boolean(data.workingChat)))
+  const usesToolContract='mode' in data&&(data.mode==='objectives'||data.mode==='agent'&&!!data.taskState);
+  if(account&&!short&&!usesToolContract&&!hasLegacyBrowserIntent(data.goal,'workingChat' in data&&Boolean(data.workingChat)))
    throw failure(400,'Cloud planning requires a browser operation.','PLANNER_BAD_REQUEST');
   if(this.inFlight>=2)throw failure(429,'Planner is busy; try again shortly','PLANNER_BUSY',true,'budget');
   this.inFlight++;
@@ -325,12 +326,12 @@ export class CloudPlannerController{
    if(account){
     const ip=plannerClientIp(request?.headers??{},request?.socket.remoteAddress,!!process.env.RAILWAY_ENVIRONMENT_ID);
     if(!ip)throw failure(400,'Could not determine client network.','PLANNER_BAD_REQUEST',false,'budget');
-    const reservation=await reserveCloudCall(account.account_id,request?.headers['x-planner-request-id'],data,ip);
+    const reservation=await reserveCloudCall(account.account_id,request?.headers['x-planner-request-id'],data,ip,request?.headers['x-planner-task-id']);
     if(reservation.status==='duplicate'||reservation.status==='conflict')
      throw failure(409,'This planner request ID was already used.','PLANNER_BAD_REQUEST');
     if(reservation.status!=='ok'){
-     if(reservation.status!=='burst')response?.setHeader('Retry-After',String(Math.max(1,Math.ceil((Date.parse(reservation.resets_at)-Date.now())/1000))));
-     throw failure(429,reservation.status==='daily'?'Daily cloud limit reached (100 requests).':
+     if(reservation.status!=='burst'&&reservation.status!=='task')response?.setHeader('Retry-After',String(Math.max(1,Math.ceil((Date.parse(reservation.resets_at)-Date.now())/1000))));
+     throw failure(429,reservation.status==='task'?'Planning limit reached for this command.':reservation.status==='daily'?'Daily cloud limit reached (100 requests).':
       reservation.status==='global'?'Cloud planning has reached the service daily limit.':'Cloud request burst limit reached.',
       'PLANNER_RATE_LIMITED',false,'budget');
     }

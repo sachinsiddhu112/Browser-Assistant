@@ -1,3 +1,4 @@
+import {approveLink,approveSearch} from './review-destination';
 import {measureCommand} from './command-metrics';
 import {chromium,expect,test} from '@playwright/test';
 import {mkdtemp,rm} from 'node:fs/promises';
@@ -36,6 +37,7 @@ test('a model can suggest a relevant public result but only a fresh review opens
   await panel.getByRole('textbox',{name:'Command'}).fill('Search Google for Framework documentation; then open the official website');
   await page.bringToFront();
   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  await approveSearch(panel,'https://www.google.com/search?q=Framework%20documentation');
   const approve=panel.getByRole('button',{name:'Open and continue'});
   await expect(approve).toBeVisible();
   await expect(page).toHaveURL(/www\.google\.com\/search/);
@@ -132,6 +134,8 @@ for(const startingPage of ['https://example.com/start','https://agents-kart.com/
   await expect.poll(()=>panel.evaluate(()=>typeof (globalThis as any).listBenchmark.release)).toBe('function');
   await resultPage.goto(await panel.evaluate(()=>(globalThis as any).listBenchmark.homeUrl));
   await panel.evaluate(()=>(globalThis as any).listBenchmark.release());
+  await approveSearch(panel,'https://www.google.com/search?q=NestJS%20documentation');
+  await approveLink(panel,'https://example.org/result-2');
   await expect(resultPage).toHaveURL('https://example.org/result-2');
   await expect(panel.locator('.task-outcome summary')).toContainText('completed (4/4 verified)');
   await expect(panel.locator('.result-message')).toContainText('2. Second NestJS result');

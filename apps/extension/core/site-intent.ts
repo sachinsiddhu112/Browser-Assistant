@@ -1,5 +1,5 @@
 export type TabPlacement='new'|'current';
-export type SiteIntent={url:string;origin:string;goal?:string;tab?:TabPlacement};
+export type SiteIntent={url:string;origin:string;goal?:string;tab?:TabPlacement;background?:boolean};
 
 // Only these known official origins, a literal user URL, or a reviewed
 // search candidate may become an executable destination.

@@ -1,5 +1,5 @@
 import {expect,it} from 'vitest';
-import {privateInferenceIntent,publicObjectiveDisclosure} from './data-policy';
+import {plannerTabs,privateInferenceIntent,publicObjectiveDisclosure} from './data-policy';
 it('does not treat a public service or email-themed website name as private data',()=>{
  expect(privateInferenceIntent('Open Gmail in new tab')).toBeUndefined();
  expect(privateInferenceIntent('Open the Email Geeks website')).toBeUndefined();
@@ -38,4 +38,19 @@ it('permits only a verbatim disclosure of eligible public intent and never sends
   'Search Google for 1234567890', 'Search Google for abcdefghijklmnopqrstuvwx',
   'Find the API key', 'a'.repeat(1001),
  ])expect(publicObjectiveDisclosure(protectedGoal)).toBe(false);
+});
+
+
+it('separates the task from the active tab and projects origins without paths or private sites',()=>{
+ expect(plannerTabs([
+  {id:1,active:true,url:'https://www.youtube.com/watch?v=private'},
+  {id:2,active:false,url:'https://x.com/notifications'},
+  {id:3,active:false,url:'https://accounts.google.com/login'},
+  {id:4,active:false,url:'https://example.com/',pendingUrl:'https://example.org/'},
+ ],2)).toEqual([
+  {id:'t1',origin:'https://www.youtube.com',active:true,task:false},
+  {id:'t2',origin:'https://x.com',active:false,task:true},
+  {id:'t3',origin:null,active:false,task:false},
+  {id:'t4',origin:null,active:false,task:false},
+ ]);
 });

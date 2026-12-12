@@ -88,6 +88,7 @@ type Input={
  navigationTargets?:readonly string[];
  candidates():AgentContext['candidates'];
  decide(context:AgentContext,signal:AbortSignal,reason:InferenceReason):Promise<AgentDecision>;
+ clarify?(question:string):Promise<string|undefined>;
  preparePlayback?(decision:Extract<AgentDecision,{kind:'play_media'}>,dispatch:(effect:()=>Promise<AuxiliaryDispatch>)=>Promise<AuxiliaryDispatch>):Promise<Outcome|undefined>;
  prepareZoom?(decision:Extract<AgentDecision,{kind:'tab'}>,dispatch:(effect:()=>Promise<AuxiliaryDispatch>)=>Promise<AuxiliaryDispatch>):Promise<Outcome|undefined>;
  tools:ToolHandlers;
@@ -488,6 +489,17 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   };
   return {...initial,correctOutcome};
  }
+ let clarification:string|undefined;
+ let clarificationCount=0;
+ const clarifyTask=async(question:string)=>{
+  if(!input.clarify||clarificationCount>=2)return false;
+  clarificationCount++;
+  const answer=await input.clarify(question);
+  input.signal.throwIfAborted();
+  if(!answer?.trim())return false;
+  clarification=answer.trim().slice(0,300);
+  return true;
+ };
  let nextRecovery:AgentContext['recovery'], lastFailure:string|undefined, terminalCode:Diagnostic['code'];
  const recover=(action:Diagnostic['action'],stage:Diagnostic['stage'],code:NonNullable<Diagnostic['code']>,
    summary:string,retryable=true,error?:PlannerFailure)=>{
@@ -755,7 +767,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   let decision:AgentDecision,inferenceReason:InferenceReason|undefined;
   const plannerStarted=performance.now();
   try{
-   const context={goal:input.goal,observation,candidates,history:history.slice(-6),previous:input.previous,draftPending,recovery:nextRecovery,taskState};
+   const context={goal:input.goal,observation,candidates,history:history.slice(-6),previous:input.previous,draftPending,recovery:nextRecovery,taskState,...(clarification?{clarification}:{})};
    const nextTab=approvedTabSteps[state.receipts.filter(r=>r.kind==='tab').length];
    const authority=activeBound?.authority;
    const search=authority?.kind==='search'?authority:!input.modelObjectives?.length?input.authorizedSearch:undefined;
@@ -796,6 +808,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   if(sent&&decision.kind!=='finish'&&decision.kind!=='wait')return result('Prompt submission verified. No further action ran.');
   if(decision.kind==='ask'){
    if(/\?\s*$/.test(decision.message)&&!/^\s*(?:(?:please|can you|could you|would you)\s+)*(?:write|draft|compose|generate|create|tell me|explain|summari[sz]e)\b/i.test(decision.message)){
+    if(await clarifyTask(decision.message))continue;
     state.complete('partial');
     emit({action:'ask',stage:'completion',verification:'stopped',terminalReason:'partial',durationMs:elapsed(startedAt)});
     const objective=state.current;
@@ -806,6 +819,11 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    continue;
   }
   if(decision.kind==='finish'){
+   if(decision.status==='answer'){
+    if(!state.current&&!state.receipts.length&&!draftPending&&!sent&&decision.message.length<=300)
+     return result(decision.message);
+    return result(state.partial()??'I couldn’t verify the requested work.','OUTCOME_UNVERIFIED');
+   }
    if(lastDraftStale)
     return result('The editable field changed. No text was entered into the replacement.','STALE_TARGET');
    const partial=state.partial();
@@ -1008,6 +1026,11 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   if(!verified){
    await journalPhase(outcome.status==='uncertain'?'uncertain':'not_dispatched');
    await input.checkpoint({history,inFlight:outcome.status==='uncertain'});
+   if(outcome.status==='blocked'&&outcome.question){
+    if(await clarifyTask(outcome.question))continue;
+    state.complete('partial');
+    return {kind:'question' as const,message:outcome.question};
+   }
    if(kind==='send_prompt'&&outcome.status==='uncertain')return reconcileSend(outcome.summary,observation.id);
    if(decision.kind==='navigate'&&outcome.status==='blocked'&&outcome.code==='NAVIGATION_NOT_DISPATCHED')
     return offerNavigationCorrection(outcome,decision.candidate);

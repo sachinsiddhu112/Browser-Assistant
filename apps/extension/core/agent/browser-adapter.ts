@@ -6,7 +6,7 @@ export type BoundDocument={tabId:number;documentIds:string[]};
 export interface BrowserAdapter {
  listTabs(query:{windowId?:number;active?:boolean}):Promise<BrowserTab[]>;
  getTab(tabId:number):Promise<BrowserTab>;
- createTab(windowId:number,url?:string):Promise<BrowserTab>;
+ createTab(windowId:number,url?:string,active?:boolean):Promise<BrowserTab>;
  navigateTab(tabId:number,url:string):Promise<BrowserTab|undefined>;
  activateTab(tabId:number):Promise<BrowserTab|undefined>;
  closeTab(tabId:number):Promise<void>;
@@ -23,7 +23,7 @@ export function createChromeBrowserAdapter():BrowserAdapter{
  return {
   listTabs:query=>browser.tabs.query(query),
   getTab:id=>browser.tabs.get(id),
-  createTab:(windowId,url)=>browser.tabs.create({windowId,active:true,...(url===undefined?{}:{url})}),
+  createTab:(windowId,url,active=true)=>browser.tabs.create({windowId,active,...(url===undefined?{}:{url})}),
   navigateTab:(id,url)=>browser.tabs.update(id,{url}),
   activateTab:id=>browser.tabs.update(id,{active:true}),
   closeTab:id=>browser.tabs.remove(id),
@@ -54,4 +54,32 @@ export async function bindPageProof(adapter:Pick<BrowserAdapter,'bindDocument'>,
   if(doc.tabId===id&&reached.id===id&&reached.url===tab.url&&documentId&&(!known||known.documentId===documentId))
    return {tabId:id,url:tab.url,documentId};
  }catch{signal.throwIfAborted()}
+}
+
+
+// A login screen is only a reason to pause. Only the approved landing can resume execution.
+export function isSignInRedirect(destination:string,landed:string){
+ try{
+  const expected=new URL(destination),actual=new URL(landed);
+  return actual.protocol==='https:'&&!actual.username&&!actual.password&&(
+   (actual.origin===expected.origin&&/(?:^|\/)(?:login|log-in|signin|sign-in|authenticate)(?:\/|$)/i.test(actual.pathname))||
+   (expected.origin==='https://mail.google.com'&&actual.origin==='https://accounts.google.com')
+  );
+ }catch{return false}
+}
+/** A manual step can satisfy an existing landing predicate, never create a new
+ * destination. Waiting performs only tab reads and stops when the bound tab leaves. */
+export async function waitForTaskTabReturn(adapter:Pick<BrowserAdapter,'getTab'>,options:{
+ tabId:number;windowId:number;allowInactive:boolean;accept(url:string):boolean;signal:AbortSignal;
+},pause:()=>Promise<void>=()=>new Promise(resolve=>setTimeout(resolve,300))){
+ const {tabId,windowId,allowInactive,accept,signal}=options;
+ for(;;){
+  signal.throwIfAborted();
+  const tab=await adapter.getTab(tabId).catch(()=>undefined);
+  signal.throwIfAborted();
+  if(tab?.id!==tabId||tab.windowId!==windowId)return false;
+  if((tab.active||allowInactive)&&tab.status==='complete'&&!tab.pendingUrl&&tab.url&&accept(tab.url))
+   return true;
+  await pause();
+ }
 }

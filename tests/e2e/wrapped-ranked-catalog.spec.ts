@@ -1,3 +1,4 @@
+import {approveLink} from './review-destination';
 import {chromium,expect,test} from '@playwright/test';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -113,6 +114,7 @@ test('Run task opens only the fourth ranked article inside its enclosing viewpor
    await site.bringToFront();await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
   };
   await run();
+  await approveLink(panel,origin+'/article-4');
   await expect(site).toHaveURL(origin+'/article-4');
   await expect(panel.getByRole('status')).toContainText('Opened Verified article 4');
   const operations=await panel.evaluate(async()=>{
