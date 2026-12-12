@@ -146,7 +146,10 @@ test('BA-20/25: resolves page items, searches YouTube without autoplay and verif
   expect(await panel.evaluate(()=>(globalThis as any).itemRequests.length)).toBe(beforeNamed);
   await site.goto('https://example.com/catalog');
   await run('Open the hidden item');
-  await expect(panel.getByRole('status')).toContainText('No eligible visible item matched');
+  await expect(panel.getByRole('status')).toContainText('Which visible item should I use? Give its title or position.');
+  await expect(panel.getByRole('region',{name:'Website access review'})).toHaveCount(0);
+  await panel.getByLabel('Planner clarification').getByRole('button',{name:'Cancel task'}).evaluate((button:HTMLButtonElement)=>button.click());
+  await expect(command).toBeEnabled();
   await expect(site).toHaveURL('https://example.com/catalog');
   await site.goto('https://example.com/ambiguous');
   await run('Open the first item');
