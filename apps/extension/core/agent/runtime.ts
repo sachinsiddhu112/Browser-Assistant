@@ -47,6 +47,7 @@ const listOutput=(read:ListRead,expected:number)=>
  (read.titles.length===expected?'First '+expected+' verified items:':'Only '+read.titles.length+' of '+expected+' requested items could be verified:')+
  (read.titles.length?'\n\n'+read.titles.map((title,i)=>rankAt(read,i)+'. '+title).join('\n'):'');
 type Input={
+ reviewTabOperation?(operation:TabObjective['operation']):Promise<boolean>;
  signal:AbortSignal;goal:string;previous?:string;
  observe():Promise<AgentContext['observation']>;
  ready?(requirement:'draft'|'send_prompt',initial:AgentContext['observation']):Promise<AgentContext['observation']>;
@@ -596,7 +597,10 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   input.signal.throwIfAborted();
   const allCandidates=input.candidates(),candidates=state.candidatesFor(allCandidates);
   if(sectionCandidate&&!candidates.some(c=>c.id===sectionCandidate))return result('The section destination is no longer available.','INVALID_TARGET');
-  const projected=state.projection(observation,candidates,input.provider==='cloud');
+  let projected=state.projection(observation,candidates,input.provider==='cloud');
+  // A proposed tab action outside an existing graph must have its own trusted UI approval.
+  const canReviewTab=!!input.reviewTabOperation&&!state.required.length&&!input.modelObjectives&&!observation.mailbox&&!draftPending&&!sent;
+  if(canReviewTab&&!projected.availableActions.includes('tab'))projected={...projected,availableActions:[...projected.availableActions,'tab']};
   const taskState=sectionCandidate&&!projected.availableActions.includes('navigate')?{...projected,availableActions:[...projected.availableActions,'navigate' as const]}:projected;
   emit({action:'observe',stage:'observation',verification:'verified',eligibleControls:observation.elements.length,durationMs:elapsed(observeStarted)});
   if(state.active==='list_items'&&input.listOutcome){
@@ -849,7 +853,11 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   if(kind==='scroll'&&input.ordinalDiscovery&&(state.active==='open_link'||state.active==='play_media')&&!deterministic)
    return result('Only bounded local discovery may scroll for the requested item. Nothing was opened.','POLICY_BLOCKED');
   const tabStep=state.receipts.filter(r=>r.kind==='tab').length;
-  if(kind==='tab'&&(state.active!=='tab'||approvedTabSteps[tabStep]!==decision.operation)){
+  if(kind==='tab'&&canReviewTab){
+   if(tabStep>=8||!await input.reviewTabOperation!(decision.operation))return result('Tab action canceled. No further steps ran.','POLICY_BLOCKED');
+   input.signal.throwIfAborted();
+   approvedTabSteps.push(decision.operation);
+  }else if(kind==='tab'&&(state.active!=='tab'||approvedTabSteps[tabStep]!==decision.operation)){
    const code=approvedTabSteps.length&&tabStep>=approvedTabSteps.length?'OBJECTIVE_ALREADY_COMPLETE':'ACTION_UNAVAILABLE';
    if(!recover(kind,'validation',code,'That tab operation is not the next authorized operation. No extra tab action was taken.'))break;
    continue;
@@ -1060,7 +1068,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   }
   if(kind==='tab')emit({action:'tab',stage:'verification',verification:'verified',objectiveId:receipt.objectiveId,
    requestedCount:approvedTabSteps.length,verifiedCount:tabStep+1});
-  if(!state.current&&kind==='tab'){
+  if(!state.current&&kind==='tab'&&!canReviewTab){
    const count=approvedTabSteps.length;
    return result(decision.operation==='new'&&approvedTabSteps.every(op=>op==='new')&&count>1?
     'Opened '+count+' new tabs':outcome.summary);

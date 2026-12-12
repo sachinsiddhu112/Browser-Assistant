@@ -1,3 +1,4 @@
+import {approveLink} from './review-destination';
 import {chromium,expect,test} from '@playwright/test';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -74,6 +75,7 @@ test('Run task opens one reviewed next catalog page, then only its verified item
   await expect(site).toHaveURL(origin+'/catalog');
   expect(await receipts()).toMatchObject([{operation:'navigate',phase:'not_dispatched'}]);
   await request();await approve();
+  await approveLink(panel,origin+'/fault-guide');
   await expect(site).toHaveURL(origin+'/fault-guide');
   await expect(panel.locator('.task-outcome summary')).toContainText('completed (1/1 verified)');
   expect(await receipts()).toMatchObject([

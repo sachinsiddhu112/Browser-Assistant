@@ -402,7 +402,7 @@ test('approved navigation resumes after the same tab returns from a manual sign-
   let visits=0;
   await source.route('https://example.org/**',route=>{
    const path=new URL(route.request().url()).pathname;
-   if(path==='/welcome'&&++visits===1)return route.fulfill({status:302,headers:{location:'/login'}});
+   if(path==='/welcome'&&++visits===1)return route.fulfill({contentType:'text/html',body:'<script>location.replace("/login")</script>'});
    return route.fulfill({contentType:'text/html',body:path==='/login'?
     '<main><a href="/welcome">Complete fixture sign-in</a></main>':'<main>Approved destination</main>'});
   });
@@ -423,7 +423,7 @@ test('approved navigation resumes after the same tab returns from a manual sign-
   await approval.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
   await expect(source).toHaveURL('https://example.org/login');
   await expect(panel.locator('.result-message')).toContainText('Finish signing in');
-  await source.getByRole('link',{name:'Complete fixture sign-in'}).click();
+  await source.getByRole('link',{name:'Complete fixture sign-in'}).click({timeout:5000});
   await expect(source).toHaveURL(destination);
   await expect(panel.locator('.result-message')).toContainText('Opened the approved destination');
   expect(visits).toBe(2);

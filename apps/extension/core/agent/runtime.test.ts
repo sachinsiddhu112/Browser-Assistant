@@ -1297,3 +1297,12 @@ it('feeds a verified background search back to the planner without repeating it'
   history:[expect.objectContaining({kind:'search',status:'verified'})],
  }),expect.anything(),expect.anything());
 });
+it.each([true,false])('requests approval before an inferred tab operation and resumes only on approval (%s)',async approved=>{
+ const {input}=fixture([{kind:'tab',operation:'unmute'},{kind:'finish',status:'done',message:'Audio restored.'}]);
+ const reviewTabOperation=vi.fn(async()=>approved);
+ const result=await runBrowserAgent({...input,goal:'Bring the sound back',reviewTabOperation});
+ expect(reviewTabOperation).toHaveBeenCalledExactlyOnceWith('unmute');
+ expect(input.tools.tab).toHaveBeenCalledTimes(approved?1:0);
+ expect(input.decide).toHaveBeenCalledTimes(approved?2:1);
+ expect(result.message).toContain(approved?'Audio restored':'canceled');
+});

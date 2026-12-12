@@ -417,6 +417,7 @@ test('a verified public section feeds only the user-supplied topic to YouTube',a
   await panel.getByRole('textbox',{name:'Command'}).fill('Summarize the section about useEffect in two points; then search YouTube for tutorials about that section in this tab');
   await site.bringToFront();
   await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  await approveSearch(panel,'https://www.youtube.com/results?search_query=useEffect%20tutorials');
   await expect(panel.locator('.result-message')).toContainText('YouTube search results opened.');
   await expect(site).toHaveURL('https://www.youtube.com/results?search_query=useEffect%20tutorials');
   await expect(panel.locator('.task-outcome summary')).toContainText('completed (2/2 verified)');
@@ -489,7 +490,7 @@ for(const mode of ['named','bridged','derived','google'] as const)test({
    await expect(review).toContainText(query);
    expect(queries).toEqual([]);
    await review.getByRole('button',{name:'Search this website once'}).evaluate((button:HTMLButtonElement)=>button.click());
-  }
+  }else await approveSearch(panel,destinationUrl);
   await expect(destination).toHaveURL(destinationUrl);
   await expect(panel.locator('.task-outcome summary')).toContainText(bridged?'completed (5/5 verified)':'completed (3/3 verified)');
   if(bridged){

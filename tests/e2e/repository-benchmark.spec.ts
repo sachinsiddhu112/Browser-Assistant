@@ -1,3 +1,4 @@
+import {approveSearch} from './review-destination';
 import {measureCommand} from './command-metrics';
 import {chromium,expect,test} from '@playwright/test';
 import {mkdtemp,rm} from 'node:fs/promises';
@@ -53,6 +54,7 @@ for(const tied of [false,true])test('BA-10: compares rendered repository evidenc
   await result.goto(await panel.evaluate(()=>(globalThis as any).repoFixture.home));
   await panel.evaluate(()=>(globalThis as any).repoFixture.release());
   const expectedSearch='https://github.com/search?type=repositories&q=NestJS%20is%3Apublic';
+  await approveSearch(panel,expectedSearch);
   await expect(result).toHaveURL(expectedSearch);
   if(tied){
    await expect(panel.locator('.task-outcome summary')).toContainText('partially completed (2/4 verified)');

@@ -182,6 +182,8 @@ test('extension local navigation and scrolling',async()=>{
   await run('Does this page contain a link to YouTube?');
   await expect(panel.getByRole('status')).toContainText('Waiting for your reply');
   expect(context.pages()).toHaveLength(originalTabCount);
+  await panel.getByRole('button',{name:'Cancel task'}).evaluate((b:HTMLButtonElement)=>b.click());
+  await expect(panel.getByRole('button',{name:'Run task'})).toBeEnabled();
   const semantic=await openVideoPage('Could you pop YouTube into its own tab?');
   await expect(semantic).toHaveURL('https://www.youtube.com/');
   await expect(site).toHaveURL('https://example.com/');
@@ -465,7 +467,9 @@ test('compound site command opens a separate tab, then reads the verified destin
   await expect(panel.getByRole('region',{name:'Website access review'})).toContainText('https://example.com/redirect');
   await panel.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
   await expect(source).toHaveURL('https://example.com/login');
-  await expect(panel.getByRole('status')).toContainText('Could not verify the destination');
+  await expect(panel.getByRole('status')).toContainText('Finish signing in');
+  await panel.getByRole('button',{name:'Stop task'}).evaluate((b:HTMLButtonElement)=>b.click());
+  await expect(source).toHaveURL('https://example.com/login');
 
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });

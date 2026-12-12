@@ -1,3 +1,4 @@
+import {approveLink} from './review-destination';
 import {chromium,expect,test} from '@playwright/test';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -45,6 +46,7 @@ test('local semantic ordinal binds exactly one reviewed live rank and rejects mo
   const readCalls=()=>panel.evaluate(()=>(globalThis as any).ordinalModelFixture.calls as unknown[]);
   // A fully understood deterministic command bypasses the model.
   await run('Open the second item in this tab');
+  await approveLink(panel,'https://example.com/guide-2');
   await expect(page).toHaveURL('https://example.com/guide-2');
   await expect(panel.getByRole('status')).toContainText('Opened Beta guide');
   expect(await readCalls()).toEqual([]);

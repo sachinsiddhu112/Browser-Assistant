@@ -603,7 +603,12 @@ function Workspace({usage,onUsage}:{usage:CloudUsage;onUsage:(value:CloudUsage|n
     selectSite:(name,placement,onLookupDispatched)=>withApproval(()=>chooseSiteForPlan(name,placement,signal,onLookupDispatched,past?.id,chatTurn.current)),
     selectItem:items=>withApproval(()=>pickItem(items,signal)),
     waitForHuman:work=>withApproval(work),
-    clarify:question=>withApproval(()=>requestPlannerAnswer(question,signal)),
+    clarify:question=>withApproval(async()=>{
+     if(!window.incognito&&!privateInferenceIntent(goal)&&!privateInferenceIntent(question))
+      await noteChat({kind:'question',result:question.slice(0,600)});
+     signal.throwIfAborted();
+     return requestPlannerAnswer(question,signal);
+    }),
     reviewSite:(site,permission,remember,discover)=>withApproval(()=>reviewPlanSite(site,permission,signal,remember,discover)),
     reviewDraft:draft=>withApproval(()=>approveComposer(draft,signal)),
      reviewCloudSummary:(preview,checkSignal)=>withApproval(async()=>await approveComposer({...preview,label:'Exact excerpt to be sent to the cloud AI provider',operation:'cloud_summary'},checkSignal)===true),
@@ -801,14 +806,14 @@ function Workspace({usage,onUsage}:{usage:CloudUsage;onUsage:(value:CloudUsage|n
  const changeCommand=(value:string)=>{mailReviewGate.current=undefined;setMailAnswer(null);setIntentQuestion('');setCommand(value);research.clear();application.clear();setSiteReview(null);setSiteChoices(null);setDraftNotice('');setError('')};
  const savedQuestion=chat?.turns.at(-1)?.note;
  const question=intentQuestion||(!session&&savedQuestion?.kind==='question'?savedQuestion.result:'');
- const phase=(siteReview||siteChoices||itemChoices||referenceChoices||composerReview)?'waiting-confirmation':guiding&&!running?'thinking':question?'needs-input':mailAnswer?'answered':session?.phase??'idle';
+ const phase=plannerQuestion?'needs-input':(siteReview||siteChoices||itemChoices||referenceChoices||composerReview)?'waiting-confirmation':guiding&&!running?'thinking':question?'needs-input':mailAnswer?'answered':session?.phase??'idle';
  const resultState=phase==='waiting-confirmation'?'Review needed':phase==='needs-input'?'Waiting for your reply':
   phase==='thinking'?'Working on it':phase==='acting'?'Running task':phase==='cancelled'?'Stopped':
   error||phase==='error'||taskOutcome?.status==='failed'?'Couldn’t finish':
   taskOutcome?.status==='uncertain'?'Needs verification':taskOutcome?.status==='partially_completed'?'Partly complete':
   session?.phase==='success'||phase==='answered'?'Done':'Ready';
  const savedResult=(!session&&savedQuestion?.kind==='result'&&savedQuestion.result!=='A private inbox result was shown locally.')?savedQuestion.result:undefined;
- const result=(siteReview||siteChoices)?'Review the destination below.':guiding&&!running?(agentProgress||'Planning or verifying browser steps…'):question||(mailAnswer?.text??session?.message??savedResult??'Your result will appear here.');
+ const result=plannerQuestion?plannerQuestion:(siteReview||siteChoices)?'Review the destination below.':guiding&&!running?(agentProgress||'Planning or verifying browser steps…'):question||(mailAnswer?.text??session?.message??savedResult??'Your result will appear here.');
  return <main className="panel">
   <AccountHeader signedIn headerAction={
    <button type="button" className="header-settings" aria-controls="assistant-configuration" aria-expanded={configurationOpen}
@@ -858,7 +863,7 @@ function Workspace({usage,onUsage}:{usage:CloudUsage;onUsage:(value:CloudUsage|n
 
   <aside className="card privacy-note" aria-label="Privacy note" hidden={noticeHidden}>
    <Icon name="shield"/>
-   <p>If on-device AI is unavailable, the assistant may send your command, basic control types, and eligible website origins to its online planner. Keep commands non-confidential.</p>
+   <p>If on-device AI is unavailable, the assistant may send your command, basic control types, and eligible website origins to its online planner, not page text or form values. Keep commands non-confidential.</p>
    <button className="quiet" type="button" onClick={()=>setNoticeHidden(true)} aria-label="Hide privacy note">Hide</button>
   </aside>
 

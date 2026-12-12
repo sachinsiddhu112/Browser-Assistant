@@ -1298,6 +1298,9 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
    const destination='https://github.com/search?type=repositories&q='+encodeURIComponent(searchQuery);
    await assertSiteAccess(destination);
    signal.throwIfAborted();
+   if(await options.reviewDraft({origin:destination,label:'Search public repositories',text:searchQuery,operation:'short_command'})!==true)
+    return status('Repository search canceled.','blocked');
+   await same();await assertSiteAccess(destination);signal.throwIfAborted();
    repoQuery=searchQuery;landing.proof=undefined;
    try{
     const opened=await adapter.navigateTab(tab.id,destination);
@@ -2753,6 +2756,15 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     return settings.mode==='automatic'&&settings.scope==='per-tab';
    };
    const result=await runBrowserAgent({
+    reviewTabOperation:protectsInference?undefined:async operation=>{
+     const current=await same();
+     if(privateSurface()||operation==='back')return false;
+     const origin=current.url?.startsWith('https:')?new URL(current.url).origin:'Browser tab';
+     const label=operation.replaceAll('_',' ')+' ('+(backgroundTaskTab===undefined?'active':'background')+' tab)';
+     if(await options.reviewDraft({operation:'short_command',origin,label,text:''})!==true)return false;
+     await same();
+     return true;
+    },
     signal,goal,taskId,navigationTargets,tabObjective:tabCapability,modelObjectives:inferred,initialSequence:resumed?.previousActionId,
     preparePlayback:async(d,dispatch)=>{
       playbackPreparation=undefined;
@@ -3914,7 +3926,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       if(!await recheckItem(item,tab,d.observation))return status('The visible items changed. Re-run the request.','blocked');
       const place=(focus?.authority.kind==='item'||focus?.authority.kind==='named_item')&&contextualItem===item.id?focus.authority.placement:
        searchScope?.result?.action==='open'&&contextualItem===item.id?searchScope.result.placement:
-       historicalNamed&&contextualItem===item.id?historicalNamed.placement:d.placement;
+       historicalNamed&&contextualItem===item.id?historicalNamed.placement:directDestination?.follow?d.placement:requestedTab(goal,d.placement);
       const site=parseSiteIntent('Open '+item.url+' in '+(place==='current'?'the same':'a new')+' tab');
       if(!site||publicResearchUrl(item.url)!==item.url)return status('The link is not a supported public destination.','blocked');
       await assertSiteAccess(site.url);
@@ -4202,7 +4214,8 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       try{
        if(d.operation==='new'){
         dispatched=true;
-        const next=await adapter.createTab(windowId,'about:blank');
+        const next=await adapter.createTab(windowId,'about:blank',backgroundTaskTab===undefined);
+        if(backgroundTaskTab!==undefined&&next.id!==undefined&&next.id!==tab.id)backgroundTaskTab=next.id;
         // Reconcile this exact returned tab ID; never create a replacement.
         if(next.id===undefined||next.id===tab.id)return status('Could not verify a distinct new tab.','uncertain');
         for(let attempt=0;attempt<4;attempt++){
@@ -4234,11 +4247,14 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
         if(!await valid()||!pin(await neighbor())||!pin(await adapter.getTab(nextId)))return changed();
         await same();signal.throwIfAborted();
         dispatched=true;
-        try{await adapter.activateTab(nextId)}catch{signal.throwIfAborted()}
+        if(backgroundTaskTab!==undefined){
+         if(next.active)return status('The next tab is your active tab. No background action was run there.','blocked');
+         backgroundTaskTab=nextId;
+        }else try{await adapter.activateTab(nextId)}catch{signal.throwIfAborted()}
         const actual=await active();
         if(actual.id!==nextId||actual.url!==next.url||!pin(await adapter.getTab(nextId)))return uncertain();
         expected=actual;
-        return {...status(d.operation==='next'?'Switched to the next tab':'Switched to the previous tab'),browserTabId:nextId};
+        return {...status(backgroundTaskTab!==undefined?'Continued on the neighboring background tab.':d.operation==='next'?'Switched to the next tab':'Switched to the previous tab'),browserTabId:nextId};
        }else if(d.operation==='back'){
         return status('The prior destination cannot be checked before Chrome opens it. Use Chrome’s Back button.','blocked');
        }else if(d.operation==='mute'||d.operation==='unmute'){
