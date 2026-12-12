@@ -38,6 +38,30 @@ describe('dynamic browser preview',()=>{
   expect(input.tools.send_prompt).toHaveBeenCalledTimes(1);
   expect(input.decide).toHaveBeenCalledTimes(4);
  });
+ it('keeps verified actions when the user clarifies in the same running task',async()=>{
+  const {input}=fixture([]);
+  let step=0,observations=0;
+  const clarify=vi.fn(async()=> 'Use the public release notes');
+  const result=await runBrowserAgent({...input,goal:'Open the website and draft a question',clarify,
+   observe:async()=>({...observation,id:'o'+ ++observations}),
+   decide:async ctx=>{
+    switch(++step){
+     case 1:return {kind:'navigate',candidate:'site-1'};
+     case 2:return {kind:'ask',message:'Which source should I use?'};
+     case 3:
+      expect(ctx.goal).toBe('Open the website and draft a question');
+      expect(ctx.clarification).toBe('Use the public release notes');
+      expect(ctx.history).toContainEqual(expect.objectContaining({kind:'navigate',status:'verified'}));
+      return {kind:'draft',observation:ctx.observation.id,element:'e1',text:'Where are the release notes?'};
+     default:return {kind:'finish',status:'done',message:'Draft ready.'};
+    }
+   }});
+  expect(result.message).toContain('Draft verified');
+  expect(clarify).toHaveBeenCalledOnce();
+  expect(input.tools.navigate).toHaveBeenCalledOnce();
+  expect(input.tools.draft).toHaveBeenCalledOnce();
+  expect(observations).toBeGreaterThanOrEqual(3);
+ });
  it('returns a private result directly without exposing inbox data to the model or checkpoint',async()=>{
   const {input}=fixture([{kind:'mail_find',query:'Itron',scope:'applications'}]);
   const result=await runBrowserAgent({...input,goal:'Find Itron application emails',observe:async()=>({...observation,mailbox:true}),tools:{...input.tools,mail_find:async()=>({status:'verified',summary:'Local lookup',privateResult:'Example private inbox row'})}});
@@ -1254,4 +1278,31 @@ it('settles a reserved action as not dispatched if its typed resource changes du
  expect(input.decide).not.toHaveBeenCalled();
  expect(result).toMatchObject({outcome:{status:'partially_completed',verified:1}});
  expect(events.slice(-2).map(e=>e.phase)).toEqual(['dispatching','not_dispatched']);
+});
+
+it('answers a stable question in one planner call without claiming a browser action',async()=>{
+ const {input}=fixture([{kind:'finish',status:'answer',message:'New Delhi.'}]);
+ const result=await runBrowserAgent({...input,goal:'What is the capital of India?'});
+ expect(result.message).toBe('New Delhi.');
+ expect(input.decide).toHaveBeenCalledOnce();
+ expect(input.tools.navigate).not.toHaveBeenCalled();
+});
+it('feeds a verified background search back to the planner without repeating it',async()=>{
+ const {input}=fixture([{kind:'search',text:'agents-kart',placement:'background'},
+  {kind:'finish',status:'done',message:'Results opened.'}]);
+ const result=await runBrowserAgent({...input,goal:'Look up agents-kart in the background'});
+ expect(result.message).toBe('Results opened.');
+ expect(input.tools.search).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({placement:'background'}));
+ expect(input.decide).toHaveBeenLastCalledWith(expect.objectContaining({
+  history:[expect.objectContaining({kind:'search',status:'verified'})],
+ }),expect.anything(),expect.anything());
+});
+it.each([true,false])('requests approval before an inferred tab operation and resumes only on approval (%s)',async approved=>{
+ const {input}=fixture([{kind:'tab',operation:'unmute'},{kind:'finish',status:'done',message:'Audio restored.'}]);
+ const reviewTabOperation=vi.fn(async()=>approved);
+ const result=await runBrowserAgent({...input,goal:'Bring the sound back',reviewTabOperation});
+ expect(reviewTabOperation).toHaveBeenCalledExactlyOnceWith('unmute');
+ expect(input.tools.tab).toHaveBeenCalledTimes(approved?1:0);
+ expect(input.decide).toHaveBeenCalledTimes(approved?2:1);
+ expect(result.message).toContain(approved?'Audio restored':'canceled');
 });

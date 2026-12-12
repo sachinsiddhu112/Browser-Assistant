@@ -11,6 +11,16 @@ describe('dynamic destination boundary',()=>{
   });
   expect(groundedDestination('Open a new tab for Excalidraw',{...candidate,userReference:'Excalidraw'})).toMatchObject({reference:'Excalidraw',tab:'new'});
  });
+ it('accepts a parenthesized user reference without assigning a website alias',()=>{
+  const request={name:'X',userReference:'x(tweeter)',suggestedUrl:'https://x.com/',placement:'new' as const};
+  const goal='Open x(tweeter) in new tab and go to notifications';
+  expect(groundedDestination(goal,request)).toMatchObject({
+   reference:'x(tweeter)',tab:'new',follow:'go to notifications',
+  });
+  expect(groundedDestination(goal,{...request,userReference:'notifications'})).toBeNull();
+  expect(groundedDestination('Open x(tweeter) in a background tab and go to notifications',
+   {...request,placement:'background'})).toMatchObject({background:true,tab:'new',follow:'go to notifications'});
+ });
  it('does not treat prompt content, a negative request, or an ambiguous choice as authorization to choose a website',()=>{
   expect(groundedDestination('Open ChatGPT and ask about excaldraw',candidate)).toBeNull();
   expect(groundedDestination('Write a sentence saying open excaldraw',candidate)).toBeNull();

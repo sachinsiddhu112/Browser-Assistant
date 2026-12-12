@@ -1,6 +1,7 @@
 import {plannerHeaders} from '../cloud-account';
 import {AgentDecisionError,agentActionKinds,agentTaskObjectives,agentContinuityStatuses,agentContinuityReferences,agentContinuityOutcomeKinds,agentContinuityOutcomeStatuses,agentContinuityTurnKinds,agentContinuityCollections,type AgentContinuity,bindAgentDecision,objectRecord,parseAgentDecision,parseDynamicAgentDecision,plannerErrorStages,plannerRecoveryCodes,plannerValidationRules,type AgentContext,type PlannerErrorStage,type PlannerValidationRule} from '@browser-assistant/shared';
 import {assertOriginAllowed} from '../blocked-origins';
+import {privateInferenceIntent} from './data-policy';
 import {maskCloudText} from '../cloud-client';
 import {PLANNER_ORIGIN} from '../cloud-config';
 import {PlannerFailure,safeCorrelation,type PlannerCode,type PlannerResponseMetadata} from './diagnostics';
@@ -93,7 +94,7 @@ export function projectCloudAgent(context:AgentContext){
    objective:context.taskState.objective,phase:context.taskState.phase,readiness:context.taskState.readiness,
    availableActions:context.taskState.availableActions.filter(kind=>kind!=='resolve'),
    completedActions:[...new Set((context.taskState.completedActions??[]).map(kind=>kind==='resolve'?'resolve_site':kind))],
-  }}:{}),goal:maskCloudText(context.goal),...(continuity?{continuity}:{}),...(publicSearch?{publicSearch}:{}),
+  }}:{}),goal:maskCloudText(context.goal),...(context.clarification&&!privateInferenceIntent(context.clarification)&&maskCloudText(context.clarification)===context.clarification?{clarification:context.clarification}:{}),...(context.tabs?.length?{tabs:context.tabs}:{}),...(continuity?{continuity}:{}),...(publicSearch?{publicSearch}:{}),
   observation:{id:cloudId,canSend:context.observation.canSend===true,elements:sourceElements.map(({id,kind,purpose})=>({id:allIds.get(id)!,kind,purpose:purpose??null})),
    ...(items.length?{items:items.map(({id,kind,position,groupId,collection})=>({id:allIds.get(id)!,kind,position,groupId:groups.get(groupId)!,collection}))}:{}),
    ...(resolved&&items.some(item=>item.id===resolved)?{resolvedItem:allIds.get(resolved)!}:{})},
@@ -135,7 +136,7 @@ export async function decideWithCloud(context:AgentContext,signal:AbortSignal,ob
  const request=async(input:unknown)=>{
   const body=JSON.stringify(input);
   requestStarted?.(new TextEncoder().encode(body).byteLength);
-  return fetch(PLANNER_ORIGIN+'/planner/next',{method:'POST',headers:await plannerHeaders(),
+  return fetch(PLANNER_ORIGIN+'/planner/next',{method:'POST',headers:await plannerHeaders(signal),
    cache:'no-store',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',signal:AbortSignal.any([signal,timeout]),body});
  };
  let response:Response;
@@ -180,7 +181,7 @@ export async function proposeCloudObjectives(input:import('@browser-assistant/sh
  const payload=JSON.stringify(parseObjectivePlanInput(input));
  requestStarted?.(new TextEncoder().encode(payload).byteLength);
  const response=await fetch(PLANNER_ORIGIN+'/planner/next',{
-  method:'POST',headers:await plannerHeaders(),cache:'no-store',
+  method:'POST',headers:await plannerHeaders(signal),cache:'no-store',
   credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',
   body:payload,signal:AbortSignal.any([signal,AbortSignal.timeout(12_000)]),
  });

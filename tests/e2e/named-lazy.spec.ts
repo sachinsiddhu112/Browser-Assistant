@@ -1,3 +1,4 @@
+import {approveLink} from './review-destination';
 import {chromium,expect,test} from '@playwright/test';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -39,6 +40,7 @@ for(const nested of [false,true])test('named discovery includes lazy appended li
    await page.bringToFront();await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
   };
   await run('stable');
+  await approveLink(panel,'https://example.com/target');
   await expect(page).toHaveURL('https://example.com/target');
   await expect(panel.locator('.task-outcome summary')).toContainText('completed (1/1 verified)');
   await run('drift');

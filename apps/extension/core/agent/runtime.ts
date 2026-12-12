@@ -47,6 +47,7 @@ const listOutput=(read:ListRead,expected:number)=>
  (read.titles.length===expected?'First '+expected+' verified items:':'Only '+read.titles.length+' of '+expected+' requested items could be verified:')+
  (read.titles.length?'\n\n'+read.titles.map((title,i)=>rankAt(read,i)+'. '+title).join('\n'):'');
 type Input={
+ reviewTabOperation?(operation:TabObjective['operation']):Promise<boolean>;
  signal:AbortSignal;goal:string;previous?:string;
  observe():Promise<AgentContext['observation']>;
  ready?(requirement:'draft'|'send_prompt',initial:AgentContext['observation']):Promise<AgentContext['observation']>;
@@ -88,6 +89,7 @@ type Input={
  navigationTargets?:readonly string[];
  candidates():AgentContext['candidates'];
  decide(context:AgentContext,signal:AbortSignal,reason:InferenceReason):Promise<AgentDecision>;
+ clarify?(question:string):Promise<string|undefined>;
  preparePlayback?(decision:Extract<AgentDecision,{kind:'play_media'}>,dispatch:(effect:()=>Promise<AuxiliaryDispatch>)=>Promise<AuxiliaryDispatch>):Promise<Outcome|undefined>;
  prepareZoom?(decision:Extract<AgentDecision,{kind:'tab'}>,dispatch:(effect:()=>Promise<AuxiliaryDispatch>)=>Promise<AuxiliaryDispatch>):Promise<Outcome|undefined>;
  tools:ToolHandlers;
@@ -488,6 +490,17 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   };
   return {...initial,correctOutcome};
  }
+ let clarification:string|undefined;
+ let clarificationCount=0;
+ const clarifyTask=async(question:string)=>{
+  if(!input.clarify||clarificationCount>=2)return false;
+  clarificationCount++;
+  const answer=await input.clarify(question);
+  input.signal.throwIfAborted();
+  if(!answer?.trim())return false;
+  clarification=answer.trim().slice(0,300);
+  return true;
+ };
  let nextRecovery:AgentContext['recovery'], lastFailure:string|undefined, terminalCode:Diagnostic['code'];
  const recover=(action:Diagnostic['action'],stage:Diagnostic['stage'],code:NonNullable<Diagnostic['code']>,
    summary:string,retryable=true,error?:PlannerFailure)=>{
@@ -584,7 +597,10 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   input.signal.throwIfAborted();
   const allCandidates=input.candidates(),candidates=state.candidatesFor(allCandidates);
   if(sectionCandidate&&!candidates.some(c=>c.id===sectionCandidate))return result('The section destination is no longer available.','INVALID_TARGET');
-  const projected=state.projection(observation,candidates,input.provider==='cloud');
+  let projected=state.projection(observation,candidates,input.provider==='cloud');
+  // A proposed tab action outside an existing graph must have its own trusted UI approval.
+  const canReviewTab=!!input.reviewTabOperation&&!state.required.length&&!input.modelObjectives&&!observation.mailbox&&!draftPending&&!sent;
+  if(canReviewTab&&!projected.availableActions.includes('tab'))projected={...projected,availableActions:[...projected.availableActions,'tab']};
   const taskState=sectionCandidate&&!projected.availableActions.includes('navigate')?{...projected,availableActions:[...projected.availableActions,'navigate' as const]}:projected;
   emit({action:'observe',stage:'observation',verification:'verified',eligibleControls:observation.elements.length,durationMs:elapsed(observeStarted)});
   if(state.active==='list_items'&&input.listOutcome){
@@ -755,7 +771,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   let decision:AgentDecision,inferenceReason:InferenceReason|undefined;
   const plannerStarted=performance.now();
   try{
-   const context={goal:input.goal,observation,candidates,history:history.slice(-6),previous:input.previous,draftPending,recovery:nextRecovery,taskState};
+   const context={goal:input.goal,observation,candidates,history:history.slice(-6),previous:input.previous,draftPending,recovery:nextRecovery,taskState,...(clarification?{clarification}:{})};
    const nextTab=approvedTabSteps[state.receipts.filter(r=>r.kind==='tab').length];
    const authority=activeBound?.authority;
    const search=authority?.kind==='search'?authority:!input.modelObjectives?.length?input.authorizedSearch:undefined;
@@ -796,6 +812,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   if(sent&&decision.kind!=='finish'&&decision.kind!=='wait')return result('Prompt submission verified. No further action ran.');
   if(decision.kind==='ask'){
    if(/\?\s*$/.test(decision.message)&&!/^\s*(?:(?:please|can you|could you|would you)\s+)*(?:write|draft|compose|generate|create|tell me|explain|summari[sz]e)\b/i.test(decision.message)){
+    if(await clarifyTask(decision.message))continue;
     state.complete('partial');
     emit({action:'ask',stage:'completion',verification:'stopped',terminalReason:'partial',durationMs:elapsed(startedAt)});
     const objective=state.current;
@@ -806,6 +823,11 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
    continue;
   }
   if(decision.kind==='finish'){
+   if(decision.status==='answer'){
+    if(!state.current&&!state.receipts.length&&!draftPending&&!sent&&decision.message.length<=300)
+     return result(decision.message);
+    return result(state.partial()??'I couldn’t verify the requested work.','OUTCOME_UNVERIFIED');
+   }
    if(lastDraftStale)
     return result('The editable field changed. No text was entered into the replacement.','STALE_TARGET');
    const partial=state.partial();
@@ -831,7 +853,11 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   if(kind==='scroll'&&input.ordinalDiscovery&&(state.active==='open_link'||state.active==='play_media')&&!deterministic)
    return result('Only bounded local discovery may scroll for the requested item. Nothing was opened.','POLICY_BLOCKED');
   const tabStep=state.receipts.filter(r=>r.kind==='tab').length;
-  if(kind==='tab'&&(state.active!=='tab'||approvedTabSteps[tabStep]!==decision.operation)){
+  if(kind==='tab'&&canReviewTab){
+   if(tabStep>=8||!await input.reviewTabOperation!(decision.operation))return result('Tab action canceled. No further steps ran.','POLICY_BLOCKED');
+   input.signal.throwIfAborted();
+   approvedTabSteps.push(decision.operation);
+  }else if(kind==='tab'&&(state.active!=='tab'||approvedTabSteps[tabStep]!==decision.operation)){
    const code=approvedTabSteps.length&&tabStep>=approvedTabSteps.length?'OBJECTIVE_ALREADY_COMPLETE':'ACTION_UNAVAILABLE';
    if(!recover(kind,'validation',code,'That tab operation is not the next authorized operation. No extra tab action was taken.'))break;
    continue;
@@ -1008,6 +1034,11 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   if(!verified){
    await journalPhase(outcome.status==='uncertain'?'uncertain':'not_dispatched');
    await input.checkpoint({history,inFlight:outcome.status==='uncertain'});
+   if(outcome.status==='blocked'&&outcome.question){
+    if(await clarifyTask(outcome.question))continue;
+    state.complete('partial');
+    return {kind:'question' as const,message:outcome.question};
+   }
    if(kind==='send_prompt'&&outcome.status==='uncertain')return reconcileSend(outcome.summary,observation.id);
    if(decision.kind==='navigate'&&outcome.status==='blocked'&&outcome.code==='NAVIGATION_NOT_DISPATCHED')
     return offerNavigationCorrection(outcome,decision.candidate);
@@ -1037,7 +1068,7 @@ export async function runBrowserAgent(input:Input):Promise<AgentRunResult>{
   }
   if(kind==='tab')emit({action:'tab',stage:'verification',verification:'verified',objectiveId:receipt.objectiveId,
    requestedCount:approvedTabSteps.length,verifiedCount:tabStep+1});
-  if(!state.current&&kind==='tab'){
+  if(!state.current&&kind==='tab'&&!canReviewTab){
    const count=approvedTabSteps.length;
    return result(decision.operation==='new'&&approvedTabSteps.every(op=>op==='new')&&count>1?
     'Opened '+count+' new tabs':outcome.summary);

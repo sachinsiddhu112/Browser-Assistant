@@ -1,3 +1,4 @@
+import {approveLink} from './review-destination';
 import {chromium,expect,test} from '@playwright/test';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -31,10 +32,12 @@ test('returns to the retained ordinary public source tab and selects the request
   };
   const newTab=context.waitForEvent('page');
   await run(source,'Open the first item on this page in a new tab');
+  await approveLink(panel,'https://example.com/first');
   const item=await newTab;
   await expect(item).toHaveURL('https://example.com/first');
   await expect(panel.locator('.result-message')).toContainText('Opened First article');
   await run(item,'Return to the previous page and open the second item');
+  await approveLink(panel,'https://example.com/second');
   await expect(source).toHaveURL('https://example.com/second');
   await expect(panel.locator('.result-message')).toContainText('Opened Second article');
   await expect(item).toHaveURL('https://example.com/first');
@@ -44,6 +47,7 @@ test('returns to the retained ordinary public source tab and selects the request
   await source.goto('https://example.com/catalog');
   const another=context.waitForEvent('page');
   await run(source,'Open the first item on this page in a new tab');
+  await approveLink(panel,'https://example.com/first');
   const laterItem=await another;
   await expect(laterItem).toHaveURL('https://example.com/first');
   await expect(panel.locator('.result-message')).toContainText('Opened First article');
@@ -132,6 +136,7 @@ for(const changed of [false,true])test('reviewed same-tab catalog return '+(chan
    await source.bringToFront();await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
   };
   await submit('Open the first item on this page in this tab');
+  await approveLink(panel,'https://example.com/first');
   await expect(source).toHaveURL('https://example.com/first');
   await expect(panel.locator('.result-message')).toContainText('Opened First article');
   const stored=await worker.evaluate(async()=>{
@@ -154,6 +159,7 @@ for(const changed of [false,true])test('reviewed same-tab catalog return '+(chan
    await expect(source).toHaveURL('https://example.com/catalog');
    expect(committed).toEqual(['/catalog','/first','/catalog']);
   }else{
+   await approveLink(panel,'https://example.com/third');
    await expect(source).toHaveURL('https://example.com/third');
    await expect(panel.locator('.result-message')).toContainText('Opened Third article');
    expect(committed).toEqual(['/catalog','/first','/catalog','/third']);

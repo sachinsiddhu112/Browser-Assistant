@@ -95,7 +95,7 @@ function fixture({changeSection=false,changeActiveSection=false,displace=false,w
   activateTab:unused,closeTab:unused,getZoom:async()=>zoom,getZoomSettings:async()=>({mode:'automatic',scope:'per-tab'}),setZoom,enablePerTabZoom,
  };
  const task=(goal:string)=>runChromeAgent({adapter,goal,windowId:8,signal:new AbortController().signal,
-  selectSite:unused,selectItem:unused,reviewSite:unused,reviewDraft:derivedReview?reviewDerived:unused,startResearch:unused,startApplication:unused,startYouTube:unused,
+  selectSite:unused,selectItem:unused,reviewSite:unused,reviewDraft:reviewDerived,startResearch:unused,startApplication:unused,startYouTube:unused,
   progress:()=>{},reviewCloudObjectives:readReview?review:undefined,
  });
  return {task,prompts,external,review,reviewDerived,reviewedReadGoal,createTab,navigateTab,setMuted,setZoom,get};
@@ -168,6 +168,15 @@ describe('public objective compositions run through the Chrome agent',()=>{
   else expect(f.navigateTab).toHaveBeenCalledExactlyOnceWith(1,'https://www.youtube.com/results?search_query=Storage%20limits%20tutorials');
   expect(f.createTab).not.toHaveBeenCalled();
   expect(f.external).not.toHaveBeenCalled();
+ });
+ it('reviews the exact destination and stops the entire chain on refusal',async()=>{
+  const f=fixture({derivedReview:'cancel'});
+  await f.task(reflow);
+  expect(f.reviewDerived).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+   origin:'https://www.google.com/search?q=compiler%20design',text:'compiler design',operation:'short_command',
+  }));
+  expect(f.navigateTab).not.toHaveBeenCalled();
+  expect(f.setMuted).not.toHaveBeenCalled();
  });
  it('executes one bounded mixed plan through typed observations instead of a second planner',async()=>{
   const f=fixture();

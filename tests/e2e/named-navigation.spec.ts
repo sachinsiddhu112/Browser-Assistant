@@ -1,3 +1,4 @@
+import {approveLink} from './review-destination';
 import {measureCommand} from './command-metrics';
 import {stubAgentPlan} from './agent-fixtures';
 import {test,expect,chromium} from '@playwright/test';
@@ -154,6 +155,7 @@ test('saved aliases resolve locally; blocked and deleted aliases never silently 
    await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
   };
   await run();
+  await approveLink(panel,'https://example.org/');
   await expect(source).toHaveURL('https://example.org/');
   await expect(panel.locator('.result-message')).toContainText('in this tab');
 
@@ -329,6 +331,7 @@ for(const kind of ['literal','saved','official'] as const)test(kind==='literal'
     {key:'team handbook',name:'Team Handbook',aliases:['docs'],url,at:Date.now(),source:'user_saved'},
    ]}),{key,url});
    await submit(goal);
+   await approveLink(panel,url);
    await expect(source).toHaveURL(url);
    await expect(source.getByRole('heading',{name:'Guide fixture'})).toBeVisible();
    expect(context.pages()).toHaveLength(count);
@@ -374,14 +377,55 @@ test('BA-31 and BA-39: follows a verified site’s visible guide and asks before
    return (await chrome.storage.session.get(key))[key]?.turns.at(-1)?.note?.resourceId??'';
   })).not.toBe('');
   await submission('Open its installation guide.');
+  await approveLink(panel,guide);
   await expect(page).toHaveURL(guide);
   await expect(panel.locator('.task-outcome summary')).toContainText('completed (1/1 verified)');
   expect(visits).toBe(1);
   await page.goto('https://example.com/replaced');
   await submission('Open its installation guide.');
-  await expect(panel.getByText('Which site’s guide do you mean?',{exact:false})).toBeVisible();
+  await expect(panel.getByLabel('Planner clarification').getByText('Which site’s guide do you mean?',{exact:false})).toBeVisible();
   await expect(page).toHaveURL('https://example.com/replaced');
   expect(context.pages()).toHaveLength(count);
   expect(visits).toBe(1);
+ }finally{await context.close();await rm(dir,{recursive:true,force:true})}
+});
+
+test('approved navigation resumes after the same tab returns from a manual sign-in',async()=>{
+ const dir=await mkdtemp(resolve(tmpdir(),'assistant-sign-in-'));
+ const extension=resolve('apps/extension/.output/chrome-mv3-test');
+ const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',
+  args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ try{
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  const source=await context.newPage();
+  const destination='https://example.org/welcome';
+  let visits=0;
+  await source.route('https://example.org/**',route=>{
+   const path=new URL(route.request().url()).pathname;
+   if(path==='/welcome'&&++visits===1)return route.fulfill({contentType:'text/html',body:'<script>location.replace("/login")</script>'});
+   return route.fulfill({contentType:'text/html',body:path==='/login'?
+    '<main><a href="/welcome">Complete fixture sign-in</a></main>':'<main>Approved destination</main>'});
+  });
+  await source.goto('https://example.org/start');
+  const panel=await context.newPage();
+  await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  const goal='Open Fixture portal website in the same tab';
+  await stubAgentPlan(panel,{[goal]:[
+   {kind:'resolve_site',name:'Fixture portal',userReference:'Fixture portal',suggestedUrl:destination,placement:'current'},
+   {kind:'navigate',candidate:'site-1'},
+   {kind:'finish',status:'done',message:'Opened the approved destination.'},
+  ]});
+  await panel.getByRole('textbox',{name:'Command'}).fill(goal);
+  await source.bringToFront();
+  await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  const approval=panel.getByRole('region',{name:'Website access review'});
+  await expect(approval).toContainText(destination);
+  await approval.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
+  await expect(source).toHaveURL('https://example.org/login');
+  await expect(panel.locator('.result-message')).toContainText('Finish signing in');
+  await source.getByRole('link',{name:'Complete fixture sign-in'}).click({timeout:5000});
+  await expect(source).toHaveURL(destination);
+  await expect(panel.locator('.result-message')).toContainText('Opened the approved destination');
+  expect(visits).toBe(2);
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });

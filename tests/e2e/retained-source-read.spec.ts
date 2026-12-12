@@ -1,3 +1,4 @@
+import {approveLink,approveSearch} from './review-destination';
 import {chromium,expect,test} from '@playwright/test';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -65,6 +66,7 @@ test('a retained source publishes the exact page for a separate verified read, w
   catalog.on('framenavigated',frame=>{if(frame===catalog.mainFrame())navs.push(frame.url())});
   const opened=s.context.waitForEvent('page');
   await s.run(catalog,'Open the first item on this page in a new tab');
+  await approveLink(s.panel,'https://example.com/article');
   const article=await opened;
   await expect(article).toHaveURL('https://example.com/article');
   await expect(s.result).toContainText('Opened First article');
@@ -169,6 +171,7 @@ test('a retained document stays the setting target after a verified search in an
   const catalog=await s.open('/catalog');
   const opening=s.context.waitForEvent('page');
   await s.run(catalog,'Open the first item on this page in a new tab');
+  await approveLink(s.panel,'https://example.com/article');
   const article=await opening;
   await expect(article).toHaveURL('https://example.com/article');
   await expect(s.result).toContainText('Opened First article');
@@ -182,6 +185,7 @@ test('a retained document stays the setting target after a verified search in an
   });
   const search=s.context.waitForEvent('page');
   await s.run(article,'Return to the original source tab, summarize the section about Storage limits in two points; then search YouTube for tutorials about that section in a new tab; then mute the original tab.');
+  await approveSearch(s.panel,searchUrl);
   const destination=await search;
   await loadFixture(destination,searchUrl);
   await expect(destination).toHaveURL(searchUrl);
@@ -212,18 +216,21 @@ test('an explicitly requested earlier search binds across two related public pag
   const source=await s.context.newPage();await source.goto(sourceUrl);
   const catalogOpening=s.context.waitForEvent('page');
   await s.run(source,'Open first result on this page in a new tab');
+  await approveLink(s.panel,catalogUrl);
   const catalog=await catalogOpening;
   await loadFixture(catalog,catalogUrl);
   await expect(catalog).toHaveURL(catalogUrl);
   await expect(s.result).toContainText('Opened');
   const articleOpening=s.context.waitForEvent('page');
   await s.run(catalog,'Open the first item on this page in a new tab');
+  await approveLink(s.panel,articleUrl);
   const article=await articleOpening;
   await loadFixture(article,articleUrl);
   await expect(article).toHaveURL(articleUrl);
   await expect(s.result).toContainText('Opened First article');
 
   await s.run(article,'Return to the earlier Google results and open the second result');
+  await approveLink(s.panel,'https://example.com/guide');
   await expect(source).toHaveURL('https://example.com/guide');
   await expect(s.outcome).toContainText('completed (2/2 verified)');
   await expect(article).toHaveURL('https://example.com/article');

@@ -54,12 +54,15 @@ export async function accountUsage(auth:unknown){
  if(!account)throw unauthorized();
  return account;
 }
-export async function reserveCloudCall(account:string,key:unknown,payload:unknown,ip:string){
+export async function reserveCloudCall(account:string,key:unknown,payload:unknown,ip:string,task?:unknown){
+ if(task!==undefined&&(typeof task!=='string'||!/^([a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})$/i.test(task)))
+  throw new HttpException('Invalid planner task ID.',400);
  if(typeof key!=='string'||!/^[-a-zA-Z0-9_]{16,100}$/.test(key))throw new HttpException('Missing or invalid request ID.',400);
  const budget=Number(process.env.PLANNER_DAILY_CALL_CAP);
  if(!Number.isSafeInteger(budget)||budget<=0)throw unavailable();
- return rpc<{status:'ok'|'daily'|'global'|'burst'|'duplicate'|'conflict';remaining:number;resets_at:string}>('ba_reserve_cloud_call',{
-  account_key:account,request_key:key,request_digest:digest(JSON.stringify(payload)),global_cap:budget,
+ return rpc<{status:'ok'|'daily'|'global'|'task'|'burst'|'duplicate'|'conflict';remaining:number;resets_at:string}>('ba_reserve_cloud_call',{
+  account_key:account,request_key:key,
+  ...(typeof task==='string'?{task_key:digest(JSON.stringify([task.toLowerCase(),(payload as {goal:string}).goal]))}:{}),request_digest:digest(JSON.stringify(payload)),global_cap:budget,
   network:createHmac('sha256',settings().stateSecret).update('network:'+ip).digest('base64url'),
  });
 }

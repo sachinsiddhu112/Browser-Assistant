@@ -1,3 +1,4 @@
+import {approveLink,approveSearch} from './review-destination';
 import {measureCommand} from './command-metrics';
 import {test,expect,chromium} from '@playwright/test';
 import {resolve} from 'node:path';
@@ -117,6 +118,7 @@ test('BA-20/25: resolves page items, searches YouTube without autoplay and verif
   const approve=()=>review.getByRole('button',{name:'Play this video'}).evaluate((button:HTMLButtonElement)=>button.click());
   for(const phrase of ['Open Beta guide','Open the second item in this tab']){
    await run(phrase);
+   await approveLink(panel,'https://example.org/beta');
    await expect(site).toHaveURL('https://example.org/beta');
    await expect(panel.getByRole('status')).toContainText('Opened Beta guide');
    await expect(panel.getByRole('region',{name:'Website access review'})).toHaveCount(0);
@@ -124,6 +126,7 @@ test('BA-20/25: resolves page items, searches YouTube without autoplay and verif
   }
   const newTab=context.waitForEvent('page');
   await run('Open the third item in a new tab');
+  await approveLink(panel,'https://example.com/gamma');
   const gamma=await newTab;
   await expect.poll(()=>panel.evaluate(()=>typeof (globalThis as any).releaseGamma)).toBe('function');
   await gamma.route('https://example.com/gamma',r=>r.fulfill({contentType:'text/html',body:'<main><h1>Gamma destination</h1></main>'}));
@@ -137,12 +140,16 @@ test('BA-20/25: resolves page items, searches YouTube without autoplay and verif
   const beforeNamed=await panel.evaluate(()=>(globalThis as any).itemRequests.length);
   await run('Could you open https://example.com/catalog in this tab; then would you open the link titled Gamma guide on this page please');
   await panel.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
+  await approveLink(panel,'https://example.com/gamma');
   await expect(site).toHaveURL('https://example.com/gamma');
   await expect(panel.locator('.task-outcome summary')).toContainText('completed (2/2 verified)');
   expect(await panel.evaluate(()=>(globalThis as any).itemRequests.length)).toBe(beforeNamed);
   await site.goto('https://example.com/catalog');
   await run('Open the hidden item');
-  await expect(panel.getByRole('status')).toContainText('No eligible visible item matched');
+  await expect(panel.getByRole('status')).toContainText('Which visible item should I use? Give its title or position.');
+  await expect(panel.getByRole('region',{name:'Website access review'})).toHaveCount(0);
+  await panel.getByLabel('Planner clarification').getByRole('button',{name:'Cancel task'}).evaluate((button:HTMLButtonElement)=>button.click());
+  await expect(command).toBeEnabled();
   await expect(site).toHaveURL('https://example.com/catalog');
   await site.goto('https://example.com/ambiguous');
   await run('Open the first item');
@@ -154,6 +161,7 @@ test('BA-20/25: resolves page items, searches YouTube without autoplay and verif
   await expect(site).toHaveURL('https://example.com/alpha');
   await expect(panel.getByRole('status')).toContainText('Opened Guide');
   await run('Search YouTube for JavaScript closures.');
+  await approveSearch(panel,'https://www.youtube.com/results?search_query=JavaScript%20closures');
   await expect(panel.getByRole('status')).toContainText('YouTube search results opened');
   await expect(site).toHaveURL('https://www.youtube.com/results?search_query=JavaScript%20closures');
   expect(loads).toEqual([]);
@@ -197,6 +205,7 @@ test('BA-20/25: resolves page items, searches YouTube without autoplay and verif
   await expect.poll(()=>panel.evaluate(()=>typeof (globalThis as any).releaseYouTube)).toBe('function');
   await compound.goto('https://www.youtube.com/');
   await panel.evaluate(()=>(globalThis as any).releaseYouTube());
+  await approveSearch(panel,'https://www.youtube.com/results?search_query=JavaScript%20event%20loop');
   await expect(review).toContainText('First song');
   await expect(compound).toHaveURL('https://www.youtube.com/results?search_query=JavaScript%20event%20loop');
   expect(context.pages()).toHaveLength(before+1);
@@ -217,6 +226,7 @@ test('BA-20/25: resolves page items, searches YouTube without autoplay and verif
   expect(loads).toEqual(['zyxwvutsrqp','lmnopqrstuv','abcdefghijk','abcdefghijk']);
   const plannerBefore=await panel.evaluate(()=>(globalThis as any).itemRequests.length);
   await run('Search YouTube for JavaScript closures; then play the first video; then find Playback details on this page; then zoom in on this tab');
+  await approveSearch(panel,'https://www.youtube.com/results?search_query=JavaScript%20closures');
   await expect(review).toContainText('First song');
   expect(loads).toHaveLength(4);
   await approve();
@@ -333,6 +343,7 @@ test('exact-title discovery reveals a rendered offscreen link and refuses offscr
   };
   expect(await site.getByText('Advanced installation').evaluate(el=>el.getBoundingClientRect().top>innerHeight)).toBe(true);
   await run();
+  await approveLink(panel,'https://example.com/target');
   await expect(site).toHaveURL('https://example.com/target');
   await expect(panel.locator('.task-outcome summary')).toContainText('completed (1/1 verified)');
   const events=await panel.evaluate(async()=>{
@@ -343,6 +354,8 @@ test('exact-title discovery reveals a rendered offscreen link and refuses offscr
   await site.goto('https://example.com/duplicate');
   await run();
   await expect(panel.locator('.result-message')).toContainText('More than one item has that exact title');
+  await panel.getByLabel('Planner clarification').getByRole('button',{name:'Cancel task'}).evaluate((button:HTMLButtonElement)=>button.click(),undefined,{timeout:5000});
+  await expect(panel.getByRole('textbox',{name:'Command'})).toBeEnabled();
   await expect(site).toHaveURL('https://example.com/duplicate');
   expect(navigations).toEqual(['/target']);
   await site.goto('https://example.com/catalog');
@@ -427,6 +440,7 @@ test('Run task reviews one Load more click, preserves catalog ordering, and stop
   }
   await run('/load-catalog');
   await review.getByRole('button',{name:'Expand and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
+  await approveLink(panel,'https://example.com/load-target');
   await expect(site).toHaveURL('https://example.com/load-target');
   expect(await site.evaluate(()=>sessionStorage.getItem('load-clicks'))).toBe('1');
   await expect(panel.locator('.task-outcome summary')).toContainText('completed (1/1 verified)');

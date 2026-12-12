@@ -1,5 +1,6 @@
+import {paymentUrl} from '../page-access';
 import {maskCloudText} from '../cloud-client';
-import {publicObjectiveGoal} from '@browser-assistant/shared';
+import {publicObjectiveGoal,validPlannerTabs,type PlannerTab} from '@browser-assistant/shared';
 
 /** Classify what this operation would expose, not whether a brand happens to
  * be mentioned. A website permission is never permission to export data. */
@@ -20,8 +21,8 @@ export function privateInferenceSurface(url?:string){
  if(!url)return false;
  try{
   const page=new URL(url);
-  return /^(?:mail|outlook|webmail|accounts|account|login|auth|checkout|payments|billing|banking)\./i.test(page.hostname)||
-   /(?:^|\/)(?:inbox|mailbox|private|settings|account|checkout|billing|login|sign-in|oauth)(?:\/|$)/i.test(page.pathname);
+  return /^(?:mail|outlook|webmail|accounts|account|login|auth|sso|checkout|payments|billing|banking)\./i.test(page.hostname)||
+   /(?:^|\/)(?:inbox|mailbox|private|settings|account|checkout|billing|login|log-in|signin|sign-in|authenticate|authorize|oauth2?|sso|challenge)(?:\/|$)/i.test(page.pathname);
  }catch{return true}
 }
 
@@ -46,4 +47,21 @@ export function objectiveInferenceRoute(input:{
 export function publicObjectiveDisclosure(goal:string,scope:{incognito?:boolean;privateSurface?:boolean}={}){
  return !scope.privateSurface&&!privateInferenceIntent(goal,scope.incognito)&&
   goal.length<=1000&&publicObjectiveGoal(goal)&&maskCloudText(goal)===goal;
+}
+
+/** Window-local aliases and HTTPS origins only. Never include titles, URLs, or
+ * origins of sensitive surfaces in model input. */
+export function plannerTabs(tabs:readonly {id?:number;active:boolean;url?:string;pendingUrl?:string}[],taskTabId?:number):PlannerTab[]{
+ const selected=tabs.filter(tab=>tab.active||tab.id!==undefined&&tab.id===taskTabId);
+ const ordered=[...selected,...tabs.filter(tab=>!selected.includes(tab))].slice(0,24);
+ const projected=ordered.map((tab,index)=>{
+  let origin:string|null=null;
+  if(!tab.pendingUrl&&tab.url?.startsWith('https://')&&!privateInferenceSurface(tab.url)&&!paymentUrl(tab.url)){
+   const url=new URL(tab.url);
+   if(!url.username&&!url.password&&!url.port&&/^https:\/\/(?:[a-z0-9-]+\.)+[a-z]{2,63}$/i.test(url.origin)&&url.origin.length<=160)
+    origin=url.origin;
+  }
+  return {id:'t'+(index+1),origin,active:tab.active,task:tab.id!==undefined&&tab.id===taskTabId};
+ });
+ return validPlannerTabs(projected)?projected:[];
 }

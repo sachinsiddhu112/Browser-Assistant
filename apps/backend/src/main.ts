@@ -17,7 +17,7 @@ async function bootstrap(){
  const origin=process.env.PLANNER_EXTENSION_ORIGIN;
  if(origin){
   if(!/^chrome-extension:\/\/[a-p]{32}$/.test(origin))throw new Error('PLANNER_EXTENSION_ORIGIN must be the precise Chrome extension origin');
-  app.enableCors({origin,methods:['GET','POST','DELETE','OPTIONS'],allowedHeaders:['authorization','content-type','x-planner-request-id'],exposedHeaders:[...plannerMetadataHeaders]});
+  app.enableCors({origin,methods:['GET','POST','DELETE','OPTIONS'],allowedHeaders:['authorization','content-type','x-planner-request-id','x-planner-task-id'],exposedHeaders:[...plannerMetadataHeaders]});
  }
  const port=Number(process.env.PORT??3000);
  if(!Number.isInteger(port)||port<1||port>65535)throw new Error('PORT must be an integer from 1 to 65535');
