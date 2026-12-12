@@ -96,7 +96,7 @@ test('validate native setup and speech playback, and measure dictation capabilit
    '--use-file-for-fake-audio-capture='+resolve(fixture),
   ]:[])]});
  try{
-  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker',{timeout:10_000});
   const site=await context.newPage();
   await site.route('https://www.google.com/browser-assistant-speech-test',r=>r.fulfill({contentType:'text/html',body:'<main style="height:3600px">Local scroll fixture</main>'}));
   await site.goto('https://www.google.com/browser-assistant-speech-test');
