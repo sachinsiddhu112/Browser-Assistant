@@ -383,7 +383,7 @@ test('BA-31 and BA-39: follows a verified site’s visible guide and asks before
   expect(visits).toBe(1);
   await page.goto('https://example.com/replaced');
   await submission('Open its installation guide.');
-  await expect(panel.getByText('Which site’s guide do you mean?',{exact:false})).toBeVisible();
+  await expect(panel.getByLabel('Planner clarification').getByText('Which site’s guide do you mean?',{exact:false})).toBeVisible();
   await expect(page).toHaveURL('https://example.com/replaced');
   expect(context.pages()).toHaveLength(count);
   expect(visits).toBe(1);

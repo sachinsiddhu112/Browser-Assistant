@@ -126,6 +126,7 @@ test('BA-20/25: resolves page items, searches YouTube without autoplay and verif
   }
   const newTab=context.waitForEvent('page');
   await run('Open the third item in a new tab');
+  await approveLink(panel,'https://example.com/gamma');
   const gamma=await newTab;
   await expect.poll(()=>panel.evaluate(()=>typeof (globalThis as any).releaseGamma)).toBe('function');
   await gamma.route('https://example.com/gamma',r=>r.fulfill({contentType:'text/html',body:'<main><h1>Gamma destination</h1></main>'}));
@@ -139,6 +140,7 @@ test('BA-20/25: resolves page items, searches YouTube without autoplay and verif
   const beforeNamed=await panel.evaluate(()=>(globalThis as any).itemRequests.length);
   await run('Could you open https://example.com/catalog in this tab; then would you open the link titled Gamma guide on this page please');
   await panel.getByRole('button',{name:'Open and continue'}).evaluate((button:HTMLButtonElement)=>button.click());
+  await approveLink(panel,'https://example.com/gamma');
   await expect(site).toHaveURL('https://example.com/gamma');
   await expect(panel.locator('.task-outcome summary')).toContainText('completed (2/2 verified)');
   expect(await panel.evaluate(()=>(globalThis as any).itemRequests.length)).toBe(beforeNamed);
@@ -349,6 +351,8 @@ test('exact-title discovery reveals a rendered offscreen link and refuses offscr
   await site.goto('https://example.com/duplicate');
   await run();
   await expect(panel.locator('.result-message')).toContainText('More than one item has that exact title');
+  await panel.getByLabel('Planner clarification').getByRole('button',{name:'Cancel task'}).evaluate((button:HTMLButtonElement)=>button.click(),undefined,{timeout:5000});
+  await expect(panel.getByRole('textbox',{name:'Command'})).toBeEnabled();
   await expect(site).toHaveURL('https://example.com/duplicate');
   expect(navigations).toEqual(['/target']);
   await site.goto('https://example.com/catalog');
