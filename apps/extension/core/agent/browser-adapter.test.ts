@@ -1,5 +1,5 @@
 import {describe,expect,it,vi} from 'vitest';
-import {bindPageProof,waitForTaskTabReturn} from './browser-adapter';
+import {bindPageProof,isSignInRedirect,waitForTaskTabReturn} from './browser-adapter';
 const url='https://example.com/results';
 const current=async()=>({id:7,url});
 const signal=new AbortController().signal;
@@ -55,4 +55,13 @@ describe('manual sign-in continuation',()=>{
    async()=>controller.abort())).rejects.toThrow();
   expect(getTab).toHaveBeenCalledOnce();
  });
+});
+
+it('recognizes HTTPS identity handoffs without accepting arbitrary redirects',()=>{
+ const url='https://example.org/home';
+ expect(isSignInRedirect(url,'https://id.example.com/oauth2/authorize')).toBe(true);
+ expect(isSignInRedirect(url,'https://accounts.example.org/start')).toBe(true);
+ expect(isSignInRedirect(url,'https://example.org/home?next=/login')).toBe(false);
+ expect(isSignInRedirect(url,'http://example.org/login')).toBe(false);
+ expect(isSignInRedirect(url,'https://example.org/document')).toBe(false);
 });

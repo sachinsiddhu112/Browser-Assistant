@@ -21,8 +21,8 @@ export function privateInferenceSurface(url?:string){
  if(!url)return false;
  try{
   const page=new URL(url);
-  return /^(?:mail|outlook|webmail|accounts|account|login|auth|checkout|payments|billing|banking)\./i.test(page.hostname)||
-   /(?:^|\/)(?:inbox|mailbox|private|settings|account|checkout|billing|login|sign-in|oauth)(?:\/|$)/i.test(page.pathname);
+  return /^(?:mail|outlook|webmail|accounts|account|login|auth|sso|checkout|payments|billing|banking)\./i.test(page.hostname)||
+   /(?:^|\/)(?:inbox|mailbox|private|settings|account|checkout|billing|login|log-in|signin|sign-in|authenticate|authorize|oauth2?|sso|challenge)(?:\/|$)/i.test(page.pathname);
  }catch{return true}
 }
 

@@ -1,3 +1,4 @@
+import {routeIntent} from '../intent';
 import {mailEvidenceFormat,verifyMailSemanticEvidence} from './gmail-semantic-evidence';
 import {catalogRankingIntent,captureCatalogRanking,rankObservedCatalog} from './catalog-ranking';
 import {literalComposerText} from './composer-intent';
@@ -2769,7 +2770,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
     preparePlayback:async(d,dispatch)=>{
       playbackPreparation=undefined;
       const tab=await same(),item=items.find(x=>x.id===d.element);
-      const exactPlayback=contextualOrdinal(focus?.source??goal)?.action==='play'||/\b(?:play|watch|listen)\b/i.test(goal);
+      const exactPlayback=(!focus&&!reference&&!protectsInference&&!privateSurface())||contextualOrdinal(focus?.source??goal)?.action==='play'||/\b(?:play|watch|listen)\b/i.test(goal);
       if(tab.url&&bound&&item&&!selected&&!selectionInvalid&&exactPlayback)await bindDirectItem(item,tab,'play',d.observation);
       if(!tab.url||!bound||!item||item.kind!=='video'||!exactPlayback||selectionInvalid||!selected||selected.id!==item.id||selected.action!=='play')
        return status('No eligible video matched the request. Nothing played.','blocked');
@@ -3873,7 +3874,7 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
        if(!await recheckItem(picked,tab,d.observation))return status('The choices changed. Run the request again.','blocked');
        item=picked;reviewed=true;
       }else if(d.group&&d.group!==item.groupId)return status('The proposed group does not match the visible item.','blocked');
-      const exactPlayback=contextualOrdinal(focus?.source??goal)?.action==='play'||/\b(?:play|listen|watch)\b/i.test(goal);
+      const exactPlayback=(!focus&&!reference&&!protectsInference&&!privateSurface())||contextualOrdinal(focus?.source??goal)?.action==='play'||/\b(?:play|listen|watch)\b/i.test(goal);
       selected={id:item.id,key:itemKey(items,bound.documentIds[0],tab.url),reviewed,action:exactPlayback&&item.kind==='video'?'play':'open'};selectionInvalid=false;
       return status('Resolved the current visible item '+item.id+'.');
      },
@@ -4081,11 +4082,17 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       }
      },
      research:async d=>{
-      if(protectsInference||!/\b(?:research|compare|comparison|differences|look up)\b/i.test(goal)||
-       !goal.toLowerCase().includes(d.text.toLowerCase())||/[@\r\n]/.test(d.text))
-       return status('I could not ground a public research topic in your request.','blocked');
+      if(protectsInference||privateSurface()||privateInferenceIntent(d.text)||maskCloudText(d.text)!==d.text||
+         /[@\r\n]/.test(d.text)||backgroundTaskTab!==undefined)
+       return status('This research handoff requires a public foreground task.','blocked');
       const plan=parseResearch('Research '+d.text);
-      if(!plan)return status('Provide a public research topic.','blocked');
+      if(!plan)return {...status('A public topic is required.','blocked'),question:'Which topic should I research?'};
+      if(!plan.direct.length){
+       const search=publicSearchDestination('google',plan.query);
+       await assertSiteAccess(search.url);
+       if(await options.reviewDraft({origin:search.url,label:'Research public sources',text:plan.query,operation:'short_command'})!==true)
+        return status('Research canceled. No search was sent.','blocked');
+      }
       await same();signal.throwIfAborted();
       await options.startResearch({...plan,goal});
       return {...status('Handed off to the public-source review.'),handoff:true as const};
@@ -4098,12 +4105,19 @@ export async function runChromeAgent(options:Options):Promise<AgentRunResult & {
       return {...status('Handed off to the reviewed application finder.'),handoff:true as const};
      },
      youtube_play:async d=>{
-      const normalize=(t:string)=>(' '+t.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim()+' ');
-      if(protectsInference||!/(?:^|\b)(?:play|listen to)\b/i.test(goal)||!/\b(?:youtube|youtbue|youtub|you tube)\b/i.test(goal)||
-       d.text.length>200||!normalize(goal).includes(normalize(d.text))||/[@\r\n]/.test(d.text))
-       return status('I could not ground the requested YouTube title. No search was sent.','blocked');
+      if(protectsInference||privateSurface()||privateInferenceIntent(d.text)||maskCloudText(d.text)!==d.text||
+         d.text.length>200||/[@\r\n]/.test(d.text))
+       return status('That video title cannot be shared with a public website.','blocked');
+      if(backgroundTaskTab!==undefined)return searchDestination(d.text,'youtube','current');
       const tab=await same();
-      await assertSiteAccess('https://www.youtube.com/');
+      const search=publicSearchDestination('youtube',d.text);
+      const routed=routeIntent('Play '+d.text+' on YouTube');
+      if(routed?.type!=='navigate'||routed.url!==search.url)
+       return {...status('The title needs clarification.','blocked'),question:'What exact video title should I search for?'};
+      await assertSiteAccess(search.url);
+      if(await options.reviewDraft({origin:search.url,label:'Find a video for playback',text:d.text,operation:'short_command'})!==true)
+       return status('Playback canceled. No search was sent.','blocked');
+      await assertSiteAccess(search.url);
       await same();signal.throwIfAborted();await options.startYouTube(d.text,tab);
       return {...status('Handed off to the reviewed YouTube player.'),handoff:true as const};
      },

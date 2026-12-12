@@ -61,10 +61,12 @@ export async function bindPageProof(adapter:Pick<BrowserAdapter,'bindDocument'>,
 export function isSignInRedirect(destination:string,landed:string){
  try{
   const expected=new URL(destination),actual=new URL(landed);
-  return actual.protocol==='https:'&&!actual.username&&!actual.password&&(
-   (actual.origin===expected.origin&&/(?:^|\/)(?:login|log-in|signin|sign-in|authenticate)(?:\/|$)/i.test(actual.pathname))||
-   (expected.origin==='https://mail.google.com'&&actual.origin==='https://accounts.google.com')
-  );
+  if(expected.protocol!=='https:'||actual.protocol!=='https:'||actual.username||actual.password||
+     expected.href===actual.href)return false;
+  // Pause on an identity redirect without authorizing access to that origin.
+  // Only the original task tab's approved destination can end the pause.
+  return /(?:^|\/)(?:login|log-in|signin|sign-in|authenticate|authorize|oauth2?|sso|challenge)(?:\/|$)/i.test(actual.pathname)||
+   /^(?:accounts|login|auth|sso)\./i.test(actual.hostname);
  }catch{return false}
 }
 /** A manual step can satisfy an existing landing predicate, never create a new
