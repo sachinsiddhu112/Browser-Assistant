@@ -57,7 +57,7 @@ export class LocalConversation{
  }
  private async exec<T,A extends unknown[]>(b:Bound,func:(...args:A)=>T,args:A,signal:AbortSignal){
   await this.bound(b.id,b);signal.throwIfAborted();
-  const [r]=await browser.scripting.executeScript({target:{tabId:b.id,documentIds:[b.documentId]},func,args});
+  const [r]=await browser.scripting.executeScript({target:{tabId:b.id,documentIds:[b.documentId]},func,args:args.map(arg=>arg===undefined?null:arg) as A});
   if(r?.documentId!==b.documentId)throw Error('The page changed during the operation.');
   signal.throwIfAborted();return r.result as Awaited<T>|undefined;
  }

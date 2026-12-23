@@ -18,10 +18,12 @@ const attach=vi.fn(async()=>{}),detach=vi.fn(async()=>{}),sendCommand=vi.fn(asyn
  if(method==='Page.captureScreenshot')return {data:'YWJj'};
  return {nodes:[{role:{value:'button'},name:{value:'Open'}}]};
 });
-const update=vi.fn();
+const update=vi.fn(),drawImage=vi.fn();
 let readCount=0,changeAfter=false;
 beforeEach(()=>{
  enabled=true;readCount=0;changeAfter=false;vi.clearAllMocks();
+ vi.stubGlobal('createImageBitmap',async()=>({width:800,height:600,close:()=>{}}));
+ vi.stubGlobal('OffscreenCanvas',class{getContext(){return {drawImage}};async convertToBlob(){return new Blob(['abc'],{type:'image/jpeg'})}});
  vi.stubGlobal('chrome',{debugger:{attach,detach,sendCommand}});
  vi.stubGlobal('browser',{
   tabs:{get:async()=>({id:42,url:snapshot.url,active:false,windowId:1}),update},
@@ -36,11 +38,12 @@ describe('conversation perception',()=>{
   const value=JSON.parse(describeSnapshot(snapshot).text);
   expect(value.snapshot).toBe(snapshot.id);expect(value.elements[0].ref).toBe('e1');expect(value.elements[0].fingerprint).toBeUndefined();
  });
- it('targets the background tab and translates a CSS region to page coordinates without activation',async()=>{
+ it('targets the background tab and crops a viewport region locally without activation',async()=>{
   const result=await captureContext(snapshot,{x:4,y:5,width:100,height:100});
   expect(result.image).toBe('data:image/jpeg;base64,YWJj');
   expect(attach).toHaveBeenCalledWith({tabId:42},'1.3');
-  expect(sendCommand).toHaveBeenCalledWith({tabId:42},'Page.captureScreenshot',expect.objectContaining({clip:{x:4,y:25,width:100,height:100,scale:1}}));
+  expect(sendCommand).toHaveBeenCalledWith({tabId:42},'Page.captureScreenshot',expect.objectContaining({captureBeyondViewport:false}));
+  expect(drawImage).toHaveBeenCalledWith(expect.anything(),4,5,100,100,0,0,100,100);
   expect(detach).toHaveBeenCalledWith({tabId:42});expect(update).not.toHaveBeenCalled();
  });
  it('does not attach when vision is disabled',async()=>{

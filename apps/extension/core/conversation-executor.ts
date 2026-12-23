@@ -195,7 +195,7 @@ export class ConversationExecutor{
     await assertTabOriginAllowed(latest,true);signal.throwIfAborted();
     let bound:PageSnapshot|undefined;
     if(['mute','unmute','zoom_in','zoom_out','zoom_reset'].includes(operation))try{bound=await readSnapshot(target)}catch{}
-    dispatched=true;
+    signal.throwIfAborted();dispatched=true;
     if(operation==='close'){
      await browser.tabs.remove(target);if(target===this.tabId)this.resetTarget();
      try{await browser.tabs.get(target);this.uncertain=true;return reply(call.id,'uncertain','Tab close was not verified.')}catch{return reply(call.id,'ok','The reviewed tab was closed.')}
@@ -252,8 +252,7 @@ export class ConversationExecutor{
     const {direction,pixels}=conversationTools.scroll.parse(args.data);
     dispatched=true;const actual=await performDocument(fresh,{type:'scroll',direction,pixels:pixels??Math.round(fresh.viewport.height*.75)},signal);
     const current=await this.observe();
-    if(!actual.verified&&actual.dispatched)this.uncertain=true;
-    return result({...current,text:(actual.reason??'Scroll sent.')+'\n'+current.text},actual.verified?'ok':'uncertain');
+    return result({...current,text:(actual.reason??'Scroll sent.')+'\n'+current.text},actual.dispatched?'ok':'stale');
    }
    if(call.name==='press'){
     const {key}=conversationTools.press.parse(args.data);

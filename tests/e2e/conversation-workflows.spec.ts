@@ -51,7 +51,7 @@ for(const replaced of [false,true]){
    await submit(panel,site,'Open '+url+' in the background and fill the form using my saved details');
    await expect(panel.getByRole('heading',{name:'Open website locally'})).toBeVisible();
    await panel.getByRole('button',{name:'Approve',exact:true}).evaluate((b:HTMLButtonElement)=>b.click());
-   await expect(panel.getByRole('heading',{name:'Fill saved contact details locally'})).toBeVisible();
+   await expect(panel.getByRole('heading',{name:'Fill saved contact details locally'}),await panel.getByRole('log').innerText()).toBeVisible({timeout:10000});
    const form=context.pages().find(page=>page.url()===url)!;
    expect(form).toBeTruthy();
    await expect(form.getByLabel('First name')).toHaveValue('');

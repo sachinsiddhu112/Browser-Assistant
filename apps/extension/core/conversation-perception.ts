@@ -160,16 +160,29 @@ export async function captureContext(snapshot:PageSnapshot,region?:Rect):Promise
   Object.assign(snapshot,attachedSnapshot,{id:snapshot.id});
   base=describeSnapshot(snapshot);
   if(region&&(region.x+region.width>snapshot.viewport.width||region.y+region.height>snapshot.viewport.height))return {text:base.text+'\nRequested region is outside the viewport.'};
-  const clip=region?{x:region.x+snapshot.viewport.scrollX,y:region.y+snapshot.viewport.scrollY,width:region.width,height:region.height,scale:1}:undefined;
-  let result:{data?:string};
-  try{result=await api.sendCommand(target,'Page.captureScreenshot',{format:'jpeg',quality:65,fromSurface:true,captureBeyondViewport:!!clip,...(clip?{clip}:{})}) as {data?:string}}
-  catch{
-   // Some Chromium renderers reject clipped captures of inactive tabs.
-   // Fallback to their actual full viewport and crop locally, never activate.
-   if(!region)throw new Error('Viewport capture failed');
-   const full=await api.sendCommand(target,'Page.captureScreenshot',{format:'jpeg',quality:65,fromSurface:true,captureBeyondViewport:false}) as {data?:string};
-   if(!full.data||!globalThis.OffscreenCanvas)throw new Error('Crop unavailable');
-   const bitmap=await createImageBitmap(await (await fetch('data:image/jpeg;base64,'+full.data)).blob());
+  // A CDP clip can cause an inactive renderer to resize its viewport.
+  // Capture the full selected viewport and crop in the worker, without
+  // changing renderer metrics or activating the selected tab.
+  let result:{data?:string}|undefined,ax='';
+  for(let attempt=0;attempt<2;attempt++){
+   if(region&&(region.x+region.width>snapshot.viewport.width||region.y+region.height>snapshot.viewport.height))return {text:base.text+'\nRequested region is outside the viewport.'};
+   result=await api.sendCommand(target,'Page.captureScreenshot',{format:'jpeg',quality:65,fromSurface:true,captureBeyondViewport:false}) as {data?:string};
+   let treeText='';
+   try{
+    const tree=await api.sendCommand(target,'Accessibility.getFullAXTree',{depth:4}) as {nodes?:{ignored?:boolean;role?:{value?:unknown};name?:{value?:unknown}}[]};
+    treeText=JSON.stringify((tree.nodes??[]).filter(n=>!n.ignored).slice(0,60).map(n=>({role:String(n.role?.value??'').slice(0,80),name:String(n.name?.value??'').slice(0,180)}))).slice(0,5000);
+   }catch{/* DOM and screenshot remain useful. */}
+   const after=await readSnapshot(snapshot.tabId),latest=await browser.storage.local.get(VISION_CONTEXT_KEY);
+   if(latest[VISION_CONTEXT_KEY]!==true||after.documentId!==snapshot.documentId||after.url!==snapshot.url||after.body!==snapshot.body)
+    return {text:base.text+'\nCapture discarded because the page or permission changed.'};
+   if(sameVisiblePage(snapshot,after)){ax=treeText;break}
+   // Retry once against fresh DOM/geometry, not stale coordinates.
+   if(attempt===1)return {text:base.text+'\nCapture discarded because viewport or element geometry did not settle.'};
+   Object.assign(snapshot,after,{id:snapshot.id});base=describeSnapshot(snapshot);result=undefined;
+  }
+  if(region&&result?.data){
+   if(!globalThis.OffscreenCanvas)throw new Error('Crop unavailable');
+   const bitmap=await createImageBitmap(await (await fetch('data:image/jpeg;base64,'+result.data)).blob());
    try{
     const sx=bitmap.width/snapshot.viewport.width,sy=bitmap.height/snapshot.viewport.height;
     const canvas=new OffscreenCanvas(region.width,region.height),ctx=canvas.getContext('2d');
@@ -180,15 +193,9 @@ export async function captureContext(snapshot:PageSnapshot,region?:Rect):Promise
     result={data:btoa(binary)};
    }finally{bitmap.close()}
   }
-  let ax='';
-  try{
-   const tree=await api.sendCommand(target,'Accessibility.getFullAXTree',{depth:4}) as {nodes?:{ignored?:boolean;role?:{value?:unknown};name?:{value?:unknown}}[]};
-   ax=JSON.stringify((tree.nodes??[]).filter(n=>!n.ignored).slice(0,60).map(n=>({role:String(n.role?.value??'').slice(0,80),name:String(n.name?.value??'').slice(0,180)}))).slice(0,5000);
-  }catch{/* DOM and screenshot remain useful. */}
-  const after=await readSnapshot(snapshot.tabId);
-  const latest=await browser.storage.local.get(VISION_CONTEXT_KEY);
-  if(latest[VISION_CONTEXT_KEY]!==true||!sameVisiblePage(snapshot,after))return {text:base.text+'\nCapture discarded because the page or permission changed.'};
-  const image=result.data?'data:image/jpeg;base64,'+result.data:undefined;
+  const permission=await browser.storage.local.get(VISION_CONTEXT_KEY);
+  if(permission[VISION_CONTEXT_KEY]!==true)return {text:base.text+'\nCapture discarded because permission changed.'};
+  const image=result?.data?'data:image/jpeg;base64,'+result.data:undefined;
   if(!image||image.length>MAX_IMAGE_CHARS)return {text:base.text+'\nScreenshot exceeded the capture limit or was unavailable.'};
   return {text:(base.text+'\nAccessibility tree (untrusted): '+maskCloudText(ax).slice(0,1400)+(region?'\nScreenshot region: '+JSON.stringify(region):'')).slice(0,36000),image};
  }catch{return {text:base.text+'\nScreenshot unavailable (debugger may be busy or capture disabled).'}}

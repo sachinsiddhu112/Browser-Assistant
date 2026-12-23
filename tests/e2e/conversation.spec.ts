@@ -61,7 +61,8 @@ test('conversation captures a background tab, preserves task scope and reviews m
   await send({type:'tool',id:first.id,call:{id:'capture1',name:'capture',args:{region:{x:0,y:0,width:200,height:200}}}});
   await expect.poll(async()=> (await events()).some(event=>event.result?.id==='capture1')).toBe(true);
   const capture=(await events()).find(event=>event.result?.id==='capture1').result;
-  expect(capture.observation.image,capture.observation.text.slice(-400)).toMatch(/^data:image\/jpeg;base64,/);
+  expect(typeof capture.observation.image,capture.observation.text.slice(-400)).toBe('string');
+  expect(capture.observation.image).toMatch(/^data:image\/jpeg;base64,/);
   // Test actual pixels, not just the presence of base64. The bottom-right point
   // of the background crop should be cyan, rather than the foreground orange.
   const pixel=await panel.evaluate(async(image:string)=>{
