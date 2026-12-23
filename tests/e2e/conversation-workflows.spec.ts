@@ -42,7 +42,8 @@ for(const replaced of [false,true]){
    const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
    const url='https://example.org/application';
    await context.route('https://example.com/**',r=>r.fulfill({contentType:'text/html',body:'<h1>Foreground</h1>'}));
-   await context.route(url,r=>r.fulfill({contentType:'text/html',body:'<form method="post" onsubmit="window.submitted=true;return false"><label>First name <input autocomplete="given-name"></label><label>Email <input type="email" autocomplete="email"></label><button>Submit</button></form>'}));
+   let formRequests=0;
+   await context.route('https://example.org/**',r=>{if(r.request().url()!==url)return r.abort();formRequests++;return r.fulfill({contentType:'text/html',body:'<form method="post" onsubmit="window.submitted=true;return false"><label>First name <input autocomplete="given-name"></label><label>Email <input type="email" autocomplete="email"></label><button>Submit</button></form>'})});
    await worker.evaluate(()=>chrome.storage.local.set({'assistant.contactProfile.v1':{firstName:'Casey',lastName:'',email:'casey@example.com',phone:''}}));
    const site=await context.newPage();await site.goto('https://example.com/');
    const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
@@ -51,6 +52,7 @@ for(const replaced of [false,true]){
    await submit(panel,site,'Open '+url+' in the background and fill the form using my saved details');
    await expect(panel.getByRole('heading',{name:'Open website locally'})).toBeVisible();
    await panel.getByRole('button',{name:'Approve',exact:true}).evaluate((b:HTMLButtonElement)=>b.click());
+   await expect.poll(()=>formRequests,{message:'The newly bound tab must navigate to the controlled form fixture'}).toBe(1);
    await expect(panel.getByRole('heading',{name:'Fill saved contact details locally'}),await panel.getByRole('log').innerText()).toBeVisible({timeout:10000});
    const form=context.pages().find(page=>page.url()===url)!;
    expect(form).toBeTruthy();
