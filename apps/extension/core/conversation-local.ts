@@ -45,23 +45,11 @@ export class LocalConversation{
   await assertSiteAccess(url);
   if(!await this.approve({id:crypto.randomUUID(),title:'Open website locally',detail:url+(background?' in a background tab':''),site:new URL(url).origin},signal))return;
   await assertSiteAccess(url);signal.throwIfAborted();
-  // Bind the newly created tab before navigating. Never infer a target from
-  // the active tab or let a changed tab inherit the reviewed destination.
-  const tab=await browser.tabs.create({windowId:this.windowId,url:'about:blank',active:!background});
+  // Use the reviewed URL in the create call. A background about:blank tab
+  // has no host permission and Chrome may omit its URL from tabs.get.
+  const tab=await browser.tabs.create({windowId:this.windowId,url,active:!background});
   if(tab.id===undefined)throw Error('Tab creation could not be verified.');
   this.selectTab(tab.id);
-  for(let i=0;i<10;i++){
-   signal.throwIfAborted();const blank=await browser.tabs.get(tab.id);
-   if(blank.windowId!==this.windowId||blank.incognito||blank.pendingUrl&&blank.pendingUrl!=='about:blank'||blank.url&&blank.url!=='about:blank')throw Error('The new tab changed before navigation.');
-   if(blank.status==='complete'&&blank.url==='about:blank')break;
-   await new Promise(r=>setTimeout(r,100));
-  }
-  // Let the initial blank document commit before starting the new navigation.
-  await new Promise(r=>setTimeout(r,250));
-  const blank=await browser.tabs.get(tab.id);
-  if(blank.windowId!==this.windowId||blank.incognito||blank.pendingUrl||blank.url!=='about:blank'||blank.status!=='complete')throw Error('The new tab changed before navigation.');
-  await assertSiteAccess(url);signal.throwIfAborted();
-  await browser.tabs.update(tab.id,{url});
   for(let i=0;i<24;i++){
    signal.throwIfAborted();const current=await browser.tabs.get(tab.id);
    if(current.status==='complete'&&!current.pendingUrl&&current.url&&(current.url===url||privateMailbox(url)&&privateMailbox(current.url)))return current.id;

@@ -1,6 +1,10 @@
 import {test,expect,chromium,type Page} from '@playwright/test';
 import {resolve} from 'node:path';
-import {mkdtemp,rm} from 'node:fs/promises';
+import {mkdtemp,rm,readFile} from 'node:fs/promises';
+import {execFileSync} from 'node:child_process';
+import {createHash,createPublicKey} from 'node:crypto';
+import {createServer} from 'node:https';
+import type {AddressInfo} from 'node:net';
 import {tmpdir} from 'node:os';
 import {installConversationFixture} from './conversation-fixture';
 import type {ClientEvent,ToolCall} from '../../packages/shared/src/conversation';
@@ -11,11 +15,33 @@ async function submit(panel:Page,tab:Page,message:string){
  await tab.bringToFront();
  await panel.evaluate(()=>document.querySelector<HTMLFormElement>('form.composer')?.requestSubmit());
 }
-async function launch(){
+async function launch(extraArgs:string[]=[]){
  const dir=await mkdtemp(resolve(tmpdir(),'assistant-conversation-workflows-'));
  try{
-  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+  const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',args:['--disable-extensions-except='+extension,'--load-extension='+extension,...extraArgs]});
   return {context,close:async()=>{await context.close();await rm(dir,{recursive:true,force:true})}};
+ }catch(e){await rm(dir,{recursive:true,force:true});throw e}
+}
+// A Chrome extension's background tabs.create navigation can bypass
+// Playwright routing until the new target is attached. A real loopback HTTPS
+// server, mapped by Chrome for just this origin, covers the initial request.
+async function contactFixture(){
+ const dir=await mkdtemp(resolve(tmpdir(),'assistant-form-tls-'));
+ try{
+  const key=resolve(dir,'key.pem'),cert=resolve(dir,'cert.pem');
+  execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-subj','/CN=example.org','-addext','subjectAltName=DNS:example.org','-days','1','-keyout',key,'-out',cert],{stdio:'ignore'});
+  const certificate=await readFile(cert);
+  const pin=createHash('sha256').update(createPublicKey(certificate).export({type:'spki',format:'der'})).digest('base64');
+  let requests=0;
+  const server=createServer({key:await readFile(key),cert:certificate},(req,res)=>{
+   if(req.url!=='/application'){res.writeHead(404);res.end();return}
+   requests++;
+   res.writeHead(200,{'Content-Type':'text/html','Cache-Control':'no-store'});
+   res.end('<form method="post" onsubmit="window.submitted=true;return false"><label>First name <input autocomplete="given-name"></label><label>Email <input type="email" autocomplete="email"></label><button>Submit</button></form>');
+  });
+  await new Promise<void>((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',()=>resolve())});
+  const port=(server.address() as AddressInfo).port;
+  return {args:['--host-resolver-rules=MAP example.org 127.0.0.1:'+port,'--no-proxy-server','--ignore-certificate-errors-spki-list='+pin],requests:()=>requests,close:async()=>{server.closeAllConnections();await new Promise<void>((resolve,reject)=>server.close(e=>e?reject(e):resolve()));await rm(dir,{recursive:true,force:true})}};
  }catch(e){await rm(dir,{recursive:true,force:true});throw e}
 }
 test('conversation reads Gmail previews and keeps private follow-ups off the cloud socket',async()=>{
@@ -37,13 +63,14 @@ test('conversation reads Gmail previews and keeps private follow-ups off the clo
 });
 for(const replaced of [false,true]){
  test(replaced?'saved details reject a replaced form document in conversation':'saved contact details fill a reviewed background form without submitting or cloud disclosure',async()=>{
-  const {context,close}=await launch();
+  const fixture=await contactFixture();
+  let browser:Awaited<ReturnType<typeof launch>>|undefined;
   try{
+   browser=await launch(fixture.args);
+   const {context}=browser;
    const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
    const url='https://example.org/application';
    await context.route('https://example.com/**',r=>r.fulfill({contentType:'text/html',body:'<h1>Foreground</h1>'}));
-   let formRequests=0;
-   await context.route('https://example.org/**',r=>{if(r.request().url()!==url)return r.abort();formRequests++;return r.fulfill({contentType:'text/html',body:'<form method="post" onsubmit="window.submitted=true;return false"><label>First name <input autocomplete="given-name"></label><label>Email <input type="email" autocomplete="email"></label><button>Submit</button></form>'})});
    await worker.evaluate(()=>chrome.storage.local.set({'assistant.contactProfile.v1':{firstName:'Casey',lastName:'',email:'casey@example.com',phone:''}}));
    const site=await context.newPage();await site.goto('https://example.com/');
    const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
@@ -52,8 +79,9 @@ for(const replaced of [false,true]){
    await submit(panel,site,'Open '+url+' in the background and fill the form using my saved details');
    await expect(panel.getByRole('heading',{name:'Open website locally'})).toBeVisible();
    await panel.getByRole('button',{name:'Approve',exact:true}).evaluate((b:HTMLButtonElement)=>b.click());
-   await expect.poll(()=>formRequests,{message:'The newly bound tab must navigate to the controlled form fixture'}).toBe(1);
+   await expect.poll(()=>fixture.requests(),{message:'The newly bound tab must navigate to the controlled HTTPS form fixture',timeout:15000}).toBeGreaterThan(0);
    await expect(panel.getByRole('heading',{name:'Fill saved contact details locally'}),await panel.getByRole('log').innerText()).toBeVisible({timeout:10000});
+   await expect.poll(()=>context.pages().some(page=>page.url()===url)).toBe(true);
    const form=context.pages().find(page=>page.url()===url)!;
    expect(form).toBeTruthy();
    await expect(form.getByLabel('First name')).toHaveValue('');
@@ -66,7 +94,7 @@ for(const replaced of [false,true]){
    if(!replaced)await expect(panel.getByRole('log')).toContainText('filled and verified 2 contact fields locally');
    expect(await peer.connections()).toBe(0);
    expect(await worker.evaluate(async()=> (await chrome.tabs.query({active:true,lastFocusedWindow:true}))[0]?.url)).toBe(site.url());
-  }finally{await close()}
+  }finally{try{await browser?.close()}finally{await fixture.close()}}
  });
 }
 test('public conversation reads sections, verifies zoom, undoes it and returns to a prior destination',async()=>{
