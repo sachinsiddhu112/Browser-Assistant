@@ -6,8 +6,10 @@ vi.mock('./cloud-account',()=>({plannerHeaders:async()=>({Authorization:'Bearer 
 vi.mock('./blocked-origins',()=>({assertOriginAllowed:async()=>{}}));
 vi.mock('./conversation-executor',()=>({ConversationExecutor:class{
  async startTurn(){}
+ async chosenTab(){return 5}
  async initialObservation(){return {text:'Public fixture'}}
  resetTarget(){}
+ resetConversation(){}
  async execute(){return {id:'tool1',status:'ok',observation:{text:'Verified'}}}
 }}));
 
@@ -65,7 +67,9 @@ describe('single conversational runtime',()=>{
  it('reports a protected request in conversation without opening a fallback or cloud socket',async()=>{
   const port=await connect(),id=crypto.randomUUID();
   port.send({type:'turn',id,text:'Read my private email inbox'});
-  expect(port.events).toContainEqual({type:'error',id,message:expect.stringContaining('protected private information')});
+  await vi.waitFor(()=>expect(port.events).toContainEqual({type:'error',id,message:expect.stringContaining('protected private information')}));
+  port.send({type:'turn',id:crypto.randomUUID(),text:'What about those?'});
+  await vi.waitFor(()=>expect(port.events.filter(e=>e.type==='error')).toHaveLength(2));
   expect(MockSocket.instances).toHaveLength(0);
  });
  it('does not accept an old port or an untrusted page as a conversation host',()=>{

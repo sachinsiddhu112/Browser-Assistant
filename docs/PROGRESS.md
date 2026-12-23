@@ -371,3 +371,11 @@ Rollout order: apply apps/backend/sql/002-planner-tasks.sql once after 001 in Su
 Local coverage includes planner answers, search review/refusal, background search receipts, clarification and tab return. Browser CI is required because the local Chromium process cannot create its profile socket. Specialized local/private flows and structured objective adapters remain. Real OAuth providers and live model behavior need staging verification.
 
 Follow-up coverage exercises X to Notifications, Google search while watching YouTube, rejection before dispatch, and a simulated background sign-in followed by clarification. Generic tab operations require explicit confirmation when no existing tab objective authorizes them. Public research and playback handoffs show the query and destination first. A recognized external identity redirect pauses the task without giving the planner the login page. Resume requires the approved landing in the original tab. In-page login modals without navigation still require manual intervention.
+
+
+## Conversational workflow migration follow-up (PR #38)
+
+- Reviewed the conversation-only branch and prior GitHub CI results. Previous CI had 3 browser failures and high dependency audit failures; the native speech diagnostic succeeded.
+- Migrated bounded local Gmail preview/search/application evidence and saved contact profile fill (including explicitly reviewed background form opening), in the same conversation lifecycle with local-only private input/output and no legacy command dispatch.
+- Added public exact-heading reads, ranked YouTube results and playback state/progression, zoom reset, single verified mute/zoom undo and verified previous-destination return. Fixed debugger geometry/crop fallback and async permission controls; expanded active browser fixtures. Updated build parser dependencies to address high audit findings.
+- Full pre-merge acceptance is not complete: real browser CI and live provider BA-1 benchmark must be checked; generic catalog/ranking, rich editor, complete Gmail evidence review, local general-model reasoning and durable workflow resume remain migration gaps. No deployment or merge.

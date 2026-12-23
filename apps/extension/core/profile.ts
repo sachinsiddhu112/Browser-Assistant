@@ -29,7 +29,7 @@ export function matchSavedDetails(profile:Profile, fields:ProfileTarget[]){
 
 /** Injected in the isolated world. Field values never leave the page; verification returns only a count. */
 export function inspectProfileForm(approved?:Array<{id:string;label:string;slot:string;formId:string;action:string;method:string;value:string}>,phase:'write'|'verify'='write',expectedHref?:string){
- const scope=globalThis as typeof globalThis & {__assistantProfileNodes?:WeakMap<Element,string>};
+ const scope=globalThis as typeof globalThis & {__assistantProfileNodes?:WeakMap<Element,string>;__assistantPrivateForm?:boolean};
  const ids=scope.__assistantProfileNodes??=new WeakMap();
  const id=(el:Element)=>{let v=ids.get(el);if(!v){v=crypto.randomUUID();ids.set(el,v)}return v};
  const clean=(s:string)=>s.replace(/\s+/g,' ').trim().slice(0,160);
@@ -83,6 +83,7 @@ export function inspectProfileForm(approved?:Array<{id:string;label:string;slot:
   return {target,value:item.value};
  });
  if(targets.some(x=>!x))return {kind:'profile-filled' as const,count:0};
+ scope.__assistantPrivateForm=true;
  const setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')?.set;
  let count=0;
  for(const x of targets){

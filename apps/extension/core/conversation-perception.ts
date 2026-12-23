@@ -15,14 +15,14 @@ type DocResult={snapshot:Snapshot;dispatched?:boolean;verified?:boolean;reason?:
 // world, scoped to the current document; IDs never depend on DOM ordering.
 export function inspectDocument(command:Command):DocResult{
  type State={ids:WeakMap<Element,string>;nodes:Map<string,Element>;revision:number;counter:number};
- const scope=globalThis as typeof globalThis & {__baConversationDocument?:State};
+ const scope=globalThis as typeof globalThis & {__baConversationDocument?:State;__assistantPrivateForm?:boolean};
  if(!scope.__baConversationDocument){
   const state:State={ids:new WeakMap(),nodes:new Map(),revision:0,counter:0};
   new MutationObserver(()=>{state.revision++}).observe(document,{subtree:true,childList:true,attributes:true,characterData:true});
   scope.__baConversationDocument=state;
  }
  const state=scope.__baConversationDocument;
- const sensitive=!!document.querySelector('input[type=password],input[autocomplete=password],input[autocomplete=current-password],input[autocomplete=new-password],input[autocomplete=one-time-code]');
+ const sensitive=scope.__assistantPrivateForm===true||!!document.querySelector('input[type=password],input[autocomplete=password],input[autocomplete=current-password],input[autocomplete=new-password],input[autocomplete=one-time-code]');
  const clean=(s:string|null|undefined)=>String(s??'').replace(/\s+/g,' ').trim().slice(0,180);
  const describe=(el:Element):PageElement|undefined=>{
   const bounds=el.getBoundingClientRect(),style=getComputedStyle(el);
@@ -142,7 +142,7 @@ function sameVisiblePage(before:PageSnapshot,after:PageSnapshot){
  return before.documentId===after.documentId&&before.url===after.url&&before.viewport.scrollX===after.viewport.scrollX&&before.viewport.scrollY===after.viewport.scrollY&&before.viewport.width===after.viewport.width&&before.viewport.height===after.viewport.height&&before.body===after.body&&JSON.stringify(before.elements)===JSON.stringify(after.elements);
 }
 export async function captureContext(snapshot:PageSnapshot,region?:Rect):Promise<Observation>{
- const base=describeSnapshot(snapshot);
+ let base=describeSnapshot(snapshot);
  const settings=await browser.storage.local.get(VISION_CONTEXT_KEY);
  if(settings[VISION_CONTEXT_KEY]!==true)return {text:base.text+'\nVision is disabled in Website access.'};
  const fresh=await readSnapshot(snapshot.tabId);
@@ -153,9 +153,33 @@ export async function captureContext(snapshot:PageSnapshot,region?:Rect):Promise
  let attached=false;
  try{
   await api.attach(target,'1.3');attached=true;
+  // Chrome's debugger banner can change viewport geometry on attach. Bind
+  // the image to the post-attach DOM, retaining the same task snapshot ID.
+  const attachedSnapshot=await readSnapshot(snapshot.tabId);
+  if(attachedSnapshot.documentId!==snapshot.documentId||attachedSnapshot.url!==snapshot.url||attachedSnapshot.body!==snapshot.body)return {text:base.text+'\nCapture discarded because the page changed during debugger attachment.'};
+  Object.assign(snapshot,attachedSnapshot,{id:snapshot.id});
+  base=describeSnapshot(snapshot);
   if(region&&(region.x+region.width>snapshot.viewport.width||region.y+region.height>snapshot.viewport.height))return {text:base.text+'\nRequested region is outside the viewport.'};
   const clip=region?{x:region.x+snapshot.viewport.scrollX,y:region.y+snapshot.viewport.scrollY,width:region.width,height:region.height,scale:1}:undefined;
-  const result=await api.sendCommand(target,'Page.captureScreenshot',{format:'jpeg',quality:65,fromSurface:true,captureBeyondViewport:false,...(clip?{clip}:{})}) as {data?:string};
+  let result:{data?:string};
+  try{result=await api.sendCommand(target,'Page.captureScreenshot',{format:'jpeg',quality:65,fromSurface:true,captureBeyondViewport:!!clip,...(clip?{clip}:{})}) as {data?:string}}
+  catch{
+   // Some Chromium renderers reject clipped captures of inactive tabs.
+   // Fallback to their actual full viewport and crop locally, never activate.
+   if(!region)throw new Error('Viewport capture failed');
+   const full=await api.sendCommand(target,'Page.captureScreenshot',{format:'jpeg',quality:65,fromSurface:true,captureBeyondViewport:false}) as {data?:string};
+   if(!full.data||!globalThis.OffscreenCanvas)throw new Error('Crop unavailable');
+   const bitmap=await createImageBitmap(await (await fetch('data:image/jpeg;base64,'+full.data)).blob());
+   try{
+    const sx=bitmap.width/snapshot.viewport.width,sy=bitmap.height/snapshot.viewport.height;
+    const canvas=new OffscreenCanvas(region.width,region.height),ctx=canvas.getContext('2d');
+    if(!ctx)throw new Error('Crop unavailable');
+    ctx.drawImage(bitmap,region.x*sx,region.y*sy,region.width*sx,region.height*sy,0,0,region.width,region.height);
+    const bytes=new Uint8Array(await (await canvas.convertToBlob({type:'image/jpeg',quality:.65})).arrayBuffer());
+    let binary='';for(let i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode(...bytes.subarray(i,i+8192));
+    result={data:btoa(binary)};
+   }finally{bitmap.close()}
+  }
   let ax='';
   try{
    const tree=await api.sendCommand(target,'Accessibility.getFullAXTree',{depth:4}) as {nodes?:{ignored?:boolean;role?:{value?:unknown};name?:{value?:unknown}}[]};

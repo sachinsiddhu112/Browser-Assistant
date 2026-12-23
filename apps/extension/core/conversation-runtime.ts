@@ -3,7 +3,7 @@ import {CONVERSATION_PATH,CONVERSATION_VERSION,serverEvent,clientEvent,type Clie
 import {PLANNER_ORIGIN} from './cloud-config';
 import {plannerHeaders} from './cloud-account';
 import {assertOriginAllowed} from './blocked-origins';
-import {privateInferenceIntent} from './agent/data-policy';
+import {LocalConversation} from './conversation-local';
 import {ConversationExecutor,type Review} from './conversation-executor';
 
 export const CONVERSATION_PORT='assistant.conversation.v1';
@@ -87,7 +87,8 @@ export function registerConversationRuntime(trusted:Promise<boolean>){
 }
 function servePanel(port:Port,trusted:Promise<boolean>){
  let windowId:number|undefined,executor:ConversationExecutor|undefined,initialized=false,closed=false;
- let current:{id:string;controller:AbortController;toolRunning:boolean}|undefined;
+ let local:LocalConversation|undefined;
+ let current:{id:string;controller:AbortController;toolRunning:boolean;local?:boolean}|undefined;
  let pending:{review:Review;resolve:(allow:boolean)=>void}|undefined;
  let lostHistory=false,hasHistory=false,settling=false;
  const emit=(event:PanelEvent)=>{if(!closed)try{port.postMessage(event)}catch{close()}};
@@ -135,6 +136,7 @@ function servePanel(port:Port,trusted:Promise<boolean>){
   if(event.type==='error'||event.type==='cancelled'){turn.controller.abort();finish()}
   emit(event);
  },()=>{
+  if(current?.local){lostHistory=hasHistory;return}
   const active=!!current;current?.controller.abort();finish();
   lostHistory=hasHistory||active;
   emit({type:'disconnected',active});
@@ -152,7 +154,7 @@ function servePanel(port:Port,trusted:Promise<boolean>){
     if(closed)return;
     if(window.incognito||windows.has(event.windowId))throw new Error('Conversation already open or unavailable in this window.');
     windowId=event.windowId;windows.add(windowId);
-    executor=new ConversationExecutor(windowId,approve);
+    executor=new ConversationExecutor(windowId,approve);local=new LocalConversation(windowId,approve,id=>executor!.selectLocalTab(id));
     emit({type:'state',message:'Ready'});
    }).catch(()=>{emit({type:'state',message:'Conversation could not start in this window.'});port.disconnect()});
    return;
@@ -162,27 +164,37 @@ function servePanel(port:Port,trusted:Promise<boolean>){
   if(event.type==='current_tab'&&!current){executor.resetTarget();emit({type:'state',message:'Current tab selected for the next turn'});return}
   if(event.type==='reset'&&settling){emit({type:'state',message:'A cancelled operation is still settling. Please wait before resetting.'});return}
   if(event.type==='reset'&&!current&&!settling){
-   executor.resetTarget();lostHistory=false;hasHistory=false;connection.close();emit({type:'reset'});return;
+   executor.resetConversation();local?.reset();lostHistory=false;hasHistory=false;connection.close();emit({type:'reset'});return;
   }
   if(event.type==='cancel'&&current){
    const old=current;old.controller.abort();
-   if(old.toolRunning){lostHistory=true;connection.close();finish();emit({type:'cancelled',id:old.id});return}
+   if(old.toolRunning){if(!old.local){lostHistory=true;connection.close();}finish();emit({type:'cancelled',id:old.id});return}
    try{connection.send({type:'cancel',id:old.id})}catch{/* Connection may have been interrupted. */}
    finish();emit({type:'cancelled',id:old.id});return;
   }
   if(event.type!=='turn'||current)return;
   if(settling){emit({type:'error',id:event.id,message:'A cancelled operation is still settling. Check the page and wait before submitting another turn.'});return}
   if(lostHistory){emit({type:'error',id:event.id,message:'Connection was interrupted and its conversation context was lost. Start a new chat before continuing; verify any browser changes first.'});return}
-  // Protected private requests are not sent to the cloud. Do not reroute a turn to a separate command runtime.
-  if(privateInferenceIntent(event.text)){emit({type:'error',id:event.id,message:'This request involves protected private information. I cannot process it in the conversation agent. You can continue with a public-page request or general question.'});return}
-  const turn={id:event.id,controller:new AbortController(),toolRunning:false};
+  const turn={id:event.id,controller:new AbortController(),toolRunning:false,local:false};
   current=turn;
   emit({type:'state',message:'Connecting and reading permitted browser context…'});
   void (async()=>{
    try{
+    await executor!.startTurn();
+    const tabId=await executor!.chosenTab().catch(()=>undefined);
+    turn.controller.signal.throwIfAborted();
+    if(await local!.handles(event.text,tabId)){
+     turn.controller.signal.throwIfAborted();turn.local=true;turn.toolRunning=true;settling=true;
+     emit({type:'state',message:'Working locally…'});
+     try{
+      const text=await local!.run(event.text,tabId,turn.controller.signal);
+      turn.controller.signal.throwIfAborted();
+      if(current===turn){finish();emit({type:'done',id:event.id,text})}
+     }finally{settling=false}
+     return;
+    }
     await connection.connect();
     turn.controller.signal.throwIfAborted();
-    await executor!.startTurn();
     const context=await executor!.initialObservation();
     turn.controller.signal.throwIfAborted();
     if(current!==turn)return;

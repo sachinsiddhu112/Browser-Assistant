@@ -7,6 +7,7 @@ import type {PanelUtilityRequest} from '@browser-assistant/shared';
 import {createBundledVoice} from '../../core/bundled-voice';
 import {createResultSpeech,readVoicePreference,BUNDLED_VOICES,installedResultVoices} from '../../core/result-speech';
 import {createConversationSpeech} from '../../core/conversation-speech';
+import {Profile,ProfileValuesKey,emptyProfile} from '../../core/profile';
 import {WebsiteAccess} from './website-access';
 import {CloudAccountPanel,type CloudUsage} from './cloud-account-panel';
 
@@ -18,6 +19,7 @@ export function ConversationPanel({usage,onUsage}:{usage:CloudUsage;onUsage:(nex
  const [dictationNotice,setDictationNotice]=useState(''),[speechPack,setSpeechPack]=useState<DictationStatus|null>(null),[installing,setInstalling]=useState(false),[micSetup,setMicSetup]=useState(false);
  const [incomingDraft,setIncomingDraft]=useState<string>();
  const [voicePreference,setVoicePreference]=useState('auto'),[installedVoices,setInstalledVoices]=useState(installedResultVoices);
+ const [profile,setProfile]=useState<Profile>(emptyProfile),[profileNotice,setProfileNotice]=useState('');
  const windowId=useRef<number|undefined>(undefined);
  const [voice]=useState(createBundledVoice);
  const [speech]=useState(()=>createConversationSpeech(createResultSpeech(voice),()=>setNotice('Audio unavailable; the response is still visible.')));
@@ -96,6 +98,17 @@ export function ConversationPanel({usage,onUsage}:{usage:CloudUsage;onUsage:(nex
   setMessages(old=>[...old.slice(-39),{role:'user',id,text}]);setDraft('');setBusy(true);setStream('');
   send({type:'turn',id,text});
  }
+ useEffect(()=>{
+  if(settings)void browser.storage.local.get(ProfileValuesKey).then(value=>{const parsed=Profile.safeParse(value[ProfileValuesKey]);setProfile(parsed.success?parsed.data:emptyProfile)}).catch(()=>setProfileNotice('Saved details unavailable.'));
+ },[settings]);
+ async function saveProfile(clear=false){
+  const parsed=Profile.safeParse(clear?emptyProfile:profile);
+  if(!parsed.success){setProfileNotice('Check the email address and phone number.');return}
+  try{
+   if(clear)await browser.storage.local.remove(ProfileValuesKey);else await browser.storage.local.set({[ProfileValuesKey]:parsed.data});
+   setProfile(parsed.data);setProfileNotice(clear?'Saved details cleared.':'Saved locally. Ask me to fill this form using my saved details.');
+  }catch{setProfileNotice('Could not update saved details.')}
+ }
  function toggleSpeak(){
   voice.arm();
   speakRef.current=!speakRef.current;setSpeaking(speakRef.current);
@@ -152,6 +165,12 @@ export function ConversationPanel({usage,onUsage}:{usage:CloudUsage;onUsage:(nex
   </div>
    {settings&&<section className="card settings-body" aria-label="Conversation settings">
    <WebsiteAccess disabled={busy}/>
+   <details><summary>Saved contact details</summary>
+    <p className="muted">Stored locally. Only entered into a reviewed form; never submitted automatically or shared with the cloud model.</p>
+    {(['firstName','lastName','email','phone'] as const).map((key,i)=><label key={key}>{['First name','Last name','Email','Phone'][i]}<input type={key==='email'?'email':key==='phone'?'tel':'text'} value={profile[key]} disabled={busy} onChange={e=>setProfile(old=>({...old,[key]:e.target.value}))}/></label>)}
+    <div className="composer-actions"><button type="button" className="secondary" disabled={busy} onClick={()=>void saveProfile()}>Save details</button><button type="button" className="secondary" disabled={busy} onClick={()=>void saveProfile(true)}>Clear details</button></div>
+    {profileNotice&&<p role="status">{profileNotice}</p>}
+   </details>
    <button className="secondary" disabled={busy||listening||!ready} onClick={()=>void utility('SHOW_OVERLAY').then(()=>setNotice('Page launcher is ready.'),error=>setNotice(error instanceof Error?error.message:'Could not show the launcher.'))}>Show assistant on page</button>
    <label htmlFor="conversation-voice">Response voice</label>
    <select id="conversation-voice" disabled={busy||listening} value={voicePreference} onChange={event=>changeVoice(event.target.value)}>

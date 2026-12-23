@@ -42,7 +42,7 @@ test('website grant and vision are optional; checkout content does not reach the
   expect((await state()).requests).toEqual([{origins:['https://*/*']}]);
   await contextToggle.check();
   await visionToggle.check();
-  expect(await worker.evaluate(()=>chrome.storage.local.get(['assistant.conversationPageContext','assistant.conversationVisionContext']))).toEqual({'assistant.conversationPageContext':true,'assistant.conversationVisionContext':true});
+  await expect.poll(()=>worker.evaluate(()=>chrome.storage.local.get(['assistant.conversationPageContext','assistant.conversationVisionContext']))).toEqual({'assistant.conversationPageContext':true,'assistant.conversationVisionContext':true});
   await contextToggle.uncheck();
   await expect(visionToggle).not.toBeChecked();
   await expect(visionToggle).toBeDisabled();
@@ -84,15 +84,15 @@ test('blocked origins override site access and reviewed navigation in conversati
   await panel.getByRole('button',{name:'Website access',exact:true}).click();
   const settings=panel.getByRole('region',{name:'Blocked websites'});
   const status=settings.getByRole('status',{name:'Blocked website status'});
-  await settings.getByRole('textbox',{name:'Website address'}).fill('https://EXAMPLE.ORG/secret?ignore=path');
+  await settings.getByRole('textbox',{name:'Website address'}).fill('https://EXAMPLE.ORG/blocked-resource?ignore=path');
   await settings.getByRole('button',{name:'Block website'}).click();
   await expect(status).toContainText('is blocked.');
   await expect(settings.getByText('https://example.org',{exact:true})).toBeVisible();
-  await submit(panel,site,'Open https://example.org/secret');
+  await submit(panel,site,'Open https://example.org/blocked-resource');
   await expect.poll(async()=> (await peer.events()).some(e=>e.type==='turn')).toBe(true);
   const first=(await peer.events()).find(e=>e.type==='turn');
   if(!first||first.type!=='turn')throw Error('Missing turn');
-  await peer.send({type:'tool',id:first.id,call:{id:'blocked-navigation',name:'navigate',args:{url:'https://example.org/secret',newTab:false}}});
+  await peer.send({type:'tool',id:first.id,call:{id:'blocked-navigation',name:'navigate',args:{url:'https://example.org/blocked-resource',newTab:false}}});
   await expect.poll(async()=> (await peer.events()).some(e=>e.type==='result'&&e.result.id==='blocked-navigation'&&e.result.status!=='ok')).toBe(true);
   expect(blockedVisits).toBe(0);
   await expect(panel.getByRole('region',{name:'Browser action review'})).toHaveCount(0);

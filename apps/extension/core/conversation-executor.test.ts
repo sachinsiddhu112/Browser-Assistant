@@ -35,6 +35,24 @@ describe('conversation executor',()=>{
   const result=await executor.execute({id:'1',name:'click',args:{ref:'e1',snapshot:'s1'}},signal());
   expect(result.status).toBe('stale');expect(state.perform).not.toHaveBeenCalled();expect(review).not.toHaveBeenCalled();
  });
+ it('restores a verified zoom receipt once and refuses a stale receipt',async()=>{
+  let zoom=1;
+  const tabs=browser.tabs as typeof browser.tabs;
+  Object.assign(tabs,{getZoom:vi.fn(async()=>zoom),setZoom:vi.fn(async(_id:number,value:number)=>{zoom=value})});
+  const approve=vi.fn(async()=>true),executor=new ConversationExecutor(1,approve);
+  await executor.startTurn();
+  expect((await executor.execute({id:'zoom',name:'tab_action',args:{operation:'zoom_in'}},signal())).status).toBe('ok');
+  expect(zoom).toBe(1.1);
+  await executor.startTurn();
+  expect((await executor.execute({id:'undo',name:'undo_tab_change',args:{}},signal())).status).toBe('ok');
+  expect(zoom).toBe(1);
+  expect((await executor.execute({id:'again',name:'undo_tab_change',args:{}},signal())).status).toBe('blocked');
+  await executor.startTurn();
+  await executor.execute({id:'zoom2',name:'tab_action',args:{operation:'zoom_in'}},signal());
+  zoom=1.25;
+  expect((await executor.execute({id:'stale',name:'undo_tab_change',args:{}},signal())).status).toBe('stale');
+  expect(zoom).toBe(1.25);
+ });
  it('does not retry a dispatched uncertain click or duplicate model call',async()=>{
   const review=vi.fn(async()=>true),executor=new ConversationExecutor(1,review);
   await executor.startTurn();await executor.initialObservation();
