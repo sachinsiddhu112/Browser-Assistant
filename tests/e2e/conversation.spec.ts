@@ -32,10 +32,21 @@ test('conversation captures a background tab, preserves task scope and reviews m
    }
    Object.defineProperty(globalThis,'WebSocket',{configurable:true,value:MockSocket});
   });
-  await panel.getByRole('button',{name:'Try conversational agent'}).click();
-  await expect(panel.getByRole('status')).toHaveText('Ready');
+  await expect(panel.getByRole('status',{name:'Conversation status'})).toHaveText('Ready');
+  await expect(panel.getByRole('textbox',{name:'Message'})).toBeVisible();
+  await expect(panel.getByRole('button',{name:/Classic mode|Try conversational agent|Run task/i})).toHaveCount(0);
+  await expect(panel.getByRole('textbox',{name:'Command',exact:true})).toHaveCount(0);
+  // The previous one-shot background entry point must be inert even when
+  // invoked by a trusted extension panel.
+  const before=await worker.evaluate(async()=> (await chrome.tabs.query({})).length);
+  const response=await panel.evaluate(async()=>{
+   const window=await chrome.windows.getCurrent();
+   try{return await chrome.runtime.sendMessage({type:'START',command:'Open a new tab',windowId:window.id})}catch{return null}
+  });
+  expect(response?.ok).not.toBe(true);
+  expect(await worker.evaluate(async()=> (await chrome.tabs.query({})).length)).toBe(before);
   await panel.getByRole('textbox',{name:'Message'}).fill('Inspect the background fixture.');
-  await source.bringToFront();await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  await source.bringToFront();await panel.evaluate(()=>document.querySelector('form.composer')?.requestSubmit());
   const events=()=>worker.evaluate(()=> (globalThis as any).conversationFixture.sent as any[]);
   await expect.poll(async()=> (await events()).some(event=>event.type==='turn')).toBe(true);
   const first=(await events()).find(event=>event.type==='turn');
@@ -72,12 +83,21 @@ test('conversation captures a background tab, preserves task scope and reviews m
   await send({type:'done',id:first.id,text:'The background fixture was inspected.'});
   await expect(panel.getByRole('log')).toContainText('The background fixture was inspected.');
   await panel.getByRole('textbox',{name:'Message'}).fill('What is its heading?');
-  await source.bringToFront();await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
+  await source.bringToFront();await panel.evaluate(()=>document.querySelector('form.composer')?.requestSubmit());
   await expect.poll(async()=> (await events()).filter(event=>event.type==='turn').length).toBe(2);
   const second=(await events()).filter(event=>event.type==='turn')[1];
   expect(second.context.text).toContain('Background fixture');
   expect(await worker.evaluate(async()=> (await chrome.tabs.get((globalThis as any).conversationFixture.background)).active)).toBe(false);
   await send({type:'done',id:second.id,text:'Background fixture.'});
   await expect(panel.getByRole('log')).toContainText('Background fixture.');
+  // Protected requests stay in this interface and never fall back to the
+  // retired planner, nor are they forwarded to the cloud socket.
+  await panel.getByRole('textbox',{name:'Message'}).fill('Read my private email inbox');
+  await panel.getByRole('button',{name:'Send',exact:true}).click();
+  await expect(panel.getByRole('log')).toContainText('protected private information');
+  expect((await events()).filter(event=>event.type==='turn')).toHaveLength(2);
+  await panel.getByRole('button',{name:'New chat',exact:true}).click();
+  await expect(panel.getByRole('log')).not.toContainText('Background fixture was inspected.');
+  await expect(panel.getByRole('status',{name:'Conversation status'})).toHaveText('Ready');
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });

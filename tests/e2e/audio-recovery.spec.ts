@@ -1,4 +1,4 @@
-import {stubAgentPlan} from './agent-fixtures';
+import {installConversationFixture} from './conversation-fixture';
 import {test,expect,chromium} from '@playwright/test';
 import {resolve} from 'node:path';
 import {mkdtemp,rm} from 'node:fs/promises';
@@ -84,31 +84,29 @@ test('Speak results produces real offline audio without any Chrome voices',async
     return source;
    };
   });
-  await stubAgentPlan(panel,{'Inspect page':[{kind:'finish',status:'done',message:'Observed offline result playback.'}]});
-  await panel.getByRole('button',{name:'Open configuration'}).click();
-  await panel.getByRole('button',{name:'More tools'}).click();
-  const toggler=panel.getByRole('button',{name:'Speak results'});
+  await installConversationFixture(worker,{answer:'Observed offline result playback.'});
+  const toggler=panel.getByRole('button',{name:/^Voice (on|off)$/});
   await toggler.click();
-  await panel.getByRole('textbox',{name:'Command'}).fill('Inspect page');
+  await panel.getByRole('textbox',{name:'Message'}).fill('Inspect page');
   await source.bringToFront();
-  await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
-  await expect(panel.locator('.result-message')).toContainText('Observed');
+  await panel.evaluate(()=>document.querySelector('form.composer')?.requestSubmit());
+  await expect(panel.getByRole('log')).toContainText('Observed');
   await expect.poll(()=>panel.evaluate(()=>(window as any).voiceStarts)).toEqual([{duration:expect.any(Number),nonSilent:true}]);
-  await panel.getByRole('button',{name:'Play result'}).click();
+  await panel.getByRole('button',{name:'Play response'}).click();
   await expect.poll(()=>panel.evaluate(()=>(window as any).voiceStarts.length)).toBe(2);
   expect(await panel.evaluate(()=>(window as any).voiceFetches)).toEqual([expect.stringMatching(/^chrome-extension:\/\/[^/]+\/voice\/assistant-voice\.wasm$/)]);
   const before=await panel.evaluate(()=>(window as any).voiceStops);
   await toggler.click();
   await expect(toggler).toHaveAttribute('aria-pressed','false');
   expect(await panel.evaluate(()=>(window as any).voiceStops)).toBeGreaterThan(before);
-  const choice=panel.getByLabel('Voice',{exact:true});
+  await panel.getByRole('button',{name:'Website access',exact:true}).click();
+  const choice=panel.getByLabel('Response voice',{exact:true});
   await choice.selectOption('bundled:rms');
-  await panel.getByRole('button',{name:'Preview',exact:true}).click();
+  await panel.getByRole('button',{name:'Preview voice',exact:true}).click();
   await expect.poll(()=>panel.evaluate(()=>(window as any).voiceStarts.length)).toBe(3);
   expect(await panel.evaluate(()=>(window as any).voiceFetches.at(-1))).toMatch(/assistant-voice-rms\.wasm$/);
   await panel.reload();
-  await panel.getByRole('button',{name:'Open configuration'}).click();
-  await panel.getByRole('button',{name:'More tools'}).click();
+  await panel.getByRole('button',{name:'Website access',exact:true}).click();
   await expect(choice).toHaveValue('bundled:rms');
 
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}

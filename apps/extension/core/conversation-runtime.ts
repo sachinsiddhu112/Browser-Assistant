@@ -173,9 +173,8 @@ function servePanel(port:Port,trusted:Promise<boolean>){
   if(event.type!=='turn'||current)return;
   if(settling){emit({type:'error',id:event.id,message:'A cancelled operation is still settling. Check the page and wait before submitting another turn.'});return}
   if(lostHistory){emit({type:'error',id:event.id,message:'Connection was interrupted and its conversation context was lost. Start a new chat before continuing; verify any browser changes first.'});return}
-  // Keep the existing private/on-device path separate; no automatic cloud
-  // fallback for a private request.
-  if(privateInferenceIntent(event.text)){emit({type:'error',id:event.id,message:'Private tasks remain in the existing local assistant. Switch to Classic mode for this request.'});return}
+  // Protected private requests are not sent to the cloud. Do not reroute a turn to a separate command runtime.
+  if(privateInferenceIntent(event.text)){emit({type:'error',id:event.id,message:'This request involves protected private information. I cannot process it in the conversation agent. You can continue with a public-page request or general question.'});return}
   const turn={id:event.id,controller:new AbortController(),toolRunning:false};
   current=turn;
   emit({type:'state',message:'Connecting and reading permitted browser context…'});

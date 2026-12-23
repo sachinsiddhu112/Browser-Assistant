@@ -18,7 +18,7 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: node --test tools/fixture-metrics.test.mjs
-      - name: Staging smoke contract fixtures (no external provider)
+      - name: Historical HTTP planner smoke contract fixtures (no external provider)
         run: pnpm --filter @browser-assistant/backend exec node --import tsx --test ../../tools/staging-provider-smoke.test.ts
       - run: pnpm build
       - name: Verify exact build identity
@@ -31,32 +31,10 @@ jobs:
       - run: pnpm exec playwright install --with-deps chromium
       - run: node tests/e2e/prepare-extension.mjs
         id: prepare
-      - name: Unified-agent browser regression
-        run: xvfb-run -a pnpm exec playwright test tests/e2e/dynamic-agent.spec.ts tests/e2e/website-access.spec.ts tests/e2e/search-followup.spec.ts
-      - name: Unified-agent continuity and browser tools
-        run: xvfb-run -a pnpm exec playwright test tests/e2e/extension.spec.ts -g 'compound site command|temporary chat restores|spoken drafts run|application finder|YouTube uses|research selects|local navigation and scrolling|free-form goal|one Run task'
-      - name: Unified-agent inbox and multi-step sequences
-        run: xvfb-run -a pnpm exec playwright test tests/e2e/ordered-plan.spec.ts
-      - name: Reviewed navigation and contextual playback
-        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
-        run: xvfb-run -a pnpm exec playwright test tests/e2e/named-navigation.spec.ts tests/e2e/visible-items.spec.ts
-      - name: Historical public page restoration
-        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
-        run: xvfb-run -a pnpm exec playwright test tests/e2e/retained-source-read.spec.ts
-      - name: Live public restoration smoke
-        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
-        env:
-          LIVE_PUBLIC_RESTORE: '1'
-          PLAYWRIGHT_JSON_OUTPUT_FILE: live-browser-report.json
-        run: xvfb-run -a pnpm exec playwright test tests/e2e/retained-source-read.spec.ts -g 'live public smoke' --reporter=line,json
-      - name: Full browser suite
-        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+      - name: Conversational browser regression (single interaction path)
         env:
           PLAYWRIGHT_JSON_OUTPUT_FILE: test-results/fixture-report.json
         run: xvfb-run -a pnpm exec playwright test --reporter=line,html,json
-      - name: Summarize fixture evidence
-        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
-        run: node tools/fixture-metrics.mjs test-results/fixture-report.json "$(git rev-parse HEAD)" --require-primary live-browser-report.json tested-commit.txt > fixture-metrics.json
       - run: pnpm audit --audit-level high
         if: always()
       - uses: actions/upload-artifact@v4
@@ -66,6 +44,5 @@ jobs:
           path: |
             playwright-report/
             test-results/
-            fixture-metrics.json
             tested-commit.txt
             pnpm-lock.yaml

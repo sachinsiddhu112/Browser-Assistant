@@ -1,8 +1,12 @@
 # Browser Assistant status
 
-## Multimodal conversational agent preview
+## Multimodal conversational agent — sole interaction mode
 
-A versioned WebSocket conversation lane now connects a side-panel chat to a streaming native-tool Responses API loop through the MV3 background worker. It includes persistent website/vision opt-in, selected-tab DOM identity, on-demand CDP screenshot and accessibility capture, reviewed browser effects, bounded stale-target recovery, and local streamed-response speech. The existing HTTP/local assistant remains in Classic mode. The preview is not a production replacement until the Chromium and staging-provider acceptance gates pass. See [implementation, limitations and test register](CONVERSATIONAL-AGENT.md).
+A versioned WebSocket conversation lane now connects a side-panel chat to a streaming native-tool Responses API loop through the MV3 background worker. It includes persistent website/vision opt-in, selected-tab DOM identity, on-demand CDP screenshot and accessibility capture, reviewed browser effects, bounded stale-target recovery, and local streamed-response speech. The side panel now opens the conversation directly; the Classic command path, background dispatcher and old HTTP planner route are retired. Local speech setup remains in chat. Old installed clients need coordinated upgrade, and protected/private and specialized legacy capabilities not yet ported remain unavailable. Do not ship until Chromium and staging-provider acceptance gates pass. See [implementation, limitations and test register](CONVERSATIONAL-AGENT.md).
+
+## Historical command-mode progress (before the conversation cutover)
+
+The following sections document the retired command interface and its earlier acceptance results; they are not current capability claims.
 
 Saved contact details can be reviewed and filled on a verified public form in a background tab. Open an exact URL and request the fill in the background, or ask for a supported job application in the background. Field matching and saved values stay local. The user reviews the draft before contact inputs are changed.
 

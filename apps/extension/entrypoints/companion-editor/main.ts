@@ -39,7 +39,7 @@ if(recording){
    if(!await installEnglishSpeechPack())throw Error();
    download.hidden=true;
    status.textContent='English speech pack ready. Click Dictate.';
-  }catch{status.textContent='Chrome couldn’t download the English speech pack. Try again or type your command.'}
+  }catch{status.textContent='Chrome couldn’t download the English speech pack. Try again or type your message.'}
   finally{download.disabled=false;mic.disabled=false}
  });
  let controls:DictationControls|undefined;
@@ -94,8 +94,8 @@ if(recording){
    .then(result=>{
     if(!result?.accepted)throw Error();
     input.value='';
-    status.textContent=result.opened?'In the side panel, choose Use draft, then Run task.':
-     'Draft saved. Open the side panel and choose Use draft, then Run task.';
+    status.textContent=result.opened?'Review the draft in the conversation, then Send.':
+     'Draft saved. Open the conversation, review the draft, then Send.';
    }).catch(()=>{status.textContent='Could not send this draft. Check that the original tab is active.'})
    .finally(()=>{sending=false;sync()});
  });

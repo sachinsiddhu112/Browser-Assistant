@@ -79,7 +79,7 @@ export function WebsiteAccess({disabled}:{disabled:boolean}){
    setGranted(active);
    if(active&&!setupDone)await finishSetup();
    setMessage(active?(granted?'Access is still on. You can revoke it in Chrome’s extension settings.':'All HTTPS sites access is on.'):
-    granted?'All HTTPS sites access is off.':'Broad access wasn’t granted. Per-site access still works.');
+    granted?'All HTTPS sites access is off.':'Broad access wasn’t granted. You can grant persistent access for individual sites in Chrome.');
   }catch{
    setMessage('Could not change website access. Check Chrome’s extension settings.');
   }finally{setWorking(false)}
@@ -89,13 +89,13 @@ export function WebsiteAccess({disabled}:{disabled:boolean}){
    <p><strong>{granted===true?'All HTTPS sites':granted===false?'Per-site access':'Checking website access…'}</strong></p>
    {showSetup&&<h2>Choose how Browser Assistant can access websites</h2>}
    <p className="muted"><strong>All HTTPS sites:</strong> Approve once in Chrome. Run tasks on supported sites without granting access one by one.</p>
-   <p className="muted"><strong>Only when I click:</strong> Use the toolbar icon on the tab you want to work on. Chrome may ask before the assistant reads a new destination.</p>
+   <p className="muted"><strong>Individual websites:</strong> Grant persistent access through Chrome’s extension site-access settings before asking the assistant to inspect those sites.</p>
    <p className="muted">Change this anytime here or in Chrome. The assistant blocks banking and payment pages it detects, but Chrome’s all-sites grant does not exclude those pages.</p>
    <p className="muted">This does not approve a destination, form fill, or payment. Existing reviews still apply.</p>
    <button type="button" className="secondary" disabled={disabled||working||granted===null} onClick={()=>void toggle()}>
     {granted?'Turn off all-sites access':'Allow all HTTPS sites'}
    </button>
-   {showSetup&&<button type="button" className="secondary" disabled={disabled||working} onClick={()=>void finishSetup().catch(()=>setMessage('Could not save the choice. Per-site access is still on.'))}>Only when I click</button>}
+   {showSetup&&<button type="button" className="secondary" disabled={disabled||working} onClick={()=>void finishSetup().catch(()=>setMessage('Could not save the choice. Per-site access is still on.'))}>Configure site access later</button>}
    <section className="tool-stack" aria-label="Conversation perception">
     <h2>Conversation page context</h2>
     <label><input type="checkbox" checked={pageContext} disabled={disabled} onChange={e=>void changeCapture(PAGE_CONTEXT_KEY,e.target.checked)}/> Share visible page context with the cloud agent on websites with persistent access</label>

@@ -65,3 +65,11 @@ export const TOOL_DESCRIPTIONS:Record<ToolName,string>={
  scroll:'Scroll the task tab viewport.',
  press:'Press one supported key on the focused element. Requires review.',
 };
+
+// Panel utilities can only open the page launcher or take an unsubmitted draft.
+// All browser-task execution is exclusively through the conversation protocol.
+export const PanelUtilityRequest=z.discriminatedUnion('type',[
+ z.object({type:z.literal('COMPANION_DRAFT_TAKE'),windowId:z.number().int().nonnegative()}).strict(),
+ z.object({type:z.literal('SHOW_OVERLAY'),windowId:z.number().int().nonnegative()}).strict(),
+]);
+export type PanelUtilityRequest=z.infer<typeof PanelUtilityRequest>;

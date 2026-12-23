@@ -1,31 +1,52 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {type PanelEvent,type PanelInput,CONVERSATION_PORT} from '../../core/conversation-runtime';
 import {type Review} from '../../core/conversation-executor';
-import {startLocalDictation,type DictationControls} from '../../core/on-device';
+import {startLocalDictation,DictationUnavailable,installEnglishSpeechPack,type DictationControls,type DictationStatus} from '../../core/on-device';
+import {companionDraftKey} from '../../core/companion-draft';
+import type {PanelUtilityRequest} from '@browser-assistant/shared';
 import {createBundledVoice} from '../../core/bundled-voice';
-import {createResultSpeech,readVoicePreference} from '../../core/result-speech';
+import {createResultSpeech,readVoicePreference,BUNDLED_VOICES,installedResultVoices} from '../../core/result-speech';
 import {createConversationSpeech} from '../../core/conversation-speech';
 import {WebsiteAccess} from './website-access';
 import {CloudAccountPanel,type CloudUsage} from './cloud-account-panel';
 
 type Message={role:'user'|'assistant';text:string;id:string};
-export function ConversationPanel({usage,onUsage,onClassic}:{usage:CloudUsage;onUsage:(next:CloudUsage|null)=>void;onClassic:()=>void}){
+export function ConversationPanel({usage,onUsage}:{usage:CloudUsage;onUsage:(next:CloudUsage|null)=>void}){
  const [messages,setMessages]=useState<Message[]>([]),[draft,setDraft]=useState(''),[stream,setStream]=useState('');
  const [busy,setBusy]=useState(false),[ready,setReady]=useState(false),[notice,setNotice]=useState('Opening conversation…');
  const [review,setReview]=useState<Review>(),[settings,setSettings]=useState(false),[speaking,setSpeaking]=useState(false),[listening,setListening]=useState(false);
+ const [dictationNotice,setDictationNotice]=useState(''),[speechPack,setSpeechPack]=useState<DictationStatus|null>(null),[installing,setInstalling]=useState(false),[micSetup,setMicSetup]=useState(false);
+ const [incomingDraft,setIncomingDraft]=useState<string>();
+ const [voicePreference,setVoicePreference]=useState('auto'),[installedVoices,setInstalledVoices]=useState(installedResultVoices);
+ const windowId=useRef<number|undefined>(undefined);
  const [voice]=useState(createBundledVoice);
  const [speech]=useState(()=>createConversationSpeech(createResultSpeech(voice),()=>setNotice('Audio unavailable; the response is still visible.')));
  const speakRef=useRef(false),preference=useRef('auto'),active=useRef<string|undefined>(undefined),delta=useRef(''),dictation=useRef<DictationControls|undefined>(undefined),dictationAbort=useRef<AbortController|undefined>(undefined);
  const port=useRef<ReturnType<typeof browser.runtime.connect>|undefined>(undefined);
  const end=useRef<HTMLDivElement>(null);
- function send(event:PanelInput){try{port.current?.postMessage(event)}catch{setNotice('Conversation disconnected. Reopen the side panel.');setBusy(false);setReady(false)}}
+ function send(event:PanelInput){
+  try{if(!port.current)throw new Error('Disconnected');port.current.postMessage(event)}
+  catch{active.current=undefined;speech.cancel();setNotice('Conversation disconnected. Reopen the side panel.');setBusy(false);setReady(false)}
+ }
+ async function utility(type:PanelUtilityRequest['type']){
+  if(windowId.current===undefined)throw new Error('Could not identify the browser window.');
+  const request:PanelUtilityRequest={type,windowId:windowId.current};
+  const result=await browser.runtime.sendMessage(request);
+  if(result?.ok!==true)throw new Error(typeof result?.error==='string'?result.error:'Unable to use the page launcher.');
+  return result as {ok:true;draft?:string|null};
+ }
+ useEffect(()=>{
+  const refresh=()=>setInstalledVoices(installedResultVoices());
+  refresh();globalThis.speechSynthesis?.addEventListener?.('voiceschanged',refresh);
+  return()=>globalThis.speechSynthesis?.removeEventListener?.('voiceschanged',refresh);
+ },[]);
  useEffect(()=>{
   let live=true;
   void browser.storage.local.get(['assistant.speakResults','assistant.speakerVoice']).then(value=>{
-   if(live){speakRef.current=value['assistant.speakResults']===true;setSpeaking(speakRef.current);preference.current=readVoicePreference(value['assistant.speakerVoice'])}
+   if(live){speakRef.current=value['assistant.speakResults']===true;setSpeaking(speakRef.current);preference.current=readVoicePreference(value['assistant.speakerVoice']);setVoicePreference(preference.current)}
   }).catch(()=>{});
   const session=browser.runtime.connect({name:CONVERSATION_PORT});port.current=session;
-  session.onDisconnect.addListener(()=>{if(live){speech.cancel();setReady(false);setBusy(false);setReview(undefined);setNotice('Conversation interrupted. Check browser changes and reopen this panel.')}});
+  session.onDisconnect.addListener(()=>{if(live){port.current=undefined;active.current=undefined;speech.cancel();setReady(false);setBusy(false);setReview(undefined);setStream('');setNotice('Conversation interrupted. Check browser changes and reopen this panel.')}});
   session.onMessage.addListener((raw:unknown)=>{
    if(!live)return;
    const event=raw as PanelEvent;
@@ -52,17 +73,24 @@ export function ConversationPanel({usage,onUsage,onClassic}:{usage:CloudUsage;on
     setMessages(old=>[...old,{id:event.id+'-assistant',role:'assistant',text:event.text}]);setNotice('Ready');
    }else if(event.type==='error'||event.type==='cancelled'){
     speech.cancel();
-    setNotice(event.type==='error'?event.message:'Stopped. Verify any changes that may already have occurred.');
+    const message=event.type==='error'?event.message:'Stopped. Verify any changes that may already have occurred.';
+    if(event.type==='error')setMessages(old=>[...old,{id:event.id+'-error',role:'assistant',text:message}]);
+    setNotice(message);
    }else return;
    setBusy(false);setReview(undefined);setStream('');active.current=undefined;
   });
-  void browser.windows.getCurrent().then(window=>{if(live&&window.id!==undefined)session.postMessage({type:'init',windowId:window.id})}).catch(()=>setNotice('Could not identify the browser window.'));
-  return()=>{live=false;session.disconnect();speech.cancel();voice.dispose();dictationAbort.current?.abort();dictation.current?.abort()};
+  function receiveDraft(){void utility('COMPANION_DRAFT_TAKE').then(result=>{if(live&&typeof result.draft==='string')setIncomingDraft(result.draft)}).catch(()=>{})}
+  const listener=(changes:Record<string,unknown>,area:string)=>{if(area==='session'&&windowId.current!==undefined&&companionDraftKey(windowId.current) in changes)receiveDraft()};
+  browser.storage.onChanged.addListener(listener);
+  void browser.windows.getCurrent().then(window=>{
+   if(live&&window.id!==undefined){windowId.current=window.id;session.postMessage({type:'init',windowId:window.id});receiveDraft()}
+  }).catch(()=>setNotice('Could not identify the browser window.'));
+  return()=>{live=false;browser.storage.onChanged.removeListener(listener);session.disconnect();speech.cancel();voice.dispose();dictationAbort.current?.abort();dictation.current?.abort()};
  },[]);
  useEffect(()=>{end.current?.scrollIntoView({block:'nearest'})},[messages,stream,review]);
  function submit(){
   const text=draft.trim();
-  if(!text||busy||!ready||listening||active.current)return;
+  if(!text||busy||!ready||listening||installing||active.current)return;
   voice.arm();speech.start(preference.current);
   const id=crypto.randomUUID();active.current=id;delta.current='';
   setMessages(old=>[...old.slice(-39),{role:'user',id,text}]);setDraft('');setBusy(true);setStream('');
@@ -75,21 +103,64 @@ export function ConversationPanel({usage,onUsage,onClassic}:{usage:CloudUsage;on
   void browser.storage.local.set({'assistant.speakResults':speakRef.current}).catch(()=>{});
  }
  async function dictate(){
-  if(listening){dictation.current?.stop();return}
-  speech.cancel();const controller=new AbortController();dictationAbort.current=controller;setListening(true);
-  try{dictation.current=await startLocalDictation(setDraft,(error)=>{setListening(false);dictation.current=undefined;if(error)setNotice(error)},{signal:controller.signal})}
-  catch{setListening(false);setNotice('On-device dictation is unavailable. Use Classic mode to set up the speech pack, or type your message.')}
+  if(listening){setDictationNotice('Finishing dictation…');if(dictation.current)dictation.current.stop();else dictationAbort.current?.abort();return}
+  speech.cancel();const controller=new AbortController();dictationAbort.current=controller;
+  setListening(true);setSpeechPack(null);setMicSetup(false);setDictationNotice('Starting the microphone…');
+  try{
+   const controls=await startLocalDictation(text=>{if(dictationAbort.current===controller)setDraft(text)},(error,code)=>{
+    if(dictationAbort.current!==controller)return;
+    dictationAbort.current=undefined;dictation.current=undefined;setListening(false);
+    if(code==='not-allowed'){setMicSetup(true);setDictationNotice('Microphone access is needed. Open microphone setup to allow it in a Chrome tab.')}
+    else setDictationNotice(error??'Review your message and send it when ready.');
+   },{signal:controller.signal,onAudioStart:()=>setDictationNotice('Listening… speak now (up to 3 minutes).')});
+   if(dictationAbort.current===controller)dictation.current=controls;
+  }catch(error){
+   if(dictationAbort.current!==controller)return;
+   dictationAbort.current=undefined;setListening(false);
+   if(controller.signal.aborted){setDictationNotice('Dictation stopped.');return}
+   if(error instanceof DictationUnavailable){setSpeechPack(error.status);setDictationNotice(error.message)}
+   else setDictationNotice(error instanceof Error?error.message:'Could not start dictation.');
+  }
  }
+ async function installPack(){
+  if(installing)return;setInstalling(true);setDictationNotice('Downloading the English speech pack. The microphone is off.');
+  try{
+   const installed=await installEnglishSpeechPack();
+   setSpeechPack(installed?'available':'downloadable');
+   setDictationNotice(installed?'English speech pack ready. Click Dictate to start the microphone.':'Chrome could not download the English speech pack. Retry or type your message.');
+  }catch{setSpeechPack('downloadable');setDictationNotice('Chrome did not let the extension install the speech pack. Retry or type your message.')}
+  finally{setInstalling(false)}
+ }
+ async function openMicSetup(){
+  try{
+   await browser.tabs.create({windowId:windowId.current,url:browser.runtime.getURL('/microphone.html'),active:true});
+   setMicSetup(false);setDictationNotice('Complete microphone setup in the new tab. Close it, then click Dictate here.');
+  }catch{setDictationNotice('Could not open microphone setup. Please try again.')}
+ }
+ function changeVoice(value:string){
+  const next=readVoicePreference(value);preference.current=next;setVoicePreference(next);speech.cancel();
+  void browser.storage.local.set({'assistant.speakerVoice':next}).catch(()=>{});
+ }
+ const latestAnswer=[...messages].reverse().find(message=>message.role==='assistant')?.text;
  return <main className="panel conversation-panel">
-  <header className="hero"><h1>Browser Assistant</h1><p>Conversational agent · Preview</p>
-   <CloudAccountPanel usage={usage} onUsage={onUsage} firstAction={<button type="button" disabled={busy||listening} onClick={()=>{speech.cancel();send({type:'reset'})}}>New chat</button>}/>
+  <header className="hero"><h1>Browser Assistant</h1><p>Ask questions and work across your browser.</p>
+   <CloudAccountPanel usage={usage} onUsage={onUsage} firstAction={<button type="button" disabled={busy||listening||installing||!ready} onClick={()=>{speech.cancel();send({type:'reset'})}}>New chat</button>}/>
   </header>
   <div className="conversation-toolbar">
-   <button className="secondary" disabled={busy||listening} onClick={onClassic}>Classic mode</button>
-   <button className="secondary" disabled={busy||listening} onClick={()=>setSettings(value=>!value)}>Website access</button>
+   <button className="secondary" disabled={busy||listening} aria-expanded={settings} onClick={()=>setSettings(value=>!value)}>Website access</button>
    <button className="secondary" disabled={busy||!ready} onClick={()=>send({type:'current_tab'})}>Use current tab</button>
   </div>
-  {settings&&<section className="card"><WebsiteAccess disabled={busy}/></section>}
+   {settings&&<section className="card settings-body" aria-label="Conversation settings">
+   <WebsiteAccess disabled={busy}/>
+   <button className="secondary" disabled={busy||listening||!ready} onClick={()=>void utility('SHOW_OVERLAY').then(()=>setNotice('Page launcher is ready.'),error=>setNotice(error instanceof Error?error.message:'Could not show the launcher.'))}>Show assistant on page</button>
+   <label htmlFor="conversation-voice">Response voice</label>
+   <select id="conversation-voice" disabled={busy||listening} value={voicePreference} onChange={event=>changeVoice(event.target.value)}>
+    <option value="auto">Automatic local voice</option>
+    {[...BUNDLED_VOICES,...installedVoices].map(voice=><option key={voice.id} value={voice.id}>{voice.label}</option>)}
+    {voicePreference!=='auto'&&![...BUNDLED_VOICES,...installedVoices].some(voice=>voice.id===voicePreference)&&<option value={voicePreference}>Previously selected local voice</option>}
+   </select>
+   <button type="button" className="secondary" disabled={busy||listening} onClick={()=>{voice.arm();speech.start(preference.current);speech.append('Hello. This is how Browser Assistant will sound.',true)}}>Preview voice</button>
+  </section>}
   <section className="card conversation-transcript" aria-label="Conversation" role="log" aria-live="polite">
    {!messages.length&&!stream&&<p className="muted">Ask about a page, give a browser task, or continue a conversation. Enable page context and screenshots in Website access.</p>}
    {messages.map(message=><article key={message.id} className={'conversation-message '+message.role}><strong>{message.role==='user'?'You':'Assistant'}</strong><p>{message.text}</p></article>)}
@@ -97,15 +168,20 @@ export function ConversationPanel({usage,onUsage,onClassic}:{usage:CloudUsage;on
    <div ref={end}/>
   </section>
   {review&&<section className="card review" aria-label="Browser action review"><h2>{review.title}</h2><p className="target">{review.site}</p><p className="conversation-review-detail">{review.detail}</p><div className="composer-actions"><button className="primary" onClick={()=>send({type:'review',id:review.id,allow:true})}>Approve</button><button className="secondary" onClick={()=>send({type:'review',id:review.id,allow:false})}>Decline</button></div></section>}
-  <p role="status" className="muted">{notice}</p>
+  <p role="status" className="muted" aria-label="Conversation status">{notice}</p>
+  {latestAnswer&&speaking&&!busy&&!listening&&<button type="button" className="quiet" onClick={()=>{voice.arm();speech.start(preference.current);speech.append(latestAnswer,true)}}>Play response</button>}
   <form className="card composer" onSubmit={event=>{event.preventDefault();submit()}}>
    <label htmlFor="conversation-draft">Message</label>
-   <textarea id="conversation-draft" value={draft} maxLength={4000} onChange={event=>setDraft(event.target.value)} placeholder="Ask a question or give a browser task…" disabled={busy}/>
+    {incomingDraft&&<div className="tool-stack" aria-label="Page message draft"><p className="muted">A page message draft is ready to review.</p><button className="secondary" type="button" disabled={busy||listening} onClick={()=>{setDraft(incomingDraft);setIncomingDraft(undefined)}}>Use draft</button><button className="quiet" type="button" onClick={()=>setIncomingDraft(undefined)}>Dismiss draft</button></div>}
+   <textarea id="conversation-draft" value={draft} maxLength={4000} onChange={event=>setDraft(event.target.value)} placeholder="Ask a question or give a browser task…" disabled={busy||listening}/>
    <div className="composer-actions">
-    <button type="button" className="secondary" disabled={busy} onClick={()=>void dictate()}>{listening?'Stop mic':'Mic'}</button>
+    <button type="button" className="secondary" aria-label={listening?'Stop listening':'Dictate locally (English)'} disabled={busy||installing||!ready} onClick={()=>void dictate()}>{listening?'Stop listening':'Dictate'}</button>
     <button type="button" className="secondary" aria-pressed={speaking} onClick={toggleSpeak}>Voice {speaking?'on':'off'}</button>
-    {busy?<button type="button" className="secondary" onClick={()=>{speech.cancel();send({type:'cancel'})}}>Stop</button>:<button className="primary" disabled={!ready||listening||!draft.trim()} type="submit">Send</button>}
+    {busy?<button type="button" className="secondary" onClick={()=>{speech.cancel();send({type:'cancel'})}}>Stop</button>:<button className="primary" disabled={!ready||listening||installing||!draft.trim()} type="submit">Send</button>}
    </div>
+   {dictationNotice&&<p className="muted helper" role="status" aria-label="Dictation status">{dictationNotice}</p>}
+   {micSetup&&<button type="button" className="secondary" disabled={busy||listening} onClick={()=>void openMicSetup()}>Open microphone setup</button>}
+   {speechPack==='downloadable'&&<button type="button" className="secondary" disabled={busy||listening||installing} onClick={()=>void installPack()}>{installing?'Downloading English speech pack…':'Download English speech pack'}</button>}
   </form>
  </main>;
 }
