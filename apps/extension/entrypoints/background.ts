@@ -1,3 +1,4 @@
+import {registerConversationRuntime} from '../core/conversation-runtime';
 import {companionDraftKey,type CompanionDraft} from '../core/companion-draft';
 import {sessionReadResumeKey} from '../core/context/session-read-resume';
 import {readRouterReturn,routerReturnKey,routerReturnWitness} from '../core/context/router-return';
@@ -31,6 +32,7 @@ export default defineBackground(()=>{
   [browser.storage.local,browser.storage.session].map(area=>
    (area as typeof area & {setAccessLevel(opts:{accessLevel:'TRUSTED_CONTEXTS'}):Promise<void>}).setAccessLevel({accessLevel:'TRUSTED_CONTEXTS'})),
  )).then(()=>true,()=>false);
+ registerConversationRuntime(profileAccess);
  let queue:Promise<unknown>=Promise.resolve();
  function serial<T>(fn:()=>Promise<T>):Promise<T>{const next=queue.then(fn,fn);queue=next.catch(()=>{});return next}
  async function read(windowId:number){

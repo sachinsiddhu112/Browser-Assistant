@@ -60,7 +60,7 @@ export function createBundledVoice():LocalSpeechFallback & {arm():void;dispose()
   context=undefined;
   ready=undefined;
  }
- async function play(text:string,onError:(code:SpeechSynthesisErrorCode)=>void,voice:BundledVoiceId){
+ async function play(text:string,onError:(code:SpeechSynthesisErrorCode)=>void,voice:BundledVoiceId,onEnd?:()=>void){
   cancel();
   const turn=generation,audio=context;
   if(!audio){onError('not-allowed');return}
@@ -89,11 +89,11 @@ export function createBundledVoice():LocalSpeechFallback & {arm():void;dispose()
    next.buffer=buffer;
    source=next;
    next.connect(audio.destination);
-   next.onended=()=>{if(source===next)source=undefined;next.disconnect()};
+   next.onended=()=>{if(source===next){source=undefined;next.disconnect();onEnd?.()}else next.disconnect()};
    next.start();
   }catch{
    if(turn===generation){cancel();onError('synthesis-failed')}
   }
  }
- return {arm,play:(text,onError,voice='bundled:slt')=>void play(text,onError,voice),cancel,dispose};
+ return {arm,play:(text,onError,voice='bundled:slt',onEnd)=>void play(text,onError,voice,onEnd),cancel,dispose};
 }

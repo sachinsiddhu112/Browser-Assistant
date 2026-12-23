@@ -1,5 +1,9 @@
 # Browser Assistant status
 
+## Multimodal conversational agent preview
+
+A versioned WebSocket conversation lane now connects a side-panel chat to a streaming native-tool Responses API loop through the MV3 background worker. It includes persistent website/vision opt-in, selected-tab DOM identity, on-demand CDP screenshot and accessibility capture, reviewed browser effects, bounded stale-target recovery, and local streamed-response speech. The existing HTTP/local assistant remains in Classic mode. The preview is not a production replacement until the Chromium and staging-provider acceptance gates pass. See [implementation, limitations and test register](CONVERSATIONAL-AGENT.md).
+
 Saved contact details can be reviewed and filled on a verified public form in a background tab. Open an exact URL and request the fill in the background, or ask for a supported job application in the background. Field matching and saved values stay local. The user reviews the draft before contact inputs are changed.
 
 Short public commands can use a bounded, quota-charged interpretation request. Simple factual answers appear in the side panel. Explicit searches and ChatGPT delegation proposals show the destination and exact text for confirmation. Configuration is available at the top of the panel, with opt-in task diagnostics.

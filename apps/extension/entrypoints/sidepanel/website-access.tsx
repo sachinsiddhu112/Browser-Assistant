@@ -1,10 +1,19 @@
 import React,{useEffect,useState} from 'react';
 import {BLOCKED_ORIGINS_KEY,BLOCKED_ORIGIN_LIMIT,originFromInput,readBlockedOrigins} from '../../core/blocked-origins';
 import {HTTPS_ACCESS} from '../../core/page-access';
+import {PAGE_CONTEXT_KEY,VISION_CONTEXT_KEY} from '../../core/conversation-perception';
 
 const ACCESS_SETUP_KEY='assistant.websiteAccessSetupDone';
 
 export function WebsiteAccess({disabled}:{disabled:boolean}){
+ const [pageContext,setPageContext]=useState(false),[vision,setVision]=useState(false);
+ useEffect(()=>{let live=true;void browser.storage.local.get([PAGE_CONTEXT_KEY,VISION_CONTEXT_KEY]).then(value=>{if(live){setPageContext(value[PAGE_CONTEXT_KEY]===true);setVision(value[VISION_CONTEXT_KEY]===true)}},()=>{});return()=>{live=false}},[]);
+ async function changeCapture(key:string,enabled:boolean){
+  try{
+   await browser.storage.local.set(key===PAGE_CONTEXT_KEY&&!enabled?{[PAGE_CONTEXT_KEY]:false,[VISION_CONTEXT_KEY]:false}:{[key]:enabled});
+   if(key===PAGE_CONTEXT_KEY){setPageContext(enabled);if(!enabled)setVision(false)}else setVision(enabled);
+  }catch{setMessage('Could not save the page context setting.')}
+ }
  const [granted,setGranted]=useState<boolean|null>(null);
  const [working,setWorking]=useState(false);
  const [setupDone,setSetupDone]=useState<boolean|null>(null);
@@ -87,6 +96,13 @@ export function WebsiteAccess({disabled}:{disabled:boolean}){
     {granted?'Turn off all-sites access':'Allow all HTTPS sites'}
    </button>
    {showSetup&&<button type="button" className="secondary" disabled={disabled||working} onClick={()=>void finishSetup().catch(()=>setMessage('Could not save the choice. Per-site access is still on.'))}>Only when I click</button>}
+   <section className="tool-stack" aria-label="Conversation perception">
+    <h2>Conversation page context</h2>
+    <label><input type="checkbox" checked={pageContext} disabled={disabled} onChange={e=>void changeCapture(PAGE_CONTEXT_KEY,e.target.checked)}/> Share visible page context with the cloud agent on websites with persistent access</label>
+    <p className="muted">This applies to future conversational turns, including a selected background tab. Existing blocked websites and protected pages remain excluded.</p>
+    <label><input type="checkbox" checked={vision} disabled={disabled||!pageContext} onChange={e=>void changeCapture(VISION_CONTEXT_KEY,e.target.checked)}/> Allow screenshots and accessibility context on permitted websites</label>
+    <p className="muted">Approve once; screenshots may be sent to the configured cloud model. Chrome shows a debugger warning when a capture is active. You can turn capture off here at any time.</p>
+   </section>
    <section className="blocked-websites" aria-labelledby="blocked-websites-title">
     <h2 id="blocked-websites-title">Blocked websites</h2>
     <p>The assistant won’t open, read, or act on these addresses, even with All HTTPS sites enabled. This does not block your own browsing.</p>

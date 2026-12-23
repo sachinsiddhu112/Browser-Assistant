@@ -29,6 +29,7 @@ import {assertTabOriginAllowed} from '../../core/blocked-origins';
 import {assertSiteAccess,pageTarget} from '../../core/page-access';
 import {SavedWebsites} from './saved-websites';
 import {ExecutionHistory} from './execution-history';
+import {ConversationPanel} from './conversation-panel';
 import {WebsiteAccess} from './website-access';
 import {BUNDLED_VOICES,createResultSpeech,installedResultVoices,readVoicePreference} from '../../core/result-speech';
 import {createBundledVoice} from '../../core/bundled-voice';
@@ -53,7 +54,7 @@ function Icon({name}:{name:'brand'|'mic'|'arrow'|'shield'|'settings'|'stop'}){
  };
  return <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">{paths[name]}</svg>;
 }
-function Workspace({usage,onUsage}:{usage:CloudUsage;onUsage:(value:CloudUsage|null)=>void}){
+function Workspace({usage,onUsage,onConversation}:{usage:CloudUsage;onUsage:(value:CloudUsage|null)=>void;onConversation:()=>void}){
  const research=useResearch();
  const [configurationOpen,setConfigurationOpen]=useState(false);
  const [diagnosticsVisible,setDiagnosticsVisible]=useState(false);
@@ -827,6 +828,7 @@ function Workspace({usage,onUsage}:{usage:CloudUsage;onUsage:(value:CloudUsage|n
    }/>
   </AccountHeader>
 
+  <button className="secondary" disabled={busy} type="button" onClick={onConversation}>Try conversational agent</button>
   <div id="assistant-configuration" className="tool-controls" hidden={!configurationOpen}>
    <div className="tool-buttons" role="group" aria-label="Assistant settings">
     {TOOL_SECTIONS.map(([id,label])=><button key={id} id={`tool-button-${id}`} className="secondary tool-button" type="button"
@@ -1045,6 +1047,7 @@ function AccountHeader({children,headerAction,signedIn=false}:{children:React.Re
 
 function App(){
  const [usage,onUsage]=useState<CloudUsage|null|undefined>(undefined);
+ const [conversation,setConversation]=useState(false);
  const [checkFailed,setCheckFailed]=useState(false);
  const status=useRef(0);
  const refresh=useCallback(()=>{
@@ -1062,7 +1065,7 @@ function App(){
   return ()=>{++status.current;window.clearInterval(timer)};
  },[refresh]);
  const updateUsage=(value:CloudUsage|null)=>{++status.current;setCheckFailed(false);onUsage(value)};
- if(usage)return <Workspace usage={usage} onUsage={updateUsage}/>;
+ if(usage)return conversation?<ConversationPanel usage={usage} onUsage={updateUsage} onClassic={()=>setConversation(false)}/>:<Workspace usage={usage} onUsage={updateUsage} onConversation={()=>setConversation(true)}/>;
  return <main className="panel login-panel">
   <AccountHeader>
    {usage===undefined?(checkFailed?<>

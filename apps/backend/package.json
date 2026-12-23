@@ -6,18 +6,21 @@
     "build": "node ../../tools/prepare-agent-contract.mjs && tsc",
     "start": "node dist/main.js",
     "typecheck": "node ../../tools/prepare-agent-contract.mjs && tsc --noEmit",
-    "test": "node ../../tools/prepare-agent-contract.mjs && tsc --outDir .local-cache/test-dist && node --test .local-cache/test-dist/cloud-planner.test.js"
+    "test": "node ../../tools/prepare-agent-contract.mjs && tsc --outDir .local-cache/test-dist && node --test .local-cache/test-dist/*.test.js"
   },
   "dependencies": {
     "@nestjs/common": "^11.0.0",
     "@nestjs/core": "^11.0.0",
     "@nestjs/platform-express": "^11.0.0",
     "reflect-metadata": "^0.2.2",
-    "rxjs": "^7.8.0"
+    "rxjs": "^7.8.0",
+    "ws": "^8.23.4",
+    "zod": "4.6.6"
   },
   "devDependencies": {
-    "typescript": "^5.8.0",
+    "@types/node": "^22.0.0",
+    "@types/ws": "^8.18.2",
     "tsx": "^4.19.0",
-    "@types/node": "^22.0.0"
+    "typescript": "^5.8.0"
   }
 }

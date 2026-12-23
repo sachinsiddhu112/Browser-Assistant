@@ -1,0 +1,67 @@
+import {z} from 'zod';
+
+export const CONVERSATION_VERSION=1;
+export const CONVERSATION_PATH='/conversation/v1';
+export const MAX_STEPS=10;
+export const MAX_FRAME_BYTES=2_000_000;
+export const MAX_IMAGE_CHARS=1_500_000;
+const id=z.string().uuid();
+const text=z.string().min(1).max(4000);
+const ref=z.string().min(1).max(100);
+const region=z.object({x:z.number().int().min(0).max(10000),y:z.number().int().min(0).max(10000),width:z.number().int().positive().max(4000),height:z.number().int().positive().max(4000)}).strict();
+export const conversationTools={
+ observe:z.object({}).strict(),
+ capture:z.object({region:region.optional()}).strict(),
+ tabs:z.object({}).strict(),
+ tab_action:z.object({operation:z.enum(['open','activate','mute','unmute','zoom_in','zoom_out','close']),tab:z.number().int().positive().optional(),background:z.boolean().optional()}).strict(),
+ select_tab:z.object({tab:z.number().int().positive()}).strict(),
+ navigate:z.object({url:z.string().url().max(2000),newTab:z.boolean().optional()}).strict(),
+ click:z.object({ref,snapshot:ref}).strict(),
+ type:z.object({ref,snapshot:ref,text}).strict(),
+ scroll:z.object({direction:z.enum(['up','down']),pixels:z.number().int().min(1).max(2000).optional()}).strict(),
+ press:z.object({key:z.enum(['Enter','Escape','Tab','ArrowDown','ArrowUp','PageUp','PageDown','Home','End'])}).strict(),
+} as const;
+export const toolNames=z.enum(Object.keys(conversationTools) as [keyof typeof conversationTools,...(keyof typeof conversationTools)[]]);
+export type ToolName=z.infer<typeof toolNames>;
+export const toolCall=z.object({id:z.string().min(1).max(160),name:toolNames,args:z.unknown()}).strict();
+export type ToolCall=z.infer<typeof toolCall>;
+export const observation=z.object({
+ text:z.string().max(36_000),
+ image:z.string().max(MAX_IMAGE_CHARS).regex(/^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/).optional(),
+}).strict();
+export type Observation=z.infer<typeof observation>;
+export const toolResult=z.object({id:z.string().min(1).max(160),status:z.enum(['ok','blocked','stale','uncertain','error']),observation}).strict();
+export type ToolResult=z.infer<typeof toolResult>;
+export const clientEvent=z.discriminatedUnion('type',[
+ z.object({type:z.literal('auth'),version:z.literal(CONVERSATION_VERSION),token:z.string().regex(/^[A-Za-z0-9_-]{43}$/)}).strict(),
+ z.object({type:z.literal('turn'),id,text,context:observation.optional()}).strict(),
+ z.object({type:z.literal('result'),id,result:toolResult}).strict(),
+ z.object({type:z.literal('cancel'),id}).strict(),
+ z.object({type:z.literal('reset')}).strict(),
+ z.object({type:z.literal('ping')}).strict(),
+]);
+export type ClientEvent=z.infer<typeof clientEvent>;
+export const serverEvent=z.discriminatedUnion('type',[
+ z.object({type:z.literal('ready'),version:z.literal(CONVERSATION_VERSION)}).strict(),
+ z.object({type:z.literal('segment'),id}).strict(),
+ z.object({type:z.literal('delta'),id,text:z.string().max(64000)}).strict(),
+ z.object({type:z.literal('tool'),id,call:toolCall}).strict(),
+ z.object({type:z.literal('done'),id,text:z.string().max(64000)}).strict(),
+ z.object({type:z.literal('error'),id:id.optional(),message:z.string().max(500)}).strict(),
+ z.object({type:z.literal('cancelled'),id}).strict(),
+ z.object({type:z.literal('pong')}).strict(),
+ z.object({type:z.literal('reset')}).strict(),
+]);
+export type ServerEvent=z.infer<typeof serverEvent>;
+export const TOOL_DESCRIPTIONS:Record<ToolName,string>={
+ observe:'Read the current task tab: fresh visible DOM, stable element references, and page state.',
+ capture:'Capture a fresh screenshot of the current task tab (optional region in viewport CSS pixels), if the user has enabled vision.',
+ tabs:'List accessible public tabs in the current window, with tab numbers. Does not activate them.',
+ tab_action:'Perform a reviewed browser tab operation: open a blank tab, activate, mute, unmute, zoom in or out one step, or close the selected tab. Optional tab number chooses an observed tab; open can be background.',
+ select_tab:'Choose a task tab by its number; does not bring it to the foreground.',
+ navigate:'Open a specific HTTPS URL in the task tab or a new background tab. Requires user review.',
+ click:'Click a visible DOM element using its ref and snapshot from a fresh observation. Requires user review.',
+ type:'Replace the text of an editable field using its ref and snapshot. Requires user review.',
+ scroll:'Scroll the task tab viewport.',
+ press:'Press one supported key on the focused element. Requires review.',
+};

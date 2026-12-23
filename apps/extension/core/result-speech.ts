@@ -24,6 +24,7 @@ export function readVoicePreference(value:unknown){
 type SpeechOptions = {
  voicePreference?: string;
  language?: string;
+ onEnd?: ()=>void;
  onError?: (error: SpeechSynthesisErrorCode | 'unavailable') => void;
 };
 type QueueStatus = 'queued' | 'unavailable' | 'empty';
@@ -46,7 +47,7 @@ function boundedResult(text: string) {
 }
 
 export type LocalSpeechFallback = {
- play(text:string,onError:(code:SpeechSynthesisErrorCode)=>void,voice?:BundledVoiceId):void;
+ play(text:string,onError:(code:SpeechSynthesisErrorCode)=>void,voice?:BundledVoiceId,onEnd?:()=>void):void;
  cancel():void;
 };
 
@@ -75,14 +76,15 @@ export function createResultSpeech(fallback?:LocalSpeechFallback) {
   } catch { return false; }
  }
 
- function speak(text: string, { language = languagePreference(), voicePreference = 'auto', onError }: SpeechOptions = {}): QueueStatus {
+ function speak(text: string, { language = languagePreference(), voicePreference = 'auto', onError,onEnd }: SpeechOptions = {}): QueueStatus {
   cancel();
   const content = boundedResult(text);
   if (!content) return 'empty';
   const useFallback = () => {
    if (!fallback) return 'unavailable' as const;
    const bundled=bundledVoiceId(voicePreference);
-   if(bundled)fallback.play(content,code=>onError?.(code),bundled);
+   if(onEnd)fallback.play(content,code=>onError?.(code),bundled,onEnd);
+   else if(bundled)fallback.play(content,code=>onError?.(code),bundled);
    else fallback.play(content,code=>onError?.(code));
    return 'queued' as const;
   };
@@ -96,7 +98,7 @@ export function createResultSpeech(fallback?:LocalSpeechFallback) {
    utterance.voice = voice;
    utterance.lang = voice.lang;
    utterance.onend = () => {
-    if (active?.utterance === utterance) active = undefined;
+    if (active?.utterance === utterance){active = undefined;onEnd?.()}
    };
    utterance.onerror = event => {
     if (active?.utterance !== utterance) return;
