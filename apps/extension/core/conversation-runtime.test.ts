@@ -72,6 +72,40 @@ describe('single conversational runtime',()=>{
   await vi.waitFor(()=>expect(port.events.filter(e=>e.type==='error')).toHaveLength(2));
   expect(MockSocket.instances).toHaveLength(0);
  });
+ it('accepts idle panel heartbeats without opening a socket or creating a turn',async()=>{
+  const port=await connect();
+  for(let i=0;i<4;i++)port.send({type:'keepalive'});
+  expect(port.events).toEqual([{type:'state',message:'Ready'}]);
+  expect(MockSocket.instances).toHaveLength(0);
+  port.disconnect();
+  const reconnected=await connect();
+  const id=crypto.randomUUID();
+  reconnected.send({type:'turn',id,text:'Inspect the page'});
+  await vi.waitFor(()=>expect(MockSocket.instances[0]?.sent.filter(e=>e.type==='turn')).toEqual([
+   {type:'turn',id,text:'Inspect the page',context:{text:'Public fixture'}},
+  ]));
+ });
+ it('does not replay or silently resume an interrupted conversation after reconnect',async()=>{
+  const port=await connect(),first=crypto.randomUUID();
+  port.send({type:'turn',id:first,text:'Inspect the page'});
+  await vi.waitFor(()=>expect(MockSocket.instances[0]?.sent.some(e=>e.type==='turn')).toBe(true));
+  port.disconnect();
+  const next=new Port();ports.push(next);accept(next);
+  next.send({type:'init',windowId:1,interrupted:true});
+  await vi.waitFor(()=>expect(next.events).toContainEqual({type:'state',message:expect.stringContaining('Conversation context interrupted')}));
+  next.send({type:'keepalive'});
+  const followup=crypto.randomUUID();
+  next.send({type:'turn',id:followup,text:'What did you find?'});
+  expect(next.events).toContainEqual({type:'error',id:followup,message:expect.stringContaining('context was lost')});
+  expect(MockSocket.instances).toHaveLength(1);
+  next.send({type:'reset'});
+  expect(next.events).toContainEqual({type:'reset'});
+  const fresh=crypto.randomUUID();
+  next.send({type:'turn',id:fresh,text:'Inspect this page'});
+  await vi.waitFor(()=>expect(MockSocket.instances[1]?.sent.filter(e=>e.type==='turn')).toEqual([
+   {type:'turn',id:fresh,text:'Inspect this page',context:{text:'Public fixture'}},
+  ]));
+ });
  it('does not accept an old port or an untrusted page as a conversation host',()=>{
   const legacy=new Port();legacy.name='assistant.command';accept(legacy);
   legacy.send({type:'init',windowId:1});expect(legacy.events).toHaveLength(0);

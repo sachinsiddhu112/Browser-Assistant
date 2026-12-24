@@ -1,5 +1,5 @@
 import React,{useEffect,useRef,useState} from 'react';
-import {type PanelEvent,type PanelInput,CONVERSATION_PORT} from '../../core/conversation-runtime';
+import {type PanelEvent,type PanelInput,CONVERSATION_PORT,PANEL_KEEPALIVE_MS} from '../../core/conversation-runtime';
 import {type Review} from '../../core/conversation-executor';
 import {startLocalDictation,DictationUnavailable,installEnglishSpeechPack,type DictationControls,type DictationStatus} from '../../core/on-device';
 import {companionDraftKey} from '../../core/companion-draft';
@@ -15,6 +15,8 @@ type Message={role:'user'|'assistant';text:string;id:string};
 export function ConversationPanel({usage,onUsage}:{usage:CloudUsage;onUsage:(next:CloudUsage|null)=>void}){
  const [messages,setMessages]=useState<Message[]>([]),[draft,setDraft]=useState(''),[stream,setStream]=useState('');
  const [busy,setBusy]=useState(false),[ready,setReady]=useState(false),[notice,setNotice]=useState('Opening conversation…');
+ const [connectionAttempt,setConnectionAttempt]=useState(0),[reconnectAvailable,setReconnectAvailable]=useState(false);
+ const hadTurn=useRef(false);
  const [review,setReview]=useState<Review>(),[settings,setSettings]=useState(false),[speaking,setSpeaking]=useState(false),[listening,setListening]=useState(false);
  const [dictationNotice,setDictationNotice]=useState(''),[speechPack,setSpeechPack]=useState<DictationStatus|null>(null),[installing,setInstalling]=useState(false),[micSetup,setMicSetup]=useState(false);
  const [incomingDraft,setIncomingDraft]=useState<string>();
@@ -26,9 +28,10 @@ export function ConversationPanel({usage,onUsage}:{usage:CloudUsage;onUsage:(nex
  const speakRef=useRef(false),preference=useRef('auto'),active=useRef<string|undefined>(undefined),delta=useRef(''),dictation=useRef<DictationControls|undefined>(undefined),dictationAbort=useRef<AbortController|undefined>(undefined);
  const port=useRef<ReturnType<typeof browser.runtime.connect>|undefined>(undefined);
  const end=useRef<HTMLDivElement>(null);
+ const disconnectPort=useRef<(()=>void)|undefined>(undefined);
  function send(event:PanelInput){
-  try{if(!port.current)throw new Error('Disconnected');port.current.postMessage(event)}
-  catch{active.current=undefined;speech.cancel();setNotice('Conversation disconnected. Reopen the side panel.');setBusy(false);setReady(false)}
+  try{if(!port.current)throw new Error('Disconnected');port.current.postMessage(event);return true}
+  catch{disconnectPort.current?.();return false}
  }
  async function utility(type:PanelUtilityRequest['type']){
   if(windowId.current===undefined)throw new Error('Could not identify the browser window.');
@@ -47,15 +50,49 @@ export function ConversationPanel({usage,onUsage}:{usage:CloudUsage;onUsage:(nex
   void browser.storage.local.get(['assistant.speakResults','assistant.speakerVoice']).then(value=>{
    if(live){speakRef.current=value['assistant.speakResults']===true;setSpeaking(speakRef.current);preference.current=readVoicePreference(value['assistant.speakerVoice']);setVoicePreference(preference.current)}
   }).catch(()=>{});
-  const session=browser.runtime.connect({name:CONVERSATION_PORT});port.current=session;
-  session.onDisconnect.addListener(()=>{if(live){port.current=undefined;active.current=undefined;speech.cancel();setReady(false);setBusy(false);setReview(undefined);setStream('');setNotice('Conversation interrupted. Check browser changes and reopen this panel.')}});
-  session.onMessage.addListener((raw:unknown)=>{
+  return()=>{live=false;voice.dispose()};
+ },[]);
+ useEffect(()=>{
+  let live=true,initialized=false,disconnected=false,initialError:string|undefined;
+  let retry:ReturnType<typeof setTimeout>|undefined;
+  setReady(false);setReconnectAvailable(false);setNotice('Opening conversation…');
+  let session:ReturnType<typeof browser.runtime.connect>;
+  try{session=browser.runtime.connect({name:CONVERSATION_PORT})}
+  catch{setNotice('Conversation could not connect. Try reconnecting.');setReconnectAvailable(true);return}
+  port.current=session;
+  // Chrome 114+ does not keep an MV3 worker alive merely because a port is
+  // open. Send a local-only heartbeat while the panel is mounted, including
+  // before its first user turn and while website permissions are configured.
+  const heartbeat=setInterval(()=>{try{session.postMessage({type:'keepalive'})}catch{disconnect()}},PANEL_KEEPALIVE_MS);
+  const initTimeout=setTimeout(()=>{initialError='Conversation connection timed out. Try reconnecting.';disconnect()},12_000);
+  function onDisconnect(){
+   if(disconnected)return;disconnected=true;
+   clearInterval(heartbeat);clearTimeout(initTimeout);
    if(!live)return;
+   port.current=undefined;active.current=undefined;speech.cancel();
+   dictationAbort.current?.abort();dictationAbort.current=undefined;dictation.current?.abort();dictation.current=undefined;
+   setListening(false);setReady(false);setBusy(false);setReview(undefined);setStream('');
+   if(initialized&&!hadTurn.current&&!document.hidden){
+    setNotice('Reconnecting…');
+    // An idle panel has no command or history to replay. Only reconnect;
+    // a new submission must always come from the user.
+    retry=setTimeout(()=>setConnectionAttempt(value=>value+1),350);
+   }else{
+    setReconnectAvailable(true);
+    setNotice(initialError??'Conversation interrupted. Check browser changes and reconnect. Your draft is preserved.');
+   }
+  }
+  function disconnect(){onDisconnect();try{session.disconnect()}catch{/* Already disconnected. */}}
+  disconnectPort.current=disconnect;
+  session.onDisconnect.addListener(onDisconnect);
+  session.onMessage.addListener((raw:unknown)=>{
+   if(!live||disconnected)return;
    const event=raw as PanelEvent;
-   if(event.type==='state'){setNotice(event.message);setReady(true);return}
+   if(event.type==='init_error'){initialError=event.message;setNotice(event.message);return}
+   if(event.type==='state'){initialized=true;clearTimeout(initTimeout);setNotice(event.message);setReady(true);setReconnectAvailable(false);return}
    if(event.type==='review'){setReview(event.review);setNotice('Review browser operation');return}
    if(event.type==='review_closed'){setReview(undefined);return}
-   if(event.type==='reset'){setMessages([]);setStream('');setReview(undefined);setNotice('Ready');speech.cancel();return}
+   if(event.type==='reset'){hadTurn.current=false;setMessages([]);setStream('');setReview(undefined);setNotice('Ready');speech.cancel();return}
    if(event.type==='disconnected'){
     speech.cancel();setBusy(false);setReview(undefined);setStream('');active.current=undefined;
     setNotice(event.active?'Connection interrupted. Verify any browser changes before starting a new chat.':'Connection closed. Start a new chat if previous context was lost.');return;
@@ -85,18 +122,20 @@ export function ConversationPanel({usage,onUsage}:{usage:CloudUsage;onUsage:(nex
   const listener=(changes:Record<string,unknown>,area:string)=>{if(area==='session'&&windowId.current!==undefined&&companionDraftKey(windowId.current) in changes)receiveDraft()};
   browser.storage.onChanged.addListener(listener);
   void browser.windows.getCurrent().then(window=>{
-   if(live&&window.id!==undefined){windowId.current=window.id;session.postMessage({type:'init',windowId:window.id});receiveDraft()}
-  }).catch(()=>setNotice('Could not identify the browser window.'));
-  return()=>{live=false;browser.storage.onChanged.removeListener(listener);session.disconnect();speech.cancel();voice.dispose();dictationAbort.current?.abort();dictation.current?.abort()};
- },[]);
+   if(!live||disconnected)return;
+   if(window.id===undefined)throw new Error('Window unavailable');
+   windowId.current=window.id;session.postMessage({type:'init',windowId:window.id,interrupted:hadTurn.current});receiveDraft()
+  }).catch(()=>{if(!live||disconnected)return;initialError='Could not identify the browser window. Try reconnecting.';disconnect()});
+  return()=>{live=false;clearInterval(heartbeat);clearTimeout(initTimeout);clearTimeout(retry);browser.storage.onChanged.removeListener(listener);if(port.current===session)port.current=undefined;disconnectPort.current=undefined;disconnect();speech.cancel();dictationAbort.current?.abort();dictation.current?.abort()};
+ },[connectionAttempt]);
  useEffect(()=>{end.current?.scrollIntoView({block:'nearest'})},[messages,stream,review]);
  function submit(){
   const text=draft.trim();
   if(!text||busy||!ready||listening||installing||active.current)return;
   voice.arm();speech.start(preference.current);
   const id=crypto.randomUUID();active.current=id;delta.current='';
-  setMessages(old=>[...old.slice(-39),{role:'user',id,text}]);setDraft('');setBusy(true);setStream('');
-  send({type:'turn',id,text});
+  if(!send({type:'turn',id,text}))return;
+  hadTurn.current=true;setMessages(old=>[...old.slice(-39),{role:'user',id,text}]);setDraft('');setBusy(true);setStream('');
  }
  useEffect(()=>{
   if(settings)void browser.storage.local.get(ProfileValuesKey).then(value=>{const parsed=Profile.safeParse(value[ProfileValuesKey]);setProfile(parsed.success?parsed.data:emptyProfile)}).catch(()=>setProfileNotice('Saved details unavailable.'));
@@ -188,6 +227,7 @@ export function ConversationPanel({usage,onUsage}:{usage:CloudUsage;onUsage:(nex
   </section>
   {review&&<section className="card review" aria-label="Browser action review"><h2>{review.title}</h2><p className="target">{review.site}</p><p className="conversation-review-detail">{review.detail}</p><div className="composer-actions"><button className="primary" onClick={()=>send({type:'review',id:review.id,allow:true})}>Approve</button><button className="secondary" onClick={()=>send({type:'review',id:review.id,allow:false})}>Decline</button></div></section>}
   <p role="status" className="muted" aria-label="Conversation status">{notice}</p>
+  {reconnectAvailable&&<button type="button" className="secondary" onClick={()=>setConnectionAttempt(value=>value+1)}>Reconnect</button>}
   {latestAnswer&&speaking&&!busy&&!listening&&<button type="button" className="quiet" onClick={()=>{voice.arm();speech.start(preference.current);speech.append(latestAnswer,true)}}>Play response</button>}
   <form className="card composer" onSubmit={event=>{event.preventDefault();submit()}}>
    <label htmlFor="conversation-draft">Message</label>

@@ -9,8 +9,10 @@ import {LocalConversation} from './conversation-local';
 import {ConversationExecutor,type Review} from './conversation-executor';
 
 export const CONVERSATION_PORT='assistant.conversation.v1';
+export const PANEL_KEEPALIVE_MS=15_000;
 const panelInput=z.discriminatedUnion('type',[
- z.object({type:z.literal('init'),windowId:z.number().int().nonnegative()}).strict(),
+ z.object({type:z.literal('init'),windowId:z.number().int().nonnegative(),interrupted:z.boolean().optional()}).strict(),
+ z.object({type:z.literal('keepalive')}).strict(),
  z.object({type:z.literal('turn'),id:z.string().uuid(),text:z.string().min(1).max(4000)}).strict(),
  z.object({type:z.literal('cancel')}).strict(),
  z.object({type:z.literal('reset')}).strict(),
@@ -18,7 +20,7 @@ const panelInput=z.discriminatedUnion('type',[
  z.object({type:z.literal('review'),id:z.string().min(1).max(160),allow:z.boolean()}).strict(),
 ]);
 export type PanelInput=z.infer<typeof panelInput>;
-export type PanelEvent=ServerEvent|{type:'review';review:Review}|{type:'review_closed'}|{type:'state';message:string}|{type:'disconnected';active:boolean};
+export type PanelEvent=ServerEvent|{type:'review';review:Review}|{type:'review_closed'}|{type:'state';message:string}|{type:'disconnected';active:boolean}|{type:'init_error';message:string};
 type Port=Parameters<Parameters<typeof browser.runtime.onConnect.addListener>[0]>[0];
 const windows=new Set<number>();
 
@@ -162,12 +164,14 @@ function servePanel(port:Port,trusted:Promise<boolean>){
     if(window.incognito||windows.has(event.windowId))throw new Error('Conversation already open or unavailable in this window.');
     windowId=event.windowId;windows.add(windowId);
     executor=new ConversationExecutor(windowId,approve);local=new LocalConversation(windowId,approve,id=>executor!.selectLocalTab(id));recovery=new ConversationRecovery(windowId);
-    lostHistory=!!await recovery.load();
-    emit({type:'state',message:lostHistory?'Interrupted task detected. Ask to resume the interrupted read, or start a new chat after checking browser changes.':'Ready'});
-   }).catch(()=>{emit({type:'state',message:'Conversation could not start in this window.'});port.disconnect()});
+    lostHistory=!!event.interrupted||!!await recovery.load();
+    emit({type:'state',message:lostHistory?'Conversation context interrupted. Ask to resume an interrupted read, or start a new chat after checking browser changes.':'Ready'});
+   }).catch(()=>{emit({type:'init_error',message:'Conversation could not start in this window. Close other assistant panels and reconnect.'});close();port.disconnect()});
    return;
   }
-  if(!executor)return;
+  // Panel heartbeats keep the MV3 worker alive, but never contact the cloud,
+  // consume quota, create history or execute browser operations.
+  if(event.type==='keepalive'||!executor)return;
   if(event.type==='review'&&pending?.review.id===event.id){pending.resolve(event.allow);return}
   if(event.type==='current_tab'&&!current){executor.resetTarget();emit({type:'state',message:'Current tab selected for the next turn'});return}
   if(event.type==='reset'&&settling){emit({type:'state',message:'A cancelled operation is still settling. Please wait before resetting.'});return}
