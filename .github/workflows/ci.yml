@@ -17,8 +17,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm test
-      - run: node --test tools/fixture-metrics.test.mjs
-      - name: Staging smoke contract fixtures (no external provider)
+      - run: node --test tools/fixture-metrics.test.mjs tools/live-benchmark-summary.test.mjs tools/live-site-classifier.test.mjs
+      - name: Historical HTTP planner smoke contract fixtures (no external provider)
         run: pnpm --filter @browser-assistant/backend exec node --import tsx --test ../../tools/staging-provider-smoke.test.ts
       - run: pnpm build
       - name: Verify exact build identity
@@ -31,32 +31,10 @@ jobs:
       - run: pnpm exec playwright install --with-deps chromium
       - run: node tests/e2e/prepare-extension.mjs
         id: prepare
-      - name: Unified-agent browser regression
-        run: xvfb-run -a pnpm exec playwright test tests/e2e/dynamic-agent.spec.ts tests/e2e/website-access.spec.ts tests/e2e/search-followup.spec.ts
-      - name: Unified-agent continuity and browser tools
-        run: xvfb-run -a pnpm exec playwright test tests/e2e/extension.spec.ts -g 'compound site command|temporary chat restores|spoken drafts run|application finder|YouTube uses|research selects|local navigation and scrolling|free-form goal|one Run task'
-      - name: Unified-agent inbox and multi-step sequences
-        run: xvfb-run -a pnpm exec playwright test tests/e2e/ordered-plan.spec.ts
-      - name: Reviewed navigation and contextual playback
-        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
-        run: xvfb-run -a pnpm exec playwright test tests/e2e/named-navigation.spec.ts tests/e2e/visible-items.spec.ts
-      - name: Historical public page restoration
-        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
-        run: xvfb-run -a pnpm exec playwright test tests/e2e/retained-source-read.spec.ts
-      - name: Live public restoration smoke
-        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
-        env:
-          LIVE_PUBLIC_RESTORE: '1'
-          PLAYWRIGHT_JSON_OUTPUT_FILE: live-browser-report.json
-        run: xvfb-run -a pnpm exec playwright test tests/e2e/retained-source-read.spec.ts -g 'live public smoke' --reporter=line,json
-      - name: Full browser suite
-        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+      - name: Conversational browser regression (single interaction path)
         env:
           PLAYWRIGHT_JSON_OUTPUT_FILE: test-results/fixture-report.json
         run: xvfb-run -a pnpm exec playwright test --reporter=line,html,json
-      - name: Summarize fixture evidence
-        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
-        run: node tools/fixture-metrics.mjs test-results/fixture-report.json "$(git rev-parse HEAD)" --require-primary live-browser-report.json tested-commit.txt > fixture-metrics.json
       - run: pnpm audit --audit-level high
         if: always()
       - uses: actions/upload-artifact@v4
@@ -66,6 +44,96 @@ jobs:
           path: |
             playwright-report/
             test-results/
-            fixture-metrics.json
             tested-commit.txt
             pnpm-lock.yaml
+
+  # Informational until all ten live cases can be run with dedicated test
+  # accounts. A blocked site/account is a non-pass in the uploaded report.
+  public-website-benchmark:
+    if: github.ref == 'refs/heads/feat/multimodal-conversational-agent' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: node tests/e2e/prepare-extension.mjs
+      - name: Actual public websites (scripted tool selection, no LLM or private accounts)
+        env:
+          LIVE_BENCHMARK_MODE: public
+          LIVE_BENCHMARK_SKIP_PREVIOUSLY_BLOCKED: ${{ github.event_name == 'push' && '1' || '0' }}
+        run: |
+          mkdir -p test-results
+          set +e
+          set -o pipefail
+          xvfb-run -a pnpm exec playwright test -c playwright.live.config.ts 2>&1 | tee "$RUNNER_TEMP/public-benchmark.log"
+          result=${PIPESTATUS[0]}
+          mkdir -p test-results
+          node tools/live-benchmark-summary.mjs "$RUNNER_TEMP/public-benchmark.log" > test-results/public-benchmark.json
+          summary=$?
+          cat test-results/public-benchmark.json
+          printf '%s\n' "$(git rev-parse HEAD)" > test-results/tested-commit.txt
+          test "$result" -eq 0 && test "$summary" -eq 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: public-website-benchmark
+          path: |
+            test-results/public-benchmark.json
+            test-results/tested-commit.txt
+
+  live-provider-benchmark:
+    # Explicit opt-in, manually dispatched on the PR branch. No secret is
+    # exposed to an ordinary PR/push job or the production service.
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/feat/multimodal-conversational-agent' && vars.RUN_LIVE_LLM_BENCHMARK == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: node tests/e2e/prepare-extension.mjs
+      - name: Actual Responses model and conversational WebSocket (controlled or opt-in public sites)
+        env:
+          LIVE_BENCHMARK_MODE: ${{ vars.RUN_COMBINED_LIVE_BENCHMARK == 'true' && 'combined' || 'provider' }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENAI_MODEL: ${{ vars.OPENAI_MODEL }}
+          LIVE_BENCHMARK_MAX_CALLS: '160'
+          LIVE_BENCHMARK_BUDGET_FILE: ${{ runner.temp }}/browser-assistant-provider-budget
+        run: |
+          test -n "$OPENAI_API_KEY" && test -n "$OPENAI_MODEL" || { echo 'Missing authorized benchmark model configuration'; exit 1; }
+          mkdir -p test-results
+          set +e
+          set -o pipefail
+          xvfb-run -a pnpm exec playwright test -c playwright.live.config.ts 2>&1 | tee "$RUNNER_TEMP/provider-benchmark.log"
+          result=${PIPESTATUS[0]}
+          mkdir -p test-results
+          node tools/live-benchmark-summary.mjs "$RUNNER_TEMP/provider-benchmark.log" > test-results/provider-benchmark.json
+          summary=$?
+          cat test-results/provider-benchmark.json
+          printf '%s\n' "$(git rev-parse HEAD)" > test-results/tested-commit.txt
+          printf '%s\n' "$OPENAI_MODEL" > test-results/tested-model.txt
+          test "$result" -eq 0 && test "$summary" -eq 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: live-provider-benchmark
+          path: |
+            test-results/provider-benchmark.json
+            test-results/tested-commit.txt
+            test-results/tested-model.txt

@@ -370,8 +370,8 @@ export async function verifyDraft(expectedUrl:string,id:string,element:string,te
 
 /** Isolated world: scroll only the container from the exact ranked observation.
  * No injected selector, parent frame, model-chosen node, or fallback if stale. */
-export async function scrollObservedRankedList(expectedUrl:string,observationId:string,groupId:string){
- if(location.href!==expectedUrl||document.visibilityState!=='visible'||document.querySelector('dialog[open],[aria-modal="true"]'))return 'not_dispatched' as const;
+export async function scrollObservedRankedList(expectedUrl:string,observationId:string,groupId:string,direction:'up'|'down'='down',allowBackground=false){
+ if(location.href!==expectedUrl||(!allowBackground&&document.visibilityState!=='visible')||document.querySelector('dialog[open],[aria-modal="true"]'))return 'not_dispatched' as const;
  const state=globalThis as typeof globalThis & {
   baAgentObservation?:ObservationRegistry;baRankedGroups?:{ids:WeakMap<Element,RankedGroup>};
  };
@@ -385,13 +385,13 @@ export async function scrollObservedRankedList(expectedUrl:string,observationId:
  const group=[...groups][0];
  const viewport=state.baRankedGroups?.ids.get(group)?.viewport;
  if(!viewport?.isConnected||!viewport.contains(group)||anchors.some(entry=>entry.rankedViewport!==viewport)||
-    viewport.scrollHeight-viewport.clientHeight-viewport.scrollTop<2)return 'not_dispatched' as const;
+    (direction==='down'?viewport.scrollHeight-viewport.clientHeight-viewport.scrollTop:viewport.scrollTop)<2)return 'not_dispatched' as const;
  const before=viewport.scrollTop,available=viewport===document.scrollingElement?innerHeight:viewport.clientHeight;
  if(available<2)return 'not_dispatched' as const;
- viewport.scrollBy({top:Math.max(1,Math.round(available*.68)),behavior:'instant'});
+ viewport.scrollBy({top:(direction==='down'?1:-1)*Math.max(1,Math.round(available*.68)),behavior:'instant'});
  await new Promise(resolve=>setTimeout(resolve,150));
  return viewport.isConnected&&group.isConnected&&viewport.contains(group)&&location.href===expectedUrl&&
-  document.visibilityState==='visible'&&viewport.scrollTop>before?'verified' as const:'uncertain' as const;
+  (allowBackground||document.visibilityState==='visible')&&(viewport.scrollTop-before)*(direction==='down'?1:-1)>0?'verified' as const:'uncertain' as const;
 }
 
 /** Isolated world: distinguish a provably untouched page from a scroll whose

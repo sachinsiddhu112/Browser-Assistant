@@ -117,7 +117,7 @@ export async function startLocalDictation(
   if(!combined)return;
   transcript=combined.slice(0,MAX_DICTATION_CHARS).replace(/[\uD800-\uDBFF]$/u,'');
   onText(transcript);
-  if(combined.length>=MAX_DICTATION_CHARS)stop('Command reached 1,000 characters. Review the draft before running it.');
+  if(combined.length>=MAX_DICTATION_CHARS)stop('Message reached 1,000 characters. Review the draft before sending.');
  };
  recognizer.onerror=e=>{
   if(stopping&&e.error==='aborted'){finish();return}
@@ -129,7 +129,7 @@ export async function startLocalDictation(
  };
  recognizer.onend=()=>finish();
  signal?.addEventListener('abort',abort,{once:true});
- limit=setTimeout(()=>stop('Three-minute dictation limit reached. Review your draft before running it.'),MAX_DICTATION_MS);
+ limit=setTimeout(()=>stop('Three-minute dictation limit reached. Review your draft before sending.'),MAX_DICTATION_MS);
  try{recognizer.start()}catch(error){abort();throw error}
  return {stop:()=>stop(),abort};
 }

@@ -1,0 +1,437 @@
+import {conversationTools,type ToolCall,type ToolResult,type Observation} from '@browser-assistant/shared';
+import {allowedConversationTab,captureContext,describeSnapshot,performDocument,readSnapshot,type PageSnapshot} from './conversation-perception';
+import {pageTarget,assertSiteAccess} from './page-access';
+import {privateInferenceSurface} from './agent/data-policy';
+import {assertTabOriginAllowed} from './blocked-origins';
+import {nextZoom} from './tab-operations';
+import {readConversationSection,pauseConversationVideo} from './conversation-public';
+import {inspectYouTubePlayer,readYouTubeChoices} from './youtube';
+import {maskCloudText} from './cloud-client';
+import {ConversationCollections,boundScript} from './conversation-collections';
+import {inspectCatalogPage,nextCatalogPage,verifiesAdjacentCatalog} from './agent/catalog-pagination';
+import {ConversationComposer,aiComposerSite} from './conversation-composer';
+import {publicSearchDestination} from './agent/public-search';
+
+type TabReceipt={turn:number;tab:number;url:string;documentId:string;property:'mute'|'zoom';before:boolean|number;after:boolean|number};
+
+export type Review={id:string;title:string;detail:string;site:string};
+type Approval=(review:Review,signal:AbortSignal)=>Promise<boolean>;
+const message=(error:unknown)=>error instanceof Error?error.message.slice(0,300):'Browser operation could not complete.';
+const reply=(id:string,status:ToolResult['status'],text:string):ToolResult=>({id,status,observation:{text}});
+export class ConversationExecutor{
+ private tabId:number|undefined;
+ private snapshot:PageSnapshot|undefined;
+ private uncertain=false;
+ private receipts:TabReceipt[]=[];
+ private turn=0;
+ private goal='';
+ private collections=new ConversationCollections();
+ private composer=new ConversationComposer();
+ private previous:{tab:number;from:string;to:string}[]=[];
+ private denied=false;
+ private seen=new Set<string>();
+ private dispatchedOperations=new Set<string>();
+ constructor(private readonly windowId:number,private readonly approve:Approval){}
+ async startTurn(useActive=false,goal=''){
+  this.turn++;this.goal=goal;
+  this.snapshot=undefined;this.uncertain=false;this.denied=false;this.seen.clear();this.dispatchedOperations.clear();
+  if(useActive||this.tabId===undefined){
+   const [tab]=await browser.tabs.query({windowId:this.windowId,active:true});
+   this.tabId=tab?.id;
+  }
+ }
+ resetTarget(){this.tabId=undefined;this.snapshot=undefined}
+ resetConversation(){this.resetTarget();this.receipts=[];this.previous=[];this.collections.reset();this.composer.reset()}
+ async chosenTab(){return this.target()}
+ selectLocalTab(id:number){this.tabId=id;this.snapshot=undefined}
+ private async boundPublic(){
+  const tab=await this.target(),snapshot=await readSnapshot(tab);
+  const target=await pageTarget({tabId:tab,documentIds:[snapshot.documentId]});
+  return {tab,snapshot,target};
+ }
+ private remember(receipt:TabReceipt){this.receipts.push(receipt);this.receipts=this.receipts.slice(-16)}
+ private async target(){
+  if(this.tabId===undefined)throw new Error('No task tab selected.');
+  const tab=await browser.tabs.get(this.tabId);
+  if(tab.windowId!==this.windowId||tab.incognito)throw new Error('Task tab is no longer available.');
+  return this.tabId;
+ }
+ private async observe(vision=false,region?:{x:number;y:number;width:number;height:number}):Promise<Observation>{
+  const tab=await this.target();
+  this.snapshot=await readSnapshot(tab);
+  return vision?captureContext(this.snapshot,region):describeSnapshot(this.snapshot);
+ }
+ // tabs.update acknowledges dispatch, not commit. Large public sites may
+ // keep the load event pending for several seconds after the exact document
+ // is usable. Verify the actual committed document, never retry the action.
+ private async waitForDestination(tabId:number,url:string,signal:AbortSignal):Promise<'loaded'|'committed'|undefined>{
+  const deadline=Date.now()+15000;
+  while(Date.now()<deadline){
+   signal.throwIfAborted();
+   const tab=await browser.tabs.get(tabId);
+   if(tab.windowId!==this.windowId||tab.incognito)throw Error('Task tab is no longer available.');
+   if(tab.url===url&&!tab.pendingUrl){
+    if(tab.status==='complete')return 'loaded';
+    try{
+     const snapshot=await readSnapshot(tabId);
+     const latest=await browser.tabs.get(tabId);
+     signal.throwIfAborted();
+     if(snapshot.url===url&&snapshot.body.trim()&&latest.url===url&&!latest.pendingUrl&&latest.windowId===this.windowId&&!latest.incognito){
+      this.snapshot=snapshot;return 'committed';
+     }
+    }catch{signal.throwIfAborted()}
+   }
+   await new Promise(r=>setTimeout(r,250));
+  }
+ }
+ async initialObservation():Promise<Observation|undefined>{
+  try{return await this.observe(true)}catch{return undefined}
+ }
+ private async review(call:ToolCall,title:string,detail:string,site:string,signal:AbortSignal){
+  const allowed=await this.approve({id:call.id,title,detail,site},signal);
+  signal.throwIfAborted();
+  if(!allowed){this.denied=true;return false}
+  return true;
+ }
+ async execute(call:ToolCall,signal:AbortSignal):Promise<ToolResult>{
+  if(this.seen.has(call.id))return reply(call.id,'blocked','Duplicate operation. It was not executed again.');
+  this.seen.add(call.id);
+  const args=conversationTools[call.name].safeParse(call.args);
+  if(!args.success)return reply(call.id,'error','Invalid tool arguments. Use the tool schema.');
+  signal.throwIfAborted();
+  const result=(observation:Observation,status:ToolResult['status']='ok'):ToolResult=>({id:call.id,status,observation});
+  let dispatched=false;
+  try{
+   if(call.name==='observe')return result(await this.observe());
+   if(call.name==='capture'){
+    const {region}=conversationTools.capture.parse(args.data);
+    return result(await this.observe(true,region));
+   }
+   if(call.name==='tabs'){
+    const tabs=await browser.tabs.query({windowId:this.windowId});
+    const visible=[];
+    for(const tab of tabs.slice(0,30)){
+     if(tab.id===undefined||!tab.url||!tab.url.startsWith('https://')||tab.incognito||privateInferenceSurface(tab.url))continue;
+     try{
+      await allowedConversationTab(tab.id);
+      visible.push({tab:tab.id,origin:new URL(tab.url).origin,title:maskCloudText(tab.title??''),active:tab.active,task:tab.id===this.tabId});
+     }catch{/* Do not disclose ungranted destinations. */}
+    }
+    return result({text:JSON.stringify(visible)});
+   }
+   if(call.name==='select_tab'){
+    const {tab}=conversationTools.select_tab.parse(args.data);
+    const target=await allowedConversationTab(tab);
+    if(target.windowId!==this.windowId)throw new Error('Tab is outside this conversation window.');
+    this.tabId=tab;this.snapshot=undefined;
+    return result(await this.observe());
+   }
+   if(call.name==='read_section'||call.name==='video_results'||call.name==='media'&&conversationTools.media.parse(args.data).operation==='inspect'){
+    const {tab,snapshot,target}=await this.boundPublic();
+    signal.throwIfAborted();
+    if(call.name==='read_section'){
+     const {heading,offset}=conversationTools.read_section.parse(args.data);
+     const [r]=await browser.scripting.executeScript({target,func:readConversationSection,args:[snapshot.url,heading,offset??0]});
+     if(r?.documentId!==snapshot.documentId||!r.result|| (await browser.tabs.get(tab)).url!==snapshot.url)return reply(call.id,'stale','Heading was not uniquely observed or the page changed.');
+     return result({text:maskCloudText(JSON.stringify(r.result))});
+    }
+    const url=new URL(snapshot.url);
+    if(url.origin!=='https://www.youtube.com')return reply(call.id,'error','This media capability requires YouTube.');
+    if(call.name==='video_results'){
+     const query=url.searchParams.get('search_query');
+     if(url.pathname!=='/results'||!query)return reply(call.id,'error','Select a YouTube results page.');
+     const [r]=await browser.scripting.executeScript({target,func:readYouTubeChoices,args:[query,false,24,true]});
+     if(r?.documentId!==snapshot.documentId||(await browser.tabs.get(tab)).url!==snapshot.url)return reply(call.id,'stale','The video results changed.');
+     return result({text:JSON.stringify((r.result??[]).map(v=>({position:v.position,title:maskCloudText(v.title),url:'https://www.youtube.com/watch?v='+v.id})))});
+    }
+    const id=url.searchParams.get('v');
+    if(url.pathname!=='/watch'||!id||!/^[-\w]{11}$/.test(id))return reply(call.id,'error','Select an exact YouTube video.');
+    const [r]=await browser.scripting.executeScript({target,func:inspectYouTubePlayer,args:[id,false]});
+    if(r?.documentId!==snapshot.documentId||(await browser.tabs.get(tab)).url!==snapshot.url)return reply(call.id,'stale','Player changed.');
+    return result({text:JSON.stringify(r.result??{state:'unknown'})});
+   }
+   if(call.name==='list_items'||call.name==='repositories'||call.name==='rank_catalog'){
+    const {snapshot}=await this.boundPublic();
+    const evidence=call.name==='list_items'?await this.collections.list(snapshot,conversationTools.list_items.parse(args.data).count,signal,conversationTools.list_items.parse(args.data).group):
+     call.name==='repositories'?await this.collections.repositories(snapshot,conversationTools.repositories.parse(args.data).pairOnly??false,signal):
+     await this.collections.ranking(snapshot,conversationTools.rank_catalog.parse(args.data).metric,signal);
+    return result({text:JSON.stringify(evidence)});
+   }
+   if(call.name==='verify_response'){
+    const proof=await this.composer.verify(await this.target(),signal);
+    return reply(call.id,proof.status,proof.text);
+   }
+   if(this.denied||this.uncertain)return reply(call.id,'blocked',this.denied?'A review was declined. Do not attempt another mutation this turn.':'An earlier mutation has an uncertain outcome. Observe or ask the user; do not dispatch another mutation this turn.');
+   if(call.name==='draft_prompt'||call.name==='submit_prompt'){
+    const {snapshot}=await this.boundPublic();
+    const site=new URL(snapshot.url).origin;
+    // Once the reviewed editor or send operation begins, exceptions are
+    // uncertain. Neither an ordinary click nor a retry is a send fallback.
+    const approval=async(title:string,detail:string)=>{
+     const allow=await this.review(call,title,detail,site,signal);
+     if(allow)dispatched=true;return allow;
+    };
+    const response=call.name==='draft_prompt'?
+     await this.composer.prepare(snapshot,conversationTools.draft_prompt.parse(args.data).text,this.goal,()=>approval('Enter prompt without sending',conversationTools.draft_prompt.parse(args.data).text),signal):
+     await this.composer.submit(snapshot,text=>approval('Submit exact prompt',text),signal);
+    if(response.status==='uncertain')this.uncertain=true;
+    return reply(call.id,response.status,response.text);
+   }
+   if(call.name==='undo_tab_change'){
+    const {scope='last'}=conversationTools.undo_tab_change.parse(args.data);
+    const last=this.receipts.at(-1);
+    const selected=scope==='turn'?this.receipts.filter(r=>r.turn===last?.turn).reverse():
+     scope==='mute'||scope==='zoom'?this.receipts.filter(r=>r.property===scope).slice(-1):this.receipts.slice(-1);
+    if(!selected.length)return reply(call.id,'blocked','No verified reversible tab change is available.');
+    const read=async(r:TabReceipt)=>r.property==='mute'?(await browser.tabs.get(r.tab)).mutedInfo?.muted:await browser.tabs.getZoom(r.tab);
+    const bound=async(r:TabReceipt)=>{
+     const page=await readSnapshot(r.tab);
+     return page.url===r.url&&page.documentId===r.documentId&&(await browser.tabs.get(r.tab)).windowId===this.windowId;
+    };
+    const preflight=async()=>{
+     const expected=new Map<string,boolean|number>();
+     for(const r of selected){
+      if(!await bound(r))return false;
+      const key=r.tab+':'+r.property,value=expected.has(key)?expected.get(key):await read(r);
+      if(value!==r.after)return false;expected.set(key,r.before);
+     }
+     return true;
+    };
+    if(!await preflight())return reply(call.id,'stale','The original tab, document, or value changed.');
+    if(!await this.review(call,selected.length===1?'Undo '+selected[0].property:'Undo previous tab changes',selected.map(r=>r.property+' → '+String(r.before)).join('\n'),new URL(selected[0].url).origin,signal))return reply(call.id,'blocked','User declined.');
+    if(!await preflight())return reply(call.id,'stale','The original state changed during review.');
+    let restored=0;
+    for(const r of selected){
+     if(!await bound(r)||await read(r)!==r.after){this.uncertain=restored>0;return reply(call.id,restored?'uncertain':'stale','Verified '+restored+' restorations; remaining state changed.')}
+     signal.throwIfAborted();dispatched=true;this.receipts=this.receipts.filter(x=>x!==r);
+     if(r.property==='mute')await browser.tabs.update(r.tab,{muted:r.before as boolean});else await browser.tabs.setZoom(r.tab,r.before as number);
+     if(await read(r)!==r.before){this.uncertain=true;return reply(call.id,'uncertain','Restoration dispatched but not verified.')}
+     restored++;
+    }
+    return reply(call.id,'ok','Previous '+selected.map(r=>r.property).join(' and ')+' restored and verified.');
+   }
+   if(call.name==='return_to_previous'){
+    const target=await this.target(),previous=this.previous.filter(r=>r.tab===target).at(-1);
+    if(!previous)return reply(call.id,'blocked','No verified previous page is available for the current task tab.');
+    const before=await readSnapshot(previous.tab);
+    if(before.url!==previous.to)return reply(call.id,'stale','The task tab left the recorded destination.');
+    await assertSiteAccess(previous.from);
+    if(!await this.review(call,'Return to previous page',previous.from,new URL(previous.from).origin,signal))return reply(call.id,'blocked','User declined.');
+    const latest=await readSnapshot(previous.tab);
+    if(latest.documentId!==before.documentId||latest.url!==before.url)return reply(call.id,'stale','Page changed during review.');
+    await assertSiteAccess(previous.from);signal.throwIfAborted();this.previous=this.previous.filter(r=>r!==previous);dispatched=true;
+    await browser.tabs.update(previous.tab,{url:previous.from});
+    const verified=await this.waitForDestination(previous.tab,previous.from,signal);
+    if(verified){
+     const label=verified==='loaded'?'Previous page loaded. ':'Previous destination committed; some resources may still be loading. ';
+     try{return result({text:label+(await this.observe()).text})}catch{return result({text:label+'Page context is not available.'})}
+    }
+    this.uncertain=true;return reply(call.id,'uncertain','Return dispatched, destination not verified.');
+   }
+   if(call.name==='next_catalog_page'){
+    const {snapshot}=await this.boundPublic(),first=await boundScript(snapshot,inspectCatalogPage,[snapshot.url,true],signal);
+    const next=first&&nextCatalogPage(snapshot.url,first);
+    if(!first||!next)return reply(call.id,'blocked','No uniquely observed adjacent catalog page.');
+    await assertSiteAccess(next);
+    if(!await this.review(call,'Open next catalog page',next,new URL(next).origin,signal))return reply(call.id,'blocked','User declined.');
+    const fresh=await boundScript(snapshot,inspectCatalogPage,[snapshot.url,true],signal);
+    if(!fresh||JSON.stringify(first)!==JSON.stringify(fresh))return reply(call.id,'stale','Catalog or its Next control changed.');
+    await assertSiteAccess(next);signal.throwIfAborted();dispatched=true;
+    await browser.tabs.update(snapshot.tabId,{url:next});
+    for(let i=0;i<20;i++){
+     signal.throwIfAborted();await new Promise(r=>setTimeout(r,250));
+     try{
+      const current=await readSnapshot(snapshot.tabId);
+      if(current.url!==next)continue;
+      const proof=await boundScript(current,inspectCatalogPage,[current.url,true],signal);
+      if(proof&&verifiesAdjacentCatalog(snapshot.url,first,proof)){
+       this.previous.push({tab:snapshot.tabId,from:snapshot.url,to:current.url});this.previous=this.previous.slice(-24);
+       return result({text:'Adjacent catalog page verified. '+(await this.observe()).text});
+      }
+     }catch{signal.throwIfAborted()}
+    }
+    this.uncertain=true;return reply(call.id,'uncertain','Catalog navigation dispatched; adjacent page not verified. Do not repeat automatically.');
+   }
+   if(call.name==='media'){
+    const {operation}=conversationTools.media.parse(args.data),{tab,snapshot,target}=await this.boundPublic();
+    const url=new URL(snapshot.url),id=url.searchParams.get('v');
+    if(url.origin!=='https://www.youtube.com'||url.pathname!=='/watch'||!id||!/^[-\w]{11}$/.test(id))return reply(call.id,'error','Select the exact YouTube video first.');
+    if(!await this.review(call,operation==='play'?'Play video':'Pause video',snapshot.title,url.origin,signal))return reply(call.id,'blocked','User declined.');
+    const latest=await readSnapshot(tab);
+    if(latest.documentId!==snapshot.documentId||latest.url!==snapshot.url)return reply(call.id,'stale','Player changed during review.');
+    signal.throwIfAborted();dispatched=true;
+    if(operation==='pause'){
+     const [r]=await browser.scripting.executeScript({target,func:pauseConversationVideo,args:[id]});
+     if(r?.documentId===snapshot.documentId&&r.result)return reply(call.id,'ok','Video pause verified.');
+    }else{
+     let last:number|undefined,attempted=false;
+     for(let i=0;i<24;i++){
+      signal.throwIfAborted();if((await browser.tabs.get(tab)).url!==snapshot.url)break;
+      const [r]=await browser.scripting.executeScript({target,func:inspectYouTubePlayer,args:[id,!attempted]});
+      if(r?.documentId!==snapshot.documentId)break;
+      if(r.result?.state==='blocked')return reply(call.id,'blocked','Chrome blocked autoplay. Use the player manually.');
+      if(r.result?.state==='attempted')attempted=true;
+      if(r.result?.state==='running'){
+       if(last!==undefined&&r.result.time>last+.05)return reply(call.id,'ok','Playback progress verified. '+(r.result.muted||(await browser.tabs.get(tab)).mutedInfo?.muted?'Audio muted.':'Audio not muted.'));
+       last=r.result.time;
+      }
+      await new Promise(r=>setTimeout(r,220));
+     }
+    }
+    this.uncertain=true;return reply(call.id,'uncertain','Media operation could not be verified.');
+   }
+   if(call.name==='tab_action'){
+    const {operation,tab,background}=conversationTools.tab_action.parse(args.data);
+    if(operation==='open'){
+     if(!await this.review(call,'Open a blank tab',background?'Background tab':'Active tab','Chrome',signal))return reply(call.id,'blocked','User declined.');
+     signal.throwIfAborted();dispatched=true;
+     const created=await browser.tabs.create({windowId:this.windowId,active:!background});
+     this.tabId=created.id;this.snapshot=undefined;
+     return reply(call.id,created.id===undefined?'uncertain':'ok','Blank tab created'+(background?' in background.':'.'));
+    }
+    const target=tab??await this.target();
+    const before=await browser.tabs.get(target);
+    if(before.windowId!==this.windowId||before.incognito)throw new Error('Tab unavailable in this window.');
+    if(tab!==undefined&&tab!==this.tabId)await allowedConversationTab(tab);
+    await assertTabOriginAllowed(before,true);
+    if(before.url&&/^https?:/.test(before.url))await assertSiteAccess(before.url);
+    const site=before.url&&/^https?:/.test(before.url)?new URL(before.url).origin:'Chrome tab';
+    if(!await this.review(call,operation.replace('_',' '),site+' · tab '+target,site,signal))return reply(call.id,'blocked','User declined.');
+    const latest=await browser.tabs.get(target);
+    if(latest.url!==before.url||latest.windowId!==before.windowId||latest.pendingUrl)throw new Error('Tab changed during review.');
+    await assertTabOriginAllowed(latest,true);signal.throwIfAborted();
+    let bound:PageSnapshot|undefined;
+    if(['mute','unmute','zoom_in','zoom_out','zoom_reset'].includes(operation))try{bound=await readSnapshot(target)}catch{}
+    signal.throwIfAborted();dispatched=true;
+    if(operation==='close'){
+     await browser.tabs.remove(target);if(target===this.tabId)this.resetTarget();
+     try{await browser.tabs.get(target);this.uncertain=true;return reply(call.id,'uncertain','Tab close was not verified.')}catch{return reply(call.id,'ok','The reviewed tab was closed.')}
+    }
+    if(operation==='activate'){
+     await browser.tabs.update(target,{active:true});this.tabId=target;this.snapshot=undefined;
+     const after=await browser.tabs.get(target);if(after.active)return reply(call.id,'ok','Tab activated and selected.');
+    }else if(operation==='mute'||operation==='unmute'){
+     await browser.tabs.update(target,{muted:operation==='mute'});
+     const after=await browser.tabs.get(target);
+     if(after.mutedInfo?.muted===(operation==='mute')){
+      if(bound&&typeof latest.mutedInfo?.muted==='boolean'&&latest.mutedInfo.muted!==after.mutedInfo.muted)this.remember({turn:this.turn,tab:target,url:bound.url,documentId:bound.documentId,property:'mute',before:latest.mutedInfo.muted,after:after.mutedInfo.muted});
+      return reply(call.id,'ok','Tab audio state verified: '+operation+'.');
+     }
+    }else{
+     const current=await browser.tabs.getZoom(target),zoom=nextZoom(current,operation==='zoom_in'?'in':operation==='zoom_out'?'out':'reset');
+     signal.throwIfAborted();await browser.tabs.setZoom(target,zoom);
+     if(Math.abs(await browser.tabs.getZoom(target)-zoom)<0.001){
+      if(bound&&current!==zoom)this.remember({turn:this.turn,tab:target,url:bound.url,documentId:bound.documentId,property:'zoom',before:current,after:zoom});
+      return reply(call.id,'ok','Zoom verified: '+Math.round(zoom*100)+'%.');
+     }
+    }
+    this.uncertain=true;return reply(call.id,'uncertain','Tab operation was dispatched but its effect was not verified.');
+   }
+   if(call.name==='navigate'||call.name==='search'||call.name==='open_item'){
+    let url:string,newTab=false,background=true;
+    let selected: {collection:string;position:number}|undefined;
+    if(call.name==='navigate'){
+     const navigation=conversationTools.navigate.parse(args.data);
+     url=navigation.url;newTab=!!navigation.newTab;background=navigation.background??true;
+    }else if(call.name==='search'){
+     const search=conversationTools.search.parse(args.data);
+     const query=search.query.trim();
+     if(!query||search.provider==='github'&&(!/^[\p{L}\p{M}\p{N}_.+#-]+(?: +[\p{L}\p{M}\p{N}_.+#-]+)*$/u.test(query)||/\b(?:or|and|not)\b/i.test(query)))throw Error('Use a plain public repository search query.');
+     url=search.provider==='github'?'https://github.com/search?type=repositories&q='+encodeURIComponent(query+' is:public'):publicSearchDestination(search.provider,query).url;
+     newTab=search.placement!=='current';background=search.placement==='background';
+    }else{
+     const item=conversationTools.open_item.parse(args.data);
+     selected=item;
+     url=(await this.collections.resolve(item.collection,item.position,await this.target(),signal)).url;
+     newTab=!!item.placement&&item.placement!=='current';background=item.placement==='background';
+    }
+    const destination=new URL(url);
+    if(destination.protocol!=='https:'||destination.username||destination.password||privateInferenceSurface(url))throw new Error('Destination is not supported by the cloud agent.');
+    await assertSiteAccess(url);
+    if(!await this.review(call,'Open website',destination.href,destination.origin,signal))return reply(call.id,'blocked','User declined the destination.');
+    await assertSiteAccess(url);
+    if(selected&&(await this.collections.resolve(selected.collection,selected.position,await this.target(),signal)).url!==url)return reply(call.id,'stale','The reviewed rank changed.');
+    signal.throwIfAborted();
+    let previousSource:string|undefined;
+    if(!newTab&&this.tabId!==undefined)try{previousSource=(await readSnapshot(this.tabId)).url}catch{}
+    if(newTab||this.tabId===undefined){dispatched=true;const tab=await browser.tabs.create({windowId:this.windowId,url,active:!background});this.tabId=tab.id}
+    else{const tab=await this.target();await assertTabOriginAllowed(await browser.tabs.get(tab),true);signal.throwIfAborted();dispatched=true;await browser.tabs.update(tab,{url})}
+    this.snapshot=undefined;
+    const target=await this.target(),verified=await this.waitForDestination(target,destination.href,signal);
+    if(verified){
+     if(previousSource&&previousSource!==destination.href){this.previous.push({tab:target,from:previousSource,to:destination.href});this.previous=this.previous.slice(-24)}
+     const label=verified==='loaded'?'Destination loaded. ':'Exact destination committed; some resources may still be loading. ';
+     try{return result({text:label+(await this.observe()).text})}
+     catch{return result({text:label+'Page context is not available; do not claim any page actions.'})}
+    }
+    this.uncertain=true;return reply(call.id,'uncertain','Navigation was dispatched; the exact requested destination was not verified. Observe before any further action.');
+   }
+   const tabId=await this.target();
+   const prior=this.snapshot;
+   const fresh=await readSnapshot(tabId);
+   if(call.name==='scroll'){
+    const {direction,pixels}=conversationTools.scroll.parse(args.data);
+    dispatched=true;const actual=await performDocument(fresh,{type:'scroll',direction,pixels:pixels??Math.round(fresh.viewport.height*.75)},signal);
+    const current=await this.observe();
+    return result({...current,text:(actual.reason??'Scroll sent.')+'\n'+current.text},actual.dispatched?'ok':'stale');
+   }
+   if(call.name==='press'){
+    const {key}=conversationTools.press.parse(args.data);
+    const focus=fresh.elements.find(el=>el.ref===fresh.focused);
+    if(!focus)return reply(call.id,'stale','No supported focused element. Observe and select the control.');
+    if(!await this.review(call,'Press '+key,focus.name,new URL(fresh.url).origin,signal))return reply(call.id,'blocked','User declined the keyboard operation.');
+    dispatched=true;const action=await performDocument(fresh,{type:'press',key,focus},signal);
+    if(!action.dispatched)return reply(call.id,'stale',action.reason??'Key was not dispatched.');
+    this.uncertain=true;return reply(call.id,'uncertain',action.reason??'Key event dispatched but its effect was not verified.');
+   }
+   if(call.name!=='click'&&call.name!=='type')return reply(call.id,'error','Unsupported operation.');
+   const targetArgs=call.name==='click'?conversationTools.click.parse(args.data):conversationTools.type.parse(args.data);
+   if(!prior||prior.id!==targetArgs.snapshot||prior.documentId!==fresh.documentId||prior.url!==fresh.url){
+    this.snapshot=fresh;return result({text:'Snapshot is stale. Refresh using this observation:\n'+describeSnapshot(fresh).text},'stale');
+   }
+   const old=prior.elements.find(el=>el.ref===targetArgs.ref);
+   const element=fresh.elements.find(el=>el.ref===targetArgs.ref);
+   if(!old||!element||old.fingerprint!==element.fingerprint){
+    this.snapshot=fresh;return result({text:'Element changed. Observe again:\n'+describeSnapshot(fresh).text},'stale');
+   }
+   const destinations=[element.href,element.formDestination].filter((value):value is string=>!!value);
+   for(const destination of destinations){
+    const url=new URL(destination);
+    if(url.protocol!=='https:'||url.username||url.password||privateInferenceSurface(destination))throw new Error('Control destination is not supported.');
+    await assertSiteAccess(destination);
+   }
+   if(aiComposerSite(fresh.url)&&(call.name==='type'||/\b(?:send|submit|generate)\b/i.test(element.name)))return reply(call.id,'blocked','Use the reviewed draft_prompt and submit_prompt tools on this AI composer.');
+   const value=call.name==='type'?conversationTools.type.parse(args.data).text:undefined;
+   if(value!==undefined&&!element.editable)return reply(call.id,'error','Target is not editable.');
+   const detail=element.role+' · '+element.name+(destinations.length?'\nDestination: '+destinations.join('\n'):'')+(value!==undefined?'\nText: '+value:'');
+   if(!await this.review(call,call.name==='type'?'Enter text':'Click control',detail,new URL(fresh.url).origin,signal))return reply(call.id,'blocked','User declined the operation.');
+   for(const destination of destinations)await assertSiteAccess(destination);
+   signal.throwIfAborted();
+   const operationKey=JSON.stringify([fresh.documentId,element.ref,element.fingerprint,call.name,value]);
+   if(this.dispatchedOperations.has(operationKey))return reply(call.id,'blocked','This same mutation was already dispatched this turn. Verify the resulting page; do not repeat it.');
+   this.dispatchedOperations.add(operationKey);
+   dispatched=true;
+   const action=await performDocument(fresh,call.name==='type'?{type:'type',element,text:value}:{type:'click',element},signal);
+   if(!action.dispatched){this.dispatchedOperations.delete(operationKey);dispatched=false;return reply(call.id,'stale',action.reason??'Target could not be reached; no action was dispatched. Observe again.')}
+   const before=fresh;
+   await new Promise(resolve=>setTimeout(resolve,400));
+   signal.throwIfAborted();
+   let after:PageSnapshot;
+   try{after=await readSnapshot(tabId)}catch{
+    this.uncertain=true;return reply(call.id,'uncertain','Operation was dispatched but the next page could not be inspected. Do not repeat it.');
+   }
+   this.snapshot=after;
+   const changed=after.url!==before.url||after.documentId!==before.documentId||after.body!==before.body||
+    JSON.stringify(after.elements.map(e=>[e.ref,e.fingerprint]))!==JSON.stringify(before.elements.map(e=>[e.ref,e.fingerprint]));
+   if(call.name==='type'&&action.verified&&before.documentId===after.documentId){
+    return result({text:'Field value matched immediately after input. Check the later page state before claiming submission.\n'+describeSnapshot(after).text});
+   }
+   if(call.name==='click'&&changed)return result({text:'Click dispatched and page state changed. This is not proof of the requested outcome; verify the new state.\n'+describeSnapshot(after).text});
+   this.uncertain=true;
+   return result({text:'Operation was dispatched but no reliable effect was verified. Do not repeat it.\n'+describeSnapshot(after).text},'uncertain');
+  }catch(error){
+   if(dispatched){this.uncertain=true;return reply(call.id,'uncertain','Operation may have been dispatched; do not retry automatically. '+message(error))}
+   return reply(call.id,'error',message(error));
+  }
+ }
+}

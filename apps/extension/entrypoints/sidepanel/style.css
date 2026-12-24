@@ -190,3 +190,11 @@ footer > svg { flex:none; }
  .hero-compact h1 { font-size:1rem; }
  .task-result .result-status { padding:10px; }
 }
+
+.conversation-toolbar { display:flex; gap:6px; flex-wrap:wrap; }
+.conversation-transcript { display:grid; gap:10px; max-height:55vh; min-height:150px; overflow:auto; align-content:start; }
+.conversation-message { padding:10px 12px; border-radius:12px; background:var(--faint); min-width:0; }
+.conversation-message.user { margin-left:18px; border:1px solid var(--line); }
+.conversation-message.assistant { margin-right:18px; background:var(--card); border:1px solid var(--line); }
+.conversation-message strong { color:var(--muted); font-size:.75rem; }
+.conversation-message p,.conversation-review-detail { white-space:pre-wrap; overflow-wrap:anywhere; }

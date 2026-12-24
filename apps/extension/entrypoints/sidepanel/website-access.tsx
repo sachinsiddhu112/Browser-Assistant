@@ -1,10 +1,22 @@
 import React,{useEffect,useState} from 'react';
 import {BLOCKED_ORIGINS_KEY,BLOCKED_ORIGIN_LIMIT,originFromInput,readBlockedOrigins} from '../../core/blocked-origins';
 import {HTTPS_ACCESS} from '../../core/page-access';
+import {PAGE_CONTEXT_KEY,VISION_CONTEXT_KEY} from '../../core/conversation-perception';
 
 const ACCESS_SETUP_KEY='assistant.websiteAccessSetupDone';
 
 export function WebsiteAccess({disabled}:{disabled:boolean}){
+ const [pageContext,setPageContext]=useState(false),[vision,setVision]=useState(false),[savingCapture,setSavingCapture]=useState(false);
+ useEffect(()=>{let live=true;void browser.storage.local.get([PAGE_CONTEXT_KEY,VISION_CONTEXT_KEY]).then(value=>{if(live){setPageContext(value[PAGE_CONTEXT_KEY]===true);setVision(value[VISION_CONTEXT_KEY]===true)}},()=>{});return()=>{live=false}},[]);
+ async function changeCapture(key:string,enabled:boolean){
+  const oldPage=pageContext,oldVision=vision;
+  setSavingCapture(true);
+  if(key===PAGE_CONTEXT_KEY){setPageContext(enabled);if(!enabled)setVision(false)}else setVision(enabled);
+  try{
+   await browser.storage.local.set(key===PAGE_CONTEXT_KEY&&!enabled?{[PAGE_CONTEXT_KEY]:false,[VISION_CONTEXT_KEY]:false}:{[key]:enabled});
+  }catch{setPageContext(oldPage);setVision(oldVision);setMessage('Could not save the page context setting.')}
+  finally{setSavingCapture(false)}
+ }
  const [granted,setGranted]=useState<boolean|null>(null);
  const [working,setWorking]=useState(false);
  const [setupDone,setSetupDone]=useState<boolean|null>(null);
@@ -70,7 +82,7 @@ export function WebsiteAccess({disabled}:{disabled:boolean}){
    setGranted(active);
    if(active&&!setupDone)await finishSetup();
    setMessage(active?(granted?'Access is still on. You can revoke it in Chrome’s extension settings.':'All HTTPS sites access is on.'):
-    granted?'All HTTPS sites access is off.':'Broad access wasn’t granted. Per-site access still works.');
+    granted?'All HTTPS sites access is off.':'Broad access wasn’t granted. You can grant persistent access for individual sites in Chrome.');
   }catch{
    setMessage('Could not change website access. Check Chrome’s extension settings.');
   }finally{setWorking(false)}
@@ -80,13 +92,20 @@ export function WebsiteAccess({disabled}:{disabled:boolean}){
    <p><strong>{granted===true?'All HTTPS sites':granted===false?'Per-site access':'Checking website access…'}</strong></p>
    {showSetup&&<h2>Choose how Browser Assistant can access websites</h2>}
    <p className="muted"><strong>All HTTPS sites:</strong> Approve once in Chrome. Run tasks on supported sites without granting access one by one.</p>
-   <p className="muted"><strong>Only when I click:</strong> Use the toolbar icon on the tab you want to work on. Chrome may ask before the assistant reads a new destination.</p>
+   <p className="muted"><strong>Individual websites:</strong> Grant persistent access through Chrome’s extension site-access settings before asking the assistant to inspect those sites.</p>
    <p className="muted">Change this anytime here or in Chrome. The assistant blocks banking and payment pages it detects, but Chrome’s all-sites grant does not exclude those pages.</p>
    <p className="muted">This does not approve a destination, form fill, or payment. Existing reviews still apply.</p>
    <button type="button" className="secondary" disabled={disabled||working||granted===null} onClick={()=>void toggle()}>
     {granted?'Turn off all-sites access':'Allow all HTTPS sites'}
    </button>
-   {showSetup&&<button type="button" className="secondary" disabled={disabled||working} onClick={()=>void finishSetup().catch(()=>setMessage('Could not save the choice. Per-site access is still on.'))}>Only when I click</button>}
+   {showSetup&&<button type="button" className="secondary" disabled={disabled||working} onClick={()=>void finishSetup().catch(()=>setMessage('Could not save the choice. Per-site access is still on.'))}>Configure site access later</button>}
+   <section className="tool-stack" aria-label="Conversation perception">
+    <h2>Conversation page context</h2>
+    <label><input type="checkbox" checked={pageContext} disabled={disabled||savingCapture} onChange={e=>void changeCapture(PAGE_CONTEXT_KEY,e.target.checked)}/> Share visible page context with the cloud agent on websites with persistent access</label>
+    <p className="muted">This applies to future conversational turns, including a selected background tab. Existing blocked websites and protected pages remain excluded.</p>
+    <label><input type="checkbox" checked={vision} disabled={disabled||savingCapture||!pageContext} onChange={e=>void changeCapture(VISION_CONTEXT_KEY,e.target.checked)}/> Allow screenshots and accessibility context on permitted websites</label>
+    <p className="muted">Approve once; screenshots may be sent to the configured cloud model. Chrome shows a debugger warning when a capture is active. You can turn capture off here at any time.</p>
+   </section>
    <section className="blocked-websites" aria-labelledby="blocked-websites-title">
     <h2 id="blocked-websites-title">Blocked websites</h2>
     <p>The assistant won’t open, read, or act on these addresses, even with All HTTPS sites enabled. This does not block your own browsing.</p>

@@ -9,3 +9,7 @@ await copyFile(
  new URL('../packages/shared/src/objective-plan.ts',import.meta.url),
  new URL('../apps/backend/src/objective-plan.generated.ts',import.meta.url),
 );
+await copyFile(
+ new URL('../packages/shared/src/conversation.ts',import.meta.url),
+ new URL('../apps/backend/src/conversation.generated.ts',import.meta.url),
+);

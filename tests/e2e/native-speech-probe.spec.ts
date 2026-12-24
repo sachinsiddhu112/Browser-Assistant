@@ -1,4 +1,4 @@
-import {stubAgentPlan} from './agent-fixtures';
+import {installConversationFixture} from './conversation-fixture';
 import {test,expect,chromium,type Page} from '@playwright/test';
 import {resolve} from 'node:path';
 import {mkdtemp,readFile,rm} from 'node:fs/promises';
@@ -136,20 +136,16 @@ test('validate native setup and speech playback, and measure dictation capabilit
   await panel.screenshot({path:info.outputPath('native-dictation.png'),fullPage:true});
   if(fixture&&/pack ready/.test(String(await dictationStatus()))){
    await mic.click();
-   await expect.poll(async()=>{const value=await panel.getByRole('textbox',{name:'Command'}).inputValue();return value||((await panel.locator('.error').allTextContents()).join(' '))},{timeout:12_000}).not.toBe('').catch(()=>{});
-   micTranscript=await panel.getByRole('textbox',{name:'Command'}).inputValue();
+   await expect.poll(async()=>{const value=await panel.getByRole('textbox',{name:'Message'}).inputValue();return value||((await panel.locator('.error').allTextContents()).join(' '))},{timeout:12_000}).not.toBe('').catch(()=>{});
+   micTranscript=await panel.getByRole('textbox',{name:'Message'}).inputValue();
    console.log('REAL TRANSCRIPT '+JSON.stringify({text:micTranscript,status:await dictationStatus()}));
    if(await panel.getByRole('button',{name:'Stop listening'}).count())await panel.getByRole('button',{name:'Stop listening'}).click();
   }
-  await panel.getByRole('button',{name:'Open configuration'}).click();
-  await panel.getByRole('button',{name:'More tools'}).click();
-  const toggle=panel.getByRole('button',{name:'Speak results',exact:true});
+  const toggle=panel.getByRole('button',{name:/^Voice (on|off)$/});
   await expect(toggle).toHaveAttribute('aria-pressed','false');
   await toggle.click();
   await expect(toggle).toHaveAttribute('aria-pressed','true');
   await panel.reload();
-  await panel.getByRole('button',{name:'Open configuration'}).click();
-  await panel.getByRole('button',{name:'More tools'}).click();
   await expect(toggle).toHaveAttribute('aria-pressed','true');
   await panel.evaluate(()=>{
    const g=globalThis as any;
@@ -160,14 +156,20 @@ test('validate native setup and speech playback, and measure dictation capabilit
     nativeSpeak(utterance);
    };
   });
-  await stubAgentPlan(panel,{'Scroll down':[{kind:'scroll',direction:'down'},{kind:'finish',status:'done',message:'Page scrolled'}]});
-  await panel.getByRole('textbox',{name:'Command'}).fill('Scroll down');
+  const fixturePeer=await installConversationFixture(worker);
+  await panel.getByRole('textbox',{name:'Message'}).fill('Scroll down');
   await site.bringToFront();
-  await panel.evaluate(()=>document.querySelector('form')?.requestSubmit());
-  await expect(panel.locator('.result-message')).toHaveText('Page scrolled');
+  await panel.evaluate(()=>document.querySelector('form.composer')?.requestSubmit());
+  await expect.poll(async()=> (await fixturePeer.events()).some(event=>event.type==='turn')).toBe(true);
+  const turn=(await fixturePeer.events()).find(event=>event.type==='turn');
+  if(!turn)throw Error('Conversation turn was not sent');
+  await fixturePeer.send({type:'tool',id:turn.id,call:{id:'scroll1',name:'scroll',args:{direction:'down',pixels:500}}});
+  await expect.poll(async()=> (await fixturePeer.events()).some(event=>event.type==='result'&&event.result.id==='scroll1'&&event.result.status==='ok')).toBe(true);
+  await fixturePeer.send({type:'done',id:turn.id,text:'Page scrolled'});
+  await expect(panel.getByRole('log')).toContainText('Page scrolled');
   await expect.poll(()=>site.evaluate(()=>scrollY)).toBeGreaterThan(200);
   const localVoices=await panel.evaluate(()=>speechSynthesis.getVoices().filter(v=>v.localService).length);
-  const manual=panel.getByRole('button',{name:'Play result',exact:true});
+  const manual=panel.getByRole('button',{name:'Play response',exact:true});
   if(fixture&&await panel.getByText('Playback needs a click.',{exact:false}).count())await manual.click();
   if(!fixture&&!localVoices)await expect(manual).toBeVisible(); // Offline audio itself is asserted in audio-recovery.spec.ts.
   if(fixture){
@@ -182,8 +184,6 @@ test('validate native setup and speech playback, and measure dictation capabilit
   await toggle.evaluate((btn:HTMLButtonElement)=>btn.click());
   await expect(toggle).toHaveAttribute('aria-pressed','false');
   await panel.reload();
-  await panel.getByRole('button',{name:'Open configuration'}).click();
-  await panel.getByRole('button',{name:'More tools'}).click();
   await expect(toggle).toHaveAttribute('aria-pressed','false');
   // Probe the same extension origin that installed the pack. Older Chromium
   // builds do not expose the native availability API on the HTTPS fixture.

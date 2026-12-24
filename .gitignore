@@ -20,3 +20,5 @@ apps/extension/public/voice/
 /apps/backend/src/agent-contract.generated.ts
 
 /apps/backend/src/objective-plan.generated.ts
+
+/apps/backend/src/conversation.generated.ts

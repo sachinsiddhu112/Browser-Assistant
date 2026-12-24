@@ -1,5 +1,34 @@
 # Install Browser Assistant in Chrome
 
+## Current conversation release (PR #38)
+
+The only interaction is the signed-in side-panel conversation. The existing
+backend must provide authenticated `/conversation/v1` WebSocket upgrades with
+the configured extension origin and model. The former HTTP planner is no
+longer mounted. Account and health HTTP routes remain. Coordinate the
+backend and extension release; a legacy installed command client will not
+work with this backend. Do not deploy before browser and live-provider
+acceptance.
+
+1. Run `pnpm install --frozen-lockfile`, `pnpm typecheck`, `pnpm test`, and
+   `pnpm build`. Load `apps/extension/.output/chrome-mv3` as an unpacked extension
+   on Chrome 116 or newer.
+2. Open the side panel, sign in, and configure persistent Website access,
+   conversation page context and optional screenshots.
+3. Send a message to inspect a public fixture; ask a follow-up without starting
+   a new chat. Verify the selected task tab and streamed response.
+4. Ask for a reviewed navigation or edit and decline it; verify no mutation.
+   Then approve a new request and verify the observed result. Test background
+   capture, local dictation/voice and connection cancellation.
+5. Confirm the hosted backend's exact commit, account service and WebSocket
+   forwarding in staging; run the acceptance register in
+   [CONVERSATIONAL-AGENT.md](CONVERSATIONAL-AGENT.md) before publishing.
+
+## Historical command-mode installation (retired)
+
+The remaining steps describe the previous release and are retained only for
+historical reference. They do not apply to the current conversation build.
+
 The extension is installed in Chrome, not served as a frontend website. Its local
 skills work without a backend. For a private test, use Load unpacked; publishing
 to the Chrome Web Store and hosting the optional planner service are separate.

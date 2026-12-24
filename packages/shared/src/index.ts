@@ -21,3 +21,5 @@ export * from './objective-plan';
 
 export * from './intent';
 export * from './objective-outputs';
+
+export * from './conversation';

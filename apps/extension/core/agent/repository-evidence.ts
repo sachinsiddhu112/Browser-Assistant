@@ -50,9 +50,19 @@ export function captureRepositoryEvidence(expectedUrl:string,expectedQuery:strin
  const privateMarker=(node:HTMLElement)=>[node.innerText,node.getAttribute('aria-label'),node.getAttribute('data-visibility')].some(value=>/^(?:private|internal)(?: repository)?$/i.test(clean(value??'')));
  const roots=Array.from(document.querySelectorAll<HTMLElement>('main [data-testid="results-list"],[role="main"] [data-testid="results-list"],main ul.repo-list,[role="main"] ul.repo-list')).filter(rendered);
  if(roots.length!==1)return unavailable;
- const root=roots[0],rows=Array.from(root.querySelectorAll<HTMLElement>('[data-testid="results-list-item"],li.repo-list-item,li.Box-row'));
+ const root=roots[0];
+ const legacySelector='[data-testid="results-list-item"],li.repo-list-item,li.Box-row';
+ const legacyRows=Array.from(root.querySelectorAll<HTMLElement>(legacySelector));
+ // Current public GitHub search uses CSS-module cards without per-card test
+ // IDs. Match the structural family, not a deployment-specific hash.
+ const modernRows=Array.from(root.querySelectorAll<HTMLElement>(':scope > div[class^="Result__"],:scope > div[class*=" Result__"]'));
+ if(legacyRows.length&&modernRows.length)return unavailable;
+ const modern=modernRows.length>0;
+ const rows=modern?modernRows:legacyRows;
  if(rows.length>100)return unavailable;
- const cards=rows.filter(card=>rendered(card)&&!card.parentElement?.closest('[data-testid="results-list-item"],li.repo-list-item,li.Box-row'));
+ const cards=rows.filter(card=>rendered(card)&&(modern||!card.parentElement?.closest(legacySelector)));
+ // Never silently omit other visible siblings from the ranked population.
+ if(modern&&Array.from(root.children).some(child=>rendered(child as HTMLElement)&&!modernRows.includes(child as HTMLElement)))return unavailable;
  if(pairOnly?cards.length!==2:cards.length<3)return {status:'insufficient'};
  const entries:RepositoryResult[]=[],seen=new Set<string>();
  for(const card of cards){
@@ -62,7 +72,7 @@ export function captureRepositoryEvidence(expectedUrl:string,expectedQuery:strin
 
   const links=Array.from(card.querySelectorAll<HTMLAnchorElement>('a[href]'));
   if(links.length>80)return unavailable;
-  const identities=links.filter(a=>rendered(a)).flatMap(a=>{
+  const identities=links.filter(a=>rendered(a)&&(!modern||a.closest('h3')!==null)).flatMap(a=>{
    const link=safeRepoUrl(a.href);
    if(!link||!repoPath.test(link.pathname)||link.pathname.length>180)return [];
    const name=clean(a.innerText).replace(/\s*\/\s*/g,'/');
@@ -82,7 +92,9 @@ export function captureRepositoryEvidence(expectedUrl:string,expectedQuery:strin
   const counts=[...new Set(evidence.filter((count):count is number=>count!==null))];
   if(counts.length!==1)return {status:'inexact_count'};
 
-  const descriptionFields=Array.from(card.querySelectorAll<HTMLElement>('[data-testid="result-description"],[data-testid="repository-description"],[itemprop="description"],p')).filter(node=>rendered(node)&&!node.querySelector(excluded));
+  const descriptionFields=Array.from(card.querySelectorAll<HTMLElement>(modern?
+   'div[class^="Content__"] > span.search-match,div[class*=" Content__"] > span.search-match':
+   '[data-testid="result-description"],[data-testid="repository-description"],[itemprop="description"],p')).filter(node=>rendered(node)&&!node.querySelector(excluded)&&(!modern||!node.closest('h3,a')));
   const descriptions=[...new Set(descriptionFields.map(node=>clean(node.innerText)).filter(Boolean))];
   entries.push({...identity,description:descriptions.length===1?descriptions[0].slice(0,360):'',stars:counts[0]});
  }
