@@ -4,6 +4,10 @@
 
 A versioned WebSocket conversation lane now connects a side-panel chat to a streaming native-tool Responses API loop through the MV3 background worker. It includes persistent website/vision opt-in, selected-tab DOM identity, on-demand CDP screenshot and accessibility capture, reviewed browser effects, bounded stale-target recovery, and local streamed-response speech. The side panel now opens the conversation directly; the Classic command path, background dispatcher and old HTTP planner route are retired. Local speech setup remains in chat. Old installed clients need coordinated upgrade, and protected/private and specialized legacy capabilities not yet ported remain unavailable. Do not ship until Chromium and staging-provider acceptance gates pass. See [implementation, limitations and test register](CONVERSATIONAL-AGENT.md).
 
+### v0.11.1 — Side-panel connection recovery
+
+The signed-in side panel sends a local port heartbeat every 15 seconds even before the first turn, including while configuring website access. This prevents idle MV3 worker termination when the panel is mounted. An interrupted empty conversation reconnects automatically; a conversation with previous submitted turns offers an explicit Reconnect control and requires a new chat or the existing verified read recovery before another task. Unsent drafts survive reconnection. No submitted action is replayed, and heartbeats never contact the provider or consume quota. This is an extension-only patch; the production backend and extension origin are unchanged.
+
 ## Historical command-mode progress (before the conversation cutover)
 
 The following sections document the retired command interface and its earlier acceptance results; they are not current capability claims.

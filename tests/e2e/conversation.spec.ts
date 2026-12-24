@@ -102,3 +102,82 @@ test('conversation captures a background tab, preserves task scope and reviews m
   await expect(panel.getByRole('status',{name:'Conversation status'})).toHaveText('Ready');
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });
+
+// A real MV3 panel and runtime port, with a test-only disconnect injection at
+// the port boundary. No provider or private-account calls are made.
+test('idle panel keeps its port alive and reconnects without replaying a draft',async()=>{
+ test.setTimeout(90_000);
+ const dir=await mkdtemp(resolve(tmpdir(),'assistant-panel-reconnect-'));
+ const extension=resolve('apps/extension/.output/chrome-mv3-test');
+ const context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+ try{
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  const panel=await context.newPage();
+  await panel.addInitScript(()=>{
+   if(location.protocol!=='chrome-extension:')return;
+   const g=globalThis as any;
+   const fixture={connections:0,heartbeats:0,turns:0,drop:()=>{}};
+   g.portFixture=fixture;
+   const native=chrome.runtime.connect.bind(chrome.runtime);
+   chrome.runtime.connect=((...args:any[])=>{
+    const port=(native as (...args:any[])=>chrome.runtime.Port)(...args);
+    if(port.name!=='assistant.conversation.v1')return port;
+    fixture.connections++;
+    const post=port.postMessage.bind(port),listeners:Array<(port:chrome.runtime.Port)=>void>=[];
+    const listen=port.onDisconnect.addListener.bind(port.onDisconnect);
+    port.onDisconnect.addListener=listener=>{listeners.push(listener);listen(listener)};
+    port.postMessage=event=>{
+     if(event?.type==='keepalive')fixture.heartbeats++;
+     if(event?.type==='turn')fixture.turns++;
+     post(event);
+    };
+    // Disconnect the real port and simulate loss notification to its sender;
+    // Chrome normally notifies only the other end of a voluntary disconnect.
+    fixture.drop=()=>{port.disconnect();for(const listener of listeners)listener(port)};
+    return port;
+   }) as typeof chrome.runtime.connect;
+  });
+  await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  await panel.bringToFront();
+  const status=panel.getByRole('status',{name:'Conversation status'});
+  const message=panel.getByRole('textbox',{name:'Message'});
+  const send=panel.getByRole('button',{name:'Send',exact:true});
+  const stats=()=>panel.evaluate(()=>{const f=(globalThis as any).portFixture;return {connections:f.connections,heartbeats:f.heartbeats,turns:f.turns}});
+  const drop=()=>panel.evaluate(()=>(globalThis as any).portFixture.drop());
+  await expect(status).toHaveText('Ready');
+  await panel.getByRole('button',{name:'Website access',exact:true}).click();
+  await message.fill('Read my private email inbox');
+  // The user can take longer than MV3's 30-second idle window to configure
+  // permissions. Verify two real port messages and no dispatched turn.
+  await expect.poll(async()=> (await stats()).heartbeats,{timeout:38_000}).toBeGreaterThanOrEqual(2);
+  await expect(send).toBeEnabled();
+  expect((await stats()).turns).toBe(0);
+  await drop();
+  await expect.poll(async()=> (await stats()).connections).toBe(2);
+  await expect(status).toHaveText('Ready');
+  await expect(message).toHaveValue('Read my private email inbox');
+  await expect(send).toBeEnabled();
+  expect((await stats()).turns).toBe(0);
+  await send.click();
+  await expect(panel.getByRole('log')).toContainText('protected private information');
+  expect((await stats()).turns).toBe(1);
+  await message.fill('What about those?');
+  await drop();
+  const reconnect=panel.getByRole('button',{name:'Reconnect',exact:true});
+  await expect(reconnect).toBeVisible();
+  await expect(send).toBeDisabled();
+  await expect(message).toHaveValue('What about those?');
+  await reconnect.click();
+  await expect(status).toContainText('Conversation context interrupted');
+  expect((await stats()).turns).toBe(1);
+  await send.click();
+  await expect(panel.getByRole('log')).toContainText('conversation context was lost');
+  await panel.getByRole('button',{name:'New chat',exact:true}).click();
+  await expect(status).toHaveText('Ready');
+  await message.fill('Read my private email inbox');
+  await expect(send).toBeEnabled();
+  await send.click();
+  await expect(panel.getByRole('log')).toContainText('protected private information');
+  expect((await stats()).turns).toBe(3);
+ }finally{await context.close();await rm(dir,{recursive:true,force:true})}
+});
