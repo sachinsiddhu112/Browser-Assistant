@@ -68,7 +68,7 @@ export async function installLiveProviderPeer(worker:Worker,options:{fixtureProv
  const server=createServer();const sockets=installConversationSocket(server);
  server.listen(0,'127.0.0.1');await once(server,'listening');
  const address=server.address();if(!address||typeof address==='string')throw Error('Loopback socket unavailable');
- const url='ws://127.0.0.1:'+address.port+'/conversation/v1';
+ const url='ws://127.0.0.1:'+address.port+'/conversation/v2';
  try{
   await worker.evaluate(url=>{
    const native=globalThis.WebSocket;

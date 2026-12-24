@@ -24,7 +24,7 @@ test('conversation captures a background tab, preserves task scope and reviews m
     constructor(){fixture.socket=this;setTimeout(()=>{this.readyState=1;this.onopen?.()},0)}
     send(raw:string){
      const event=JSON.parse(raw);fixture.sent.push(event);
-     if(event.type==='auth')this.receive({type:'ready',version:1});
+     if(event.type==='auth')this.receive({type:'ready',version:2});
      if(event.type==='ping')this.receive({type:'pong'});
     }
     receive(event:unknown){setTimeout(()=>this.onmessage?.({data:JSON.stringify(event)}),0)}

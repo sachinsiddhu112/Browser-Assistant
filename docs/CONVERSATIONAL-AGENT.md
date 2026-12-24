@@ -12,7 +12,7 @@ The conversation is the only interaction mode. Keep the PR draft until controlle
 Side panel: chat transcript, local dictation, action review, streaming local TTS
        | trusted extension runtime Port (typed events)
 MV3 background: per-window conversation connection and browser executor
-       | persistent WSS /conversation/v1
+       | persistent WSS /conversation/v2
 Backend: auth, quota admission, bounded turn state, model stream and tool loop
        | OpenAI Responses API (stream: true, store: false)
 Configured text/vision model

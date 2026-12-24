@@ -3,7 +3,7 @@
 ## Current conversation release (PR #38)
 
 The only interaction is the signed-in side-panel conversation. The existing
-backend must provide authenticated `/conversation/v1` WebSocket upgrades with
+backend must provide authenticated `/conversation/v2` WebSocket upgrades with
 the configured extension origin and model. The former HTTP planner is no
 longer mounted. Account and health HTTP routes remain. Coordinate the
 backend and extension release; a legacy installed command client will not

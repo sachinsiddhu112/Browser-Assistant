@@ -41,12 +41,16 @@ function driver(panel:Page,site:Page,peer:Peer){
   tool:async(name:ToolCall['name'],args:unknown,review=false,expected:ToolResult['status']='ok')=>{
    const call={id:'benchmark-'+(++seq),name,args};
    await peer.send({type:'tool',id,call});
-   if(review){await expect(panel.getByRole('region',{name:'Browser action review'})).toBeVisible({timeout:15000});await panel.getByRole('button',{name:'Approve',exact:true}).evaluate((b:HTMLButtonElement)=>b.click())}
+   if(review){
+    const reviewRegion=panel.getByRole('region',{name:'Browser action review'});
+    await expect.poll(async()=>await reviewRegion.isVisible()||(await peer.events()).some(e=>e.type==='result'&&e.result.id===call.id),{timeout:15000}).toBe(true);
+    if(await reviewRegion.isVisible())await panel.getByRole('button',{name:'Approve',exact:true}).evaluate((b:HTMLButtonElement)=>b.click());
+   }
    await expect.poll(async()=>(await peer.events()).some(e=>e.type==='result'&&e.result.id===call.id),{timeout:18000}).toBe(true);
    const result=(await peer.events()).filter((e):e is Extract<ClientEvent,{type:'result'}>=>e.type==='result').find(e=>e.result.id===call.id)!.result;
    expect(result.status,result.observation.text).toBe(expected);return result.observation.text;
   },
-  done:async(text:string)=>{await peer.send({type:'done',id,text});await expect(panel.getByRole('log')).toContainText(text)}
+  done:async(text:string)=>{await peer.send({type:'done',id,text});await expect(panel.locator('.conversation-message.assistant .conversation-formatted').last()).toContainText(text,{useInnerText:true})}
  };
 }
 for(const alternateWording of [false,true])for(let i=0;i<exact.length;i++){
@@ -253,7 +257,7 @@ test('reviewed ambiguous Gmail receipt opens exact thread and reads company loca
  }finally{await close()}
 });
 
-test('on-device fallback runs a reviewed operation through the same conversational executor',async()=>{
+test('on-device fallback runs an explicitly authorized operation through the same conversational executor',async()=>{
  const {worker,site,panel,peer,close}=await openBenchmark();
  try{
   await worker.evaluate(()=>{
@@ -262,10 +266,50 @@ test('on-device fallback runs a reviewed operation through the same conversation
    Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{availability:async()=>'available',create:async()=>({prompt:async()=>JSON.stringify(step++===0?{type:'tool',call:{id:'local-mute',name:'tab_action',args:{operation:'mute'}}}:{type:'answer',text:'On-device mute verified.'}),destroy(){}})}});
   });
   await submit(panel,site,'Could you mute this tab?');
-  await expect(panel.getByRole('region',{name:'Browser action review'})).toBeVisible({timeout:10000});
-  await panel.getByRole('button',{name:'Approve',exact:true}).evaluate((b:HTMLButtonElement)=>b.click());
-  await expect(panel.getByRole('log')).toContainText('On-device mute verified.');
+  await expect(panel.getByRole('log')).toContainText('On-device mute verified.',{timeout:10000});
+  await expect(panel.getByRole('region',{name:'Browser action review'})).not.toBeVisible();
   expect(await worker.evaluate(async()=> (await chrome.tabs.query({url:'https://example.com/start'}))[0].mutedInfo?.muted)).toBe(true);
   expect(await peer.connections()).toBe(0);
+ }finally{await close()}
+});
+
+test('redirected background X task continues through Notifications and Chat without another approval',async()=>{
+ const {context,worker,site,panel,peer,close}=await openBenchmark();
+ try{
+  const foreground=await worker.evaluate(async()=>(await chrome.tabs.query({url:'https://example.com/start'}))[0].id);
+  const d=driver(panel,site,peer);
+  await d.turn('Open X in a new background tab and go to notifications');
+  await d.tool('navigate',{url:'https://x.com/',newTab:true,background:true});
+  const background=await awaitPage(context,'https://x.com/home');
+  const snapshot=JSON.parse((await d.tool('observe',{})).split('\nAccessibility tree')[0]);
+  const notifications=snapshot.elements.find((e:any)=>e.name==='Notifications');
+  await d.tool('click',{ref:notifications.ref,snapshot:snapshot.snapshot});
+  await expect(background).toHaveURL('https://x.com/notifications');
+  await d.done('Notifications opened.');
+  await d.turn('Open Chat in it');
+  const second=JSON.parse((await d.tool('observe',{})).split('\nAccessibility tree')[0]);
+  expect(second.body).not.toContain('PRIVATE FIXTURE BODY');
+  const chat=second.elements.find((e:any)=>e.name==='Chat');
+  await d.tool('click',{ref:chat.ref,snapshot:second.snapshot});
+  await expect(background).toHaveURL('https://x.com/messages');
+  expect(await worker.evaluate(async()=>(await chrome.tabs.query({active:true,currentWindow:true}))[0].id)).toBe(foreground);
+  await d.done('Chat opened.');
+  await expect(panel.getByRole('region',{name:'Browser action review'})).not.toBeVisible();
+ }finally{await close()}
+});
+
+test('verified latest channel upload uses the exact video identity and verifies playback',async()=>{
+ const {context,site,panel,peer,close}=await openBenchmark();
+ try{
+  const d=driver(panel,site,peer);
+  await d.turn('Open YouTube in a new tab and play the latest video from upGrad');
+  await d.tool('navigate',{url:'https://www.youtube.com/@upgrad/videos',newTab:true});
+  const proof=JSON.parse(await d.tool('youtube_latest',{channel:'upGrad'}));
+  expect(proof.items[0].url).toBe('https://www.youtube.com/watch?v='+mediaId);
+  await d.tool('open_item',{collection:proof.collection,position:1});
+  const video=await awaitPage(context,'https://www.youtube.com/watch?v='+mediaId);
+  expect(await d.tool('media',{operation:'play'})).toContain('Playback progress verified');
+  await expect(video.locator('video')).toHaveJSProperty('paused',false);
+  await d.done('Latest upGrad upload playing.');
  }finally{await close()}
 });

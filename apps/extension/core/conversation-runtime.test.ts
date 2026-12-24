@@ -20,7 +20,7 @@ class MockSocket{
  readyState=0;sent:ClientEvent[]=[];
  onopen?:()=>void;onclose?:()=>void;onmessage?:(event:{data:string})=>void;onerror?:()=>void;
  constructor(){MockSocket.instances.push(this);queueMicrotask(()=>{this.readyState=1;this.onopen?.()})}
- send(raw:string){const event=JSON.parse(raw) as ClientEvent;this.sent.push(event);if(event.type==='auth')this.receive({type:'ready',version:1})}
+ send(raw:string){const event=JSON.parse(raw) as ClientEvent;this.sent.push(event);if(event.type==='auth')this.receive({type:'ready',version:2})}
  receive(event:ServerEvent){queueMicrotask(()=>this.onmessage?.({data:JSON.stringify(event)}))}
  close(){this.readyState=3;this.onclose?.()}
 }

@@ -198,3 +198,7 @@ footer > svg { flex:none; }
 .conversation-message.assistant { margin-right:18px; background:var(--card); border:1px solid var(--line); }
 .conversation-message strong { color:var(--muted); font-size:.75rem; }
 .conversation-message p,.conversation-review-detail { white-space:pre-wrap; overflow-wrap:anywhere; }
+.conversation-formatted p { margin: 4px 0; }
+.conversation-formatted strong {font-size:inherit;color:inherit;}
+.conversation-formatted .conversation-heading { display:block;margin:8px 0 4px; }
+.conversation-formatted a {overflow-wrap:anywhere;color:var(--accent);}

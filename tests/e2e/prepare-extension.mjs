@@ -2,7 +2,7 @@ import {readFile,writeFile,cp,rm} from 'node:fs/promises';
 const source='apps/extension/.output/chrome-mv3';
 const base='apps/extension/.output/chrome-mv3';
 for(const [dest,extraHosts] of [
- [base+'-test',['https://example.com/*','https://example.org/*','https://react.dev/*','https://github.com/*','https://chatgpt.com/*','https://claude.ai/*','https://mail.google.com/*','https://accounts.google.com/*','https://youtube.com/*']],
+ [base+'-test',['https://example.com/*','https://example.org/*','https://react.dev/*','https://github.com/*','https://chatgpt.com/*','https://claude.ai/*','https://mail.google.com/*','https://accounts.google.com/*','https://youtube.com/*','https://x.com/*']],
  [base+'-signed-in-test',[]],
 ]){
  await rm(dest,{recursive:true,force:true});
