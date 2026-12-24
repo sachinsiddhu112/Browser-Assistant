@@ -120,3 +120,18 @@ it('opens a background tab and follows the verified navigation link in the same 
  const clicked=await executor.execute({id:'click',name:'click',args:{ref:'n',snapshot:'home'}},signal());
  expect(clicked.status).toBe('ok');expect(url).toBe('https://x.com/notifications');expect(approve).not.toHaveBeenCalled();expect(create).toHaveBeenCalledOnce();
 });
+
+it('keeps the original tab when the user explicitly says not to open another tab',async()=>{
+ const url='https://github.com/';
+ let actual=original.url;
+ const update=vi.fn(async(_id:number,options:{url:string})=>{
+  actual=options.url;state.read.mockResolvedValue({...original,url:actual,documentId:'github'});
+ });
+ const create=vi.fn(async()=>({id:8}));
+ Object.assign(browser.tabs,{create,update,get:vi.fn(async(id:number)=>({id,windowId:1,url:actual,status:'complete'}))});
+ const approve=vi.fn(async()=>false),executor=new ConversationExecutor(1,approve);
+ await executor.startTurn(false,'Take me to GitHub without opening another tab.');
+ const result=await executor.execute({id:'same-tab',name:'navigate',args:{url,newTab:true}},signal());
+ expect(result.status).toBe('ok');expect(update).toHaveBeenCalledWith(5,{url});
+ expect(await executor.chosenTab()).toBe(5);expect(create).not.toHaveBeenCalled();expect(approve).not.toHaveBeenCalled();
+});

@@ -1,10 +1,16 @@
 import {safeNavigationUrl} from './conversation-navigation';
 type Target={name:string;role:string;href?:string;formDestination?:string;editable?:boolean};
-const explicit=/\b(?:open|opne|visit|navigate|go|move|switch|search|find|play|pause|select|click|show|return|next|previous|back|browse)\b/i;
+const explicit=/\b(?:open|opne|visit|navigate|take me to|go|move|switch|search|find|play|pause|select|click|show|return|next|previous|back|browse)\b/i;
 const sensitive=/\b(?:publish|post|send|submit|delete|remove|purchase|buy|pay|transfer|checkout|logout|sign out|unsubscribe|download|upload|install|authorize|confirm|approve|accept|follow|unfollow|like|subscribe|share|block|report|save)\b/i;
 const normalized=(s:string)=>s.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
 const negation=/\b(?:do not|don't|never|instead of|without clicking)\b/i;
 export const hasNavigationIntent=(goal:string)=>explicit.test(goal)&&!negation.test(goal);
+// Explicit same-tab instructions take precedence over positive "another tab"
+// wording embedded in a negated clause. This is a placement constraint, not a website alias.
+export function requestsSameTab(goal:string){
+ return /\b(?:in|on|using|within)\s+(?:the\s+)?(?:this|current|same|existing|original)\s+(?:browser\s+)?tab\b/i.test(goal)||
+  /\b(?:without\s+(?:opening|creating|using)|(?:do not|don't|never)\s+(?:open|create|use))\s+(?:a\s+|an\s+)?(?:new|another|separate|fresh|background)\s+(?:browser\s+)?tab\b/i.test(goal);
+}
 function literalUrls(goal:string){
  return (goal.match(/https?:\/\/[^\s,;]+/gi)??[]).map(s=>{try{return new URL(s.replace(/[.!?]+$/,'')).href}catch{return ''}}).filter(Boolean);
 }
@@ -43,7 +49,7 @@ export function automaticallyMedia(goal:string,operation:string){
 }
 export function automaticallyTab(goal:string,operation:string){
  if(negation.test(goal))return false;
- return operation==='open'?/\b(?:open|opne|create|new|another)\b.*\btab\b/i.test(goal):
+ return operation==='open'?!requestsSameTab(goal)&&/\b(?:open|opne|create|new|another)\b.*\btab\b/i.test(goal):
  operation==='activate'?/\b(?:switch|activate|focus|bring|move)\b.*\btab\b/i.test(goal):
  operation==='mute'||operation==='unmute'?new RegExp('\\b'+operation+'\\b','i').test(goal):
  operation.startsWith('zoom')?/\bzoom\b/i.test(goal):false;

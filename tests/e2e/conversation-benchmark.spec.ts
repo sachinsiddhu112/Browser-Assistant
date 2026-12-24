@@ -50,7 +50,7 @@ function driver(panel:Page,site:Page,peer:Peer){
    const result=(await peer.events()).filter((e):e is Extract<ClientEvent,{type:'result'}>=>e.type==='result').find(e=>e.result.id===call.id)!.result;
    expect(result.status,result.observation.text).toBe(expected);return result.observation.text;
   },
-  done:async(text:string)=>{await peer.send({type:'done',id,text});await expect(panel.getByRole('log')).toContainText(text)}
+  done:async(text:string)=>{await peer.send({type:'done',id,text});await expect(panel.locator('.conversation-message.assistant .conversation-formatted').last()).toContainText(text,{useInnerText:true})}
  };
 }
 for(const alternateWording of [false,true])for(let i=0;i<exact.length;i++){

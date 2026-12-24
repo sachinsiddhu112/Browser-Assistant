@@ -12,7 +12,7 @@ import {inspectCatalogPage,nextCatalogPage,verifiesAdjacentCatalog} from './agen
 import {ConversationComposer,aiComposerSite} from './conversation-composer';
 import {publicSearchDestination} from './agent/public-search';
 import {verifiedDestination,waitForTabUpdate,matchesDestination} from './conversation-navigation';
-import {automaticallyNavigate,automaticallyClick,automaticallyMedia,automaticallyTab} from './conversation-authorization';
+import {automaticallyNavigate,automaticallyClick,automaticallyMedia,automaticallyTab,requestsSameTab} from './conversation-authorization';
 
 type TabReceipt={turn:number;tab:number;url:string;documentId:string;property:'mute'|'zoom';before:boolean|number;after:boolean|number};
 
@@ -369,7 +369,10 @@ export class ConversationExecutor{
      mediaItem=await this.collections.resolve(item.collection,item.position,await this.target(),signal);url=mediaItem.url;
      newTab=!!item.placement&&item.placement!=='current';background=item.placement==='background';
     }
-    if(!this.navigated&&call.name!=='open_item'&&/\b(?:new|another|background|separate|fresh)\s+(?:browser\s+)?tab\b/i.test(this.goal))newTab=true;
+    if(!this.navigated&&call.name!=='open_item'){
+     if(requestsSameTab(this.goal))newTab=false;
+     else if(/\b(?:new|another|background|separate|fresh)\s+(?:browser\s+)?tab\b/i.test(this.goal))newTab=true;
+    }
     if(newTab&&/\bbackground\b/i.test(this.goal))background=true;
     else if(newTab&&/\b(?:new|another|separate|fresh)\s+(?:browser\s+)?tab\b/i.test(this.goal))background=false;
     const destination=new URL(url);
