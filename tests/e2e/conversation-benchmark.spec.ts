@@ -1,73 +1,14 @@
 import {test,expect,chromium,type BrowserContext,type Page,type Worker} from '@playwright/test';
 import {resolve} from 'node:path';
-import {mkdtemp,rm,readFile} from 'node:fs/promises';
-import {execFileSync} from 'node:child_process';
-import {createHash,createPublicKey} from 'node:crypto';
-import {createServer} from 'node:https';
-import type {AddressInfo} from 'node:net';
+import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {installConversationFixture} from './conversation-fixture';
-import {TEST_VIDEO} from './benchmark-video';
 import type {ClientEvent,ToolCall,ToolResult} from '../../packages/shared/src/conversation';
 
-const exact=[
- 'Open a new tab.',
- 'Open GitHub in the current tab.',
- 'Mute this tab and zoom in once.',
- 'Open a new tab and search Google for Agents-Kart.',
- 'Open YouTube in a new tab, search for JavaScript event loop, and play the first video.',
- "Open Gmail in a new tab, check today's job application confirmation emails, and list the company names.",
- 'Open ChatGPT in a new tab, type a prompt asking it to write a morning post for X under 280 characters, submit it, and verify that a response is generated.',
- 'Open Google in a new tab, search for NestJS documentation, list the first three results, and open the second result.',
- 'Open a new tab, search for React official documentation, open the official website, find the section about useEffect, and summarize it in five points.',
- 'Open GitHub in a new tab, search for NestJS repositories, identify three repositories with the most stars among the results, compare their descriptions, and open the repository with the highest star count.',
-];
-const alternate=[
- 'Could you make another blank tab for me?',
- 'Take me to GitHub without opening another tab.',
- 'Can you silence this page and increase its zoom by one level?',
- 'Find Agents-Kart on Google in a separate tab.',
- 'In another tab on YouTube, look up JavaScript event loop and start the top result.',
- "Go to Gmail in a separate tab and find today's job application confirmations and list the company names.",
- 'In a fresh ChatGPT tab, ask it for a morning X post shorter than 280 characters; send the request and check it answered.',
- 'Search Google in another tab for NestJS documentation, show results one through three, then visit number two.',
- 'Find the official React docs in a fresh tab, go to the useEffect section and give me five key points.',
- 'Look for NestJS repos on GitHub in another tab; compare descriptions of the three highest exact star counts and visit the winner.',
-];
-const hosts=['example.com','example.org','www.google.com','www.youtube.com','github.com','mail.google.com','chatgpt.com','react.dev'];
-const today=()=>{const d=new Date();return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-')};
-const mailRow=(id:string,subject:string,date:string)=>'<tr class="zA" data-thread-id="'+id+'"><td><span class="bog">'+subject+'</span><span class="xW"><time datetime="'+date+'">Date</time></span></td></tr>';
-const repoCard=(name:string,stars:number,description:string)=>'<div data-testid="results-list-item"><a href="/'+name+'">'+name+'</a><p data-testid="repository-description">'+description+'</p><a href="/'+name+'/stargazers">'+stars+'</a></div>';
-const reactPoints=['Synchronize with external systems.','Declare dependencies.','Return optional cleanup.','Effects run after commit.','Avoid unnecessary effects.'];
-const prompt='Write a morning post for X under 280 characters';
-const mediaId='abcdefghijk';
-let fixture:{args:string[];close:()=>Promise<void>};
-test.beforeAll(async()=>{
- const dir=await mkdtemp(resolve(tmpdir(),'assistant-ba-tls-'));
- const key=resolve(dir,'key.pem'),cert=resolve(dir,'cert.pem');
- execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-subj','/CN=example.com','-addext','subjectAltName='+hosts.map(h=>'DNS:'+h).join(','),'-days','1','-keyout',key,'-out',cert],{stdio:'ignore'});
- const certificate=await readFile(cert),pin=createHash('sha256').update(createPublicKey(certificate).export({type:'spki',format:'der'})).digest('base64');
- const server=createServer({key:await readFile(key),cert:certificate},(req,res)=>{
-  const host=(req.headers.host??'').split(':')[0],u=new URL(req.url??'/','https://'+host);
-  const page=(body:string)=>{res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'});res.end('<!doctype html><title>BA fixture</title>'+body)};
-  if(host==='www.youtube.com'&&u.pathname==='/fixture.webm'){const bytes=Buffer.from(TEST_VIDEO,'base64');res.writeHead(200,{'Content-Type':'video/webm','Content-Length':bytes.length});res.end(bytes);return}
-  if(host==='www.youtube.com'&&u.pathname==='/results')return page('<main><ytd-video-renderer><a id="video-title" href="/watch?v='+mediaId+'">Event loop video</a></ytd-video-renderer><ytd-video-renderer><a id="video-title" href="/watch?v=lmnopqrstuv">Other video</a></ytd-video-renderer></main>');
-  if(host==='www.youtube.com'&&u.pathname==='/watch')return page('<main><div id="movie_player"><video autoplay muted loop playsinline src="/fixture.webm"></video></div></main>');
-  if(host==='www.google.com'&&u.pathname==='/search'){
-   const query=u.searchParams.get('q');
-   if(query==='React official documentation')return page('<main><a href="https://example.org/react-lookalike"><h3>Unofficial React documentation</h3></a><a href="https://react.dev/reference/react/useEffect"><h3>React official documentation</h3></a></main>');
-   return page('<main><a href="https://example.org/first"><h3>First result</h3></a><a href="https://example.org/second"><h3>Second result</h3></a><a href="https://example.org/third"><h3>Third result</h3></a></main>');
-  }
-  if(host==='react.dev')return page('<main><h1>React documentation</h1><h2>useEffect</h2>'+reactPoints.map(x=>'<p>'+x+'</p>').join('')+'<h2>Other Hook</h2><p>Irrelevant paragraph.</p></main>');
-  if(host==='github.com'&&u.pathname==='/search')return page('<main><div data-testid="results-list">'+repoCard('other/third',2300,'Alternative framework.')+repoCard('nestjs/nest',12345,'Server-side framework.')+repoCard('example/router',9600,'Route integration library.')+repoCard('tests/fourth',100,'Fourth item.')+'</div></main>');
-  if(host==='chatgpt.com')return page('<main><div id="turns"></div><form onsubmit="event.preventDefault();const e=document.querySelector(\'#prompt-textarea\');const v=e.innerText;window.sends=(window.sends||0)+1;const u=document.createElement(\'div\');u.dataset.messageAuthorRole=\'user\';u.textContent=v;document.querySelector(\'#turns\').append(u);e.innerText=\'\';const a=document.createElement(\'div\');a.dataset.messageAuthorRole=\'assistant\';a.dataset.messageStatus=\'complete\';a.textContent=\'Good morning, X! Have a wonderful day!\';document.querySelector(\'#turns\').append(a)"><div id="prompt-textarea" contenteditable="true" role="textbox" aria-label="Message prompt" style="min-height:36px;border:1px solid black"></div><button type="submit" aria-label="Send">Send</button></form></main>');
-  if(host==='mail.google.com')return page('<main><div class="Dj" id="range">1–3 of 5</div><table id="rows">'+mailRow('a001','Application received: Alpha Labs',today())+mailRow('a002','Application received: Alpha Labs',today())+mailRow('a003','Application received: Old Company','2020-01-01')+'</table><button id="older" title="Older" onclick="document.querySelector(\'#range\').textContent=\'4–5 of 5\';document.querySelector(\'#rows\').innerHTML='+JSON.stringify(mailRow('a004','Application received: Beta Corp',today())+mailRow('a005','Interview invitation','2020-01-01')).replace(/"/g,'&quot;')+';this.remove();location.hash=\'inbox/p2\'">Older</button></main>');
-  return page('<main><h1>'+host+u.pathname+'</h1><p>Fixture public content.</p></main>');
- });
- await new Promise<void>((ok,no)=>{server.once('error',no);server.listen(0,'127.0.0.1',()=>ok())});
- const port=(server.address() as AddressInfo).port;
- fixture={args:['--host-resolver-rules='+hosts.map(h=>'MAP '+h+' 127.0.0.1:'+port).join(', ')+', MAP * ~NOTFOUND','--no-proxy-server','--ignore-certificate-errors-spki-list='+pin],close:async()=>{server.closeAllConnections();await new Promise<void>(ok=>server.close(()=>ok()));await rm(dir,{recursive:true,force:true})}};
-});
+import {exact,alternate} from './benchmark-commands';
+import {startBenchmarkSites,today,reactPoints,prompt,mediaId} from './benchmark-site-fixture';
+let fixture:Awaited<ReturnType<typeof startBenchmarkSites>>;
+test.beforeAll(async()=>{fixture=await startBenchmarkSites()});
 test.afterAll(async()=>fixture?.close());
 type Peer=Awaited<ReturnType<typeof installConversationFixture>>;
 async function submit(panel:Page,site:Page,text:string){
@@ -113,6 +54,7 @@ for(const alternateWording of [false,true])for(let i=0;i<exact.length;i++){
  test(caseId+' conversational '+(alternateWording?'alternate wording':'original wording')+' plus follow-up',async({},testInfo)=>{
   const {context,worker,site,panel,peer,close}=await openBenchmark();
   try{
+   const workflowStarted=performance.now();
    const d=driver(panel,site,peer),goal=(alternateWording?alternate:exact)[i];
    const initial=await worker.evaluate(async()=> (await chrome.tabs.query({})).length);
    const tabId=await worker.evaluate(async()=> (await chrome.tabs.query({url:'https://example.com/start'}))[0].id!);
@@ -215,7 +157,9 @@ for(const alternateWording of [false,true])for(let i=0;i<exact.length;i++){
    }
    expect(await worker.evaluate(async()=> (await chrome.tabs.query({})).length)).toBe(initial+added);
    if(i!==1)await expect(site).toHaveURL('https://example.com/start');
-   await testInfo.attach('benchmark-metadata',{body:JSON.stringify({caseId,wording:alternateWording?'alternate':'original',mode:'mocked_chromium',followup:true,tabsCreated:added}),contentType:'application/json'});
+   const metric={caseId,wording:alternateWording?'alternate':'original',mode:'mocked_chromium',followup:true,tabsCreated:added,verifiedWorkflowMs:Math.round(performance.now()-workflowStarted)};
+   console.log('CONTROLLED_BENCHMARK_SAMPLE '+JSON.stringify(metric));
+   await testInfo.attach('benchmark-metadata',{body:JSON.stringify(metric),contentType:'application/json'});
   }finally{await close()}
  });
 }
