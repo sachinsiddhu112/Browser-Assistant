@@ -9,8 +9,8 @@ export function catalogRankingIntent(goal:string):CatalogMetric|undefined{
 
 /** A read-only census of one physical collection. Values must be exact,
  * rendered, comparable and attributable to every inspected card. */
-export function captureCatalogRanking(expectedUrl:string,metric:CatalogMetric){
- if(location.href!==expectedUrl||location.protocol!=='https:'||document.visibilityState!=='visible'||
+export function captureCatalogRanking(expectedUrl:string,metric:CatalogMetric,allowBackground=false){
+ if(location.href!==expectedUrl||location.protocol!=='https:'||(!allowBackground&&document.visibilityState!=='visible')||
     document.querySelector('dialog[open],[aria-modal="true"]'))return;
  const excluded='[hidden],[inert],[aria-hidden="true"],[data-private],[data-sensitive],[data-ad],nav,aside,form,[contenteditable],details:not([open])';
  const visible=(node:HTMLElement)=>{

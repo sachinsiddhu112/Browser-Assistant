@@ -1,9 +1,10 @@
 import {privateInferenceIntent,privateInferenceSurface} from './agent/data-policy';
-import {applicationEvidenceCriteria,captureApplicationEvidence,captureMailPreviews,mailPreviewCount,privateMailbox,requestsOpenApplicationMessage,requestsVisibleApplicationThread,mailboxPage,approvesNextMailPage,sameApplicationMailbox,type MailSearch} from './private-mail';
+import {applicationEvidenceCriteria,captureApplicationEvidence,captureMailPreviews,mailPreviewCount,privateMailbox,requestsOpenApplicationMessage,requestsVisibleApplicationThread,mailboxPage,approvesNextMailPage,sameApplicationMailbox,applicationMailboxAdvance,nextApplicationEvidencePage,reconcilesApplicationPage,requestsAmbiguousApplicationReview,requestsUnreadApplicationReview,captureUnreadApplicationReview,applicationReviewLabel,type ApplicationEvidence,type UnreadReview,type MailSearch} from './private-mail';
 import {pageTarget,assertSiteAccess,requireWebTab} from './page-access';
 import {inspectProfileForm,matchSavedDetails,Profile,ProfileTarget,ProfileValuesKey} from './profile';
 import {z} from 'zod';
 import {parseBackgroundProfileIntent} from './background-profile-intent';
+import {reasonOverLocalEvidence} from './conversation-local-model';
 import type {Review} from './conversation-executor';
 
 type Bound={id:number;url:string;documentId:string};
@@ -15,7 +16,11 @@ const searchRequest=(text:string):MailSearch|undefined=>{
  return m&&!/\b(?:and|then|send|delete|archive|forward|reply|open)\b/i.test(m[1])?{query:m[1].replace(/[.!?]+$/,''),application:false}:undefined;
 };
 const gmailOpen=(text:string)=>/^(?:(?:please|could you|can you)\s+)*(?:open|go to)\s+(?:my\s+)?gmail(?:\s+in (?:a |the )?(?:new|background) tab)?[.!?]*$/i.test(text.trim());
-const gmailApplicationOpen=(text:string)=>/^(?:(?:please|could you|can you)\s+)*open gmail(?: in (?:a )?new tab)?(?:,? and|,? then)\s+(?:check|find|tell me|show me)\b[^.;]{0,80}\b(?:companies|employers)\b[^.;]{0,80}\b(?:applied|applications)\b[^.;]{0,40}\btoday\b[.!?]*$/i.test(text.trim())&&!/\b(?:send|delete|forward|archive|reply|submit)\b/i.test(text);
+const gmailApplicationOpen=(text:string)=>{
+ const match=/^(?:(?:please|could you|can you|would you)\s+)*(?:open|go to) (?:my )?gmail(?: in (?:a |the )?(?:new|background|separate) tab)?(?:,\s*|\s+and\s+|\s+then\s+)(.+)$/i.exec(text.trim());
+ return !!match&&!!applicationEvidenceCriteria(match[1].replace(/^(?:and|then)\s+/i,''));
+};
+const continuesApplicationScan=(text:string)=>/^(?:(?:please|could you|can you)\s+)*(?:continue (?:the |that |my )?(?:application|gmail|mailbox) scan|check (?:the )?remaining (?:gmail |inbox )?pages|scan the rest|keep checking)[.!?]*$/i.test(text.trim());
 const asDate=()=>{const d=new Date();return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-')};
 
 /** Local skills are part of the chat turn lifecycle, not a command-mode fallback.
@@ -23,11 +28,13 @@ const asDate=()=>{const d=new Date();return [d.getFullYear(),String(d.getMonth()
  * After a private turn, keep subsequent ambiguous references local until reset. */
 export class LocalConversation{
  private locked=false;
+ private history:{user:string;answer:string}[]=[];
+ private applicationScan?:{bound:Bound;date:string;pages:number;scanned:number;ambiguous:number;uninspected:number;names:Map<string,string>;evidence:ApplicationEvidence};
  private lastMail?:{bound:Bound;search:MailSearch;page:string};
  constructor(private readonly windowId:number,private readonly approve:ReviewFn,private readonly selectTab:(id:number)=>void=()=>{}){}
- reset(){this.locked=false;this.lastMail=undefined}
+ reset(){this.locked=false;this.lastMail=undefined;this.applicationScan=undefined;this.history=[]}
  async handles(text:string,tabId:number|undefined){
-  if(this.locked||gmailOpen(text)||gmailApplicationOpen(text)||parseBackgroundProfileIntent(text)?.kind==='page'||privateInferenceIntent(text)||profileRequest(text)||mailPreviewCount(text)||searchRequest(text)||applicationEvidenceCriteria(text)||requestsOpenApplicationMessage(text)||requestsVisibleApplicationThread(text))return true;
+  if(this.locked||gmailOpen(text)||gmailApplicationOpen(text)||parseBackgroundProfileIntent(text)?.kind==='page'||privateInferenceIntent(text)||profileRequest(text)||mailPreviewCount(text)||searchRequest(text)||applicationEvidenceCriteria(text)||requestsOpenApplicationMessage(text)||requestsVisibleApplicationThread(text)||requestsAmbiguousApplicationReview(text)||requestsUnreadApplicationReview(text)||continuesApplicationScan(text))return true;
   if(tabId!==undefined)try{return !!privateInferenceSurface((await browser.tabs.get(tabId)).url)}catch{}
   return false;
  }
@@ -63,6 +70,17 @@ export class LocalConversation{
   if(r?.documentId!==b.documentId)throw Error('The page changed during the operation.');
   signal.throwIfAborted();return r.result as Awaited<T>|undefined;
  }
+ async respond(text:string,tabId:number|undefined,signal:AbortSignal){
+  let answer:string;
+  try{answer=await this.run(text,tabId,signal)}catch(error){
+   signal.throwIfAborted();
+   if(!(error instanceof Error)||!error.message.startsWith(protectedMessage))throw error;
+   const local=await reasonOverLocalEvidence(text,this.history,signal);
+   if(!local)throw error;answer=local;
+  }
+  this.history.push({user:text,answer});this.history=this.history.slice(-6);
+  return answer;
+ }
  async run(text:string,tabId:number|undefined,signal:AbortSignal):Promise<string>{
   this.locked=true;
   const background=parseBackgroundProfileIntent(text);
@@ -72,13 +90,13 @@ export class LocalConversation{
    tabId=opened;text='Fill this form using my saved details';
   }else if(gmailOpen(text)||gmailApplicationOpen(text)){
    const scan=gmailApplicationOpen(text);
-   const opened=await this.open('https://mail.google.com/mail/u/0/#inbox',signal,/background|new tab/i.test(text));
+   const opened=await this.open('https://mail.google.com/mail/u/0/#inbox',signal,/background/i.test(text));
    if(opened===undefined)return 'I did not open Gmail.';
    if(!scan)return 'Gmail opened locally. Ask me to read visible message previews or check application evidence.';
    tabId=opened;text='List companies I applied to today';
   }
   if(tabId===undefined)throw Error(protectedMessage+' Select the relevant tab first.');
-  if(!profileRequest(text)&&!mailPreviewCount(text)&&!searchRequest(text)&&!applicationEvidenceCriteria(text)&&!requestsOpenApplicationMessage(text)&&!requestsVisibleApplicationThread(text)&&!approvesNextMailPage(text))throw Error(protectedMessage+' Start a new chat to return to cloud-assisted public tasks.');
+  if(!profileRequest(text)&&!mailPreviewCount(text)&&!searchRequest(text)&&!applicationEvidenceCriteria(text)&&!requestsOpenApplicationMessage(text)&&!requestsVisibleApplicationThread(text)&&!approvesNextMailPage(text)&&!requestsAmbiguousApplicationReview(text)&&!requestsUnreadApplicationReview(text)&&!continuesApplicationScan(text))throw Error(protectedMessage+' Start a new chat to return to cloud-assisted public tasks.');
   const b=await this.bound(tabId);signal.throwIfAborted();
   if(profileRequest(text)){
    const parsed=Profile.safeParse((await browser.storage.local.get(ProfileValuesKey))[ProfileValuesKey]);
@@ -102,11 +120,16 @@ export class LocalConversation{
    return 'Local Gmail previews (not full message bodies):\n'+rows.map((m,i)=>[i+1+'. '+m.sender,m.subject,m.snippet].filter(Boolean).join(' — ')).join('\n');
   }
   const application=applicationEvidenceCriteria(text),open=requestsOpenApplicationMessage(text),thread=requestsVisibleApplicationThread(text);
-  if(application||open||thread){
+  const ambiguous=requestsAmbiguousApplicationReview(text),unread=requestsUnreadApplicationReview(text);
+  if(ambiguous||unread)return this.reviewApplications(b,ambiguous??unread!,!!ambiguous,signal);
+  if(application||continuesApplicationScan(text)||approvesNextMailPage(text)&&this.applicationScan&&!this.lastMail){
+   return this.scanApplications(b,!!application,signal);
+  }
+  if(open||thread){
    const today=asDate();
    const evidence=await this.exec(b,captureApplicationEvidence,[b.url,today,undefined,thread?'visible-thread':open,undefined,undefined,undefined,undefined,false],signal);
    if(!evidence)return 'I could not verify application evidence on this Gmail view. Open the appropriate list or message yourself and ask again.';
-   return 'Local application evidence for '+today+': '+(evidence.companies.length?evidence.companies.join(', '):'No verified company names')+'. Inspected '+evidence.scanned+' entries; '+evidence.ambiguous+' ambiguous. '+(evidence.hasMore?'More pages may exist. ':'')+'This is not a complete mailbox scan.';
+   return 'Local application evidence for '+today+': '+(evidence.companies.length?evidence.companies.join(', '):'No verified company names')+'. Inspected '+evidence.scanned+' entries; '+evidence.ambiguous+' ambiguous.';
   }
   const search=searchRequest(text),next=approvesNextMailPage(text);
   if(search||next){
@@ -133,6 +156,94 @@ export class LocalConversation{
    }
   }
   throw Error(protectedMessage+' Start a new chat to return to cloud-assisted public tasks.');
+ }
+ private async scanApplications(bound:Bound,fresh:boolean,signal:AbortSignal){
+  const date=asDate();
+  const read=(b:Bound)=>this.exec(b,captureApplicationEvidence,[b.url,date,null,false],signal);
+  const first=await read(bound);
+  if(!first)return 'I could not verify a Gmail application list.';
+  this.lastMail=undefined;
+  let scan=this.applicationScan;
+  if(fresh){
+   scan={bound,date,pages:1,scanned:first.scanned,ambiguous:first.ambiguous,uninspected:first.coverage?.uninspected??0,
+    names:new Map(first.companies.map(name=>[name.normalize('NFKC').toLowerCase(),name])),evidence:first};
+   this.applicationScan=scan;
+  }else if(!scan||scan.date!==date||scan.bound.id!==bound.id||scan.bound.documentId!==bound.documentId||scan.bound.url!==bound.url||scan.evidence.fingerprint!==first.fingerprint){
+   return 'The previous application scan is not bound to this Gmail page. Start a fresh scan; nothing was advanced.';
+  }
+  if(!scan)return 'No verified application scan.';
+  let stop='';
+  // Advance at most eight pages, and ask separately for every browser action.
+  // Preview-only evidence is conservative; ambiguous bodies require a separate explicit request.
+  for(let i=0;i<7&&scan.evidence.hasMore&&scan.pages<8;i++){
+   const previous=scan.evidence,source=scan.bound;
+   if(previous.coverage?.uninspected){stop='Some rows were uninspected; I did not skip past them.';break}
+   if(!await this.approve({id:crypto.randomUUID(),title:'Read the next Gmail application page',detail:'Use Older once, then inspect application confirmation dates locally.',site:'https://mail.google.com'},signal)){stop='Further pagination was declined.';break}
+   const dispatched=await this.exec(source,captureApplicationEvidence,[source.url,date,previous.fingerprint,false],signal);
+   if(!dispatched?.advanced){stop='The next-page control or list changed. Nothing more was advanced.';break}
+   let verified:{b:Bound;evidence:ApplicationEvidence}|undefined;
+   for(let attempt=0;attempt<24;attempt++){
+    signal.throwIfAborted();await new Promise(r=>setTimeout(r,250));
+    try{
+     const next=await this.bound(source.id);
+     if(!sameApplicationMailbox(source.url,next.url)&&!applicationMailboxAdvance(source.url,next.url,scan.pages))break;
+     if(next.documentId!==source.documentId&&!applicationMailboxAdvance(source.url,next.url,scan.pages))break;
+     const evidence=await read(next);
+     if(evidence&&evidence.fingerprint!==previous.fingerprint&&evidence.scanned>0&&evidence.rowFingerprint!==previous.rowFingerprint&&nextApplicationEvidencePage(previous,evidence)&&
+       (next.documentId===source.documentId||reconcilesApplicationPage(previous,evidence))){
+      verified={b:next,evidence};break;
+     }
+    }catch{signal.throwIfAborted()}
+   }
+   if(!verified){stop='Pagination was dispatched but the adjacent page could not be verified. Do not repeat it automatically.';this.applicationScan=undefined;break}
+   const {b,evidence}=verified;
+   scan.bound=b;scan.evidence=evidence;scan.pages++;scan.scanned+=evidence.scanned;scan.ambiguous+=evidence.ambiguous;scan.uninspected+=evidence.coverage?.uninspected??0;
+   for(const name of evidence.companies)scan.names.set(name.normalize('NFKC').toLowerCase(),name);
+  }
+  const incomplete=!!stop||scan.evidence.hasMore||scan.uninspected>0||scan.ambiguous>0;
+  return 'Local application confirmation email evidence for '+date+': '+([...scan.names.values()].join(', ')||'No verified company names')+'. Inspected '+scan.scanned+' entries across '+scan.pages+' page(s); '+scan.ambiguous+' ambiguous; '+scan.uninspected+' uninspected. '+(stop?stop+' ':'')+(incomplete?'Coverage is partial; review ambiguous receipts locally or inspect remaining pages.':'Reached the end of the observed Gmail list with no unresolved entries. This covers the selected mailbox view, not every mailbox folder.');
+ }
+ private async reviewApplications(initial:Bound,count:number,ambiguous:boolean,signal:AbortSignal){
+  let b=initial;
+  const date=asDate(),names=new Set<string>();
+  let reviewed=0;
+  const seen=new Set<string>();
+  for(let i=0;i<count;i++){
+   const list=b;
+   const shortlist=ambiguous?(await this.exec(list,captureApplicationEvidence,[list.url,date,null,false,null,{limit:3}],signal))?.review:
+    await this.exec(list,captureUnreadApplicationReview,[list.url,null,3,true],signal);
+   const candidates=shortlist?.kind==='shortlist'?shortlist.reviews:shortlist?.kind==='candidate'?[shortlist.review]:[];
+   const candidate:UnreadReview|undefined=candidates.find(r=>!seen.has(r.url));
+   if(!candidate)break;
+   const detail=applicationReviewLabel(candidate,list.url)+'\nOpening may mark the message as read.';
+   if(!await this.approve({id:crypto.randomUUID(),title:'Open Gmail application confirmation locally',detail,site:'https://mail.google.com'},signal))break;
+   const clicked=ambiguous?(await this.exec(list,captureApplicationEvidence,[list.url,date,null,false,null,{limit:3,approved:candidate}],signal))?.review:
+    await this.exec(list,captureUnreadApplicationReview,[list.url,candidate,3,false],signal);
+   if(clicked?.kind!=='clicked')break;
+   seen.add(candidate.url);
+   let body:ApplicationEvidence|null|undefined;
+   for(let attempt=0;attempt<20;attempt++){
+    signal.throwIfAborted();await new Promise(r=>setTimeout(r,250));
+    try{
+     b=await this.bound(list.id);
+     if(b.url!==candidate.url)continue;
+     body=await this.exec(b,captureApplicationEvidence,[b.url,date,null,true,candidate.subject,null,candidate.bindBodySender?candidate.previewContext?.sender:null],signal);
+     if(body&&body.scanned>0)break;
+    }catch{signal.throwIfAborted()}
+   }
+   if(!body||!body.scanned)return 'Message opening was dispatched but the exact body was not verified. Do not repeat it. Verified companies so far: '+([...names].join(', ')||'none')+'.';
+   reviewed++;
+   for(const name of body.companies)names.add(name);
+   if(i+1>=count)break;
+   if(!await this.approve({id:crypto.randomUUID(),title:'Return to reviewed Gmail list',detail:'Return to the exact observed list before reviewing another message.',site:'https://mail.google.com'},signal))break;
+   await this.bound(b.id,b);signal.throwIfAborted();await browser.tabs.update(b.id,{url:list.url});
+   for(let attempt=0;attempt<20;attempt++){
+    signal.throwIfAborted();await new Promise(r=>setTimeout(r,250));
+    try{b=await this.bound(list.id);if(b.url===list.url)break}catch{signal.throwIfAborted()}
+   }
+   if(b.url!==list.url)break;
+  }
+  return 'Reviewed '+reviewed+' application message(s) locally. Verified company names: '+([...names].join(', ')||'none')+'. Only dated, explicit body evidence was counted; ambiguous messages remain unverified.';
  }
  private formatSearch(page:{scanned:number;total:number;matches:{sender:string;subject:string;snippet:string}[];next:boolean}){
   return 'Local Gmail search: '+page.total+' matching previews among '+page.scanned+' entries on this page.\n'+page.matches.map(m=>[m.sender,m.subject,m.snippet].join(' — ')).join('\n')+(page.next?'\nAsk me to check the next page to continue.':'');

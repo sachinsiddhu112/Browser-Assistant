@@ -3,6 +3,8 @@ import {CONVERSATION_PATH,CONVERSATION_VERSION,serverEvent,clientEvent,type Clie
 import {PLANNER_ORIGIN} from './cloud-config';
 import {plannerHeaders} from './cloud-account';
 import {assertOriginAllowed} from './blocked-origins';
+import {ConversationRecovery,resumeRequest} from './conversation-recovery';
+import {LocalReasoner,localModelAvailable} from './conversation-local-model';
 import {LocalConversation} from './conversation-local';
 import {ConversationExecutor,type Review} from './conversation-executor';
 
@@ -88,6 +90,8 @@ export function registerConversationRuntime(trusted:Promise<boolean>){
 function servePanel(port:Port,trusted:Promise<boolean>){
  let windowId:number|undefined,executor:ConversationExecutor|undefined,initialized=false,closed=false;
  let local:LocalConversation|undefined;
+ let recovery:ConversationRecovery|undefined;
+ const localReasoner=new LocalReasoner();let localModelMode=false;
  let current:{id:string;controller:AbortController;toolRunning:boolean;local?:boolean}|undefined;
  let pending:{review:Review;resolve:(allow:boolean)=>void}|undefined;
  let lostHistory=false,hasHistory=false,settling=false;
@@ -121,7 +125,7 @@ function servePanel(port:Port,trusted:Promise<boolean>){
   if(event.type==='tool'){
    if(turn.toolRunning){turn.controller.abort();finish();connection.close();emit({type:'error',id:turn.id,message:'Unexpected parallel browser operations. Check any changes before retrying.'});return}
    turn.toolRunning=true;settling=true;emit({type:'segment',id:turn.id});emit({type:'state',message:'Browser operation: '+event.call.name});
-   void executor!.execute(event.call,turn.controller.signal).then(async result=>{
+   void (async()=>{await recovery?.markTool(turn.id,event.call,await executor!.chosenTab().catch(()=>undefined));turn.controller.signal.throwIfAborted();return executor!.execute(event.call,turn.controller.signal)})().then(async result=>{
     if(current!==turn||turn.controller.signal.aborted)return;
     await assertOriginAllowed(PLANNER_ORIGIN);
     if(current!==turn||turn.controller.signal.aborted)return;
@@ -132,7 +136,10 @@ function servePanel(port:Port,trusted:Promise<boolean>){
    }).finally(()=>{settling=false});
    return;
   }
-  if(event.type==='done'){hasHistory=true;finish()}
+  if(event.type==='done'){
+   if(turn.toolRunning){turn.controller.abort();finish();connection.close();lostHistory=true;emit({type:'error',id:turn.id,message:'Completion arrived before the browser operation settled. Check the page.'});return}
+   hasHistory=true;settling=true;void (async()=>{await recovery?.clear();if(current===turn){finish();emit(event)}settling=false})();return
+  }
   if(event.type==='error'||event.type==='cancelled'){turn.controller.abort();finish()}
   emit(event);
  },()=>{
@@ -154,8 +161,9 @@ function servePanel(port:Port,trusted:Promise<boolean>){
     if(closed)return;
     if(window.incognito||windows.has(event.windowId))throw new Error('Conversation already open or unavailable in this window.');
     windowId=event.windowId;windows.add(windowId);
-    executor=new ConversationExecutor(windowId,approve);local=new LocalConversation(windowId,approve,id=>executor!.selectLocalTab(id));
-    emit({type:'state',message:'Ready'});
+    executor=new ConversationExecutor(windowId,approve);local=new LocalConversation(windowId,approve,id=>executor!.selectLocalTab(id));recovery=new ConversationRecovery(windowId);
+    lostHistory=!!await recovery.load();
+    emit({type:'state',message:lostHistory?'Interrupted task detected. Ask to resume the interrupted read, or start a new chat after checking browser changes.':'Ready'});
    }).catch(()=>{emit({type:'state',message:'Conversation could not start in this window.'});port.disconnect()});
    return;
   }
@@ -164,7 +172,7 @@ function servePanel(port:Port,trusted:Promise<boolean>){
   if(event.type==='current_tab'&&!current){executor.resetTarget();emit({type:'state',message:'Current tab selected for the next turn'});return}
   if(event.type==='reset'&&settling){emit({type:'state',message:'A cancelled operation is still settling. Please wait before resetting.'});return}
   if(event.type==='reset'&&!current&&!settling){
-   executor.resetConversation();local?.reset();lostHistory=false;hasHistory=false;connection.close();emit({type:'reset'});return;
+   void recovery?.clear();executor.resetConversation();local?.reset();localReasoner.reset();localModelMode=false;lostHistory=false;hasHistory=false;connection.close();emit({type:'reset'});return;
   }
   if(event.type==='cancel'&&current){
    const old=current;old.controller.abort();
@@ -174,26 +182,59 @@ function servePanel(port:Port,trusted:Promise<boolean>){
   }
   if(event.type!=='turn'||current)return;
   if(settling){emit({type:'error',id:event.id,message:'A cancelled operation is still settling. Check the page and wait before submitting another turn.'});return}
-  if(lostHistory){emit({type:'error',id:event.id,message:'Connection was interrupted and its conversation context was lost. Start a new chat before continuing; verify any browser changes first.'});return}
+  if(lostHistory&&!resumeRequest(event.text)){emit({type:'error',id:event.id,message:'Connection was interrupted and its conversation context was lost. Ask to resume the interrupted read, or start a new chat after verifying browser changes first.'});return}
   const turn={id:event.id,controller:new AbortController(),toolRunning:false,local:false};
   current=turn;
   emit({type:'state',message:'Connecting and reading permitted browser context…'});
   void (async()=>{
    try{
-    await executor!.startTurn();
-    const tabId=await executor!.chosenTab().catch(()=>undefined);
-    turn.controller.signal.throwIfAborted();
-    if(await local!.handles(event.text,tabId)){
-     turn.controller.signal.throwIfAborted();turn.local=true;turn.toolRunning=true;settling=true;
-     emit({type:'state',message:'Working locally…'});
+    if(resumeRequest(event.text)){
+     const continuation=await recovery?.readContinuation();
+     if(!continuation){finish();emit({type:'done',id:event.id,text:'No safely resumable read was verified. Browser mutations are never replayed after interruption. Check the page, start a new chat and state only the remaining task.'});return}
+     turn.local=true;turn.toolRunning=true;settling=true;
      try{
-      const text=await local!.run(event.text,tabId,turn.controller.signal);
+      await executor!.startTurn(false,event.text);executor!.selectLocalTab(continuation.tab);
+      const result=await executor!.execute(continuation.call,turn.controller.signal);
       turn.controller.signal.throwIfAborted();
-      if(current===turn){finish();emit({type:'done',id:event.id,text})}
+      if(current===turn){
+       await recovery?.clear();connection.close();lostHistory=false;hasHistory=false;
+       finish();emit({type:'done',id:event.id,text:'Resumed read only ('+result.status+'). '+result.observation.text.slice(0,20000)+' Original model history was not reconstructed; describe the remaining task.'});
+      }
      }finally{settling=false}
      return;
     }
-    await connection.connect();
+    await executor!.startTurn(false,event.text);
+    const tabId=await executor!.chosenTab().catch(()=>undefined);
+    turn.controller.signal.throwIfAborted();
+    if(await local!.handles(event.text,tabId)){
+     turn.controller.signal.throwIfAborted();await recovery?.markPending(turn.id,'private');turn.local=true;turn.toolRunning=true;settling=true;
+     emit({type:'state',message:'Working locally…'});
+     try{
+      const text=await local!.respond(event.text,tabId,turn.controller.signal);
+      turn.controller.signal.throwIfAborted();
+      if(current===turn){await recovery?.clear();finish();emit({type:'done',id:event.id,text})}
+     }finally{settling=false}
+     return;
+    }
+    // Fall back only before this turn is sent. Once a cloud turn can have
+    // dispatched a browser operation, no alternate model replays its goal.
+    await recovery?.markPending(turn.id);
+    if(!localModelMode)try{await connection.connect()}catch(error){
+     turn.controller.signal.throwIfAborted();
+     if(!await localModelAvailable()||hasHistory)throw error;
+     localModelMode=true;
+    }
+    if(localModelMode){
+     turn.local=true;turn.toolRunning=true;settling=true;
+     emit({type:'state',message:'Thinking with the on-device model…'});
+     try{
+      const context=await executor!.initialObservation();
+      const answer=await localReasoner.run(event.text,context,async(call,signal)=>{await recovery?.markTool(turn.id,call,await executor!.chosenTab().catch(()=>undefined));return executor!.execute(call,signal)},turn.controller.signal);
+      turn.controller.signal.throwIfAborted();
+      if(current===turn){await recovery?.clear();finish();emit({type:'done',id:event.id,text:answer})}
+     }finally{settling=false}
+     return;
+    }
     turn.controller.signal.throwIfAborted();
     const context=await executor!.initialObservation();
     turn.controller.signal.throwIfAborted();

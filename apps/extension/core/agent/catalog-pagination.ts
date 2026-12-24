@@ -2,8 +2,8 @@
  * The caller separately binds browser permission, approval, document and
  * dispatch; no page scripts or model output can supply a destination.
  * Keep this function self-contained for browser.scripting.executeScript. */
-export function inspectCatalogPage(expectedUrl:string){
- if(location.href!==expectedUrl||location.protocol!=='https:'||document.visibilityState!=='visible'||
+export function inspectCatalogPage(expectedUrl:string,allowBackground=false){
+ if(location.href!==expectedUrl||location.protocol!=='https:'||(!allowBackground&&document.visibilityState!=='visible')||
     document.querySelector('dialog[open],[aria-modal="true"]'))return;
  const page=new URL(expectedUrl);
  if(page.search||page.hash||page.username||page.password||page.port)return;
