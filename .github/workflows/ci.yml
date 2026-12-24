@@ -17,7 +17,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm test
-      - run: node --test tools/fixture-metrics.test.mjs tools/live-benchmark-summary.test.mjs
+      - run: node --test tools/fixture-metrics.test.mjs tools/live-benchmark-summary.test.mjs tools/live-site-classifier.test.mjs
       - name: Historical HTTP planner smoke contract fixtures (no external provider)
         run: pnpm --filter @browser-assistant/backend exec node --import tsx --test ../../tools/staging-provider-smoke.test.ts
       - run: pnpm build
@@ -69,6 +69,7 @@ jobs:
       - name: Actual public websites (scripted tool selection, no LLM or private accounts)
         env:
           LIVE_BENCHMARK_MODE: public
+          LIVE_BENCHMARK_SKIP_PREVIOUSLY_BLOCKED: ${{ github.event_name == 'push' && '1' || '0' }}
         run: |
           mkdir -p test-results
           set +e

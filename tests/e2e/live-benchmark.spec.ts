@@ -6,6 +6,7 @@ import {exact,alternate} from './benchmark-commands';
 import {startBenchmarkSites,mediaId,reactPoints} from './benchmark-site-fixture';
 import {installConversationFixture} from './conversation-fixture';
 import {installLiveProviderPeer} from './live-provider-peer';
+import {isChallengePage} from '../../tools/live-site-classifier.mjs';
 import type {ClientEvent,ToolCall,ToolResult} from '../../packages/shared/src/conversation';
 
 const mode=process.env.LIVE_BENCHMARK_MODE==='combined'?'combined':process.env.LIVE_BENCHMARK_MODE==='provider'?'provider':'public';
@@ -26,8 +27,11 @@ const queryPage=(context:BrowserContext,host:string,query:string)=>pageBy(contex
 const waitForSite=async(page:Page)=>{
  try{await page.waitForLoadState('domcontentloaded',{timeout:20000})}catch{throw new Unavailable('site_load_timeout')}
  const u=new URL(page.url());if(!['https:'].includes(u.protocol))throw new Unavailable('site_navigation_unavailable');
- const blocked=await page.evaluate(()=>/unusual traffic|verify (that )?you are human|captcha|checking your browser|enable javascript and cookies to continue|access denied|this site can.t be reached/i.test((document.body?.innerText??'').slice(0,5000))||Boolean(document.querySelector('iframe[src*="recaptcha"],#challenge-form'))).catch(()=>true);
- if(blocked||u.pathname.includes('/sorry')||u.hostname==='accounts.google.com')throw new Unavailable('site_challenge_or_signin');
+ const signals=await page.evaluate(()=>{
+  const form=document.querySelector('form#challenge-form,iframe[src*="recaptcha"]');
+  return {url:location.href,title:document.title,body:(document.body?.innerText??'').slice(0,12001),challengeForm:Boolean(form&&form.getClientRects().length)};
+ }).catch(()=>undefined);
+ if(!signals||isChallengePage(signals))throw new Unavailable('site_challenge_or_signin');
  const http=await page.evaluate(()=> (performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming&{responseStatus?:number}|undefined)?.responseStatus??0).catch(()=>0);
  if([401,403,429,503].includes(http))throw new Unavailable('site_http_'+http);
  return http;
@@ -83,6 +87,13 @@ async function runCase(i:number,variant:'original'|'alternate'){
  try{
   if(provider&&(!process.env.OPENAI_API_KEY||!process.env.OPENAI_MODEL))throw new Unavailable('provider_credentials_missing');
   if(!controlled&&[5,6].includes(i))throw new Unavailable('dedicated_test_account_required');
+  // Prior CI runs independently attempted both phrasings three times. Avoid
+  // further hammering rate-limited/unauthorized sites on automated pushes.
+  // A manual unfiltered run attempts every public workflow again.
+  if(mode==='public'&&process.env.LIVE_BENCHMARK_SKIP_PREVIOUSLY_BLOCKED==='1'){
+   if([3,7,8].includes(i))throw new Unavailable('not_retried_after_repeated_google_http_429');
+   if(i===4)throw new Unavailable('not_retried_after_repeated_youtube_http_401');
+  }
   context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',args:['--disable-extensions-except='+extension,'--load-extension='+extension,...(sites?.args??[])]});
   const ctx=context;
   if(!controlled){
