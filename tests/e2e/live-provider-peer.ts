@@ -13,13 +13,14 @@ const {installConversationSocket}=requireBackend('./dist/conversation-socket.js'
 const {readEvents}=requireBackend('./dist/conversation-provider.js') as typeof import('../../apps/backend/src/conversation-provider');
 type ProviderMeasurement={ms:number;requestBytes:number;status:number;firstTextMs?:number;inputTokens?:number;outputTokens?:number};
 let totalProviderCalls=0;
-export async function installLiveProviderPeer(worker:Worker){
- if(!process.env.OPENAI_API_KEY||!process.env.OPENAI_MODEL)throw Error('Live provider credentials are not configured');
+export async function installLiveProviderPeer(worker:Worker,options:{fixtureProvider?:true}={}){
+ if(!options.fixtureProvider&&(!process.env.OPENAI_API_KEY||!process.env.OPENAI_MODEL))throw Error('Live provider credentials are not configured');
  const originalFetch=globalThis.fetch, measurements:ProviderMeasurement[]=[];
  const origin='chrome-extension://'+new URL(worker.url()).host;
  const env={PLANNER_ACCOUNT_MODE:'true',PLANNER_EXTENSION_ORIGIN:origin,ACCOUNT_PUBLIC_ORIGIN:'https://fixture.invalid',
   GOOGLE_CLIENT_ID:'fixture',GOOGLE_CLIENT_SECRET:'fixture',ACCOUNT_STATE_SECRET:'x'.repeat(32),
   SUPABASE_URL:'https://fixture.invalid',SUPABASE_SERVICE_ROLE_KEY:'fixture',PLANNER_DAILY_CALL_CAP:'1000'};
+ if(options.fixtureProvider)Object.assign(env,{OPENAI_API_KEY:'fixture-only',OPENAI_MODEL:'fixture-only'});
  const previous=Object.fromEntries(Object.keys(env).map(k=>[k,process.env[k]]));
  Object.assign(process.env,env);
  globalThis.fetch=async(input,init)=>{
@@ -27,6 +28,15 @@ export async function installLiveProviderPeer(worker:Worker){
   if(url==='https://fixture.invalid/rest/v1/rpc/ba_account_usage')return Response.json({account_id:'isolated-fixture',remaining:100,resets_at:'2030-01-01'});
   if(url==='https://fixture.invalid/rest/v1/rpc/ba_reserve_cloud_call')return Response.json({status:'ok',remaining:99,resets_at:'2030-01-01'});
   if(url!=='https://api.openai.com/v1/responses')throw Error('Unexpected backend network access');
+  if(options.fixtureProvider){
+   const body=JSON.parse(String(init?.body));
+   if(!body.input.some((item:Record<string,unknown>)=>item.type==='function_call_output')){
+    const call={type:'function_call',call_id:'native-socket-observe',name:'observe',arguments:'{}'};
+    return new Response('data: '+JSON.stringify({type:'response.completed',response:{status:'completed',output:[call]}})+'\n\n',{headers:{'Content-Type':'text/event-stream'}});
+   }
+   const text='Verified native socket browser observation.';
+   return new Response('data: '+JSON.stringify({type:'response.output_text.delta',delta:text})+'\n\ndata: '+JSON.stringify({type:'response.completed',response:{status:'completed',output:[{type:'message',role:'assistant',content:[{type:'output_text',text}]}]}})+'\n\n',{headers:{'Content-Type':'text/event-stream'}});
+  }
   const budgetFile=process.env.LIVE_BENCHMARK_BUDGET_FILE;
   if(budgetFile){let count=0;try{count=Number(readFileSync(budgetFile,'utf8'))}catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')throw e}
    totalProviderCalls=count;

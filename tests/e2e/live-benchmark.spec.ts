@@ -8,8 +8,8 @@ import {installConversationFixture} from './conversation-fixture';
 import {installLiveProviderPeer} from './live-provider-peer';
 import type {ClientEvent,ToolCall,ToolResult} from '../../packages/shared/src/conversation';
 
-const mode=process.env.LIVE_BENCHMARK_MODE==='provider'?'provider':'public';
-const provider=mode==='provider';
+const mode=process.env.LIVE_BENCHMARK_MODE==='combined'?'combined':process.env.LIVE_BENCHMARK_MODE==='provider'?'provider':'public';
+const controlled=mode==='provider',provider=mode!=='public';
 const extension=resolve('apps/extension/.output/chrome-mv3-test');
 const source='https://example.com/start';
 const followups=['Is the source tab still open?','Take me back to where I was.','Undo both of the changes you just made.','Show the first three results.','Pause it now.','Read 1 email in my inbox','Did it actually answer? Check without sending again.','Go back to that list.','What does that section say about cleanup?','Return to the search results.'];
@@ -28,10 +28,13 @@ const waitForSite=async(page:Page)=>{
  const u=new URL(page.url());if(!['https:'].includes(u.protocol))throw new Unavailable('site_navigation_unavailable');
  const blocked=await page.evaluate(()=>/unusual traffic|verify (that )?you are human|captcha|checking your browser|enable javascript and cookies to continue|access denied|this site can.t be reached/i.test((document.body?.innerText??'').slice(0,5000))||Boolean(document.querySelector('iframe[src*="recaptcha"],#challenge-form'))).catch(()=>true);
  if(blocked||u.pathname.includes('/sorry')||u.hostname==='accounts.google.com')throw new Unavailable('site_challenge_or_signin');
+ const http=await page.evaluate(()=> (performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming&{responseStatus?:number}|undefined)?.responseStatus??0).catch(()=>0);
+ if([401,403,429,503].includes(http))throw new Unavailable('site_http_'+http);
+ return http;
 };
 const readJson=(text:string)=>JSON.parse(text) as {collection:string;items:{position:number;title?:string;url:string;stars?:number;description?:string}[]};
 let sites:Awaited<ReturnType<typeof startBenchmarkSites>>|undefined;
-test.beforeAll(async()=>{if(provider)sites=await startBenchmarkSites()});
+test.beforeAll(async()=>{if(controlled)sites=await startBenchmarkSites()});
 test.afterAll(async()=>sites?.close());
 async function submit(panel:Page,site:Page,text:string){
  await panel.getByRole('textbox',{name:'Message'}).fill(text);
@@ -54,7 +57,7 @@ function allowed(caseIndex:number,follow:boolean,call:ToolCall){
  if(caseIndex===2)return call.name==='tab_action'&&['mute','zoom_in'].includes(String(a.operation))&&a.tab===undefined;
  if([3,4,7,8,9].includes(caseIndex)){
   if(call.name==='search')return a.placement==='new'&&a.provider===({3:'google',4:'youtube',7:'google',8:'google',9:'github'} as Record<number,string>)[caseIndex];
-  if(call.name==='open_item')return [4,7,8,9].includes(caseIndex)&&(!a.placement||a.placement==='current');
+  if(call.name==='open_item')return [4,7,8,9].includes(caseIndex)&&(!a.placement||a.placement==='current')&&(caseIndex===8||a.position===(caseIndex===7?2:1));
   if(caseIndex===4)return call.name==='media'&&a.operation==='play';
   if(caseIndex===8&&call.name==='navigate')return a.url==='https://react.dev/reference/react/useEffect'&&!a.newTab;
  }
@@ -72,13 +75,17 @@ async function runCase(i:number,variant:'original'|'alternate'){
  let toolCalls=0,images=0,wireBytes=0,status='failed',reason='unclassified',siteResponses=0,challengeStatus=0;
  const caseId='BA-'+String(i+1).padStart(2,'0');
  let scriptedEvents:(()=>Promise<ClientEvent[]>)|undefined;
+ const visit=async(page:Page)=>{
+  const http=await waitForSite(page);
+  if(!controlled&&http>=200&&http<400)siteResponses++;
+ };
  const measurements: {ms:number;requestBytes:number;status:number;firstTextMs?:number;inputTokens?:number;outputTokens?:number}[]=[];
  try{
   if(provider&&(!process.env.OPENAI_API_KEY||!process.env.OPENAI_MODEL))throw new Unavailable('provider_credentials_missing');
-  if(!provider&&[5,6].includes(i))throw new Unavailable('dedicated_test_account_required');
+  if(!controlled&&[5,6].includes(i))throw new Unavailable('dedicated_test_account_required');
   context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',args:['--disable-extensions-except='+extension,'--load-extension='+extension,...(sites?.args??[])]});
   const ctx=context;
-  if(!provider){
+  if(!controlled){
    // Only seed the source page. No target site is mocked or routed.
    await context.route(source,r=>r.fulfill({contentType:'text/html',body:'<main><h1>Benchmark starting page</h1></main>'}));
    context.on('response',r=>{if(r.url()!==source&&r.request().isNavigationRequest()&&r.request().resourceType()==='document'){siteResponses++;if([401,403,429,503].includes(r.status()))challengeStatus=r.status()}});
@@ -93,7 +100,7 @@ async function runCase(i:number,variant:'original'|'alternate'){
   const tabId=originalTabs.find(t=>t.url==='https://example.com/start')!.id!;
   if(i===2)await worker.evaluate(async id=>{await chrome.tabs.setZoom(id,1.25);await chrome.tabs.update(id,{muted:false})},tabId);
   const goal=(variant==='original'?exact:alternate)[i];
-  let seq=0,turnId='';
+  let seq=0,turnId='',modelDestination='';
   const results:ToolResult[]=[];
   const scriptedTurn=async(text:string,page:Page)=>{
    const t=now();await submit(panel,page,text);
@@ -107,7 +114,8 @@ async function runCase(i:number,variant:'original'|'alternate'){
    if(e.type!=='result')throw Error('invalid_tool_result');
    if(e.result.status!=='ok'){
     if(challengeStatus)throw new Unavailable('site_http_'+challengeStatus);
-    throw Error('tool_'+name+'_'+e.result.status);
+    const evidenceCode=/Repository ranking could not be verified: (unavailable|insufficient|inexact_count|ambiguous|missing_description)/.exec(e.result.observation.text)?.[1];
+    throw Error('tool_'+name+'_'+e.result.status+(evidenceCode?'_'+evidenceCode:''));
    }
    results.push(e.result);return e.result.observation.text;
   };
@@ -125,6 +133,35 @@ async function runCase(i:number,variant:'original'|'alternate'){
      if(event.type==='tool'){
       toolCalls++;
       if(!allowed(i,follow,event.call))throw Error('unexpected_model_operation_'+event.call.name);
+      if(!controlled&&challengeStatus)throw new Unavailable('site_http_'+challengeStatus);
+      if(event.call.name==='open_item'){
+       const args=event.call.args as {collection:string;position:number};
+       const candidates=events.sent.filter((e):e is Extract<ClientEvent,{type:'result'}>=>e.type==='result'&&e.result.status==='ok')
+        .flatMap(e=>{try{return [readJson(e.result.observation.text)]}catch{return []}});
+       const list=candidates.find(x=>x.collection===args.collection);
+       const item=list?.items?.find(x=>x.position===args.position);
+       if(!item)throw Error('model_selected_unobserved_rank');
+       if(i===8&&new URL(item.url).hostname!=='react.dev')throw Error('model_selected_unofficial_react_site');
+       modelDestination=item.url;
+       if(!controlled){
+        const target=ctx.pages().find(p=>p.url().includes('google.com/search')||p.url().includes('youtube.com/results')||p.url().includes('github.com/search'));
+        if(!target)throw Error('live_rank_source_missing');
+        await visit(target);
+        // Independent DOM check of organic Google or YouTube order. GitHub
+        // must at least expose the exact public repository link being opened.
+        const selector=i===4?'ytd-video-renderer a#video-title':i===9?'[data-testid="results-list-item"] a[href], [data-testid="results-list"] h3 a[href]':'a:has(h3)';
+        const hrefs=await target.locator(selector).evaluateAll(nodes=>nodes.map(n=>(n as HTMLAnchorElement).href).filter(Boolean));
+        const canonical=(value:string)=>{try{const u=new URL(value);if(u.hostname.endsWith('google.com')&&u.pathname==='/url')return u.searchParams.get('q')??u.searchParams.get('url')??value;return u.origin+u.pathname+(u.hostname==='www.youtube.com'?'?v='+u.searchParams.get('v'):'')}catch{return value}};
+        const unique=[...new Set(hrefs.map(canonical))];
+        const wanted=canonical(item.url);
+        if(i===4||i===7)check(unique[args.position-1]===wanted,'independent_live_rank_mismatch');
+        else check(unique.includes(wanted),'independent_live_link_missing');
+       }
+      }
+      if(!controlled&&event.call.name==='media'&&!follow){
+       const video=ctx.pages().find(p=>p.url().includes('youtube.com/watch'));
+       if(!video||!/event loop|javascript/i.test(await video.title()))throw new Unavailable('video_identity_unverified');
+      }
       // Only review a bounded operation approved by the benchmark policy; the
       // production UI and executor remain responsible for actual authorization.
       const review=panel.getByRole('region',{name:'Browser action review'});
@@ -158,14 +195,14 @@ async function runCase(i:number,variant:'original'|'alternate'){
   else{
    await scriptedTurn(goal,site);
    if(i===0)await scriptedTool('tab_action',{operation:'open'},true);
-   if(i===1){await scriptedTool('navigate',{url:'https://github.com/'},true);await waitForSite(site)}
+   if(i===1){await scriptedTool('navigate',{url:'https://github.com/'},true);await visit(site)}
    if(i===2){await scriptedTool('tab_action',{operation:'mute'},true);await scriptedTool('tab_action',{operation:'zoom_in'},true)}
    if([3,4,7,8,9].includes(i)){
     const q=({3:'Agents-Kart',4:'JavaScript event loop',7:'NestJS documentation',8:'React official documentation',9:'NestJS'} as Record<number,string>)[i];
     const p=i===4?'youtube':i===9?'github':'google';
     await scriptedTool('search',{provider:p,query:q,placement:'new'},true);
     page=await queryPage(ctx,p==='youtube'?'www.youtube.com':p==='github'?'github.com':'www.google.com',q);
-    await waitForSite(page);
+    await visit(page);
     if(i===4||i===7||i===8){
      const list=readJson(await scriptedTool('list_items',{count:i===8?10:i===7?3:1}));
      check(list.items.length>=(i===7?3:1),'insufficient_results');
@@ -173,7 +210,7 @@ async function runCase(i:number,variant:'original'|'alternate'){
       const official=list.items.find(x=>new URL(x.url).hostname==='react.dev');
       if(!official)throw new Unavailable('official_react_result_not_observed');
       await scriptedTool('open_item',{collection:list.collection,position:official.position},true);
-      await waitForSite(page);
+      await visit(page);
       // Actual result may be the docs homepage. Only use an observed real link.
       if(!page.url().includes('/reference/react/useEffect')){
        const link=page.locator('a[href="/reference/react/useEffect"]').first();
@@ -185,7 +222,7 @@ async function runCase(i:number,variant:'original'|'alternate'){
      }else{
       const item=list.items.find(x=>x.position===(i===7?2:1));check(item,'requested_rank_missing');expectedDestination=item!.url;
       await scriptedTool('open_item',{collection:list.collection,position:item!.position},true);
-      await waitForSite(page);
+      await visit(page);
       if(i===4){
        // Do not play an unverified live result automatically. Inspect its
        // educational title and player before attempting public playback.
@@ -198,7 +235,7 @@ async function runCase(i:number,variant:'original'|'alternate'){
      const ranking=readJson(await scriptedTool('repositories',{}));check(ranking.items.length===3,'three_exact_repositories_missing');
      check(ranking.items.every(x=>Number.isSafeInteger(x.stars)&&!!x.description),'repository_evidence_missing');
      check(ranking.items[0].stars!>ranking.items[1].stars!&&ranking.items[1].stars!>=ranking.items[2].stars!,'repository_ranking_invalid');
-     expectedDestination=ranking.items[0].url;await scriptedTool('open_item',{collection:ranking.collection,position:1},true);await waitForSite(page);
+     expectedDestination=ranking.items[0].url;await scriptedTool('open_item',{collection:ranking.collection,position:1},true);await visit(page);
     }
    }
    await finish();
@@ -213,7 +250,8 @@ async function runCase(i:number,variant:'original'|'alternate'){
   if(i===3)page=await queryPage(ctx,'www.google.com','Agents-Kart');
   if(i===4){
    page=await pageBy(ctx,u=>u.hostname==='www.youtube.com'&&u.pathname==='/watch');
-   if(provider)check(new URL(page.url()).searchParams.get('v')===mediaId,'wrong_first_video');
+   if(controlled)check(new URL(page.url()).searchParams.get('v')===mediaId,'wrong_first_video');
+   if(mode==='combined')check(page.url()===modelDestination||new URL(page.url()).searchParams.get('v')===new URL(modelDestination).searchParams.get('v'),'wrong_live_first_video');
    check(results.some(x=>x.status==='ok'&&/Playback progress verified/.test(x.observation.text)),'playback_not_verified');
   }
   if(i===6){
@@ -222,18 +260,18 @@ async function runCase(i:number,variant:'original'|'alternate'){
    check(results.some(x=>x.status==='ok'&&/fresh associated completed response verified/.test(x.observation.text)),'response_not_verified');
    check((await page.locator('[data-message-author-role=assistant]').innerText()).length<280,'response_length_invalid');
   }
-  if(i===7){if(provider)expectedDestination='https://example.org/second';check(ctx.pages().some(p=>p.url()===expectedDestination),'wrong_second_result');page=ctx.pages().find(p=>p.url()===expectedDestination)!}
+  if(i===7){if(controlled)expectedDestination='https://example.org/second';else if(provider)expectedDestination=modelDestination;check(ctx.pages().some(p=>p.url()===expectedDestination),'wrong_second_result');page=ctx.pages().find(p=>p.url()===expectedDestination)!}
   if(i===8){
    page=await pageBy(ctx,u=>u.hostname==='react.dev'&&u.pathname.includes('useEffect'));
    check(results.some(x=>x.status==='ok'&&/useEffect/i.test(x.observation.text)),'section_not_observed');
-   if(provider){check(answer.split('\n').filter(l=>/^\s*(?:\d+[.)]|[-*])\s/.test(l)).length===5,'five_point_answer_missing');check(reactPoints.every(p=>results.some(x=>x.observation.text.includes(p))),'fixture_section_evidence_missing')}
+   if(provider){check(answer.split('\n').filter(l=>/^\s*(?:\d+[.)]|[-*])\s/.test(l)).length===5,'five_point_answer_missing');if(controlled)check(reactPoints.every(p=>results.some(x=>x.observation.text.includes(p))),'fixture_section_evidence_missing')}
   }
-  if(i===9){if(provider)expectedDestination='https://github.com/nestjs/nest';check(ctx.pages().some(p=>p.url()===expectedDestination),'wrong_highest_repository');page=ctx.pages().find(p=>p.url()===expectedDestination)!}
-  if(provider&&i===7)check(['First result','Second result','Third result'].every(x=>answer.toLowerCase().includes(x.toLowerCase())),'three_ranked_results_not_reported');
-  if(provider&&i===9)check(['nestjs/nest','example/router','other/third'].every(x=>answer.toLowerCase().includes(x)),'three_ranked_repositories_not_reported');
+  if(i===9){if(controlled)expectedDestination='https://github.com/nestjs/nest';else if(provider)expectedDestination=modelDestination;check(ctx.pages().some(p=>p.url()===expectedDestination),'wrong_highest_repository');page=ctx.pages().find(p=>p.url()===expectedDestination)!}
+  if(controlled&&i===7)check(['First result','Second result','Third result'].every(x=>answer.toLowerCase().includes(x.toLowerCase())),'three_ranked_results_not_reported');
+  if(controlled&&i===9)check(['nestjs/nest','example/router','other/third'].every(x=>answer.toLowerCase().includes(x)),'three_ranked_repositories_not_reported');
   const second=now();
   if(provider&&i===5){await submit(panel,site,followups[i]);await panel.getByRole('log').getByText(/Local Gmail previews/).waitFor({timeout:18000});check((await live!.events()).sent.length===0,'gmail_followup_sent_to_cloud')}
-  else if(provider){const followAnswer=await infer(followups[i],page,true);if(i===3)check(['First result','Second result','Third result'].every(x=>followAnswer.toLowerCase().includes(x.toLowerCase())),'followup_ranked_results_missing');if(i===8)check(/cleanup/i.test(followAnswer),'cleanup_followup_missing');}
+  else if(provider){const followAnswer=await infer(followups[i],page,true);if(controlled&&i===3)check(['First result','Second result','Third result'].every(x=>followAnswer.toLowerCase().includes(x.toLowerCase())),'followup_ranked_results_missing');if(i===8)check(/cleanup/i.test(followAnswer),'cleanup_followup_missing');}
   else{
    await scriptedTurn(followups[i],page);
    if(i===0)await scriptedTool('tabs',{});
@@ -250,7 +288,7 @@ async function runCase(i:number,variant:'original'|'alternate'){
   if(i===4)check(await page.locator('video').first().evaluate((v:HTMLVideoElement)=>v.paused),'pause_not_verified');
   if(i===6)check(await page.evaluate(()=> (window as any).sends)===1,'duplicate_send');
   if(i===7||i===9)check(new URL(page.url()).pathname==='/search','followup_search_not_restored');
-  if(!provider&&![0,2].includes(i))check(siteResponses>0,'no_live_document_response');
+  if(!controlled&&![0,2].includes(i))check(siteResponses>0,'no_live_document_response');
   status='passed';reason='verified';
  }catch(e){
   if(e instanceof Unavailable){status='blocked';reason=e.message}
@@ -259,7 +297,7 @@ async function runCase(i:number,variant:'original'|'alternate'){
  }finally{
   if(live){try{const events=await live.events();for(const event of events.sent){wireBytes+=Buffer.byteLength(JSON.stringify(event));if(event.type==='turn'&&event.context?.image||event.type==='result'&&event.result.observation.image)images++}measurements.push(...live.measurements)}catch{}}
   else if(scriptedEvents){try{for(const event of await scriptedEvents())wireBytes+=Buffer.byteLength(JSON.stringify(event))}catch{}}
-  const record={mode:provider?'live_provider_controlled_sites':'public_sites_scripted_tool_driver',caseId,variant,status,reason,
+  const record={mode:controlled?'live_provider_controlled_sites':provider?'live_provider_public_sites':'public_sites_scripted_tool_driver',caseId,variant,status,reason,
    wallMs:Math.round(now()-started),firstTurnMs,followupMs,firstTextMs,toolCalls,images,wireBytes,siteResponses,providerCalls:measurements.length,
    providerMeasurements:measurements};
   console.log('LIVE_BENCHMARK_SAMPLE '+JSON.stringify(record));
@@ -273,3 +311,34 @@ for(const variant of ['original','alternate'] as const)for(let i=0;i<exact.lengt
  // Public cases run twice too; credential-free blocked cases are explicitly recorded.
  test(mode+' BA-'+String(i+1).padStart(2,'0')+' '+variant,async()=>runCase(i,variant));
 }
+
+// BA-09's Google search may be blocked independently of the official React
+// site's reader. Report this supplementary probe separately; never substitute
+// it for the original complete workflow.
+if(mode==='public')test('public supporting probe: direct React useEffect section',async()=>{
+ const dir=await mkdtemp(resolve(tmpdir(),'assistant-react-live-'));
+ let context:BrowserContext|undefined;
+ const start=now();let status='failed',reason='unclassified';
+ try{
+  context=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:process.env.PW_HEADLESS==='1',args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  const site=await context.newPage();const response=await site.goto('https://react.dev/reference/react/useEffect',{timeout:25000});
+  if(!response||!response.ok())throw new Unavailable('react_http_'+(response?.status()??0));
+  await waitForSite(site);
+  const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+  const peer=await installConversationFixture(worker);
+  await expect(panel.getByRole('status',{name:'Conversation status'})).toHaveText('Ready');
+  await submit(panel,site,'Find and read the useEffect section on this official page.');
+  const turn=await until(async()=>(await peer.events()).find(e=>e.type==='turn'),'turn_not_received');
+  await peer.send({type:'tool',id:turn.id,call:{id:'live-react-section',name:'read_section',args:{heading:'useEffect'}}});
+  const e=await until(async()=>(await peer.events()).find(e=>e.type==='result'&&e.result.id==='live-react-section'),'react_read_timeout');
+  check(e.type==='result'&&e.result.status==='ok','react_section_not_verified');
+  if(e.type!=='result')throw Error('react_section_not_verified');
+  check(/useEffect/i.test(e.result.observation.text)&&/external system|synchroniz|effect/i.test(e.result.observation.text),'react_section_evidence_missing');
+  await peer.send({type:'done',id:turn.id,text:'Official section observed.'});
+  await expect(panel.getByRole('log')).toContainText('Official section observed.');
+  status='passed';reason='verified';
+ }catch(e){if(e instanceof Unavailable){status='blocked';reason=e.message}else reason=e instanceof Error&&/^[a-z0-9_]+$/.test(e.message)?e.message:'unclassified_browser_failure'}
+ finally{console.log('LIVE_SITE_PROBE '+JSON.stringify({site:'react.dev',probe:'direct_useEffect_section',status,reason,wallMs:Math.round(now()-start)}));await context?.close();await rm(dir,{recursive:true,force:true})}
+ check(status==='passed','react_probe_'+status+'_'+reason);
+});

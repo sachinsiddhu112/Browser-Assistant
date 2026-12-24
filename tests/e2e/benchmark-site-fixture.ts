@@ -9,7 +9,7 @@ import {TEST_VIDEO} from './benchmark-video';
 const hosts=['example.com','example.org','www.google.com','www.youtube.com','github.com','mail.google.com','chatgpt.com','react.dev'];
 export const today=()=>{const d=new Date();return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-')};
 const mailRow=(id:string,subject:string,date:string)=>'<tr class="zA" data-thread-id="'+id+'"><td><span class="bog">'+subject+'</span><span class="xW"><time datetime="'+date+'">Date</time></span></td></tr>';
-const repoCard=(name:string,stars:number,description:string)=>'<div data-testid="results-list-item"><a href="/'+name+'">'+name+'</a><p data-testid="repository-description">'+description+'</p><a href="/'+name+'/stargazers">'+stars+'</a></div>';
+const repoCard=(name:string,stars:number,description:string)=>'<div class="Result__fixture"><div><div><h3><a href="/'+name+'">'+name+'</a></h3><div class="Content__fixture"><span class="search-match">'+description+'</span></div><ul><li><a href="/'+name+'/stargazers" aria-label="'+stars+' stars">'+(stars>1000?(stars/1000).toFixed(1)+'k':stars)+'</a></li></ul></div></div></div>';
 export const reactPoints=['Synchronize with external systems.','Declare dependencies.','Return optional cleanup.','Effects run after commit.','Avoid unnecessary effects.'];
 export const prompt='Write a morning post for X under 280 characters';
 export const mediaId='abcdefghijk';

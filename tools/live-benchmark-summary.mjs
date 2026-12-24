@@ -8,7 +8,8 @@ const quantiles=values=>{
  return {count:sorted.length,p50:at(.5),p95:at(.95),max:at(1)};
 };
 export function summarizeLiveBenchmark(log){
- const rows=[];
+ const rows=[],probes=[];
+ for(const match of log.matchAll(/LIVE_SITE_PROBE (\{[^\r\n]+\})/g)){try{probes.push(JSON.parse(match[1]))}catch{}}
  for(const match of log.matchAll(/LIVE_BENCHMARK_SAMPLE (\{[^\r\n]+\})/g)){
   try{const row=JSON.parse(match[1]);if(/^BA-\d{2}$/.test(row.caseId)&&['original','alternate'].includes(row.variant)&&['passed','blocked','failed'].includes(row.status))rows.push(row)}catch{}
  }
@@ -26,7 +27,7 @@ export function summarizeLiveBenchmark(log){
   outputTokens:provider.reduce((sum,r)=>sum+(r.outputTokens??0),0),
   requestsWithTokenUsage:provider.filter(r=>r.inputTokens!==undefined&&r.outputTokens!==undefined).length,
   requestBytes:provider.reduce((sum,r)=>sum+(r.requestBytes??0),0),
-  cases:rows.map(({providerMeasurements,...r})=>r)};
+  probes,cases:rows.map(({providerMeasurements,...r})=>r)};
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  const summary=summarizeLiveBenchmark(readFileSync(process.argv[2],'utf8'));

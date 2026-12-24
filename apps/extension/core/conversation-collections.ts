@@ -83,10 +83,19 @@ export class ConversationCollections{
  }
  async repositories(bound:PageSnapshot,pairOnly:boolean,signal:AbortSignal){
   const query=new URL(bound.url).searchParams.get('q');if(!query)throw Error('Select a public repository search.');
-  const a=await boundScript(bound,captureRepositoryEvidence,[bound.url,query,pairOnly],signal);
-  const b=await boundScript(bound,captureRepositoryEvidence,[bound.url,query,pairOnly],signal);
-  if(a?.status!=='verified'||b?.status!=='verified'||JSON.stringify(a)!==JSON.stringify(b))throw Error('Repository ranking could not be verified: '+(a?.status??'unavailable')+'.');
-  return this.store(bound,pairOnly?'pair':'repositories',b.top.map((item,index)=>({position:index+1,title:item.name,url:item.url,stars:item.stars,description:item.description})),{},undefined,b.observedCount);
+  let a=await boundScript(bound,captureRepositoryEvidence,[bound.url,query,pairOnly],signal);
+  // Navigation may precede hydration. Bounded read-only retries stay on the
+  // exact document and require two identical verified snapshots.
+  for(let attempt=0;attempt<6;attempt++){
+   signal.throwIfAborted();
+   if(a?.status==='verified'){
+    const b=await boundScript(bound,captureRepositoryEvidence,[bound.url,query,pairOnly],signal);
+    if(b?.status==='verified'&&JSON.stringify(a)===JSON.stringify(b))
+     return this.store(bound,pairOnly?'pair':'repositories',b.top.map((item,index)=>({position:index+1,title:item.name,url:item.url,stars:item.stars,description:item.description})),{},undefined,b.observedCount);
+   }
+   if(attempt<5){await new Promise(r=>setTimeout(r,300));a=await boundScript(bound,captureRepositoryEvidence,[bound.url,query,pairOnly],signal)}
+  }
+  throw Error('Repository ranking could not be verified: '+(a?.status??'unavailable')+'.');
  }
  async ranking(bound:PageSnapshot,metric:CatalogMetric,signal:AbortSignal){
   const a=await boundScript(bound,captureCatalogRanking,[bound.url,metric,true],signal);

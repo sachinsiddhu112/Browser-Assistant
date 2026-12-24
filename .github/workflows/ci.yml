@@ -73,9 +73,10 @@ jobs:
           mkdir -p test-results
           set +e
           set -o pipefail
-          xvfb-run -a pnpm exec playwright test -c playwright.live.config.ts 2>&1 | tee test-results/public-benchmark.log
+          xvfb-run -a pnpm exec playwright test -c playwright.live.config.ts 2>&1 | tee "$RUNNER_TEMP/public-benchmark.log"
           result=${PIPESTATUS[0]}
-          node tools/live-benchmark-summary.mjs test-results/public-benchmark.log > test-results/public-benchmark.json
+          mkdir -p test-results
+          node tools/live-benchmark-summary.mjs "$RUNNER_TEMP/public-benchmark.log" > test-results/public-benchmark.json
           summary=$?
           cat test-results/public-benchmark.json
           printf '%s\n' "$(git rev-parse HEAD)" > test-results/tested-commit.txt
@@ -106,9 +107,9 @@ jobs:
       - run: pnpm build
       - run: pnpm exec playwright install --with-deps chromium
       - run: node tests/e2e/prepare-extension.mjs
-      - name: Actual Responses model and conversational WebSocket (synthetic sites)
+      - name: Actual Responses model and conversational WebSocket (controlled or opt-in public sites)
         env:
-          LIVE_BENCHMARK_MODE: provider
+          LIVE_BENCHMARK_MODE: ${{ vars.RUN_COMBINED_LIVE_BENCHMARK == 'true' && 'combined' || 'provider' }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           OPENAI_MODEL: ${{ vars.OPENAI_MODEL }}
           LIVE_BENCHMARK_MAX_CALLS: '160'
@@ -118,9 +119,10 @@ jobs:
           mkdir -p test-results
           set +e
           set -o pipefail
-          xvfb-run -a pnpm exec playwright test -c playwright.live.config.ts 2>&1 | tee test-results/provider-benchmark.log
+          xvfb-run -a pnpm exec playwright test -c playwright.live.config.ts 2>&1 | tee "$RUNNER_TEMP/provider-benchmark.log"
           result=${PIPESTATUS[0]}
-          node tools/live-benchmark-summary.mjs test-results/provider-benchmark.log > test-results/provider-benchmark.json
+          mkdir -p test-results
+          node tools/live-benchmark-summary.mjs "$RUNNER_TEMP/provider-benchmark.log" > test-results/provider-benchmark.json
           summary=$?
           cat test-results/provider-benchmark.json
           printf '%s\n' "$(git rev-parse HEAD)" > test-results/tested-commit.txt
