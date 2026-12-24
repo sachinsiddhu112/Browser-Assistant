@@ -79,3 +79,33 @@ test('authenticated WebSocket streams a tool turn, retains follow-up context, re
   ws?.terminate();for(const client of wss.clients)client.terminate();await new Promise<void>(resolve=>server.close(()=>resolve()));globalThis.fetch=originalFetch;
  }
 });
+
+test('50 inference calls yield a typed partial result; continuation gets a new budget',async()=>{
+ const originalFetch=globalThis.fetch;
+ const origin='chrome-extension://'+'a'.repeat(32);
+ Object.assign(process.env,{PLANNER_ACCOUNT_MODE:'true',PLANNER_EXTENSION_ORIGIN:origin,ACCOUNT_PUBLIC_ORIGIN:'https://example.com',GOOGLE_CLIENT_ID:'test',GOOGLE_CLIENT_SECRET:'test',ACCOUNT_STATE_SECRET:'x'.repeat(32),SUPABASE_URL:'https://example.com',SUPABASE_SERVICE_ROLE_KEY:'test',PLANNER_DAILY_CALL_CAP:'1000',OPENAI_API_KEY:'test',OPENAI_MODEL:'test'});
+ let calls=0,reservations=0,deny=false;
+ globalThis.fetch=async(input)=>{
+  const url=String(input);
+  if(url.endsWith('/ba_account_usage'))return Response.json({account_id:'fixture',remaining:100,resets_at:'2030-01-01'});
+  if(url.endsWith('/ba_reserve_cloud_call')){reservations++;return Response.json({status:deny?'burst':'ok',remaining:99,resets_at:'2030-01-01'})}
+  if(url==='https://api.openai.com/v1/responses'){calls++;return calls<=50?sse([{type:'function_call',call_id:'tool-'+calls,name:'observe',arguments:'{}'}]):sse(answer('Remaining work completed.'))}
+  throw Error('Unexpected URL');
+ };
+ const server=createServer(),wss=installConversationSocket(server);
+ server.listen(0,'127.0.0.1');await once(server,'listening');
+ const address=server.address();assert.ok(address&&typeof address!=='string');
+ const ws=new WebSocket('ws://127.0.0.1:'+address.port+CONVERSATION_PATH,{origin});
+ const messages:ReturnType<typeof serverEvent.parse>[]=[];
+ ws.on('message',raw=>messages.push(serverEvent.parse(JSON.parse(raw.toString()))));
+ const until=async(type:string)=>{for(let i=0;i<500;i++){const index=messages.findIndex(m=>m.type===type);if(index>=0)return messages.splice(index,1)[0];await new Promise(r=>setTimeout(r,2))}throw Error('Timed out: '+type)};
+ try{
+  await once(ws,'open');ws.send(JSON.stringify({type:'auth',version:CONVERSATION_VERSION,token:'a'.repeat(43)}));await until('ready');
+  const id=randomUUID();ws.send(JSON.stringify({type:'turn',id,text:'Long operation'}));
+  for(let i=0;i<50;i++){const tool=await until('tool');assert.ok(tool.type==='tool');ws.send(JSON.stringify({type:'result',id,result:{id:tool.call.id,status:'ok',observation:{text:'Verified observation '+i}}}))}
+  const partial=await until('partial');assert.deepEqual(partial,{type:'partial',id,reason:'TASK_LIMIT_REACHED',calls:50});assert.equal(calls,50);assert.equal(reservations,50);
+  const resumed=randomUUID();ws.send(JSON.stringify({type:'turn',id:resumed,text:'Continue original objective'}));await until('done');assert.equal(calls,51);
+  deny=true;const limited=randomUUID();ws.send(JSON.stringify({type:'turn',id:limited,text:'Another task'}));
+  assert.deepEqual(await until('partial'),{type:'partial',id:limited,reason:'ACCOUNT_RATE_LIMITED',calls:0});assert.equal(calls,51);
+ }finally{ws.terminate();for(const client of wss.clients)client.terminate();await new Promise<void>(resolve=>server.close(()=>resolve()));globalThis.fetch=originalFetch}
+});

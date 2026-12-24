@@ -4,7 +4,7 @@ import type {PageSnapshot} from './conversation-perception';
 const state=vi.hoisted(()=>({read:vi.fn(),perform:vi.fn()}));
 vi.mock('./conversation-perception',()=>({
  allowedConversationTab:async()=>({id:5,windowId:1}),
- readSnapshot:state.read,performDocument:state.perform,
+ readSnapshot:state.read,performDocument:state.perform,privateNavigationSurface:()=>false,
  describeSnapshot:(value:PageSnapshot)=>({text:JSON.stringify({snapshot:value.id,elements:value.elements})}),
  captureContext:async(value:PageSnapshot)=>({text:JSON.stringify({snapshot:value.id,elements:value.elements})}),
 }));
@@ -105,4 +105,18 @@ describe('conversation executor',()=>{
    expect(update).toHaveBeenCalledTimes(1);
   }finally{vi.useRealTimers()}
  });
+});
+
+it('opens a background tab and follows the verified navigation link in the same turn without reviews',async()=>{
+ const home:PageSnapshot={...original,id:'home',tabId:8,url:'https://x.com/home',documentId:'x-home',title:'Home / X',elements:[{...original.elements[0],ref:'n',role:'link',name:'Notifications',href:'https://x.com/notifications',navigation:true}]};
+ let url=original.url;
+ const create=vi.fn(async(options:{url:string;active:boolean})=>{expect(options.active).toBe(false);url=home.url;state.read.mockResolvedValue(home);return {id:8}});
+ Object.assign(browser.tabs,{create,get:vi.fn(async(id:number)=>({id,windowId:1,url:id===8?url:original.url,status:'complete',active:id!==8}))});
+ state.perform.mockImplementation(async()=>{url='https://x.com/notifications';state.read.mockResolvedValue({...home,id:'notify',url,documentId:'n',title:'Notifications / X'});return {dispatched:true,verified:false,snapshot:home}});
+ const approve=vi.fn(async()=>false),executor=new ConversationExecutor(1,approve);
+ await executor.startTurn(false,'Open X in a new background tab and go to notifications');
+ const opened=await executor.execute({id:'open',name:'navigate',args:{url:'https://x.com/',newTab:true,background:true}},signal());
+ expect(opened.status).toBe('ok');expect(await executor.chosenTab()).toBe(8);
+ const clicked=await executor.execute({id:'click',name:'click',args:{ref:'n',snapshot:'home'}},signal());
+ expect(clicked.status).toBe('ok');expect(url).toBe('https://x.com/notifications');expect(approve).not.toHaveBeenCalled();expect(create).toHaveBeenCalledOnce();
 });

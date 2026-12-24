@@ -1,3 +1,4 @@
+import {ConversationResponse,speechResponse} from '../../core/conversation-format';
 import React,{useEffect,useRef,useState} from 'react';
 import {type PanelEvent,type PanelInput,CONVERSATION_PORT,PANEL_KEEPALIVE_MS} from '../../core/conversation-runtime';
 import {type Review} from '../../core/conversation-executor';
@@ -101,15 +102,14 @@ export function ConversationPanel({usage,onUsage}:{usage:CloudUsage;onUsage:(nex
    if(event.type==='segment'){delta.current='';setStream('');speech.start(preference.current);return}
    if(event.type==='delta'){
     delta.current+=event.text;setStream(delta.current);
-    if(speakRef.current)speech.append(event.text);
+    // Speak only the finalized response, never provisional provider deltas.
     return;
    }
    if(event.type==='done'){
     if(speakRef.current){
-     if(event.text===delta.current)speech.append('',true);
-     else{speech.start(preference.current);speech.append(event.text,true)}
+     speech.start(preference.current);speech.append(speechResponse(event.text),true)
     }
-    setMessages(old=>[...old,{id:event.id+'-assistant',role:'assistant',text:event.text}]);setNotice('Ready');
+    setMessages(old=>old.some(m=>m.id===event.id+'-assistant')?old:[...old,{id:event.id+'-assistant',role:'assistant',text:event.text}]);setNotice('Ready');
    }else if(event.type==='error'||event.type==='cancelled'){
     speech.cancel();
     const message=event.type==='error'?event.message:'Stopped. Verify any changes that may already have occurred.';
@@ -221,14 +221,14 @@ export function ConversationPanel({usage,onUsage}:{usage:CloudUsage;onUsage:(nex
   </section>}
   <section className="card conversation-transcript" aria-label="Conversation" role="log" aria-live="polite">
    {!messages.length&&!stream&&<p className="muted">Ask about a page, give a browser task, or continue a conversation. Enable page context and screenshots in Website access.</p>}
-   {messages.map(message=><article key={message.id} className={'conversation-message '+message.role}><strong>{message.role==='user'?'You':'Assistant'}</strong><p>{message.text}</p></article>)}
+   {messages.map(message=><article key={message.id} className={'conversation-message '+message.role}><strong>{message.role==='user'?'You':'Assistant'}</strong>{message.role==='assistant'?<ConversationResponse text={message.text}/>:<p>{message.text}</p>}</article>)}
    {stream&&<article className="conversation-message assistant"><strong>Assistant · responding</strong><p>{stream}</p></article>}
    <div ref={end}/>
   </section>
   {review&&<section className="card review" aria-label="Browser action review"><h2>{review.title}</h2><p className="target">{review.site}</p><p className="conversation-review-detail">{review.detail}</p><div className="composer-actions"><button className="primary" onClick={()=>send({type:'review',id:review.id,allow:true})}>Approve</button><button className="secondary" onClick={()=>send({type:'review',id:review.id,allow:false})}>Decline</button></div></section>}
   <p role="status" className="muted" aria-label="Conversation status">{notice}</p>
   {reconnectAvailable&&<button type="button" className="secondary" onClick={()=>setConnectionAttempt(value=>value+1)}>Reconnect</button>}
-  {latestAnswer&&speaking&&!busy&&!listening&&<button type="button" className="quiet" onClick={()=>{voice.arm();speech.start(preference.current);speech.append(latestAnswer,true)}}>Play response</button>}
+  {latestAnswer&&speaking&&!busy&&!listening&&<button type="button" className="quiet" onClick={()=>{voice.arm();speech.start(preference.current);speech.append(speechResponse(latestAnswer),true)}}>Play response</button>}
   <form className="card composer" onSubmit={event=>{event.preventDefault();submit()}}>
    <label htmlFor="conversation-draft">Message</label>
     {incomingDraft&&<div className="tool-stack" aria-label="Page message draft"><p className="muted">A page message draft is ready to review.</p><button className="secondary" type="button" disabled={busy||listening} onClick={()=>{setDraft(incomingDraft);setIncomingDraft(undefined)}}>Use draft</button><button className="quiet" type="button" onClick={()=>setIncomingDraft(undefined)}>Dismiss draft</button></div>}

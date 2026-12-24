@@ -3,10 +3,10 @@ import {randomUUID} from 'node:crypto';
 import {WebSocket,WebSocketServer} from 'ws';
 import {accountUsage,accountsEnabled,reserveCloudCall} from './accounts';
 import {plannerClientIp} from './planner-budget';
-import {clientEvent,CONVERSATION_PATH,CONVERSATION_VERSION,MAX_FRAME_BYTES,MAX_STEPS,type ServerEvent} from './conversation.generated';
+import {clientEvent,CONVERSATION_PATH,CONVERSATION_VERSION,MAX_FRAME_BYTES,MAX_STEPS,MAX_EXECUTION_MS,type ServerEvent} from './conversation.generated';
 import {observationMessage,streamConversation,type ProviderItem} from './conversation-provider';
 
-type Turn={id:string;goal:string;controller:AbortController;input:ProviderItem[];steps:number;waiting?:string;seen:Set<string>};
+type Turn={id:string;goal:string;controller:AbortController;input:ProviderItem[];steps:number;admitted:number;waiting?:string;seen:Set<string>};
 const activeAccounts=new Set<string>();
 const MAX_CONNECTIONS=100;
 export function installConversationSocket(server:Server){
@@ -36,21 +36,35 @@ function serve(ws:WebSocket,ip:string){
  }};
  const clear=(value:Turn)=>{if(turn!==value)return;turn=undefined;if(accountId)activeAccounts.delete(accountId)};
  const fail=(value:Turn)=>{if(turn!==value)return;clear(value);send({type:'error',id:value.id,message:'The conversation could not finish. Check any browser changes before trying again.'})};
- const timer=setInterval(()=>{if(Date.now()-lastSeen>(token?65_000:10_000)||turn&&Date.now()-turnStarted>240_000)ws.terminate()},5000);
+ const partial=(value:Turn,reason:Extract<ServerEvent,{type:'partial'}>['reason'],resetAt?:string)=>{
+  if(turn!==value)return;
+  value.controller.abort();clear(value);
+  send({type:'partial',id:value.id,reason,calls:value.admitted,...(resetAt?{resetAt}:{})});
+ };
+ const timer=setInterval(()=>{
+  if(Date.now()-lastSeen>(token?65_000:10_000)){ws.terminate();return}
+  if(turn&&Date.now()-turnStarted>MAX_EXECUTION_MS){
+   // Never terminate a still-dispatched browser operation as if it completed.
+   partial(turn,'EXECUTION_TIMEOUT');
+  }
+ },5000);
  ws.on('error',()=>ws.terminate());
  ws.on('close',()=>{clearInterval(timer);if(turn){turn.controller.abort();clear(turn)}});
  async function infer(value:Turn){
   try{
    if(turn!==value)return;
    value.controller.signal.throwIfAborted();
-   if(++value.steps>MAX_STEPS)throw new Error('Step limit');
+   if(value.steps>=MAX_STEPS){partial(value,'TASK_LIMIT_REACHED');return}
+   value.steps++;
    const account=await accountUsage('Bearer '+token);
    if(account.account_id!==accountId)throw new Error('Account changed');
    const reservation=await reserveCloudCall(account.account_id,randomUUID(),{goal:value.goal,turn:value.id,step:value.steps},ip,value.id);
    if(reservation.status!=='ok'){
-    if(turn===value){clear(value);send({type:'error',id:value.id,message:'Cloud usage limit reached or the request was already processed.'})}
+    const reasons={task:'TASK_LIMIT_REACHED',daily:'DAILY_QUOTA_EXHAUSTED',global:'GLOBAL_LIMIT_REACHED',burst:'ACCOUNT_RATE_LIMITED',duplicate:'DUPLICATE_REQUEST',conflict:'DUPLICATE_REQUEST'} as const;
+    partial(value,reasons[reservation.status],reservation.status==='daily'||reservation.status==='global'?reservation.resets_at:undefined);
     return;
    }
+   value.admitted++;
    value.controller.signal.throwIfAborted();
    send({type:'segment',id:value.id});
    const reply=await streamConversation([...history.flat(),...value.input],value.controller.signal,delta=>{
@@ -73,7 +87,7 @@ function serve(ws:WebSocket,ip:string){
    history.push([{role:'user',content:value.goal},{role:'assistant',content:reply.text.slice(0,12000)}]);
    history=history.slice(-8);
    clear(value);send({type:'done',id:value.id,text:reply.text});
-  }catch{fail(value)}
+  }catch{if(value.admitted>0)partial(value,'PROVIDER_UNAVAILABLE');else fail(value)}
  }
  ws.on('message',(raw,binary)=>{
   lastSeen=Date.now();
@@ -104,16 +118,17 @@ function serve(ws:WebSocket,ip:string){
    }
    if(recentTurns.size>=100){ws.close(1008,'Start a new conversation');return}
    recentTurns.add(event.id);activeAccounts.add(accountId);turnStarted=Date.now();
-   turn={id:event.id,goal:event.text,steps:0,controller:new AbortController(),seen:new Set(),
+   turn={id:event.id,goal:event.text,steps:0,admitted:0,controller:new AbortController(),seen:new Set(),
     input:[{role:'user',content:event.text},...(event.context?[observationMessage(event.context)]:[])]};
    void infer(turn);return;
   }
   if(event.type==='result'&&turn?.id===event.id&&turn.waiting===event.result.id){
    const current=turn;current.waiting=undefined;
-   current.input.push({type:'function_call_output',call_id:event.result.id,output:JSON.stringify({status:event.result.status,text:event.result.observation.text})});
+   current.input.push({type:'function_call_output',call_id:event.result.id,output:JSON.stringify({status:event.result.status,text:event.result.observation.text,...(event.result.reconciled?{reconciled:event.result.reconciled}:{})})});
    if(event.result.observation.image)current.input.push(observationMessage({text:'Screenshot corresponding to the preceding tool result.',image:event.result.observation.image}));
    void infer(current);return;
   }
+  if(event.type==='result'&&recentTurns.has(event.id)&&turn?.id!==event.id)return;
   ws.close(1008,'Unexpected conversation event');
  });
 }

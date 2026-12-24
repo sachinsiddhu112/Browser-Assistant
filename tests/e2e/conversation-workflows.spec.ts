@@ -114,7 +114,7 @@ test('public conversation reads sections, verifies zoom, undoes it and returns t
   };
   const tool=async(id:string,call:ToolCall,review=false)=>{
    await peer.send({type:'tool',id,call});
-   if(review){await expect(panel.getByRole('region',{name:'Browser action review'})).toBeVisible();await panel.getByRole('button',{name:'Approve',exact:true}).evaluate((b:HTMLButtonElement)=>b.click())}
+   if(review){const region=panel.getByRole('region',{name:'Browser action review'});await expect.poll(async()=>await region.isVisible()||(await peer.events()).some(e=>e.type==='result'&&e.result.id===call.id)).toBe(true);if(await region.isVisible())await panel.getByRole('button',{name:'Approve',exact:true}).evaluate((b:HTMLButtonElement)=>b.click())}
    await expect.poll(async()=> (await peer.events()).some(e=>e.type==='result'&&e.result.id===call.id)).toBe(true);
    return (await peer.events()).filter((e):e is Extract<ClientEvent,{type:'result'}>=>e.type==='result').find(e=>e.result.id===call.id)!.result;
   };

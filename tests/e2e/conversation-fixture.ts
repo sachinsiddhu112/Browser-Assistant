@@ -13,7 +13,7 @@ export async function installConversationFixture(worker:Worker,options:{answer?:
    constructor(){fixture.connections++;fixture.socket=this;setTimeout(()=>{this.readyState=1;this.onopen?.()},0)}
    send(raw:string){
     const event=JSON.parse(raw) as ClientEvent;fixture.sent.push(event);
-    if(event.type==='auth')this.receive({type:'ready',version:1});
+    if(event.type==='auth')this.receive({type:'ready',version:2});
     if(event.type==='ping')this.receive({type:'pong'});
     if(event.type==='turn'&&options.answer){
      this.receive({type:'delta',id:event.id,text:options.answer});

@@ -3,14 +3,14 @@ import {captureCatalogRanking,rankObservedCatalog,type CatalogMetric} from './ag
 import {semanticPage,scrollObservedRankedList} from './agent/semantic-page';
 import {discoverResearchSources,publicResearchUrl} from './research';
 import {rankedSearchResultItems} from './agent/item-catalog';
-import {readYouTubeChoices} from './youtube';
+import {readYouTubeChoices,readYouTubeChannelLatest} from './youtube';
 import {readSnapshot,type PageSnapshot} from './conversation-perception';
 import {pageTarget,assertSiteAccess} from './page-access';
 import {maskCloudText} from './cloud-client';
 
-type Item={position:number;title:string;url:string;stars?:number;description?:string};
-type Kind='google'|'youtube'|'items'|'repositories'|'pair'|'ranking';
-type Collection={id:string;bound:PageSnapshot;kind:Kind;items:Item[];group?:string;metric?:CatalogMetric;logical?:boolean;size?:number;created:number};
+type Item={position:number;title:string;url:string;stars?:number;description?:string;channelName?:string;channelUrl?:string};
+type Kind='google'|'youtube'|'youtube_latest'|'items'|'repositories'|'pair'|'ranking';
+type Collection={id:string;bound:PageSnapshot;kind:Kind;items:Item[];group?:string;metric?:CatalogMetric;logical?:boolean;size?:number;created:number;channel?:string};
 export type CollectionResult={collection:string;items:Item[];missingPositions?:number[];observedCount?:number;scope:string};
 
 export async function boundScript<T,A extends unknown[]>(snapshot:PageSnapshot,func:(...args:A)=>T,args:A,signal:AbortSignal):Promise<Awaited<T>|undefined>{
@@ -32,7 +32,7 @@ export class ConversationCollections{
   this.records.set(id,{id,bound,kind,items,created:Date.now(),...extra});
   while(this.records.size>8)this.records.delete(this.records.keys().next().value!);
   // Keep exact item identity internally. Only eligible public evidence leaves the worker.
-  return {collection:id,scope:kind,items:items.map(i=>({...i,title:maskCloudText(i.title),...(i.description?{description:maskCloudText(i.description)}:{})})),...(missingPositions?.length?{missingPositions}:{}),...(observedCount!==undefined?{observedCount}:{})};
+  return {collection:id,scope:kind,items:items.map(i=>({...i,title:maskCloudText(i.title),...(i.channelName?{channelName:maskCloudText(i.channelName)}:{}),...(i.description?{description:maskCloudText(i.description)}:{})})),...(missingPositions?.length?{missingPositions}:{}),...(observedCount!==undefined?{observedCount}:{})};
  }
  private async capture(bound:PageSnapshot,signal:AbortSignal,group?:string){
   const url=new URL(bound.url);
@@ -43,7 +43,7 @@ export class ConversationCollections{
   if(url.origin==='https://www.youtube.com'&&url.pathname==='/results'){
    const query=url.searchParams.get('search_query');if(!query)throw Error('No verified search query.');
    const raw=await boundScript(bound,readYouTubeChoices,[query,false,24,true],signal);
-   return {kind:'youtube' as const,items:(raw??[]).flatMap(i=>i.position===undefined?[]:[{position:i.position,title:i.title,url:'https://www.youtube.com/watch?v='+i.id}])};
+   return {kind:'youtube' as const,items:(raw??[]).flatMap(i=>i.position===undefined?[]:[{position:i.position,title:i.title,url:'https://www.youtube.com/watch?v='+i.id,...(i.channelName?{channelName:i.channelName}:{}),...(i.channelUrl?{channelUrl:i.channelUrl}:{})}])};
   }
   const observationId=crypto.randomUUID();
   const row=await boundScript(bound,semanticPage,[bound.url,{kind:'observe',id:observationId}],signal);
@@ -81,6 +81,13 @@ export class ConversationCollections{
   const items=[...seen.values()].filter(i=>i.position<=count).sort((a,b)=>a.position-b.position);
   return this.store(bound,captured.kind,items,{group:captured.group,logical:captured.logical,size:captured.size},Array.from({length:count},(_,i)=>i+1).filter(i=>!seen.has(i)));
  }
+ async latest(bound:PageSnapshot,channel:string,signal:AbortSignal){
+  let first=await boundScript(bound,readYouTubeChannelLatest,[channel],signal);
+  for(let i=0;i<5&&!first;i++){await new Promise(r=>setTimeout(r,300));first=await boundScript(bound,readYouTubeChannelLatest,[channel],signal)}
+  const second=await boundScript(bound,readYouTubeChannelLatest,[channel],signal);
+  if(!first||JSON.stringify(first)!==JSON.stringify(second))throw Error('Latest upload and channel identity could not be verified. Select the channel Videos tab and Latest sorting.');
+  return this.store(bound,'youtube_latest',[{position:1,title:first.title,url:'https://www.youtube.com/watch?v='+first.id,channelName:first.channelName,channelUrl:first.channelUrl}],{channel});
+ }
  async repositories(bound:PageSnapshot,pairOnly:boolean,signal:AbortSignal){
   const query=new URL(bound.url).searchParams.get('q');if(!query)throw Error('Select a public repository search.');
   let a=await boundScript(bound,captureRepositoryEvidence,[bound.url,query,pairOnly],signal);
@@ -111,7 +118,10 @@ export class ConversationCollections{
   const bound=await readSnapshot(tabId);
   if(record.bound.url!==bound.url||record.bound.documentId!==bound.documentId)throw Error('The original collection document changed.');
   let fresh:Item[]=[];
-  if(record.kind==='repositories'||record.kind==='pair'){
+  if(record.kind==='youtube_latest'&&record.channel){
+   const candidate=await boundScript(bound,readYouTubeChannelLatest,[record.channel],signal);
+   if(candidate)fresh=[{position:1,title:candidate.title,url:'https://www.youtube.com/watch?v='+candidate.id,channelName:candidate.channelName,channelUrl:candidate.channelUrl}];
+  }else if(record.kind==='repositories'||record.kind==='pair'){
    const query=new URL(bound.url).searchParams.get('q')??'';
    const result=await boundScript(bound,captureRepositoryEvidence,[bound.url,query,record.kind==='pair'],signal);
    if(result?.status==='verified')fresh=result.top.map((i,index)=>({position:index+1,title:i.name,url:i.url,stars:i.stars,description:i.description}));

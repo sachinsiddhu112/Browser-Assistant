@@ -6,7 +6,7 @@ import {maskCloudText} from './cloud-client';
 export const PAGE_CONTEXT_KEY='assistant.conversationPageContext';
 export const VISION_CONTEXT_KEY='assistant.conversationVisionContext';
 type Rect={x:number;y:number;width:number;height:number};
-export type PageElement={ref:string;name:string;role:string;rect:Rect;editable:boolean;destination?:string;href?:string;formDestination?:string;fingerprint:string};
+export type PageElement={ref:string;name:string;role:string;rect:Rect;editable:boolean;destination?:string;href?:string;formDestination?:string;fingerprint:string;navigation?:boolean};
 type Snapshot={revision:number;url:string;title:string;body:string;viewport:{width:number;height:number;scrollX:number;scrollY:number};elements:PageElement[];sensitive:boolean;focused?:string};
 type Command={type:'read'}|{type:'click'|'type';element:PageElement;text?:string}|{type:'scroll';direction:'up'|'down';pixels:number}|{type:'press';key:string;focus?:PageElement};
 type DocResult={snapshot:Snapshot;dispatched?:boolean;verified?:boolean;reason?:string};
@@ -44,7 +44,7 @@ export function inspectDocument(command:Command):DocResult{
   let ref=state.ids.get(el);
   if(!ref){ref='e'+(++state.counter);state.ids.set(el,ref)}
   const fingerprint=JSON.stringify([tag,role,name,destination,el instanceof HTMLAnchorElement?el.href:undefined,el.getAttribute('type'),el.getAttribute('disabled'),el.getAttribute('aria-disabled'),el.getAttribute('readonly'),el.getAttribute('aria-expanded'),el.getAttribute('aria-checked'),el.getAttribute('aria-pressed'),el instanceof HTMLInputElement?el.checked:undefined,(el instanceof HTMLButtonElement||el instanceof HTMLInputElement)?el.formAction:undefined,(el instanceof HTMLButtonElement||el instanceof HTMLInputElement)?el.form?.action:undefined]);
-  return {ref,name,role,rect:{x:Math.round(bounds.x),y:Math.round(bounds.y),width:Math.round(bounds.width),height:Math.round(bounds.height)},editable,destination,href:el instanceof HTMLAnchorElement?el.href:undefined,formDestination,fingerprint};
+  return {ref,name,role,rect:{x:Math.round(bounds.x),y:Math.round(bounds.y),width:Math.round(bounds.width),height:Math.round(bounds.height)},editable,navigation:!!el.closest('nav,[role=navigation]'),destination,href:el instanceof HTMLAnchorElement?el.href:undefined,formDestination,fingerprint};
  };
  let dispatched=false,verified=false,reason:string|undefined;
  if(command.type==='click'||command.type==='type'||command.type==='press'){
@@ -124,10 +124,14 @@ export async function readSnapshot(tabId:number):Promise<PageSnapshot>{
  if(tab.url!==result.snapshot.url||result.snapshot.sensitive)throw new Error('The page changed or contains a sensitive form.');
  return {...result.snapshot,id:crypto.randomUUID(),tabId,documentId};
 }
+export function privateNavigationSurface(raw:string){
+ try{return /(?:^|\/)(?:messages|notifications|chat|chats|direct-messages|dm)(?:\/|$)/i.test(new URL(raw).pathname)}catch{return true}
+}
 export function describeSnapshot(snapshot:PageSnapshot):Observation{
  const url=new URL(snapshot.url);
- const projection={snapshot:snapshot.id,tab:snapshot.tabId,url:url.origin+maskCloudText(url.pathname).slice(0,800),title:maskCloudText(snapshot.title).slice(0,300),revision:snapshot.revision,viewport:snapshot.viewport,focused:snapshot.focused,
-  elements:snapshot.elements.map(({fingerprint,href,formDestination,...element})=>({...element,role:element.role.slice(0,80),name:maskCloudText(element.name),destination:element.destination?.slice(0,600)})),body:maskCloudText(snapshot.body).slice(0,14000)};
+ const navigationOnly=privateNavigationSurface(snapshot.url);
+ const projection={snapshot:snapshot.id,tab:snapshot.tabId,url:url.origin+maskCloudText(url.pathname).slice(0,800),title:navigationOnly?'Private navigation section':maskCloudText(snapshot.title).slice(0,300),revision:snapshot.revision,viewport:snapshot.viewport,focused:snapshot.focused,
+  elements:snapshot.elements.filter(element=>!navigationOnly||element.navigation&&['link','tab'].includes(element.role)).map(({fingerprint,href,formDestination,...element})=>({...element,role:element.role.slice(0,80),name:maskCloudText(element.name),destination:element.destination?.slice(0,600)})),body:navigationOnly?'Private content withheld; navigation only.':maskCloudText(snapshot.body).slice(0,14000)};
  // Keep the contract valid even in large/hostile documents. Drop low-priority
  // trailing elements instead of truncating a serialized JSON object.
  let text=JSON.stringify(projection);
@@ -143,6 +147,7 @@ function sameVisiblePage(before:PageSnapshot,after:PageSnapshot){
 }
 export async function captureContext(snapshot:PageSnapshot,region?:Rect):Promise<Observation>{
  let base=describeSnapshot(snapshot);
+ if(privateNavigationSurface(snapshot.url))return base;
  const settings=await browser.storage.local.get(VISION_CONTEXT_KEY);
  if(settings[VISION_CONTEXT_KEY]!==true)return {text:base.text+'\nVision is disabled in Website access.'};
  const fresh=await readSnapshot(snapshot.tabId);
