@@ -62,4 +62,47 @@ describe('conversation executor',()=>{
   expect((await executor.execute({...call,id:'2'},signal())).status).toBe('blocked');
   expect(state.perform).toHaveBeenCalledTimes(1);
  });
+ it('verifies a committed exact document before slow optional resources finish',async()=>{
+  const url='https://example.org/guide';
+  let dispatched=false;
+  const update=vi.fn(async()=>{dispatched=true;state.read.mockResolvedValue({...original,url,documentId:'next',body:'Guide'})});
+  Object.assign(browser.tabs,{update,get:vi.fn(async()=>({id:5,windowId:1,url:dispatched?url:original.url,status:dispatched?'loading':'complete'}))});
+  const executor=new ConversationExecutor(1,async()=>true);
+  await executor.startTurn();
+  const result=await executor.execute({id:'navigate',name:'navigate',args:{url}},signal());
+  expect(result.status).toBe('ok');expect(result.observation.text).toContain('Exact destination committed');
+  expect(update).toHaveBeenCalledTimes(1);
+ });
+ it('waits for a delayed committed destination, without redispatching or accepting the old document',async()=>{
+  vi.useFakeTimers();
+  try{
+   const url='https://example.org/slow';let dispatchedAt=0;
+   const update=vi.fn(async()=>{dispatchedAt=Date.now()});
+   Object.assign(browser.tabs,{update,get:vi.fn(async()=>{
+    const committed=Boolean(dispatchedAt&&Date.now()-dispatchedAt>5000);
+    if(committed)state.read.mockResolvedValue({...original,url,documentId:'new',body:'Slow guide'});
+    return {id:5,windowId:1,url:committed?url:original.url,status:committed?'complete':'loading',pendingUrl:committed||!dispatchedAt?undefined:url};
+   })});
+   const executor=new ConversationExecutor(1,async()=>true);
+   await executor.startTurn();
+   const pending=executor.execute({id:'slow',name:'navigate',args:{url}},signal());
+   await vi.advanceTimersByTimeAsync(5500);
+   expect((await pending).status).toBe('ok');expect(update).toHaveBeenCalledTimes(1);
+  }finally{vi.useRealTimers()}
+ });
+ it('never treats an uncommitted or redirected page as the requested destination',async()=>{
+  vi.useFakeTimers();
+  try{
+   const url='https://example.org/requested';let dispatched=false;
+   const update=vi.fn(async()=>{dispatched=true});
+   Object.assign(browser.tabs,{update,get:vi.fn(async()=>({id:5,windowId:1,url:dispatched?'https://example.org/other':original.url,status:'complete'}))});
+   const executor=new ConversationExecutor(1,async()=>true);
+   await executor.startTurn();
+   const pending=executor.execute({id:'redirect',name:'navigate',args:{url}},signal());
+   await vi.advanceTimersByTimeAsync(15000);
+   expect((await pending).status).toBe('uncertain');expect(update).toHaveBeenCalledTimes(1);
+   expect((await executor.execute({id:'retry',name:'navigate',args:{url}},signal())).status).toBe('blocked');
+   expect(update).toHaveBeenCalledTimes(1);
+  }finally{vi.useRealTimers()}
+ });
 });

@@ -61,6 +61,29 @@ export class ConversationExecutor{
   this.snapshot=await readSnapshot(tab);
   return vision?captureContext(this.snapshot,region):describeSnapshot(this.snapshot);
  }
+ // tabs.update acknowledges dispatch, not commit. Large public sites may
+ // keep the load event pending for several seconds after the exact document
+ // is usable. Verify the actual committed document, never retry the action.
+ private async waitForDestination(tabId:number,url:string,signal:AbortSignal):Promise<'loaded'|'committed'|undefined>{
+  const deadline=Date.now()+15000;
+  while(Date.now()<deadline){
+   signal.throwIfAborted();
+   const tab=await browser.tabs.get(tabId);
+   if(tab.windowId!==this.windowId||tab.incognito)throw Error('Task tab is no longer available.');
+   if(tab.url===url&&!tab.pendingUrl){
+    if(tab.status==='complete')return 'loaded';
+    try{
+     const snapshot=await readSnapshot(tabId);
+     const latest=await browser.tabs.get(tabId);
+     signal.throwIfAborted();
+     if(snapshot.url===url&&snapshot.body.trim()&&latest.url===url&&!latest.pendingUrl&&latest.windowId===this.windowId&&!latest.incognito){
+      this.snapshot=snapshot;return 'committed';
+     }
+    }catch{signal.throwIfAborted()}
+   }
+   await new Promise(r=>setTimeout(r,250));
+  }
+ }
  async initialObservation():Promise<Observation|undefined>{
   try{return await this.observe(true)}catch{return undefined}
  }
@@ -198,7 +221,11 @@ export class ConversationExecutor{
     if(latest.documentId!==before.documentId||latest.url!==before.url)return reply(call.id,'stale','Page changed during review.');
     await assertSiteAccess(previous.from);signal.throwIfAborted();this.previous=this.previous.filter(r=>r!==previous);dispatched=true;
     await browser.tabs.update(previous.tab,{url:previous.from});
-    for(let i=0;i<20;i++){signal.throwIfAborted();const tab=await browser.tabs.get(previous.tab);if(tab.status==='complete'&&!tab.pendingUrl&&tab.url===previous.from)return result({text:'Previous page loaded. '+(await this.observe()).text});await new Promise(r=>setTimeout(r,250))}
+    const verified=await this.waitForDestination(previous.tab,previous.from,signal);
+    if(verified){
+     const label=verified==='loaded'?'Previous page loaded. ':'Previous destination committed; some resources may still be loading. ';
+     try{return result({text:label+(await this.observe()).text})}catch{return result({text:label+'Page context is not available.'})}
+    }
     this.uncertain=true;return reply(call.id,'uncertain','Return dispatched, destination not verified.');
    }
    if(call.name==='next_catalog_page'){
@@ -330,16 +357,12 @@ export class ConversationExecutor{
     if(newTab||this.tabId===undefined){dispatched=true;const tab=await browser.tabs.create({windowId:this.windowId,url,active:!background});this.tabId=tab.id}
     else{const tab=await this.target();await assertTabOriginAllowed(await browser.tabs.get(tab),true);signal.throwIfAborted();dispatched=true;await browser.tabs.update(tab,{url})}
     this.snapshot=undefined;
-    // Wait for an observable committed destination, not just a tabs.update acknowledgment.
-    for(let i=0;i<15;i++){
-     signal.throwIfAborted();
-     const tab=await browser.tabs.get(await this.target());
-     if(tab.status==='complete'&&!tab.pendingUrl&&tab.url===destination.href){
-      if(previousSource&&previousSource!==destination.href){this.previous.push({tab:await this.target(),from:previousSource,to:destination.href});this.previous=this.previous.slice(-24)}
-      try{return result({text:'Destination loaded. '+(await this.observe()).text})}
-      catch{return result({text:'Requested destination loaded. Page context is not available; do not claim any page actions.'})}
-     }
-     await new Promise(resolve=>setTimeout(resolve,250));
+    const target=await this.target(),verified=await this.waitForDestination(target,destination.href,signal);
+    if(verified){
+     if(previousSource&&previousSource!==destination.href){this.previous.push({tab:target,from:previousSource,to:destination.href});this.previous=this.previous.slice(-24)}
+     const label=verified==='loaded'?'Destination loaded. ':'Exact destination committed; some resources may still be loading. ';
+     try{return result({text:label+(await this.observe()).text})}
+     catch{return result({text:label+'Page context is not available; do not claim any page actions.'})}
     }
     this.uncertain=true;return reply(call.id,'uncertain','Navigation was dispatched; the exact requested destination was not verified. Observe before any further action.');
    }

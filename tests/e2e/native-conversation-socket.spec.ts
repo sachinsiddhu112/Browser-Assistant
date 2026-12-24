@@ -13,6 +13,13 @@ test('production conversation socket round trip with synthetic provider and brow
  try{
   await context.route('https://example.com/socket-smoke',r=>r.fulfill({contentType:'text/html',body:'<main><h1>Socket observation fixture</h1></main>'}));
   const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  // Capability only: do not trigger a model download on CI.
+  const onDeviceAvailability=await worker.evaluate(async()=>{
+   const model=(globalThis as any).LanguageModel;
+   if(!model||typeof model.availability!=='function')return 'unavailable';
+   try{const state=await model.availability();return ['available','downloadable','downloading','unavailable'].includes(state)?state:'unknown'}catch{return 'unknown'}
+  });
+  console.log('ON_DEVICE_MODEL_AVAILABILITY '+onDeviceAvailability);
   const site=await context.newPage();await site.goto('https://example.com/socket-smoke');
   peer=await installLiveProviderPeer(worker,{fixtureProvider:true});
   const panel=await context.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');

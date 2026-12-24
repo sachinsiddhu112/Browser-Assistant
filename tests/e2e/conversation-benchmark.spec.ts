@@ -183,6 +183,24 @@ test('retained result identity refuses reordered rank and generic catalog return
  }finally{await close()}
 });
 
+test('slow public navigation commits once and can return to the exact source',async()=>{
+ const {context,site,panel,peer,close}=await openBenchmark();
+ try{
+  const initialCount=context.pages().length;
+  const d=driver(panel,site,peer);
+  await d.turn('Open the slow guide in this tab.');
+  await d.tool('navigate',{url:'https://example.org/slow-navigation'},true);
+  await expect(site).toHaveURL('https://example.org/slow-navigation');
+  await expect(site.getByRole('heading',{name:'Slow verified destination'})).toBeVisible();
+  await d.done('The slow guide was verified.');
+  await d.turn('Go back to the previous page.');
+  await d.tool('return_to_previous',{},true);
+  await expect(site).toHaveURL('https://example.com/start');
+  await d.done('Returned to the exact source.');
+  expect(context.pages().length).toBe(initialCount);
+ }finally{await close()}
+});
+
 test('interrupted read resumes from trusted checkpoint without sending another cloud turn',async()=>{
  const {worker,site,panel,peer,close}=await openBenchmark();
  try{

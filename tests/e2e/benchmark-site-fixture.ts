@@ -24,6 +24,7 @@ export async function startBenchmarkSites(){
   if(host==='www.youtube.com'&&u.pathname==='/fixture.webm'){const bytes=Buffer.from(TEST_VIDEO,'base64');res.writeHead(200,{'Content-Type':'video/webm','Content-Length':bytes.length});res.end(bytes);return}
   if(host==='www.youtube.com'&&u.pathname==='/results')return page('<main><ytd-video-renderer><a id="video-title" href="/watch?v='+mediaId+'">Event loop video</a></ytd-video-renderer><ytd-video-renderer><a id="video-title" href="/watch?v=lmnopqrstuv">Other video</a></ytd-video-renderer></main>');
   if(host==='www.youtube.com'&&u.pathname==='/watch')return page('<main><div id="movie_player"><video autoplay muted loop playsinline src="/fixture.webm"></video></div></main>');
+  if(host==='example.org'&&u.pathname==='/slow-navigation'){setTimeout(()=>page('<main><h1>Slow verified destination</h1></main>'),5250);return}
   if(host==='www.google.com'&&u.pathname==='/search'){
    const query=u.searchParams.get('q');
    if(query==='React official documentation')return page('<main><a href="https://example.org/react-lookalike"><h3>Unofficial React documentation</h3></a><a href="https://react.dev/reference/react/useEffect"><h3>React official documentation</h3></a></main>');

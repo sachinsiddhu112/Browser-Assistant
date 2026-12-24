@@ -115,7 +115,17 @@ async function runCase(i:number,variant:'original'|'alternate'){
    if(e.result.status!=='ok'){
     if(challengeStatus)throw new Unavailable('site_http_'+challengeStatus);
     const evidenceCode=/Repository ranking could not be verified: (unavailable|insufficient|inexact_count|ambiguous|missing_description)/.exec(e.result.observation.text)?.[1];
-    throw Error('tool_'+name+'_'+e.result.status+(evidenceCode?'_'+evidenceCode:''));
+    let navigationCode='';
+    if(name==='open_item'&&e.result.status==='uncertain'){
+     const selected=args as {collection:string;position:number};
+     const lists=results.flatMap(result=>{try{return [readJson(result.observation.text)]}catch{return []}});
+     const destination=lists.find(list=>list.collection===selected.collection)?.items?.find(item=>item.position===selected.position)?.url;
+     if(destination){
+      const tabs=await worker.evaluate(async()=>chrome.tabs.query({}));
+      navigationCode=tabs.some(t=>t.pendingUrl===destination)?'_requested_pending':tabs.some(t=>t.url===destination)?'_requested_committed':'_destination_not_observed';
+     }
+    }
+    throw Error('tool_'+name+'_'+e.result.status+(evidenceCode?'_'+evidenceCode:'')+navigationCode);
    }
    results.push(e.result);return e.result.observation.text;
   };
