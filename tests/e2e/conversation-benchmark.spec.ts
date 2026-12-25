@@ -323,3 +323,35 @@ test('verified latest channel upload uses the exact video identity and verifies 
   await d.done('Latest upGrad upload playing.');
  }finally{await close()}
 });
+
+test('opted-in private notification read sends the selected background screenshot to the cloud and honors website blocking',async()=>{
+ const {context,worker,site,panel,peer,close}=await openBenchmark();
+ try{
+  const d=driver(panel,site,peer);
+  await d.turn('Open X in a new background tab and go to notifications');
+  await d.tool('navigate',{url:'https://x.com/',newTab:true,background:true});
+  const background=await awaitPage(context,'https://x.com/home');
+  const snapshot=JSON.parse(await d.tool('observe',{}));
+  const notification=snapshot.elements.find((e:any)=>e.name==='Notifications');
+  await d.tool('click',{ref:notification.ref,snapshot:snapshot.snapshot});
+  await expect(background).toHaveURL('https://x.com/notifications');
+  await d.done('Notifications opened.');
+  // Synthetic content only. Ensure the actual Chrome viewport has a clear feed.
+  await background.locator('main').evaluate(el=>{(el as HTMLElement).style.minHeight='300px';(el as HTMLElement).style.background='#09c'});
+  await worker.evaluate(async()=>chrome.storage.local.set({'assistant.conversationPageContext':true,'assistant.conversationVisionContext':true,'assistant.conversationPrivateCloudVision':true}));
+  const read=await d.turn('Tell me which notifications are unread');
+  expect(read.mode).toBe('private_read');
+  expect(read.context?.text).toContain('Fixture Alex liked your post');
+  expect(read.context?.text).toContain('unknown');
+  expect(read.context?.image).toMatch(/^data:image\/jpeg;base64,/);
+  const backgroundId=await worker.evaluate(async()=>(await chrome.tabs.query({url:'https://x.com/notifications'}))[0].id!);
+  expect(await worker.evaluate(async id=>(await chrome.tabs.get(id)).active,backgroundId)).toBe(false);
+  await expect(panel.getByRole('region',{name:'Browser action review'})).not.toBeVisible();
+  await d.done('Fixture Alex is unread; Fixture Sam has unknown unread status.');
+  const count=(await peer.events()).filter(e=>e.type==='turn').length;
+  await worker.evaluate(async()=>chrome.storage.local.set({'assistant.blockedOrigins':['https://x.com']}));
+  await submit(panel,site,'Read top 5 notifications');
+  await expect(panel.getByRole('log')).toContainText('blocked');
+  expect((await peer.events()).filter(e=>e.type==='turn').length).toBe(count);
+ }finally{await close()}
+});

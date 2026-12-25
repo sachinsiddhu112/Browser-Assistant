@@ -2,19 +2,20 @@ import React,{useEffect,useState} from 'react';
 import {BLOCKED_ORIGINS_KEY,BLOCKED_ORIGIN_LIMIT,originFromInput,readBlockedOrigins} from '../../core/blocked-origins';
 import {HTTPS_ACCESS} from '../../core/page-access';
 import {PAGE_CONTEXT_KEY,VISION_CONTEXT_KEY} from '../../core/conversation-perception';
+import {PRIVATE_CLOUD_VISION_KEY} from '../../core/conversation-private-read';
 
 const ACCESS_SETUP_KEY='assistant.websiteAccessSetupDone';
 
 export function WebsiteAccess({disabled}:{disabled:boolean}){
- const [pageContext,setPageContext]=useState(false),[vision,setVision]=useState(false),[savingCapture,setSavingCapture]=useState(false);
- useEffect(()=>{let live=true;void browser.storage.local.get([PAGE_CONTEXT_KEY,VISION_CONTEXT_KEY]).then(value=>{if(live){setPageContext(value[PAGE_CONTEXT_KEY]===true);setVision(value[VISION_CONTEXT_KEY]===true)}},()=>{});return()=>{live=false}},[]);
+ const [pageContext,setPageContext]=useState(false),[vision,setVision]=useState(false),[savingCapture,setSavingCapture]=useState(false),[privateVision,setPrivateVision]=useState(false);
+ useEffect(()=>{let live=true;void browser.storage.local.get([PAGE_CONTEXT_KEY,VISION_CONTEXT_KEY,PRIVATE_CLOUD_VISION_KEY]).then(value=>{if(live){setPageContext(value[PAGE_CONTEXT_KEY]===true);setVision(value[VISION_CONTEXT_KEY]===true);setPrivateVision(value[PRIVATE_CLOUD_VISION_KEY]===true)}},()=>{});return()=>{live=false}},[]);
  async function changeCapture(key:string,enabled:boolean){
-  const oldPage=pageContext,oldVision=vision;
+  const oldPage=pageContext,oldVision=vision,oldPrivate=privateVision;
   setSavingCapture(true);
-  if(key===PAGE_CONTEXT_KEY){setPageContext(enabled);if(!enabled)setVision(false)}else setVision(enabled);
+  if(key===PAGE_CONTEXT_KEY){setPageContext(enabled);if(!enabled){setVision(false);setPrivateVision(false)}}else if(key===VISION_CONTEXT_KEY){setVision(enabled);if(!enabled)setPrivateVision(false)}else setPrivateVision(enabled);
   try{
-   await browser.storage.local.set(key===PAGE_CONTEXT_KEY&&!enabled?{[PAGE_CONTEXT_KEY]:false,[VISION_CONTEXT_KEY]:false}:{[key]:enabled});
-  }catch{setPageContext(oldPage);setVision(oldVision);setMessage('Could not save the page context setting.')}
+   await browser.storage.local.set(key===PAGE_CONTEXT_KEY&&!enabled?{[PAGE_CONTEXT_KEY]:false,[VISION_CONTEXT_KEY]:false,[PRIVATE_CLOUD_VISION_KEY]:false}:key===VISION_CONTEXT_KEY&&!enabled?{[VISION_CONTEXT_KEY]:false,[PRIVATE_CLOUD_VISION_KEY]:false}:{[key]:enabled});
+  }catch{setPageContext(oldPage);setVision(oldVision);setPrivateVision(oldPrivate);setMessage('Could not save the page context setting.')}
   finally{setSavingCapture(false)}
  }
  const [granted,setGranted]=useState<boolean|null>(null);
@@ -102,9 +103,11 @@ export function WebsiteAccess({disabled}:{disabled:boolean}){
    <section className="tool-stack" aria-label="Conversation perception">
     <h2>Conversation page context</h2>
     <label><input type="checkbox" checked={pageContext} disabled={disabled||savingCapture} onChange={e=>void changeCapture(PAGE_CONTEXT_KEY,e.target.checked)}/> Share visible page context with the cloud agent on websites with persistent access</label>
-    <p className="muted">This applies to future conversational turns, including a selected background tab. Existing blocked websites and protected pages remain excluded.</p>
+    <p className="muted">This applies to future conversational turns, including a selected background tab. Blocked websites, banking, payment and sign-in pages remain excluded.</p>
     <label><input type="checkbox" checked={vision} disabled={disabled||savingCapture||!pageContext} onChange={e=>void changeCapture(VISION_CONTEXT_KEY,e.target.checked)}/> Allow screenshots and accessibility context on permitted websites</label>
     <p className="muted">Approve once; screenshots may be sent to the configured cloud model. Chrome shows a debugger warning when a capture is active. You can turn capture off here at any time.</p>
+    <label><input type="checkbox" checked={privateVision} disabled={disabled||savingCapture||!pageContext||!vision} onChange={e=>void changeCapture(PRIVATE_CLOUD_VISION_KEY,e.target.checked)}/> Include private notification, message and inbox pages in cloud vision</label>
+    <p className="muted">When you explicitly ask to read the selected private page, visible text or a screenshot may be sent to the backend and configured cloud model. The app does not save screenshots; the provider may apply its own retention policy. This is an ongoing opt-in, not a per-navigation approval. Block any website you want excluded or turn this off. Authentication, payment and detected sensitive forms stay excluded.</p>
    </section>
    <section className="blocked-websites" aria-labelledby="blocked-websites-title">
     <h2 id="blocked-websites-title">Blocked websites</h2>

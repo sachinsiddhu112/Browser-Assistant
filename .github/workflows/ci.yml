@@ -50,19 +50,19 @@ jobs:
       - name: Package the tested Chrome extension
         run: |
           cd apps/extension/.output/chrome-mv3
-          zip -q -r "$GITHUB_WORKSPACE/Browser-Assistant-v0.13.0-Chrome.zip" .
+          zip -q -r "$GITHUB_WORKSPACE/Browser-Assistant-v0.13.1-Chrome.zip" .
       - uses: actions/upload-artifact@v4
         with:
           name: browser-assistant-chrome
           path: |
-            Browser-Assistant-v0.13.0-Chrome.zip
+            Browser-Assistant-v0.13.1-Chrome.zip
             tested-commit.txt
 
   # Optional operator-triggered live acceptance; the owner will run real-user testing.
   # Public-only real website validation. Private-account cases stay in the controlled suite.
   # Any blocked public site is a non-pass in the uploaded report.
   public-website-benchmark:
-    if: github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/feat/conversation-execution-recovery-v013' || github.ref == 'refs/heads/main')
+    if: github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/feat/cloud-private-vision-v014' || github.ref == 'refs/heads/main')
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     continue-on-error: false
@@ -106,7 +106,7 @@ jobs:
   live-provider-benchmark:
     # Owner-requested live validation, only by explicit dispatch on the trusted feature branch or main.
     # No secret is exposed to fork pull requests or production deployments.
-    if: github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/feat/conversation-execution-recovery-v013' || github.ref == 'refs/heads/main')
+    if: github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/feat/cloud-private-vision-v014' || github.ref == 'refs/heads/main')
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:

@@ -2,6 +2,8 @@ import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import {CONVERSATION_PORT,registerConversationRuntime,type PanelEvent,type PanelInput} from './conversation-runtime';
 import type {ClientEvent,ServerEvent} from '@browser-assistant/shared';
 
+const privateRead=vi.hoisted(()=>({prepare:vi.fn()}));
+vi.mock('./conversation-private-read',()=>({preparePrivateCloudRead:privateRead.prepare}));
 vi.mock('./cloud-account',()=>({plannerHeaders:async()=>({Authorization:'Bearer '+'a'.repeat(43)})}));
 vi.mock('./blocked-origins',()=>({assertOriginAllowed:async()=>{}}));
 vi.mock('./conversation-executor',()=>({ConversationExecutor:class{
@@ -37,7 +39,7 @@ class Port{
 let accept:(port:Port)=>void;
 let ports:Port[]=[];
 beforeEach(()=>{
- MockSocket.instances=[];ports=[];
+ MockSocket.instances=[];ports=[];privateRead.prepare.mockReset().mockResolvedValue(undefined);
  vi.stubGlobal('WebSocket',MockSocket);
  vi.stubGlobal('browser',{
   runtime:{id:'a'.repeat(32),getURL:(path:string)=>origin+path,onConnect:{addListener:(listener:typeof accept)=>{accept=listener}}},
@@ -63,6 +65,24 @@ describe('single conversational runtime',()=>{
   port.send({type:'turn',id:second,text:'What did you find?'});
   await vi.waitFor(()=>expect(socket.sent).toContainEqual({type:'turn',id:second,text:'What did you find?',context:{text:'Public fixture'}}));
   expect(MockSocket.instances).toHaveLength(1);
+ });
+ it('sends opted-in private evidence in the read-only cloud lane without a local model',async()=>{
+  const verify=vi.fn(async()=>{});
+  const context={text:'Private fixture row',image:'data:image/jpeg;base64,YWJj'};
+  privateRead.prepare.mockResolvedValueOnce({kind:'cloud',context,verify});
+  const port=await connect(),id=crypto.randomUUID();
+  port.send({type:'turn',id,text:'Read my notifications'});
+  await vi.waitFor(()=>expect(MockSocket.instances[0]?.sent).toContainEqual({type:'turn',mode:'private_read',id,text:'Read my notifications',context}));
+  expect(verify).toHaveBeenCalledTimes(1);
+  MockSocket.instances[0].receive({type:'done',id,text:'Fixture notification read.'});
+  await vi.waitFor(()=>expect(port.events).toContainEqual({type:'done',id,text:'Fixture notification read.'}));
+  expect(verify).toHaveBeenCalledTimes(2);
+ });
+ it('does not send private evidence if the site becomes blocked before transmission',async()=>{
+  privateRead.prepare.mockResolvedValueOnce({kind:'cloud',context:{text:'Private fixture row',image:'data:image/jpeg;base64,YWJj'},verify:vi.fn(async()=>{throw Error('Website blocked')})});
+  const port=await connect(),id=crypto.randomUUID();port.send({type:'turn',id,text:'Read notifications'});
+  await vi.waitFor(()=>expect(port.events).toContainEqual({type:'error',id,message:'Website blocked'}));
+  expect(MockSocket.instances[0]?.sent.filter(e=>e.type==='turn')).toEqual([]);
  });
  it('reports a protected request in conversation without opening a fallback or cloud socket',async()=>{
   const port=await connect(),id=crypto.randomUUID();

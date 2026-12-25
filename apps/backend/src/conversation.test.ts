@@ -109,3 +109,38 @@ test('50 inference calls yield a typed partial result; continuation gets a new b
   assert.deepEqual(await until('partial'),{type:'partial',id:limited,reason:'ACCOUNT_RATE_LIMITED',calls:0});assert.equal(calls,51);
  }finally{ws.terminate();for(const client of wss.clients)client.terminate();await new Promise<void>(resolve=>server.close(()=>resolve()));globalThis.fetch=originalFetch}
 });
+
+test('private-page inference is read-only, does not store provider requests or reuse private evidence across turns',async()=>{
+ const originalFetch=globalThis.fetch;
+ const origin='chrome-extension://'+'b'.repeat(32);
+ Object.assign(process.env,{PLANNER_ACCOUNT_MODE:'true',PLANNER_EXTENSION_ORIGIN:origin,ACCOUNT_PUBLIC_ORIGIN:'https://example.com',GOOGLE_CLIENT_ID:'test',GOOGLE_CLIENT_SECRET:'test',ACCOUNT_STATE_SECRET:'x'.repeat(32),SUPABASE_URL:'https://example.com',SUPABASE_SERVICE_ROLE_KEY:'test',PLANNER_DAILY_CALL_CAP:'1000',OPENAI_API_KEY:'test',OPENAI_MODEL:'test'});
+ const requests:Record<string,unknown>[]=[];
+ globalThis.fetch=async(input,init)=>{
+  const url=String(input);
+  if(url.endsWith('/ba_account_usage'))return Response.json({account_id:'fixture',remaining:100,resets_at:'2030-01-01'});
+  if(url.endsWith('/ba_reserve_cloud_call'))return Response.json({status:'ok',remaining:99,resets_at:'2030-01-01'});
+  if(url==='https://api.openai.com/v1/responses'){
+   const body=JSON.parse(String(init?.body));requests.push(body);
+   return sse(answer(requests.length===1?'Public answer':requests.length===2?'Private read fixture answer':'Next public answer'));
+  }
+  throw Error('Unexpected URL');
+ };
+ const server=createServer(),wss=installConversationSocket(server);
+ server.listen(0,'127.0.0.1');await once(server,'listening');
+ const address=server.address();assert.ok(address&&typeof address!=='string');
+ const ws=new WebSocket('ws://127.0.0.1:'+address.port+CONVERSATION_PATH,{origin});
+ const messages:ReturnType<typeof serverEvent.parse>[]=[];
+ ws.on('message',raw=>messages.push(serverEvent.parse(JSON.parse(raw.toString()))));
+ const until=async(type:string)=>{for(let i=0;i<500;i++){const index=messages.findIndex(m=>m.type===type);if(index>=0)return messages.splice(index,1)[0];await new Promise(r=>setTimeout(r,2))}throw Error('Timed out: '+type)};
+ try{
+  await once(ws,'open');ws.send(JSON.stringify({type:'auth',version:CONVERSATION_VERSION,token:'a'.repeat(43)}));await until('ready');
+  ws.send(JSON.stringify({type:'turn',id:randomUUID(),text:'Public fixture'}));await until('done');
+  ws.send(JSON.stringify({type:'turn',mode:'private_read',id:randomUUID(),text:'Read notifications',context:{text:'Private notification fixture',image:'data:image/jpeg;base64,YWJj'}}));await until('done');
+  assert.deepEqual(requests[1].tools,[]);assert.equal(requests[1].store,false);
+  assert.match(JSON.stringify(requests[1].input),/Private notification fixture.*data:image\/jpeg;base64,YWJj/);
+  assert.doesNotMatch(JSON.stringify(requests[1].input),/Public fixture|Public answer/);
+  ws.send(JSON.stringify({type:'turn',id:randomUUID(),text:'A new public request'}));await until('done');
+  assert.doesNotMatch(JSON.stringify(requests[2].input),/Private notification fixture|Private read fixture answer|data:image\/jpeg/);
+  assert.match(JSON.stringify(requests[2].input),/Public fixture.*Public answer/);
+ }finally{ws.terminate();for(const client of wss.clients)client.terminate();await new Promise<void>(resolve=>server.close(()=>resolve()));globalThis.fetch=originalFetch}
+});
