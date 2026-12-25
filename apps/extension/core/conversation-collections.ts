@@ -116,8 +116,10 @@ export class ConversationCollections{
  }
  async resolve(id:string,position:number,tabId:number,signal:AbortSignal){
   const record=this.records.get(id),item=record?.items.find(i=>i.position===position);
-  if(!record||!item||Date.now()-record.created>10*60_000||record.bound.tabId!==tabId)throw Error('That presented rank is missing, expired or belongs to another selected tab.');
-  const bound=await readSnapshot(tabId);
+  if(!record||!item||Date.now()-record.created>10*60_000)throw Error('That presented rank is missing, expired or belongs to another selected tab.');
+  const source=await browser.tabs.get(record.bound.tabId),selected=await browser.tabs.get(tabId);
+  if(source.incognito||selected.incognito||source.windowId!==selected.windowId)throw Error('Collection belongs to a different browser window.');
+  const bound=await readSnapshot(record.bound.tabId);
   if(record.bound.url!==bound.url||record.bound.documentId!==bound.documentId)throw Error('The original collection document changed.');
   let fresh:Item[]=[];
   if(record.kind==='youtube_latest'&&record.channel){

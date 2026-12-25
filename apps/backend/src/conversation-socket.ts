@@ -3,10 +3,11 @@ import {randomUUID} from 'node:crypto';
 import {WebSocket,WebSocketServer} from 'ws';
 import {accountUsage,accountsEnabled,reserveCloudCall} from './accounts';
 import {plannerClientIp} from './planner-budget';
-import {clientEvent,CONVERSATION_PATH,CONVERSATION_VERSION,MAX_FRAME_BYTES,MAX_STEPS,MAX_EXECUTION_MS,type ServerEvent} from './conversation.generated';
-import {observationMessage,streamConversation,type ProviderItem} from './conversation-provider';
+import {clientEvent,CONVERSATION_PATH,CONVERSATION_VERSION,MAX_FRAME_BYTES,MAX_STEPS,MAX_EXECUTION_MS,type ServerEvent,type ToolCall} from './conversation.generated';
+import {TaskOrchestrator} from './conversation-orchestrator';
+import {observationMessage,streamConversation,ProviderFailure,type ProviderItem} from './conversation-provider';
 
-type Turn={id:string;goal:string;privateRead:boolean;controller:AbortController;input:ProviderItem[];steps:number;admitted:number;waiting?:string;seen:Set<string>};
+type Turn={id:string;goal:string;privateRead:boolean;privateSeen:boolean;plan:TaskOrchestrator;waitingCall?:ToolCall;retries:number;controller:AbortController;input:ProviderItem[];steps:number;admitted:number;waiting?:string;seen:Set<string>};
 const activeAccounts=new Set<string>();
 const MAX_CONNECTIONS=100;
 export function installConversationSocket(server:Server){
@@ -40,7 +41,8 @@ function serve(ws:WebSocket,ip:string){
   if(turn!==value)return;
   console.info(JSON.stringify({event:'conversation_partial',reason,admittedCalls:value.admitted}));
   value.controller.abort();clear(value);
-  send({type:'partial',id:value.id,reason,calls:value.admitted,...(resetAt?{resetAt}:{})});
+  const summary=value.privateSeen?undefined:value.plan.summary();
+  send({type:'partial',id:value.id,reason,calls:value.admitted,...(resetAt?{resetAt}:{}),...(summary?{summary}:{})});
  };
  const timer=setInterval(()=>{
   if(Date.now()-lastSeen>(token?65_000:10_000)){ws.terminate();return}
@@ -68,27 +70,46 @@ function serve(ws:WebSocket,ip:string){
    value.admitted++;
    value.controller.signal.throwIfAborted();
    send({type:'segment',id:value.id});
-   const reply=await streamConversation([...(value.privateRead?[]:history.flat()),...value.input],value.controller.signal,delta=>{
-    if(turn===value)send({type:'delta',id:value.id,text:delta});
+   const reply=await streamConversation([...(value.privateSeen?[]:history.flat()),...value.input],value.controller.signal,delta=>{
+    if(turn===value&&!value.plan.pending.length&&!value.privateSeen)send({type:'delta',id:value.id,text:delta});
    },fetch,value.privateRead);
    if(turn!==value)return;
-   value.input.push(...reply.output);
+   value.retries=0;value.input.push(...reply.output);
    if(reply.invalidCall){
     value.input.push({type:'function_call_output',call_id:reply.invalidCall.id,output:reply.invalidCall.error});
     await infer(value);return;
    }
    if(reply.call){
     if(value.seen.has(reply.call.id))throw new Error('Duplicate tool call');
-    value.seen.add(reply.call.id);value.waiting=reply.call.id;
+    value.seen.add(reply.call.id);
+    const invalid=value.plan.validate(reply.call);
+    if(invalid){value.input.push({type:'function_call_output',call_id:reply.call.id,output:invalid});await infer(value);return}
+    value.waiting=reply.call.id;value.waitingCall=reply.call;
     send({type:'tool',id:value.id,call:reply.call});return;
    }
-   if(!reply.text)throw new Error('Empty response');
+   if(!reply.text)throw new ProviderFailure('PROVIDER_INVALID_RESPONSE',false);
+   if(value.plan.pending.length){
+    const continuation=value.plan.continuation();
+    if(continuation){value.input.push({role:'user',content:continuation});await infer(value);return}
+    partial(value,'UNFINISHED_OBJECTIVES');return;
+   }
+   if(value.plan.blocked.length){partial(value,'UNFINISHED_OBJECTIVES');return}
    // Keep only bounded conversational text across turns. Browser snapshots and
    // images are ephemeral and must be refreshed; no raw page history is stored.
-   if(!value.privateRead)history.push([{role:'user',content:value.goal},{role:'assistant',content:reply.text.slice(0,12000)}]);
+   if(!value.privateSeen)history.push([{role:'user',content:value.goal},{role:'assistant',content:reply.text.slice(0,12000)}]);
    history=history.slice(-8);
-   clear(value);send({type:'done',id:value.id,text:reply.text});
-  }catch{if(value.admitted>0)partial(value,'PROVIDER_UNAVAILABLE');else fail(value)}
+   clear(value);send({type:'done',id:value.id,text:reply.text,...(value.plan.planned?{completedPlan:true as const}:{})});
+  }catch(error){
+   if(turn!==value)return;
+   if(error instanceof ProviderFailure){
+    console.info(JSON.stringify({event:'conversation_provider_failure',reason:error.reason,retryable:error.retryable}));
+    if(error.retryable&&value.retries++<2&&value.steps<MAX_STEPS&&!value.controller.signal.aborted){
+     await new Promise(r=>setTimeout(r,500*value.retries));await infer(value);return;
+    }
+    partial(value,error.reason);return;
+   }
+   if(value.admitted>0)partial(value,'PROVIDER_UNAVAILABLE');else fail(value)
+  }
  }
  ws.on('message',(raw,binary)=>{
   lastSeen=Date.now();
@@ -120,12 +141,18 @@ function serve(ws:WebSocket,ip:string){
    }
    if(recentTurns.size>=100){ws.close(1008,'Start a new conversation');return}
    recentTurns.add(event.id);activeAccounts.add(accountId);turnStarted=Date.now();
-   turn={id:event.id,goal:event.text,privateRead:event.mode==='private_read',steps:0,admitted:0,controller:new AbortController(),seen:new Set(),
+   turn={id:event.id,goal:event.text,privateRead:event.mode==='private_read',privateSeen:event.mode==='private_read'||event.context?.private===true,plan:new TaskOrchestrator(),retries:0,steps:0,admitted:0,controller:new AbortController(),seen:new Set(),
     input:[{role:'user',content:event.text},...(event.context?[observationMessage(event.context)]:[])]};
    void infer(turn);return;
   }
   if(event.type==='result'&&turn?.id===event.id&&turn.waiting===event.result.id){
    const current=turn;current.waiting=undefined;
+   if(event.result.observation.private)current.privateSeen=true;
+   if(current.waitingCall){
+    current.plan.record(current.waitingCall,event.result);
+    if(event.result.status==='ok')current.plan.complete(current.waitingCall);
+    current.waitingCall=undefined;
+   }
    current.input.push({type:'function_call_output',call_id:event.result.id,output:JSON.stringify({status:event.result.status,text:event.result.observation.text,...(event.result.reconciled?{reconciled:event.result.reconciled}:{})})});
    if(event.result.observation.image)current.input.push(observationMessage({text:'Screenshot corresponding to the preceding tool result.',image:event.result.observation.image}));
    void infer(current);return;

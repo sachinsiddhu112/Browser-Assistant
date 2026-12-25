@@ -1,5 +1,6 @@
 import {conversationTools,type ToolCall,type ToolResult,type Observation} from '@browser-assistant/shared';
 import {allowedConversationTab,captureContext,describeSnapshot,performDocument,readSnapshot,privateNavigationSurface,type PageSnapshot} from './conversation-perception';
+import {preparePrivateTaskContext,privateTaskIntent,verifyPrivateTaskAccess} from './conversation-private-read';
 import {pageTarget,assertSiteAccess} from './page-access';
 import {privateInferenceSurface} from './agent/data-policy';
 import {assertTabOriginAllowed} from './blocked-origins';
@@ -11,7 +12,7 @@ import {ConversationCollections,boundScript} from './conversation-collections';
 import {inspectCatalogPage,nextCatalogPage,verifiesAdjacentCatalog} from './agent/catalog-pagination';
 import {ConversationComposer,aiComposerSite} from './conversation-composer';
 import {publicSearchDestination} from './agent/public-search';
-import {verifiedDestination,waitForTabUpdate,matchesDestination} from './conversation-navigation';
+import {verifiedDestination,waitForTabUpdate,matchesDestination,safeNavigationUrl} from './conversation-navigation';
 import {automaticallyNavigate,automaticallyClick,automaticallyMedia,automaticallyTab,requestsSameTab,automaticallySearchInput,namedSearchProvider,latestVideoIntent,matchesExplicitSearchQuery} from './conversation-authorization';
 
 type TabReceipt={turn:number;tab:number;url:string;documentId:string;property:'mute'|'zoom';before:boolean|number;after:boolean|number};
@@ -27,6 +28,7 @@ export class ConversationExecutor{
  private pendingNavigation:{tab:number;url:string;from?:string;operationId:string}|undefined;
  private navigated=false;
  private openedTaskTab=false;
+ private replyDraft:{tab:number;documentId:string;url:string;element:PageSnapshot['elements'][number];text:string}|undefined;
  private searchInput:{documentId:string;ref:string;value:string}|undefined;
  private reconciled:string|undefined;
  private mediaTarget:{tab:number;id:string;channelName?:string;channelUrl?:string}|undefined;
@@ -38,10 +40,11 @@ export class ConversationExecutor{
  private previous:{tab:number;from:string;to:string}[]=[];
  private denied=false;
  private seen=new Set<string>();
+ private privateObserved=false;
  private dispatchedOperations=new Set<string>();
  constructor(private readonly windowId:number,private readonly approve:Approval){}
  async startTurn(useActive=false,goal=''){
-  this.turn++;this.goal=goal;
+  this.turn++;this.goal=goal;this.privateObserved=false;this.replyDraft=undefined;
   this.snapshot=undefined;this.uncertain=false;this.pendingNavigation=undefined;this.reconciled=undefined;this.navigated=false;this.openedTaskTab=false;this.searchInput=undefined;this.denied=false;this.seen.clear();this.dispatchedOperations.clear();
   if(useActive||this.tabId===undefined){
    const [tab]=await browser.tabs.query({windowId:this.windowId,active:true});
@@ -51,6 +54,20 @@ export class ConversationExecutor{
  resetTarget(){this.tabId=undefined;this.snapshot=undefined}
  resetConversation(){this.resetTarget();this.receipts=[];this.previous=[];this.collections.reset();this.composer.reset();this.mediaTarget=undefined}
  async chosenTab(){return this.target()}
+ async verifyPrivateEvidence(signal:AbortSignal){if(!this.snapshot||!this.privateObserved)throw Error('No bound private observation.');await verifyPrivateTaskAccess(this.goal,this.snapshot,this.windowId,signal)}
+ async isPrivateTask(){try{const url=(await browser.tabs.get(await this.target())).url;return !!url&&(privateNavigationSurface(url)||privateInferenceSurface(url))}catch{return false}}
+ publicCheckpoint(){
+  const safe=(url:string)=>safeNavigationUrl(url)&&!privateInferenceSurface(url)&&!privateNavigationSurface(url);
+  return {tab:this.tabId,previous:this.previous.filter(p=>safe(p.from)&&safe(p.to)).slice(-12)};
+ }
+ async restorePublicCheckpoint(value:{tab?:number;previous:{tab:number;from:string;to:string}[]}){
+  if(value.tab===undefined)return;
+  try{const tab=await allowedConversationTab(value.tab);if(tab.windowId!==this.windowId||privateNavigationSurface(tab.url??''))return;
+   this.tabId=value.tab;
+   this.previous=value.previous.filter(p=>p.tab===value.tab&&safeNavigationUrl(p.from)&&safeNavigationUrl(p.to)&&!privateNavigationSurface(p.from)&&!privateNavigationSurface(p.to)&&!privateInferenceSurface(p.from)&&!privateInferenceSurface(p.to));
+  }catch{/* Fresh observation required. */}
+ }
+
  selectLocalTab(id:number){this.tabId=id;this.snapshot=undefined}
  private async boundPublic(){
   const tab=await this.target(),snapshot=await readSnapshot(tab);
@@ -65,13 +82,17 @@ export class ConversationExecutor{
   if(tab.windowId!==this.windowId||tab.incognito)throw new Error('Task tab is no longer available.');
   return this.tabId;
  }
- private async observe(vision=false,region?:{x:number;y:number;width:number;height:number}):Promise<Observation>{
+ private async observe(vision=false,region?:{x:number;y:number;width:number;height:number},signal=new AbortController().signal):Promise<Observation>{
   const tab=await this.target();
-  this.snapshot=await readSnapshot(tab);
+  this.snapshot=await readSnapshot(tab);this.privateObserved=false;
   if(this.pendingNavigation?.tab===tab&&await verifiedDestination(this.pendingNavigation.url,this.snapshot.url)){
    const pending=this.pendingNavigation;
    this.pendingNavigation=undefined;this.uncertain=false;this.reconciled=pending.operationId;
    if(pending.from&&pending.from!==this.snapshot.url)this.previous.push({tab,from:pending.from,to:this.snapshot.url});
+  }
+  if(privateNavigationSurface(this.snapshot.url)&&privateTaskIntent(this.goal,this.snapshot.url)){
+   const context=await preparePrivateTaskContext(this.goal,this.snapshot,this.windowId,signal);
+   if(context){this.privateObserved=true;return context}
   }
   return vision?captureContext(this.snapshot,region):describeSnapshot(this.snapshot);
  }
@@ -99,7 +120,7 @@ export class ConversationExecutor{
   }
  }
  async initialObservation():Promise<Observation|undefined>{
-  try{return await this.observe(true)}catch{return undefined}
+  try{return await this.observe(true)}catch(error){if(await this.isPrivateTask())throw error;return undefined}
  }
  private async review(call:ToolCall,title:string,detail:string,site:string,signal:AbortSignal,authorized=false){
   if(authorized){signal.throwIfAborted();return true}
@@ -114,14 +135,15 @@ export class ConversationExecutor{
   const args=conversationTools[call.name].safeParse(call.args);
   if(!args.success)return reply(call.id,'error','Invalid tool arguments. Use the tool schema.');
   signal.throwIfAborted();
-  const result=(observation:Observation,status:ToolResult['status']='ok'):ToolResult=>{const reconciled=this.reconciled;this.reconciled=undefined;return {id:call.id,status,observation,...(reconciled?{reconciled}: {})}};
+  const result=(observation:Observation,status:ToolResult['status']='ok'):ToolResult=>{const reconciled=this.reconciled;this.reconciled=undefined;return {id:call.id,status,observation:{...observation,text:observation.text.slice(0,36000)},...(reconciled?{reconciled}: {})}};
   let dispatched=false;
   try{
+   if(call.name==='task_progress')return reply(call.id,'ok','Objective evidence submitted to the orchestrator.');
    if(call.name==='task_plan')return reply(call.id,'ok','Remaining objectives recorded. Continue the requested task.');
-   if(call.name==='observe'){const observation=await this.observe();return result(this.reconciled?{text:'Earlier navigation independently verified. '+observation.text}:observation)}
+   if(call.name==='observe'){const observation=await this.observe(false,undefined,signal);return result(this.reconciled?{text:'Earlier navigation independently verified. '+observation.text}:observation)}
    if(call.name==='capture'){
     const {region}=conversationTools.capture.parse(args.data);
-    return result(await this.observe(true,region));
+    return result(await this.observe(true,region,signal));
    }
    if(call.name==='tabs'){
     const tabs=await browser.tabs.query({windowId:this.windowId});
@@ -245,7 +267,7 @@ export class ConversationExecutor{
     const verified=await this.waitForDestination(previous.tab,previous.from,signal);
     if(verified){
      const label=verified==='loaded'?'Previous page loaded. ':'Previous destination committed; some resources may still be loading. ';
-     try{return result({text:label+(await this.observe()).text})}catch{return result({text:label+'Page context is not available.'})}
+     try{const observation=await this.observe(/\b(?:read|check|compare|research|inspect|summari[sz]e|tell|pricing|latest)\b/i.test(this.goal),undefined,signal);return result({...observation,text:label+observation.text})}catch{return result({text:label+'Page context is not available.'})}
     }
     this.uncertain=true;return reply(call.id,'uncertain','Return dispatched, destination not verified.');
    }
@@ -311,7 +333,7 @@ export class ConversationExecutor{
      if(!await this.review(call,'Open a blank tab',background?'Background tab':'Active tab','Chrome',signal,automaticallyTab(this.goal,operation)))return reply(call.id,'blocked','User declined.');
      signal.throwIfAborted();dispatched=true;
      const created=await browser.tabs.create({windowId:this.windowId,active:!background});
-     this.tabId=created.id;this.snapshot=undefined;this.navigated=true;this.openedTaskTab=true;
+     this.tabId=created.id;this.snapshot=undefined;this.openedTaskTab=true;
      return reply(call.id,created.id===undefined?'uncertain':'ok','Blank tab created'+(background?' in background.':'.'));
     }
     const target=tab??await this.target();
@@ -405,7 +427,7 @@ export class ConversationExecutor{
      this.mediaTarget=mediaItem&&videoId?{tab:target,id:videoId,channelName:mediaItem.channelName,channelUrl:mediaItem.channelUrl}:undefined;
      if(previousSource&&previousSource!==destination.href){this.previous.push({tab:target,from:previousSource,to:(await browser.tabs.get(target)).url??destination.href});this.previous=this.previous.slice(-24)}
      const label=(verified==='loaded'?'Destination loaded. ':'Exact destination committed; some resources may still be loading. ')+(selected&&this.collections.isLatest(selected.collection)?'Latest verified channel upload. ':'');
-     try{return result({text:label+(await this.observe()).text})}
+     try{const observation=await this.observe(/\b(?:read|check|compare|research|inspect|summari[sz]e|tell|pricing|latest)\b/i.test(this.goal),undefined,signal);return result({...observation,text:label+observation.text})}
      catch{return result({text:label+'Page context is not available; do not claim any page actions.'})}
     }
     this.uncertain=true;return reply(call.id,'uncertain','Navigation was dispatched; the exact requested destination was not verified. Observe before any further action.');
@@ -456,22 +478,43 @@ export class ConversationExecutor{
     await assertSiteAccess(destination);
    }
    if(aiComposerSite(fresh.url)&&(call.name==='type'||/\b(?:send|submit|generate)\b/i.test(element.name)))return reply(call.id,'blocked','Use the reviewed draft_prompt and submit_prompt tools on this AI composer.');
-   if(privateNavigationSurface(fresh.url)&&!(call.name==='click'&&element.navigation&&['link','tab'].includes(element.role)))return reply(call.id,'blocked','Private section supports navigation only.');
+   const privatePage=privateNavigationSurface(fresh.url);
+   const privateAction=privatePage&&this.privateObserved&&privateTaskIntent(this.goal,fresh.url);
+   if(privateAction)await verifyPrivateTaskAccess(this.goal,fresh,this.windowId,signal);
+   if(privatePage&&!privateAction&&!(call.name==='click'&&element.navigation&&['link','tab'].includes(element.role)))return reply(call.id,'blocked','Private thread access requires an explicitly requested task and enabled private cloud vision.');
+   // Private writes and ambiguous controls retain explicit user review.
+   const namedThread=/\b(?:open|select|find)\b/i.test(this.goal)&&element.name.split(/[^\p{L}\p{N}]+/u).some(w=>w.length>=4&&!/^(?:open|chat|thread|conversation|select|find|message|latest|read|unread|please)$/i.test(w)&&this.goal.toLowerCase().includes(w.toLowerCase()))&&['row','listitem','option'].includes(element.role);
+   const contextualPrivateRead=privateAction&&call.name==='click'&&!element.editable&&!element.formDestination&&((['link','tab'].includes(element.role)&&element.href&&new URL(element.href).origin===new URL(fresh.url).origin&&privateNavigationSurface(element.href))||namedThread)&&!/\b(?:send|submit|delete|archive|mark|block|report|publish|follow|like|share|reply)\b/i.test(element.name);
+   if(privatePage&&call.name==='type'&&!/\b(?:reply|draft|send|write|compose)\b/i.test(this.goal))return reply(call.id,'blocked','No explicit private drafting intent.');
+   if(privatePage&&call.name==='click'&&/\b(?:send|publish|post|submit)\b/i.test(element.name)&&!/\b(?:reply|send|publish|post)\b/i.test(this.goal))return reply(call.id,'blocked','No explicit publication intent.');
+
    if(call.name==='click'&&element.href&&latestVideoIntent(this.goal)){
     const href=new URL(element.href);
     if(href.origin==='https://www.youtube.com'&&href.pathname==='/watch')return reply(call.id,'blocked','Use the verified youtube_latest collection to open the latest channel video, not a search result click.');
    }
    const value=call.name==='type'?conversationTools.type.parse(args.data).text:undefined;
    if(value!==undefined&&!element.editable)return reply(call.id,'error','Target is not editable.');
-   const detail=element.role+' · '+element.name+(destinations.length?'\nDestination: '+destinations.join('\n'):'')+(value!==undefined?'\nText: '+value:'');
+   const draftIntent=/\b(?:reply|draft|compose|write|comment|message)\b/i.test(this.goal);
+   const draftField=call.name==='type'&&draftIntent&&element.editable&&!element.searchField&&/\b(?:reply|comment|message|write a post|compose)\b/i.test(element.name)&&!/\b(?:password|email|phone|payment|card|code|token|secret)\b/i.test(element.name);
+   const publication=call.name==='click'&&/^(?:send|publish|post|reply|submit|comment)(?:\s+(?:reply|comment|message|post))?$/i.test(element.name.trim())&&!!this.replyDraft;
+   const draft=this.replyDraft;
+   const verifyDraft=async()=>{
+    if(!draft||draft.tab!==tabId||draft.documentId!==fresh.documentId||draft.url!==fresh.url)return false;
+    return !!(await performDocument(fresh,{type:'verify_type',element:draft.element,text:draft.text},signal)).verified;
+   };
+   if(publication&&(!/\b(?:reply|send|publish|post)\b/i.test(this.goal)||!await verifyDraft()))return reply(call.id,'blocked','Draft content or explicit publication intent could not be verified.');
+   const detail=element.role+' · '+element.name+(destinations.length?'\nDestination: '+destinations.join('\n'):'')+(value!==undefined?'\nText: '+value:'')+(publication&&draft?'\nExact reply/message to publish: '+draft.text:'');
    const operationKey=JSON.stringify([fresh.documentId,element.href??element.ref,element.fingerprint,call.name,value]);
    if(this.dispatchedOperations.has(operationKey))return reply(call.id,'blocked','This same mutation was already dispatched this turn. Verify the resulting page; do not repeat it.');
    if(call.name==='click'&&element.searchSubmit&&(!this.searchInput||this.searchInput.documentId!==fresh.documentId||!matchesExplicitSearchQuery(this.goal,this.searchInput.value)))return reply(call.id,'blocked','No current-turn search value verified. Use the dedicated search tool for the requested query.');
-   const authorized=call.name==='click'?automaticallyClick(this.goal,element,fresh.url):automaticallySearchInput(this.goal,element,value);
+   const authorized=publication?false:draftField?true:privatePage?!!contextualPrivateRead||call.name==='click'&&element.navigation===true&&automaticallyClick(this.goal,element,fresh.url):call.name==='click'?automaticallyClick(this.goal,element,fresh.url):automaticallySearchInput(this.goal,element,value);
    if(!await this.review(call,call.name==='type'?'Enter text':'Click control',detail,new URL(fresh.url).origin,signal,authorized))return reply(call.id,'blocked','User declined the operation.');
    for(const destination of destinations)await assertSiteAccess(destination);
+   if(privateAction)await verifyPrivateTaskAccess(this.goal,fresh,this.windowId,signal);
+   if(publication&&!await verifyDraft())return reply(call.id,'stale','Draft changed during publication review.');
    signal.throwIfAborted();
    this.dispatchedOperations.add(operationKey);
+   if(publication)this.replyDraft=undefined;
    dispatched=true;
    const direct=call.name==='click'&&authorized&&element.href&&new URL(element.href).origin!==new URL(fresh.url).origin&&['link','tab'].includes(element.role)&&!element.formDestination;
    const action=direct?(await browser.tabs.update(tabId,{url:element.href}),{dispatched:true,verified:false,reason:'Observed destination dispatched.'}):await performDocument(fresh,call.name==='type'?{type:'type',element,text:value}:{type:'click',element},signal);
@@ -481,7 +524,7 @@ export class ConversationExecutor{
     this.pendingNavigation={tab:tabId,url:element.href,from:fresh.url,operationId:call.id};
     if(await this.waitForDestination(tabId,element.href,signal)){
      this.pendingNavigation=undefined;this.previous.push({tab:tabId,from:fresh.url,to:(await browser.tabs.get(tabId)).url??element.href});
-     try{return result({text:'Link destination verified. '+(await this.observe()).text})}catch{return reply(call.id,'ok','Link destination verified; page context unavailable.')}
+     try{const observation=await this.observe(false,undefined,signal);return result({...observation,text:'Link destination verified. '+observation.text})}catch{return reply(call.id,'ok','Link destination verified; page context unavailable.')}
     }
     this.uncertain=true;return reply(call.id,'uncertain','Link dispatched; destination not yet verified. Observe before continuing; do not repeat it.');
    }
@@ -503,11 +546,15 @@ export class ConversationExecutor{
    if(!after){this.uncertain=true;return reply(call.id,'uncertain','Operation dispatched; the page could not be inspected. Do not repeat it.')}
    this.snapshot=after;
    if(call.name==='type'&&action.verified&&before.documentId===after.documentId){
+    if(draftField&&value!==undefined)this.replyDraft={tab:tabId,documentId:before.documentId,url:before.url,element,text:value};
     if(element.searchField&&value!==undefined&&authorized)this.searchInput={documentId:before.documentId,ref:element.ref,value};
     return result({text:'Field value matched immediately after input. Check the later page state before claiming submission.\n'+describeSnapshot(after).text});
    }
    if(call.name==='click'&&element.searchField&&after.focused===element.ref)return result({text:'Search field focused. '+describeSnapshot(after).text});
-   if(call.name==='click'&&(changed||after.body!==before.body))return result({text:'Click dispatched and page state changed. This is not proof of the requested outcome; verify the new state.\n'+describeSnapshot(after).text});
+   if(call.name==='click'&&(changed||after.body!==before.body)){
+    const observation=privateAction?await this.observe(false,undefined,signal):describeSnapshot(after);
+    return result({...observation,text:'Click dispatched and page state changed. Verify the new state.\n'+observation.text});
+   }
    this.uncertain=true;
    return result({text:'Operation was dispatched but no reliable effect was verified. Do not repeat it.\n'+describeSnapshot(after).text},'uncertain');
   }catch(error){

@@ -144,3 +144,46 @@ test('private-page inference is read-only, does not store provider requests or r
   assert.match(JSON.stringify(requests[2].input),/Public fixture.*Public answer/);
  }finally{ws.terminate();for(const client of wss.clients)client.terminate();await new Promise<void>(resolve=>server.close(()=>resolve()));globalThis.fetch=originalFetch}
 });
+
+test('orchestrator continues after premature answer, retains item evidence and completes only after both objectives',async()=>{
+ const originalFetch=globalThis.fetch,origin='chrome-extension://'+'c'.repeat(32);
+ Object.assign(process.env,{PLANNER_ACCOUNT_MODE:'true',PLANNER_EXTENSION_ORIGIN:origin,ACCOUNT_PUBLIC_ORIGIN:'https://example.com',GOOGLE_CLIENT_ID:'test',GOOGLE_CLIENT_SECRET:'test',ACCOUNT_STATE_SECRET:'x'.repeat(32),SUPABASE_URL:'https://example.com',SUPABASE_SERVICE_ROLE_KEY:'test',PLANNER_DAILY_CALL_CAP:'1000',OPENAI_API_KEY:'test',OPENAI_MODEL:'test'});
+ let calls=0;const inputs:unknown[][]=[];
+ const tool=(name:string,call_id:string,args:unknown)=>[{type:'function_call',name,call_id,arguments:JSON.stringify(args)}];
+ const sequence=[
+  tool('task_plan','plan',{remaining:['Price Alpha','Price Beta']}),
+  tool('read_section','alpha',{heading:'Pricing'}),
+  tool('task_progress','alpha-progress',{objective:'Price Alpha',evidence:['alpha'],status:'completed',result:'Alpha $15'}),
+  answer('Alpha costs $15. Want me to continue?'),
+  tool('read_section','beta',{heading:'Pricing'}),
+  tool('task_progress','beta-progress',{objective:'Price Beta',evidence:['beta'],status:'completed',result:'Beta $20'}),
+  answer('Alpha $15; Beta $20'),
+ ];
+ globalThis.fetch=async(input,init)=>{
+  const url=String(input);
+  if(url.endsWith('/ba_account_usage'))return Response.json({account_id:'fixture',remaining:100,resets_at:'2030-01-01'});
+  if(url.endsWith('/ba_reserve_cloud_call'))return Response.json({status:'ok',remaining:99,resets_at:'2030-01-01'});
+  if(url==='https://api.openai.com/v1/responses'){
+   inputs.push(JSON.parse(String(init?.body)).input);
+   assert.ok(sequence[calls]);return sse(sequence[calls++]);
+  }
+  throw Error('Unexpected URL');
+ };
+ const server=createServer(),wss=installConversationSocket(server);
+ server.listen(0,'127.0.0.1');await once(server,'listening');
+ const address=server.address();assert.ok(address&&typeof address!=='string');
+ const ws=new WebSocket('ws://127.0.0.1:'+address.port+CONVERSATION_PATH,{origin});
+ const messages:ReturnType<typeof serverEvent.parse>[]=[];
+ ws.on('message',raw=>messages.push(serverEvent.parse(JSON.parse(raw.toString()))));
+ const until=async(type:string)=>{for(let i=0;i<1000;i++){const index=messages.findIndex(m=>m.type===type);if(index>=0)return messages.splice(index,1)[0];await new Promise(r=>setTimeout(r,2))}throw Error('Timed out: '+type)};
+ try{
+  await once(ws,'open');ws.send(JSON.stringify({type:'auth',version:CONVERSATION_VERSION,token:'a'.repeat(43)}));await until('ready');
+  const id=randomUUID();ws.send(JSON.stringify({type:'turn',id,text:'Check the price of both items'}));
+  for(const expected of ['plan','alpha','alpha-progress','beta','beta-progress']){
+   const op=await until('tool');assert.ok(op.type==='tool');assert.equal(op.call.id,expected);
+   ws.send(JSON.stringify({type:'result',id,result:{id:expected,status:'ok',observation:{text:expected==='alpha'?'Pricing: $15':expected==='beta'?'Pricing: $20':'Recorded'}}}));
+  }
+  const done=await until('done');assert.deepEqual(done,{type:'done',id,text:'Alpha $15; Beta $20',completedPlan:true});assert.equal(calls,7);
+  assert.match(JSON.stringify(inputs[4]),/Pending objectives.*Price Beta/);
+ }finally{ws.terminate();for(const client of wss.clients)client.terminate();await new Promise<void>(resolve=>server.close(()=>resolve()));globalThis.fetch=originalFetch}
+});

@@ -120,13 +120,13 @@ export function readYouTubeChannelLatest(channel:string){
  const channelName=header?.textContent?.trim();
  if(!channelName)return null;
  if(normalize(channelName)!==normalize(channel)&&normalize(path[1].split('/').pop()??'')!==normalize(channel))return null;
- const chips=Array.from(document.querySelectorAll<HTMLElement>('yt-chip-cloud-chip-renderer, ytd-feed-filter-chip-bar-renderer [role="tab"], [role="tab"][aria-selected]'));
- const latest=chips.find(el=>/^latest$/i.test(el.textContent?.trim()??'')&&(el.hasAttribute('selected')||el.getAttribute('aria-selected')==='true'||el.querySelector('[aria-selected="true"],[aria-pressed="true"]')));
+ const chips=Array.from(document.querySelectorAll<HTMLElement>('yt-chip-cloud-chip-renderer, ytd-feed-filter-chip-bar-renderer [role="tab"], [role="tab"], [role="button"][aria-pressed], button[aria-pressed], [aria-selected], [aria-current]'));
+ const latest=chips.find(el=>/^latest$/i.test((el.getAttribute('aria-label')||el.textContent||'').trim())&&(el.hasAttribute('selected')||el.getAttribute('aria-selected')==='true'||el.getAttribute('aria-pressed')==='true'||el.getAttribute('aria-current')==='true'||el.querySelector('[aria-selected="true"],[aria-pressed="true"]')));
  if(!latest)return null;
  const rows=Array.from(document.querySelectorAll<HTMLElement>('ytd-rich-grid-renderer ytd-rich-item-renderer,ytd-grid-renderer ytd-grid-video-renderer'));
  for(const row of rows.slice(0,20)){
   if(row.closest('[hidden],[inert],[aria-hidden="true"],[data-ad],ytd-ad-slot-renderer'))continue;
-  const title=row.querySelector?.<HTMLAnchorElement>('a#video-title-link[href],a#video-title[href]');
+  const title=row.querySelector?.<HTMLAnchorElement>('a#video-title-link[href],a#video-title[href],a[href*="/watch?v="][title]');
   // A missing first card is not evidence that a later card is the latest.
   if(!title)return null;
   const u=new URL(title.href,location.href),ids=u.searchParams.getAll('v');

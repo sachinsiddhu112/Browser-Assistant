@@ -19,9 +19,9 @@ const attach=vi.fn(async()=>{}),detach=vi.fn(async()=>{}),sendCommand=vi.fn(asyn
  return {nodes:[{role:{value:'button'},name:{value:'Open'}}]};
 });
 const update=vi.fn(),drawImage=vi.fn();
-let readCount=0,changeAfter=false;
+let readCount=0,changeAfter=false,changeDocument=false;
 beforeEach(()=>{
- enabled=true;readCount=0;changeAfter=false;vi.clearAllMocks();
+ enabled=true;readCount=0;changeAfter=false;changeDocument=false;vi.clearAllMocks();
  vi.stubGlobal('createImageBitmap',async()=>({width:800,height:600,close:()=>{}}));
  vi.stubGlobal('OffscreenCanvas',class{getContext(){return {drawImage}};async convertToBlob(){return new Blob(['abc'],{type:'image/jpeg'})}});
  vi.stubGlobal('chrome',{debugger:{attach,detach,sendCommand}});
@@ -29,7 +29,7 @@ beforeEach(()=>{
   tabs:{get:async()=>({id:42,url:snapshot.url,active:false,windowId:1}),update},
   storage:{local:{get:async()=>({[PAGE_CONTEXT_KEY]:true,[VISION_CONTEXT_KEY]:enabled})}},
   permissions:{contains:async()=>true},
-  scripting:{executeScript:async()=>[{documentId:snapshot.documentId,result:{snapshot:{...snapshot,...(changeAfter&&++readCount>=2?{body:'Different'}:{})}}}]},
+  scripting:{executeScript:async()=>[{documentId:changeDocument&&++readCount>=2?'different-document':snapshot.documentId,result:{snapshot:{...snapshot,...(changeAfter&&++readCount>=2?{body:'Different'}:{})}}}]},
  });
 });
 afterEach(()=>vi.unstubAllGlobals());
@@ -50,8 +50,12 @@ describe('conversation perception',()=>{
   enabled=false;const result=await captureContext(snapshot);
   expect(result.image).toBeUndefined();expect(attach).not.toHaveBeenCalled();
  });
- it('discards stale screenshots and releases the debugger',async()=>{
+ it('accepts unrelated text drift when the selected document and interactive geometry remain stable',async()=>{
   changeAfter=true;const result=await captureContext(snapshot);
-  expect(result.image).toBeUndefined();expect(result.text).toContain('discarded');expect(detach).toHaveBeenCalled();
+  expect(result.image).toBeDefined();expect(result.text).toContain('Different');
+ });
+ it('discards stale screenshots and releases the debugger',async()=>{
+  changeDocument=true;const result=await captureContext(snapshot);
+  expect(result.image).toBeUndefined();expect(result.text).toMatch(/discarded|unavailable/i);expect(detach).toHaveBeenCalled();
  });
 });

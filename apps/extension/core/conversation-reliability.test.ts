@@ -103,3 +103,13 @@ it('does not reuse the former search query after an explicit corrected query',as
  expect(matchesExplicitSearchQuery('Open GitHub in a new tab, search for NestJS repositories, identify three repositories with the most stars among the results','NestJS')).toBe(true);
  expect(automaticallyNavigate('Search Google for agents-kart','https://www.google.com/search?q=agents-kart','navigate',false)).toBe(true);
 });
+
+it('normalizes harmless search spacing without authorizing a different subject',async()=>{
+ const {automaticallySearchInput,matchesExplicitSearchQuery}=await import('./conversation-authorization');
+ const goal='Search for ReactJS learning roadmap';
+ expect(automaticallySearchInput(goal,{name:'Search',role:'searchbox',editable:true,searchField:true},'React JS learning roadmap')).toBe(true);
+ expect(matchesExplicitSearchQuery(goal,'react js learning roadmap')).toBe(true);
+ expect(matchesExplicitSearchQuery(goal,'upgrad')).toBe(false);
+ expect(isTaskResume('yes give me the remaining pricing')).toBe(true);
+ expect(isTaskResume('no search Google instead')).toBe(false);
+});

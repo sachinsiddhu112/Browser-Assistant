@@ -1,11 +1,13 @@
 import {safeNavigationUrl} from './conversation-navigation';
-type Target={name:string;role:string;href?:string;formDestination?:string;editable?:boolean;searchField?:boolean;searchSubmit?:boolean;navigation?:boolean};
+type Target={name:string;role:string;href?:string;formDestination?:string;editable?:boolean;searchField?:boolean;searchSubmit?:boolean;navigation?:boolean;disclosure?:boolean};
 const explicit=/\b(?:open|opne|visit|navigate|take me to|go|move|switch|search|find|look up|look for|play|pause|select|click|show|return|next|previous|back|browse)\b/i;
 const sensitive=/\b(?:publish|post|send|submit|delete|remove|purchase|buy|pay|transfer|checkout|logout|sign out|unsubscribe|download|upload|install|authorize|confirm|approve|accept|follow|unfollow|like|subscribe|share|block|report|save)\b/i;
 const normalized=(s:string)=>s.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
 const negation=/\b(?:do not|don't|never|instead of|without clicking)\b/i;
 const tabContext=/\b(?:in|on)\s+(?:a|the|another)\s+(?:new|fresh|separate|background)\b[^.;]{0,70}\btab\b/i;
 export const hasNavigationIntent=(goal:string)=>(explicit.test(goal)||tabContext.test(goal))&&!negation.test(goal);
+const compact=(s:string)=>normalized(s).replace(/ /g,'');
+const researchIntent=(goal:string)=>/\b(?:read|check|inspect|compare|research|list|summari[sz]e|tell|extract|identify|continue|next)\b/i.test(goal)&&!negation.test(goal);
 const searchIntent=(goal:string)=>/\b(?:search|find|look up|look for)\b/i.test(goal)&&!negation.test(goal);
 const words=(s:string)=>normalized(s).split(" ").filter(w=>w.length>2&&!["the","for","and","open","official","result","website","page","new","tab","background","documentation","docs","search","google","youtube","using","with","repositories","repos"].includes(w));
 export function namedSearchProvider(goal:string){
@@ -17,12 +19,12 @@ export function matchesExplicitSearchQuery(goal:string,query:string){
  const subject=/\bsearch(?:\s+(?:google|youtube|on google|on youtube|using google|using youtube))?\s+for\s+(.+?)(?:\s+and\s+|\s+then\s+|[,;]|[.!?]$|$)/i.exec(goal)?.[1];
  if(!subject)return true;
  const terms=words(subject),actual=normalized(query).split(' ');
- return !terms.length||terms.every(word=>actual.includes(word));
+ return !terms.length||terms.every(word=>actual.includes(word))||compact(query).includes(compact(terms.join(' ')));
 }
 export const latestVideoIntent=(goal:string)=>/\blatest\b/i.test(goal)&&/\b(?:video|upload|play)\b/i.test(goal);
 export function automaticallySearchInput(goal:string,element:Target,value?:string){
  if(!searchIntent(goal)||!element.searchField||!element.editable||sensitive.test(element.name))return false;
- return value===undefined||!!normalized(value)&&normalized(goal).includes(normalized(value));
+ return value===undefined||!!normalized(value)&&compact(goal).includes(compact(value));
 }
 // Explicit same-tab instructions take precedence over positive "another tab"
 // wording embedded in a negated clause. This is a placement constraint, not a website alias.
@@ -34,13 +36,13 @@ function literalUrls(goal:string){
  return (goal.match(/https?:\/\/[^\s,;]+/gi)??[]).map(s=>{try{return new URL(s.replace(/[.!?]+$/,'')).href}catch{return ''}}).filter(Boolean);
 }
 export function automaticallyNavigate(goal:string,url:string,kind:'navigate'|'search'|'open_item',alreadyNavigated:boolean,currentUrl?:string){
- if(!hasNavigationIntent(goal)||!safeNavigationUrl(url))return false;
+ if(!(hasNavigationIntent(goal)||researchIntent(goal))||!safeNavigationUrl(url))return false;
  if(kind==='search')return searchIntent(goal);
  if(kind==='open_item')return /\b(?:open|play|select|find|visit|latest|result|video|first|second|third|top|winner|highest|number)\b/i.test(goal);
  const requested=namedSearchProvider(goal),destination=new URL(url);
  const query=destination.searchParams.get('q')??destination.searchParams.get('search_query');
  const provider=destination.origin==='https://www.google.com'&&destination.pathname==='/search'?'google':destination.origin==='https://www.youtube.com'&&destination.pathname==='/results'?'youtube':undefined;
- if(provider&&query&&searchIntent(goal)&&(!requested||requested===provider)&&normalized(goal).includes(normalized(query)))return true;
+ if(provider&&query&&searchIntent(goal)&&(!requested||requested===provider)&&compact(goal).includes(compact(query)))return true;
  const literals=literalUrls(goal);
  if(literals.length&&literals.includes(new URL(url).href))return true;
  // One model-resolved opening is authorized by the explicit website request.
@@ -54,16 +56,18 @@ export function automaticallyNavigate(goal:string,url:string,kind:'navigate'|'se
  return false;
 }
 export function automaticallyClick(goal:string,element:Target,source:string){
- if(!hasNavigationIntent(goal)||sensitive.test(element.name))return false;
+ if(!(hasNavigationIntent(goal)||researchIntent(goal))||sensitive.test(element.name))return false;
  if(automaticallySearchInput(goal,element))return true;
  if(element.searchSubmit&&searchIntent(goal)&&element.formDestination&&safeNavigationUrl(element.formDestination))return true;
- if(element.formDestination||element.editable||!['link','tab'].includes(element.role))return false;
+ if(element.formDestination||element.editable)return false;
+ if(element.role==='button'&&element.disclosure&&/\b(?:search|filter|sort|menu|latest|next|previous|expand|show|more)\b/i.test(element.name))return true;
+ if(!['link','tab'].includes(element.role))return false;
  const label=normalized(element.name),request=normalized(goal);
  if(!label)return false;
  if(element.href&&!safeNavigationUrl(element.href))return false;
  const exact=(' '+request+' ').includes(' '+label+' ');
  const channel=/^(?:videos|latest|home)$/.test(label)&&/\b(?:latest|channel|video|home)\b/i.test(goal);
- if(!element.href||new URL(element.href).origin===new URL(source).origin)return exact||channel;
+ if(!element.href||new URL(element.href).origin===new URL(source).origin)return exact||channel||!!element.href&&researchIntent(goal)||!!element.href&&element.navigation===true&&hasNavigationIntent(goal);
  // Cross-origin public search results: require a meaningful requested term
  // in the actual observed label or destination, not just "official" or "docs".
  const from=new URL(source),dest=new URL(element.href);

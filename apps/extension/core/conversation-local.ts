@@ -5,7 +5,6 @@ import {pageTarget,assertSiteAccess,requireWebTab} from './page-access';
 import {inspectProfileForm,matchSavedDetails,Profile,ProfileTarget,ProfileValuesKey} from './profile';
 import {z} from 'zod';
 import {parseBackgroundProfileIntent} from './background-profile-intent';
-import {reasonOverLocalEvidence} from './conversation-local-model';
 import type {Review} from './conversation-executor';
 
 type Bound={id:number;url:string;documentId:string};
@@ -35,7 +34,6 @@ export class LocalConversation{
  constructor(private readonly windowId:number,private readonly approve:ReviewFn,private readonly selectTab:(id:number)=>void=()=>{}){}
  reset(){this.locked=false;this.lastMail=undefined;this.applicationScan=undefined;this.history=[]}
  async handles(text:string,tabId:number|undefined){
-  if((notificationReadRequest(text)||/\b(?:which|what|how many|show|tell)\b[^.;]{0,100}\bunread\b/i.test(text))&&tabId!==undefined)try{if(/(?:^|\/)notifications(?:\/|$)/i.test(new URL((await browser.tabs.get(tabId)).url??'').pathname))return true}catch{}
   if(this.locked||gmailOpen(text)||gmailApplicationOpen(text)||parseBackgroundProfileIntent(text)?.kind==='page'||privateInferenceIntent(text)||profileRequest(text)||mailPreviewCount(text)||searchRequest(text)||applicationEvidenceCriteria(text)||requestsOpenApplicationMessage(text)||requestsVisibleApplicationThread(text)||requestsAmbiguousApplicationReview(text)||requestsUnreadApplicationReview(text)||continuesApplicationScan(text))return true;
   if(tabId!==undefined)try{return !!privateInferenceSurface((await browser.tabs.get(tabId)).url)}catch{}
   return false;
@@ -79,10 +77,6 @@ export class LocalConversation{
     let rows=await this.exec(b,captureNotificationRows,[b.url,20],signal);
     for(let i=0;i<8&&!rows?.length;i++){await new Promise(r=>setTimeout(r,300));rows=await this.exec(b,captureNotificationRows,[b.url,20],signal)}
     const answer=formatNotifications(rows??[],request);
-    // Local model is optional; never send private content to the cloud.
-    if(rows?.length&&!request.unread&&/\b(?:summari[sz]e|what.+about|tell me.+about)\b/i.test(text)){
-     try{return await reasonOverLocalEvidence(text,[{user:'Read the visible notifications',answer}],signal)??answer}catch{signal.throwIfAborted()}
-    }
     return answer;
    }
   }
@@ -90,8 +84,7 @@ export class LocalConversation{
   try{answer=await this.run(text,tabId,signal)}catch(error){
    signal.throwIfAborted();
    if(!(error instanceof Error)||!error.message.startsWith(protectedMessage))throw error;
-   const local=await reasonOverLocalEvidence(text,this.history,signal);
-   if(!local)throw error;answer=local;
+   throw error;
   }
   this.history.push({user:text,answer});this.history=this.history.slice(-6);
   return answer;

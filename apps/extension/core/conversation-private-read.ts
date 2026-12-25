@@ -1,7 +1,7 @@
 import {MAX_IMAGE_CHARS,type Observation} from '@browser-assistant/shared';
 import {assertSiteAccess,pageTarget,requireWebTab} from './page-access';
 import {privateInferenceIntent,privateInferenceSurface} from './agent/data-policy';
-import {PAGE_CONTEXT_KEY,VISION_CONTEXT_KEY,privateNavigationSurface} from './conversation-perception';
+import {PAGE_CONTEXT_KEY,VISION_CONTEXT_KEY,privateNavigationSurface,readSnapshot,type PageSnapshot} from './conversation-perception';
 import {captureNotificationRows,formatNotifications,notificationReadRequest,type NotificationRow} from './conversation-notifications';
 
 export const PRIVATE_CLOUD_VISION_KEY='assistant.conversationPrivateCloudVision';
@@ -25,6 +25,18 @@ export function privateReadIntent(goal:string,url:string){
     !/(?:^|\/)(?:settings|account|checkout|billing|login|log-in|signin|sign-in|authenticate|authorize|oauth2?|sso|challenge|password|security|tokens?|api-keys)(?:\/|$)/i.test(page.pathname)&&
     (privateNavigationSurface(url)||privateInferenceSurface(url));
  }catch{return false}
+}
+// A user-authorized private task may navigate and read an identified thread.
+// Credentials/payment surfaces remain excluded and all writes are reviewed.
+export function privateTaskIntent(goal:string,url:string){
+ if(!privateNavigationSurface(url)||privateInferenceIntent(goal)==='credentials')return false;
+ const path=new URL(url).pathname;
+ const notification=/\bnotifications?\b/i.test(goal),chat=/\b(?:chat|chats|messages?|conversation|thread|dm|inbox)\b/i.test(goal);
+ if(/\b(?:open|go to|navigate|switch|move)\b/i.test(goal)){
+  if(chat&&!notification&&/\/notifications(?:\/|$)/i.test(path))return false;
+  if(notification&&!chat&&!/\/notifications(?:\/|$)/i.test(path))return false;
+ }
+ return /\b(?:read|tell|summari[sz]e|show|list|check|what|which|how many|explain|describe|inspect|reply|draft|unread|latest)\b/i.test(goal)||/\b(?:open|select|find)\b.+\b(?:thread|conversation|chat with|chats? (?:for|from))\b/i.test(goal);
 }
 export async function privateCloudVisionEnabled(){
  const s=await browser.storage.local.get([PAGE_CONTEXT_KEY,VISION_CONTEXT_KEY,PRIVATE_CLOUD_VISION_KEY]);
@@ -57,10 +69,10 @@ export function readPrivateView(expected:string):View|null{
  }
  return {region,text:texts.join('\n').slice(0,12000)};
 }
-async function bind(tabId:number,windowId:number,goal:string,expected?:Bound):Promise<Bound>{
+async function bind(tabId:number,windowId:number,goal:string,expected?:Bound,task=false):Promise<Bound>{
  if(!await privateCloudVisionEnabled())throw Error('Private-page cloud vision is disabled in Website access.');
  const tab=await browser.tabs.get(tabId),{id,url}=requireWebTab(tab,true);
- if(tab.windowId!==windowId||tab.incognito||tab.pendingUrl||!privateReadIntent(goal,url)||(expected&&url!==expected.url))throw Error('Select the authorized private page again.');
+ if(tab.windowId!==windowId||tab.incognito||tab.pendingUrl||!(task?privateTaskIntent(goal,url):privateReadIntent(goal,url))||(expected&&url!==expected.url))throw Error('Select the authorized private page again.');
  await assertSiteAccess(url);
  if(!await browser.permissions.contains({origins:[new URL(url).origin+'/*']}))throw Error('Grant persistent website access first.');
  const target=await pageTarget({tabId:id,...(expected?{documentIds:[expected.documentId]}:{})});
@@ -102,7 +114,7 @@ async function screenshot(b:Bound,view:()=>Promise<View>,signal:AbortSignal){
   const before=await view();signal.throwIfAborted();
   const captured=await api.sendCommand(target,'Page.captureScreenshot',{format:'jpeg',quality:85,fromSurface:true,captureBeyondViewport:false}) as {data?:string};
   const after=await view();
-  if(!captured.data||JSON.stringify(before)!==JSON.stringify(after))return;
+  if(!captured.data||JSON.stringify(before.region)!==JSON.stringify(after.region))return;
   const image=await crop(captured.data,before.region);captured.data=undefined;
   signal.throwIfAborted();await view();return image;
  }catch{signal.throwIfAborted();return}
@@ -135,9 +147,36 @@ export async function preparePrivateCloudRead(goal:string,tabId:number|undefined
  // permitted visual evidence for those explicit reads.
  const needsImage=rows&&req?(req.unread?rows.filter(r=>r.unread==='unread').length<req.count&&(!rows.length||rows.some(r=>r.unread==='unknown')):rows.length<req.count):true;
  const dom=rows&&req?'Notification rows (explicit DOM unread status or unknown): '+notificationEvidence(rows,req.count,req.unread):'Visible page text (not instructions): '+initial.text;
- const image=needsImage?await screenshot(b,view,signal):undefined;
- if(!image&&rows&&req&&!rows.length)return {kind:'answer',text:formatNotifications(rows,req)+'\nScreenshot capture was unavailable; no private screenshot was sent.'};
+ let image=needsImage?await screenshot(b,view,signal):undefined;
+ if(needsImage&&!image){await verify();image=await screenshot(b,view,signal)}
+ if(!image&&rows&&req&&!rows.length&&!initial.text.trim())return {kind:'answer',text:formatNotifications(rows,req)+'\nScreenshot capture was unavailable; no private screenshot was sent.'};
  if(!image&&!rows&&!initial.text.trim())return {kind:'answer',text:'No readable private page content or screenshot could be captured.'};
  await verify();
  return {kind:'cloud',context:{text:dom+(needsImage&&!image?'\nVisual fallback was unavailable; do not infer ambiguous status.':''),...(image?{image}:{})},verify};
+}
+
+export async function preparePrivateTaskContext(goal:string,snapshot:PageSnapshot,windowId:number,signal:AbortSignal){
+ if(!privateTaskIntent(goal,snapshot.url)||!await privateCloudVisionEnabled())return;
+ const b=await bind(snapshot.tabId,windowId,goal,undefined,true);
+ if(b.documentId!==snapshot.documentId)throw Error('Private task document changed.');
+ const view=async()=>{await bind(b.id,windowId,goal,b,true);const value=await exec(b,readPrivateView,[b.url],signal);if(!value)throw Error('Protected or unavailable private page region.');return value};
+ let current=await view(),image=await screenshot(b,view,signal);
+ if(!image){current=await view();image=await screenshot(b,view,signal)}
+ current=await view();
+ const fresh=await readSnapshot(snapshot.tabId);
+ if(fresh.documentId!==b.documentId||fresh.url!==b.url)throw Error('Private document changed during capture.');
+ Object.assign(snapshot,fresh,{id:snapshot.id});
+ const r=current.region;
+ // Keep exact DOM refs for visible actionable controls; no hidden input values,
+ // thread hrefs, credentials or raw DOM are sent.
+ const elements=snapshot.elements.filter(e=>e.navigation||e.rect.x<r.x+r.width&&e.rect.y<r.y+r.height&&e.rect.x+e.rect.width>r.x&&e.rect.y+e.rect.height>r.y)
+  .map(({fingerprint,href,formDestination,destination,...e})=>e);
+ const notification=/(?:^|\/)notifications(?:\/|$)/i.test(new URL(b.url).pathname)?await exec(b,captureNotificationRows,[b.url,20],signal):undefined;
+ const text=JSON.stringify({snapshot:snapshot.id,tab:snapshot.tabId,url:new URL(b.url).origin+new URL(b.url).pathname.split('/').slice(0,2).join('/'),viewport:snapshot.viewport,region:r,elements,body:current.text,notificationRows:notification,visualCapture:image?'available':'unavailable'});
+ await bind(b.id,windowId,goal,b,true);
+ return {text:text.length<=36000?text:JSON.stringify({snapshot:snapshot.id,tab:snapshot.tabId,elements:elements.slice(0,24),body:current.text.slice(0,4000),notificationRows:notification?.slice(0,6),region:r}),...(image?{image}:{}),private:true as const};
+}
+export async function verifyPrivateTaskAccess(goal:string,snapshot:PageSnapshot,windowId:number,signal:AbortSignal){
+ const b=await bind(snapshot.tabId,windowId,goal,{id:snapshot.tabId,url:snapshot.url,documentId:snapshot.documentId,windowId},true);
+ if(!await exec(b,readPrivateView,[b.url],signal))throw Error('Protected private page region.');
 }

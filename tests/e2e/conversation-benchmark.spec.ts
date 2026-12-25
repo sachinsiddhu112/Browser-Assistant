@@ -260,7 +260,7 @@ test('reviewed ambiguous Gmail receipt opens exact thread and reads company loca
  }finally{await close()}
 });
 
-test('on-device fallback runs an explicitly authorized operation through the same conversational executor',async()=>{
+test('cloud connection failure never invokes an on-device model or dispatches a browser operation',async()=>{
  const {worker,site,panel,peer,close}=await openBenchmark();
  try{
   await worker.evaluate(()=>{
@@ -269,9 +269,9 @@ test('on-device fallback runs an explicitly authorized operation through the sam
    Object.defineProperty(globalThis,'LanguageModel',{configurable:true,value:{availability:async()=>'available',create:async()=>({prompt:async()=>JSON.stringify(step++===0?{type:'tool',call:{id:'local-mute',name:'tab_action',args:{operation:'mute'}}}:{type:'answer',text:'On-device mute verified.'}),destroy(){}})}});
   });
   await submit(panel,site,'Could you mute this tab?');
-  await expect(panel.getByRole('log')).toContainText('On-device mute verified.',{timeout:10000});
+  await expect(panel.getByRole('log')).toContainText('Fixture cloud unavailable',{timeout:10000});
   await expect(panel.getByRole('region',{name:'Browser action review'})).not.toBeVisible();
-  expect(await worker.evaluate(async()=> (await chrome.tabs.query({url:'https://example.com/start'}))[0].mutedInfo?.muted)).toBe(true);
+  expect(await worker.evaluate(async()=> (await chrome.tabs.query({url:'https://example.com/start'}))[0].mutedInfo?.muted)).toBe(false);
   expect(await peer.connections()).toBe(0);
  }finally{await close()}
 });
@@ -291,8 +291,7 @@ test('redirected background X task continues through Notifications and Chat with
   await d.done('Notifications opened.');
   const sent=(await peer.events()).filter(e=>e.type==='turn').length;
   await submit(panel,site,'Read top 5 notifications and tell me what they are about');
-  await expect(panel.getByRole('log')).toContainText('Fixture Alex liked your post');
-  await expect(panel.getByRole('log')).toContainText('Fixture Rahul followed you');
+  await expect(panel.getByRole('log')).toContainText('Enable private-page cloud vision');
   expect((await peer.events()).filter(e=>e.type==='turn').length).toBe(sent);
   await expect(panel.getByRole('region',{name:'Browser action review'})).not.toBeVisible();
   await expect(panel.getByRole('button',{name:'Send',exact:true})).toBeVisible();
@@ -340,7 +339,7 @@ test('opted-in private notification read sends the selected background screensho
   await background.locator('main').evaluate(el=>{(el as HTMLElement).style.minHeight='300px';(el as HTMLElement).style.background='#09c'});
   await worker.evaluate(async()=>chrome.storage.local.set({'assistant.conversationPageContext':true,'assistant.conversationVisionContext':true,'assistant.conversationPrivateCloudVision':true}));
   const read=await d.turn('Tell me which notifications are unread');
-  expect(read.mode).toBe('private_read');
+  expect(read.mode).toBeUndefined();expect(read.context?.private).toBe(true);
   expect(read.context?.text).toContain('Fixture Alex liked your post');
   expect(read.context?.text).toContain('unknown');
   expect(read.context?.image).toMatch(/^data:image\/jpeg;base64,/);
@@ -348,6 +347,22 @@ test('opted-in private notification read sends the selected background screensho
   expect(await worker.evaluate(async id=>(await chrome.tabs.get(id)).active,backgroundId)).toBe(false);
   await expect(panel.getByRole('region',{name:'Browser action review'})).not.toBeVisible();
   await d.done('Fixture Alex is unread; Fixture Sam has unknown unread status.');
+  await d.turn('Go to chats and tell me unread messages');
+  const nav=JSON.parse(await d.tool('observe',{}));
+  const chat=nav.elements.find((e:any)=>e.name==='Chat');
+  await d.tool('click',{ref:chat.ref,snapshot:nav.snapshot});
+  await expect(background).toHaveURL('https://x.com/messages');
+  const chats=JSON.parse(await d.tool('observe',{}));
+  const boardy=chats.elements.find((e:any)=>e.name==='Boardy');
+  expect(boardy).toBeTruthy();
+  await d.done('Boardy is visible in the conversation list.');
+  await d.turn('Open Boardy chat thread and read the latest messages');
+  const threadList=JSON.parse(await d.tool('observe',{}));
+  const target=threadList.elements.find((e:any)=>e.name==='Boardy');
+  await d.tool('click',{ref:target.ref,snapshot:threadList.snapshot});
+  await expect(background).toHaveURL('https://x.com/messages/boardy');
+  expect(await d.tool('observe',{})).toContain('Fixture Boardy message');
+  await d.done('Fixture Boardy message is visible.');
   const count=(await peer.events()).filter(e=>e.type==='turn').length;
   await worker.evaluate(async()=>chrome.storage.local.set({'assistant.blockedOrigins':['https://x.com']}));
   await submit(panel,site,'Read top 5 notifications');

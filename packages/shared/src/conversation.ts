@@ -12,6 +12,7 @@ const ref=z.string().min(1).max(100);
 const region=z.object({x:z.number().int().min(0).max(10000),y:z.number().int().min(0).max(10000),width:z.number().int().positive().max(4000),height:z.number().int().positive().max(4000)}).strict();
 export const conversationTools={
  task_plan:z.object({remaining:z.array(z.string().min(1).max(180)).max(24)}).strict(),
+ task_progress:z.object({objective:z.string().min(1).max(180),evidence:z.array(z.string().min(1).max(160)).min(1).max(8),result:z.string().min(1).max(1500),status:z.enum(['completed','blocked'])}).strict(),
  observe:z.object({}).strict(),
  capture:z.object({region:region.optional()}).strict(),
  tabs:z.object({}).strict(),
@@ -44,6 +45,7 @@ export const toolCall=z.object({id:z.string().min(1).max(160),name:toolNames,arg
 export type ToolCall=z.infer<typeof toolCall>;
 export const observation=z.object({
  text:z.string().max(36_000),
+ private:z.literal(true).optional(),
  image:z.string().max(MAX_IMAGE_CHARS).regex(/^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/).optional(),
 }).strict();
 export type Observation=z.infer<typeof observation>;
@@ -61,10 +63,10 @@ export type ClientEvent=z.infer<typeof clientEvent>;
 export const serverEvent=z.discriminatedUnion('type',[
  z.object({type:z.literal('ready'),version:z.literal(CONVERSATION_VERSION)}).strict(),
  z.object({type:z.literal('segment'),id}).strict(),
- z.object({type:z.literal('partial'),id,reason:z.enum(['TASK_LIMIT_REACHED','ACCOUNT_RATE_LIMITED','DAILY_QUOTA_EXHAUSTED','GLOBAL_LIMIT_REACHED','DUPLICATE_REQUEST','PROVIDER_UNAVAILABLE','EXECUTION_TIMEOUT','CONNECTION_INTERRUPTED']),calls:z.number().int().min(0).max(MAX_STEPS),resetAt:z.string().max(80).optional()}).strict(),
+ z.object({type:z.literal('partial'),id,reason:z.enum(['TASK_LIMIT_REACHED','ACCOUNT_RATE_LIMITED','DAILY_QUOTA_EXHAUSTED','GLOBAL_LIMIT_REACHED','DUPLICATE_REQUEST','PROVIDER_UNAVAILABLE','PROVIDER_TIMEOUT','PROVIDER_RATE_LIMITED','PROVIDER_INVALID_RESPONSE','UNFINISHED_OBJECTIVES','EXECUTION_TIMEOUT','CONNECTION_INTERRUPTED']),calls:z.number().int().min(0).max(MAX_STEPS),resetAt:z.string().max(80).optional(),summary:z.string().max(20000).optional()}).strict(),
  z.object({type:z.literal('delta'),id,text:z.string().max(64000)}).strict(),
  z.object({type:z.literal('tool'),id,call:toolCall}).strict(),
- z.object({type:z.literal('done'),id,text:z.string().max(64000)}).strict(),
+ z.object({type:z.literal('done'),id,text:z.string().max(64000),completedPlan:z.literal(true).optional()}).strict(),
  z.object({type:z.literal('error'),id:id.optional(),message:z.string().max(500)}).strict(),
  z.object({type:z.literal('cancelled'),id}).strict(),
  z.object({type:z.literal('pong')}).strict(),
@@ -72,7 +74,8 @@ export const serverEvent=z.discriminatedUnion('type',[
 ]);
 export type ServerEvent=z.infer<typeof serverEvent>;
 export const TOOL_DESCRIPTIONS:Record<ToolName,string>={
- task_plan:'Record or revise the remaining objectives for a complex task. Do not mark work complete without tool evidence. This is a planning checkpoint, not a browser action.',
+ task_plan:'Record concrete independently verifiable objectives for a complex task. For a discovered collection add one objective per item with a unique label. Plans cannot erase pending work.',
+ task_progress:'Complete or block exactly one recorded objective with specific successful (or blocked) browser tool result IDs and a concise extracted result. Each item needs its own evidence. Keep working until all pending objectives are exhausted.',
  observe:'Read the current task tab: fresh visible DOM, stable element references, and page state.',
  capture:'Capture a fresh screenshot of the current task tab (optional region in viewport CSS pixels), if the user has enabled vision.',
  tabs:'List accessible public tabs in the current window, with tab numbers. Does not activate them.',
