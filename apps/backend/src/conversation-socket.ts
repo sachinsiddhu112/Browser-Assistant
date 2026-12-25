@@ -6,7 +6,7 @@ import {plannerClientIp} from './planner-budget';
 import {clientEvent,CONVERSATION_PATH,CONVERSATION_VERSION,MAX_FRAME_BYTES,MAX_STEPS,MAX_EXECUTION_MS,type ServerEvent} from './conversation.generated';
 import {observationMessage,streamConversation,type ProviderItem} from './conversation-provider';
 
-type Turn={id:string;goal:string;controller:AbortController;input:ProviderItem[];steps:number;admitted:number;waiting?:string;seen:Set<string>};
+type Turn={id:string;goal:string;privateRead:boolean;controller:AbortController;input:ProviderItem[];steps:number;admitted:number;waiting?:string;seen:Set<string>};
 const activeAccounts=new Set<string>();
 const MAX_CONNECTIONS=100;
 export function installConversationSocket(server:Server){
@@ -68,9 +68,9 @@ function serve(ws:WebSocket,ip:string){
    value.admitted++;
    value.controller.signal.throwIfAborted();
    send({type:'segment',id:value.id});
-   const reply=await streamConversation([...history.flat(),...value.input],value.controller.signal,delta=>{
+   const reply=await streamConversation([...(value.privateRead?[]:history.flat()),...value.input],value.controller.signal,delta=>{
     if(turn===value)send({type:'delta',id:value.id,text:delta});
-   });
+   },fetch,value.privateRead);
    if(turn!==value)return;
    value.input.push(...reply.output);
    if(reply.invalidCall){
@@ -85,7 +85,7 @@ function serve(ws:WebSocket,ip:string){
    if(!reply.text)throw new Error('Empty response');
    // Keep only bounded conversational text across turns. Browser snapshots and
    // images are ephemeral and must be refreshed; no raw page history is stored.
-   history.push([{role:'user',content:value.goal},{role:'assistant',content:reply.text.slice(0,12000)}]);
+   if(!value.privateRead)history.push([{role:'user',content:value.goal},{role:'assistant',content:reply.text.slice(0,12000)}]);
    history=history.slice(-8);
    clear(value);send({type:'done',id:value.id,text:reply.text});
   }catch{if(value.admitted>0)partial(value,'PROVIDER_UNAVAILABLE');else fail(value)}
@@ -114,12 +114,13 @@ function serve(ws:WebSocket,ip:string){
    return;
   }
   if(event.type==='turn'){
+   if(event.mode==='private_read'&&!event.context){send({type:'error',id:event.id,message:'Private read requires fresh authorized page evidence.'});return}
    if(turn||!accountId||activeAccounts.has(accountId)||recentTurns.has(event.id)){
     send({type:'error',id:event.id,message:'Another turn is running or this turn was already submitted.'});return;
    }
    if(recentTurns.size>=100){ws.close(1008,'Start a new conversation');return}
    recentTurns.add(event.id);activeAccounts.add(accountId);turnStarted=Date.now();
-   turn={id:event.id,goal:event.text,steps:0,admitted:0,controller:new AbortController(),seen:new Set(),
+   turn={id:event.id,goal:event.text,privateRead:event.mode==='private_read',steps:0,admitted:0,controller:new AbortController(),seen:new Set(),
     input:[{role:'user',content:event.text},...(event.context?[observationMessage(event.context)]:[])]};
    void infer(turn);return;
   }

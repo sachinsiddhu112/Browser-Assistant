@@ -51,7 +51,7 @@ export const toolResult=z.object({id:z.string().min(1).max(160),status:z.enum(['
 export type ToolResult=z.infer<typeof toolResult>;
 export const clientEvent=z.discriminatedUnion('type',[
  z.object({type:z.literal('auth'),version:z.literal(CONVERSATION_VERSION),token:z.string().regex(/^[A-Za-z0-9_-]{43}$/)}).strict(),
- z.object({type:z.literal('turn'),id,text,context:observation.optional()}).strict(),
+ z.object({type:z.literal('turn'),id,text,context:observation.optional(),mode:z.literal('private_read').optional()}).strict(),
  z.object({type:z.literal('result'),id,result:toolResult}).strict(),
  z.object({type:z.literal('cancel'),id}).strict(),
  z.object({type:z.literal('reset')}).strict(),
