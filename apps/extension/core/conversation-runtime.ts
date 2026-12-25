@@ -4,9 +4,9 @@ import {PLANNER_ORIGIN} from './cloud-config';
 import {plannerHeaders} from './cloud-account';
 import {assertOriginAllowed} from './blocked-origins';
 import {ConversationRecovery,resumeRequest} from './conversation-recovery';
-import {LocalReasoner,localModelAvailable} from './conversation-local-model';
 import {LocalConversation} from './conversation-local';
-import {preparePrivateCloudRead} from './conversation-private-read';
+import {privateNavigationSurface} from './conversation-perception';
+import {privateCloudVisionEnabled,preparePrivateCloudRead} from './conversation-private-read';
 import {ConversationTask,isTaskResume} from './conversation-task';
 import {ConversationExecutor,type Review} from './conversation-executor';
 
@@ -96,11 +96,18 @@ function servePanel(port:Port,trusted:Promise<boolean>){
  let local:LocalConversation|undefined;
  let recovery:ConversationRecovery|undefined;
  let journal:ConversationTask|undefined;
- const localReasoner=new LocalReasoner();let localModelMode=false;
- let current:{id:string;controller:AbortController;toolRunning:boolean;local?:boolean;privateRead?:boolean;privateVerify?:()=>Promise<void>;calls:number}|undefined;
+ let current:{id:string;controller:AbortController;toolRunning:boolean;local?:boolean;privateRead?:boolean;privateTask?:boolean;privateVerify?:()=>Promise<void>;calls:number}|undefined;
  let pending:{review:Review;resolve:(allow:boolean)=>void}|undefined;
- let lostHistory=false,hasHistory=false,settling=false,starting=0;
+ let lostHistory=false,hasHistory=false,settling=false,starting=0,recoveredContext:string|undefined;
  let queued:Extract<PanelInput,{type:'turn'}>|undefined,queueTimer:ReturnType<typeof setTimeout>|undefined;
+ const publicStateSchema=z.object({tab:z.number().int().nonnegative().optional(),previous:z.array(z.object({tab:z.number().int().nonnegative(),from:z.string().url().max(2000),to:z.string().url().max(2000)})).max(12),time:z.number()});
+ const stateKey=()=> 'assistant.conversation.public-state.'+windowId;
+ async function savePublicState(){
+  try{if(await executor?.isPrivateTask?.()){await browser.storage.session.remove(stateKey());return}
+   const state=executor?.publicCheckpoint?.();if(state)await browser.storage.session.set({[stateKey()]:publicStateSchema.parse({...state,time:Date.now()})})
+  }catch{/* State recovery is best-effort and never grants authorization. */}
+ }
+ async function clearPublicState(){try{await browser.storage.session.remove(stateKey())}catch{}}
  const emit=(event:PanelEvent)=>{if(!closed)try{port.postMessage(event)}catch{close()}};
  function finish(){
   if(pending){const old=pending;pending=undefined;old.resolve(false);emit({type:'review_closed'})}
@@ -133,10 +140,12 @@ function servePanel(port:Port,trusted:Promise<boolean>){
    if(turn.privateRead){turn.controller.abort();finish();connection.close();emit({type:'error',id:turn.id,message:'Private page analysis cannot operate browser tools.'});return}
    if(turn.toolRunning){turn.controller.abort();finish();connection.close();emit({type:'error',id:turn.id,message:'Unexpected parallel browser operations. Check any changes before retrying.'});return}
    turn.toolRunning=true;settling=true;emit({type:'segment',id:turn.id});emit({type:'state',message:'Browser operation: '+event.call.name});
-   void (async()=>{const tab=await executor!.chosenTab().catch(()=>undefined);await recovery?.markTool(turn.id,event.call,tab);const allowed=await journal?.before(event.call,tab);turn.controller.signal.throwIfAborted();if(allowed===false)return {id:event.call.id,status:'blocked' as const,observation:{text:'This operation was already verified in the prior execution. Inspect the current state and continue remaining work without repeating it.'}};return executor!.execute(event.call,turn.controller.signal)})().then(async result=>{
+   void (async()=>{const tab=await executor!.chosenTab().catch(()=>undefined);if(!turn.privateTask&&await executor!.isPrivateTask?.()){turn.privateTask=true;await journal?.clear();await recovery?.clear()}if(!turn.privateTask)await recovery?.markTool(turn.id,event.call,tab);const allowed=turn.privateTask?true:await journal?.before(event.call,tab);turn.controller.signal.throwIfAborted();if(allowed===false)return {id:event.call.id,status:'blocked' as const,observation:{text:'This operation was already verified in the prior execution. Inspect the current state and continue remaining work without repeating it.'}};return executor!.execute(event.call,turn.controller.signal)})().then(async result=>{
     if(current!==turn||turn.controller.signal.aborted)return;
-    await journal?.after(event.call,result,await executor!.chosenTab().catch(()=>undefined));
+    if(result.observation.private){turn.privateTask=true;await journal?.clear();await recovery?.clear();await clearPublicState()}
+    else if(!turn.privateTask){await journal?.after(event.call,result,await executor!.chosenTab().catch(()=>undefined));if(result.status==='ok')await savePublicState()}
     await assertOriginAllowed(PLANNER_ORIGIN);
+    if(result.observation.private)await executor!.verifyPrivateEvidence(turn.controller.signal);
     if(current!==turn||turn.controller.signal.aborted)return;
     turn.toolRunning=false;
     connection.send({type:'result',id:turn.id,result});
@@ -150,13 +159,13 @@ function servePanel(port:Port,trusted:Promise<boolean>){
     settling=true;void (async()=>{try{await turn.privateVerify?.();if(current===turn){finish();emit(event)}}catch{if(current===turn){finish();emit({type:'error',id:turn.id,message:'Private page access changed before the answer was delivered.'})}}finally{settling=false}})();return
    }
    if(turn.toolRunning){turn.controller.abort();finish();connection.close();lostHistory=true;emit({type:'error',id:turn.id,message:'Completion arrived before the browser operation settled. Check the page.'});return}
-   hasHistory=true;settling=true;void (async()=>{await recovery?.clear();let text=event.text;if(journal?.hasPendingPlan(true)&&!journal.verifiedCompletion()){await journal.interrupted('UNFINISHED_OBJECTIVES',turn.calls);text+='\n\n'+journal.summary()}else await journal?.clear();if(current===turn){finish();emit({...event,text})}settling=false})();return
+   hasHistory=true;settling=true;void (async()=>{await recovery?.clear();let text=event.text;if(!event.completedPlan&&journal?.hasPendingPlan(true)&&!journal.verifiedCompletion()){await journal.interrupted('UNFINISHED_OBJECTIVES',turn.calls);text+='\n\n'+journal.summary()}else await journal?.clear();if(current===turn){finish();emit({...event,text})}settling=false})();return
   }
   if(event.type==='partial'){
    if(turn.privateRead){turn.controller.abort();finish();emit({type:'done',id:turn.id,text:'Private page analysis could not finish ('+event.reason+'). No browser operation was dispatched.'+(event.resetAt?' Quota resets at '+new Date(event.resetAt).toLocaleString()+'.':'')});return}
    turn.controller.abort();
    finish();hasHistory=true;settling=true;
-   void (async()=>{await journal?.interrupted(event.reason,event.calls);const verified=journal?.verifiedCompletion();const summary=(verified??journal?.summary()??'Task interrupted.')+(event.resetAt?'\nCloud quota resets at '+new Date(event.resetAt).toLocaleString()+'.':'');if(verified)await journal?.clear();settling=false;emit({type:'done',id:turn.id,text:summary})})();
+   void (async()=>{await journal?.interrupted(event.reason,event.calls);const verified=event.summary?undefined:journal?.verifiedCompletion();const summary=(verified??(event.summary?'Task partially completed ('+event.reason+'). '+event.calls+'/50 cloud calls used.\n\n'+event.summary:undefined)??journal?.summary()??('Task interrupted ('+event.reason+'). '+event.calls+'/50 cloud calls used.'))+(event.resetAt?'\nCloud quota resets at '+new Date(event.resetAt).toLocaleString()+'.':'');if(verified)await journal?.clear();settling=false;emit({type:'done',id:turn.id,text:summary})})();
    return;
   }
   if(event.type==='error'||event.type==='cancelled'){turn.controller.abort();finish();if(event.type==='error'&&turn.calls>0&&!turn.privateRead){void journal?.interrupted('PROVIDER_UNAVAILABLE',turn.calls)}}
@@ -185,7 +194,7 @@ function servePanel(port:Port,trusted:Promise<boolean>){
     if(window.incognito||windows.has(event.windowId))throw new Error('Conversation already open or unavailable in this window.');
     windowId=event.windowId;windows.add(windowId);
     executor=new ConversationExecutor(windowId,approve);local=new LocalConversation(windowId,approve,id=>executor!.selectLocalTab(id));recovery=new ConversationRecovery(windowId);journal=new ConversationTask(windowId);
-    const prior=await journal.load();if(prior&&!prior.reason)await journal.interrupted('CONNECTION_INTERRUPTED',prior.calls);
+    const prior=await journal.load();try{const saved=publicStateSchema.safeParse((await browser.storage.session.get(stateKey()))[stateKey()]);if(saved.success&&Date.now()-saved.data.time<30*60_000)await executor.restorePublicCheckpoint?.(saved.data)}catch{}if(prior?.tab!==undefined)executor.selectLocalTab(prior.tab);if(prior&&!prior.reason)await journal.interrupted('CONNECTION_INTERRUPTED',prior.calls);
     lostHistory=!!event.interrupted||!!await recovery.load();
     emit({type:'state',message:lostHistory?'Conversation context interrupted. Say continue to resume a safely recoverable task, or start a new chat after checking browser changes.':'Ready'});
    }).catch(()=>{emit({type:'init_error',message:'Conversation could not start in this window. Close other assistant panels and reconnect.'});close();port.disconnect()});
@@ -198,7 +207,7 @@ function servePanel(port:Port,trusted:Promise<boolean>){
   if(event.type==='current_tab'&&!current){executor.resetTarget();emit({type:'state',message:'Current tab selected for the next turn'});return}
   if(event.type==='reset'&&settling){emit({type:'state',message:'A cancelled operation is still settling. Please wait before resetting.'});return}
   if(event.type==='reset'&&!current&&!settling){
-   void recovery?.clear();void journal?.clear();executor.resetConversation();local?.reset();localReasoner.reset();localModelMode=false;lostHistory=false;hasHistory=false;connection.close();emit({type:'reset'});return;
+   void recovery?.clear();void journal?.clear();void clearPublicState();executor.resetConversation();local?.reset();lostHistory=false;hasHistory=false;connection.close();emit({type:'reset'});return;
   }
   if(event.type==='cancel'&&queued){const old=queued;queued=undefined;clearTimeout(queueTimer);emit({type:'cancelled',id:old.id});return}
   if(event.type==='cancel'&&current){
@@ -227,10 +236,10 @@ function servePanel(port:Port,trusted:Promise<boolean>){
   if(lostHistory&&!resumeRequest(event.text)&&!isTaskResume(event.text)){
    // Explicit fresh public objective supersedes interrupted work. No old
    // mutations are replayed; the next turn observes the live task tab.
-   if(!/^(?:(?:no|ok(?:ay)?|yes|please|now|actually|i mean)[, ]+)*(?:open|search|do (?:a )?google search|go to|navigate|visit|find)\b/i.test(event.text.trim())){emit({type:'error',id:event.id,message:'Conversation context was lost. State a new objective or say continue to recover the previous task.'});return}
-   lostHistory=false;hasHistory=false;connection.close();
+   if(!/^(?:(?:no|ok(?:ay)?|yes|please|now|actually|i mean)[, ]+)*(?:open|search|do (?:a )?google search|go|navigate|visit|find|play|pause|return|read|show|check)\b/i.test(event.text.trim())){emit({type:'error',id:event.id,message:'Conversation context was lost. State a new objective or say continue to recover the previous task.'});return}
+   recoveredContext=journal?.context();lostHistory=false;hasHistory=false;connection.close();
   }
-  const turn:{id:string;controller:AbortController;toolRunning:boolean;local:boolean;privateRead?:boolean;privateVerify?:()=>Promise<void>;calls:number}={id:event.id,controller:new AbortController(),toolRunning:false,local:false,calls:0};
+  const turn:{id:string;controller:AbortController;toolRunning:boolean;local:boolean;privateRead?:boolean;privateTask?:boolean;privateVerify?:()=>Promise<void>;calls:number}={id:event.id,controller:new AbortController(),toolRunning:false,local:false,calls:0};
   current=turn;starting++;
   emit({type:'state',message:'Connecting and reading permitted browser context…'});
   void (async()=>{
@@ -260,7 +269,10 @@ function servePanel(port:Port,trusted:Promise<boolean>){
     if(resumed&&!resumed.blocked&&resumed.tab!==undefined)executor!.selectLocalTab(resumed.tab);
     const tabId=await executor!.chosenTab().catch(()=>undefined);
     turn.controller.signal.throwIfAborted();
-    if(!resumed&&windowId!==undefined){
+    let navigationPrivate=false;
+    if(tabId!==undefined)try{const url=(await browser.tabs.get(tabId)).url;navigationPrivate=!!url&&privateNavigationSurface(url)}catch{}
+    if(navigationPrivate){turn.privateTask=true;await journal?.clear();await recovery?.clear();await clearPublicState()}
+    if(!resumed&&windowId!==undefined&&!navigationPrivate){
      const privateRead=await preparePrivateCloudRead(goal,tabId,windowId,turn.controller.signal);
      if(privateRead){
       turn.controller.signal.throwIfAborted();
@@ -275,7 +287,8 @@ function servePanel(port:Port,trusted:Promise<boolean>){
       return;
      }
     }
-    if(await local!.handles(goal,tabId)){
+    if(navigationPrivate&&/\b(?:read|unread|summari[sz]e|tell|which|what|check)\b/i.test(goal)&&!await privateCloudVisionEnabled()&&!/\b(?:open|go to|navigate|switch)\b/i.test(goal))throw Error('Enable private-page cloud vision in Website access to read this page.');
+    if(!navigationPrivate&&await local!.handles(goal,tabId)){
      turn.controller.signal.throwIfAborted();await recovery?.markPending(turn.id,'private');turn.local=true;turn.toolRunning=true;settling=true;
      emit({type:'state',message:'Working locally…'});
      try{
@@ -285,29 +298,15 @@ function servePanel(port:Port,trusted:Promise<boolean>){
      }finally{settling=false}
      return;
     }
-    // Fall back only before this turn is sent. Once a cloud turn can have
-    // dispatched a browser operation, no alternate model replays its goal.
-    await recovery?.markPending(turn.id);
-    if(!resumed)await journal?.start(turn.id,goal);
-    if(!localModelMode)try{await connection.connect()}catch(error){
-     turn.controller.signal.throwIfAborted();
-     if(!await localModelAvailable()||hasHistory)throw error;
-     localModelMode=true;
-    }
-    if(localModelMode){
-     turn.local=true;turn.toolRunning=true;settling=true;
-     emit({type:'state',message:'Thinking with the on-device model…'});
-     try{
-      const context=await executor!.initialObservation();
-      const answer=await localReasoner.run(goal,context,async(call,signal)=>{const tab=await executor!.chosenTab().catch(()=>undefined);await recovery?.markTool(turn.id,call,tab);const allowed=await journal?.before(call,tab);if(allowed===false)return {id:call.id,status:'blocked' as const,observation:{text:'Already verified in prior execution. Continue remaining work.'}};const result=await executor!.execute(call,signal);await journal?.after(call,result,await executor!.chosenTab().catch(()=>undefined));return result},turn.controller.signal);
-      turn.controller.signal.throwIfAborted();
-      if(current===turn){await recovery?.clear();if(/step budget|could not be verified/i.test(answer))await journal?.interrupted('LOCAL_EXECUTION_INTERRUPTED',0);else await journal?.clear();finish();emit({type:'done',id:event.id,text:answer})}
-     }finally{settling=false}
-     return;
-    }
+    // The only reasoning provider is the authenticated backend. Local browser
+    // operations are deterministic and never fall back to an on-device model.
+    if(!turn.privateTask){await recovery?.markPending(turn.id);if(!resumed)await journal?.start(turn.id,goal)}
+    await connection.connect();
     turn.controller.signal.throwIfAborted();
     let context=await executor!.initialObservation();
-    if(resumed&&!resumed.blocked)context={text:(resumed.context+'\nFresh observation:\n'+(context?.text??'Unavailable')).slice(0,36000),...(context?.image?{image:context.image}:{})};
+    if(context?.private){turn.privateTask=true;await journal?.clear();await recovery?.clear();await clearPublicState();await executor!.verifyPrivateEvidence(turn.controller.signal)}
+    if(recoveredContext&&!context?.private){context={text:(recoveredContext+'\nFresh observation:\n'+(context?.text??'Unavailable')).slice(0,36000),...(context?.image?{image:context.image}:{})};recoveredContext=undefined}
+    if(resumed&&!resumed.blocked&&!context?.private)context={text:(resumed.context+'\nFresh observation:\n'+(context?.text??'Unavailable')).slice(0,36000),...(context?.image?{image:context.image}:{})};
     turn.controller.signal.throwIfAborted();
     if(current!==turn)return;
     await assertOriginAllowed(PLANNER_ORIGIN);

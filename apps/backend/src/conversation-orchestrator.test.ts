@@ -1,0 +1,35 @@
+import {test} from 'node:test';
+import * as assert from 'node:assert/strict';
+import {TaskOrchestrator} from './conversation-orchestrator';
+import type {ToolCall,ToolResult} from './conversation.generated';
+const result=(id:string,status:ToolResult['status']='ok'):ToolResult=>({id,status,observation:{text:'fixture evidence'}});
+test('an early model final cannot finish a multi-item task, with unique evidence and accumulated results',()=>{
+ const plan=new TaskOrchestrator();
+ plan.record({id:'plan',name:'task_plan',args:{remaining:['Read price A','Read price B']}},result('plan'));
+ assert.match(plan.continuation()!,/Read price A.*Read price B/);
+ const readA={id:'a',name:'read_section',args:{heading:'Price'}} as ToolCall;
+ plan.record(readA,result('a'));
+ const progress={id:'pa',name:'task_progress',args:{objective:'Read price A',evidence:['a'],result:'A costs $15',status:'completed'}} as ToolCall;
+ assert.equal(plan.validate(progress),undefined);plan.complete(progress);
+ assert.equal(plan.pending.length,1);
+ const invalid={...progress,args:{objective:'Read price B',evidence:['a'],result:'B costs $15',status:'completed'}};
+ assert.match(plan.validate(invalid)!,/fresh evidence/);
+ assert.match(plan.continuation()!,/Read price B/);
+ assert.match(plan.summary()!,/A costs \$15/);
+ plan.record({...readA,id:'b'},result('b'));
+ const valid={...invalid,args:{objective:'Read price B',evidence:['b'],result:'B costs $20',status:'completed'}};
+ assert.equal(plan.validate(valid),undefined);plan.complete(valid);
+ assert.equal(plan.pending.length,0);assert.equal(plan.continuation(),undefined);
+ assert.match(plan.summary()!,/B costs \$20/);
+});
+test('blocked result cannot silently become completed or erase another pending objective',()=>{
+ const plan=new TaskOrchestrator();
+ plan.record({id:'p',name:'task_plan',args:{remaining:['A','B']}},result('p'));
+ plan.record({id:'op',name:'click',args:{ref:'a',snapshot:'b'}},result('op','blocked'));
+ const call={id:'progress',name:'task_progress',args:{objective:'A',evidence:['op'],result:'Access denied',status:'completed'}} as ToolCall;
+ assert.match(plan.validate(call)!,/successful evidence/);
+ const blocked={...call,args:{...(call.args as object),status:'blocked'}};
+ assert.equal(plan.validate(blocked),undefined);plan.complete(blocked);
+ plan.record({id:'p2',name:'task_plan',args:{remaining:[]}},result('p2'));
+ assert.equal(plan.pending[0].label,'B');assert.equal(plan.blocked[0].label,'A');
+});

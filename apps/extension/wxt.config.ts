@@ -18,5 +18,5 @@ export default defineConfig({
  vite:()=>({define:{__ASSISTANT_BUILD_COMMIT__:JSON.stringify(checkedBuildCommit()??null)}}),
  modules:['@wxt-dev/module-react'],
  // Restore with the character UI: web_accessible_resources: [{resources:['companion-editor.html'],matches:['https://*/*','http://*/*']}]
- manifest:{version:'0.13.1',minimum_chrome_version:'116',content_security_policy:{extension_pages:"script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"},name:'Browser Assistant',description:'User-controlled browser assistant',permissions:['activeTab','scripting','storage','sidePanel','identity','debugger'],host_permissions:['https://www.youtube.com/*','https://www.google.com/*',PLANNER_HOST],optional_host_permissions:['https://*/*'],action:{default_title:'Open Browser Assistant'}}
+ manifest:{version:'0.14.0',minimum_chrome_version:'116',content_security_policy:{extension_pages:"script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"},name:'Browser Assistant',description:'User-controlled browser assistant',permissions:['activeTab','scripting','storage','sidePanel','identity','debugger'],host_permissions:['https://www.youtube.com/*','https://www.google.com/*',PLANNER_HOST],optional_host_permissions:['https://*/*'],action:{default_title:'Open Browser Assistant'}}
 });

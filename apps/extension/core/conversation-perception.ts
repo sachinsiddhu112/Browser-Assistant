@@ -6,9 +6,9 @@ import {maskCloudText} from './cloud-client';
 export const PAGE_CONTEXT_KEY='assistant.conversationPageContext';
 export const VISION_CONTEXT_KEY='assistant.conversationVisionContext';
 type Rect={x:number;y:number;width:number;height:number};
-export type PageElement={ref:string;name:string;role:string;rect:Rect;editable:boolean;destination?:string;href?:string;formDestination?:string;fingerprint:string;navigation?:boolean;searchField?:boolean;searchSubmit?:boolean};
+export type PageElement={ref:string;name:string;role:string;rect:Rect;editable:boolean;destination?:string;href?:string;formDestination?:string;fingerprint:string;navigation?:boolean;searchField?:boolean;searchSubmit?:boolean;disclosure?:boolean};
 type Snapshot={revision:number;url:string;title:string;body:string;viewport:{width:number;height:number;scrollX:number;scrollY:number};elements:PageElement[];sensitive:boolean;focused?:string};
-type Command={type:'read'}|{type:'click'|'type';element:PageElement;text?:string}|{type:'scroll';direction:'up'|'down';pixels:number}|{type:'press';key:string;focus?:PageElement};
+type Command={type:'read'}|{type:'click'|'type'|'verify_type';element:PageElement;text?:string}|{type:'scroll';direction:'up'|'down';pixels:number}|{type:'press';key:string;focus?:PageElement};
 type DocResult={snapshot:Snapshot;dispatched?:boolean;verified?:boolean;reason?:string};
 
 // This function is serialized by chrome.scripting. All state is in the isolated
@@ -48,11 +48,12 @@ export function inspectDocument(command:Command):DocResult{
 
   let ref=state.ids.get(el);
   if(!ref){ref='e'+(++state.counter);state.ids.set(el,ref)}
+  const disclosure=el.hasAttribute('aria-expanded')||el.hasAttribute('aria-controls')&&['tab','combobox','button'].includes(role);
   const fingerprint=JSON.stringify([tag,role,name,destination,el instanceof HTMLAnchorElement?el.href:undefined,el.getAttribute('type'),el.getAttribute('disabled'),el.getAttribute('aria-disabled'),el.getAttribute('readonly'),el.getAttribute('aria-expanded'),el.getAttribute('aria-checked'),el.getAttribute('aria-pressed'),searchField,searchSubmit,el instanceof HTMLInputElement?el.checked:undefined,(el instanceof HTMLButtonElement||el instanceof HTMLInputElement)?el.formAction:undefined,(el instanceof HTMLButtonElement||el instanceof HTMLInputElement)?el.form?.action:undefined]);
-  return {ref,name,role,searchField,searchSubmit,rect:{x:Math.round(bounds.x),y:Math.round(bounds.y),width:Math.round(bounds.width),height:Math.round(bounds.height)},editable,navigation:!!el.closest('nav,[role=navigation]'),destination,href:el instanceof HTMLAnchorElement?el.href:undefined,formDestination,fingerprint};
+  return {ref,name,role,searchField,searchSubmit,disclosure,rect:{x:Math.round(bounds.x),y:Math.round(bounds.y),width:Math.round(bounds.width),height:Math.round(bounds.height)},editable,navigation:!!el.closest('nav,[role=navigation]'),destination,href:el instanceof HTMLAnchorElement?el.href:undefined,formDestination,fingerprint};
  };
  let dispatched=false,verified=false,reason:string|undefined;
- if(command.type==='click'||command.type==='type'||command.type==='press'){
+ if(command.type==='click'||command.type==='type'||command.type==='verify_type'||command.type==='press'){
   const expected=command.type==='press'?command.focus:command.element;
   const el=expected?state.nodes.get(expected.ref):undefined;
   const fresh=el?describe(el):undefined;
@@ -73,6 +74,8 @@ export function inspectDocument(command:Command):DocResult{
     // uses the full href internally (see destination validation in executor).
     dispatched=true;el.click();reason='Click dispatched; verify its effect.';
    }
+  }else if(command.type==='verify_type'){
+   verified=fresh.editable&&(el instanceof HTMLInputElement||el instanceof HTMLTextAreaElement?el.value:el instanceof HTMLElement&&el.isContentEditable?el.textContent:undefined)===command.text;
   }else if(!fresh.editable||!(el instanceof HTMLElement))reason='Target is not an editable field.';
   else{
    const value=command.text??'';
@@ -167,7 +170,7 @@ export async function captureContext(snapshot:PageSnapshot,region?:Rect):Promise
   // Chrome's debugger banner can change viewport geometry on attach. Bind
   // the image to the post-attach DOM, retaining the same task snapshot ID.
   const attachedSnapshot=await readSnapshot(snapshot.tabId);
-  if(attachedSnapshot.documentId!==snapshot.documentId||attachedSnapshot.url!==snapshot.url||attachedSnapshot.body!==snapshot.body)return {text:base.text+'\nCapture discarded because the page changed during debugger attachment.'};
+  if(attachedSnapshot.documentId!==snapshot.documentId||attachedSnapshot.url!==snapshot.url)return {text:base.text+'\nCapture discarded because the page changed during debugger attachment.'};
   Object.assign(snapshot,attachedSnapshot,{id:snapshot.id});
   base=describeSnapshot(snapshot);
   if(region&&(region.x+region.width>snapshot.viewport.width||region.y+region.height>snapshot.viewport.height))return {text:base.text+'\nRequested region is outside the viewport.'};
@@ -184,9 +187,9 @@ export async function captureContext(snapshot:PageSnapshot,region?:Rect):Promise
     treeText=JSON.stringify((tree.nodes??[]).filter(n=>!n.ignored).slice(0,120).map(n=>({role:String(n.role?.value??'').slice(0,80),name:String(n.name?.value??'').slice(0,180)}))).slice(0,5000);
    }catch{/* DOM and screenshot remain useful. */}
    const after=await readSnapshot(snapshot.tabId),latest=await browser.storage.local.get(VISION_CONTEXT_KEY);
-   if(latest[VISION_CONTEXT_KEY]!==true||after.documentId!==snapshot.documentId||after.url!==snapshot.url||after.body!==snapshot.body)
+   if(latest[VISION_CONTEXT_KEY]!==true||after.documentId!==snapshot.documentId||after.url!==snapshot.url)
     return {text:base.text+'\nCapture discarded because the page or permission changed.'};
-   if(sameVisiblePage(snapshot,after)){ax=treeText;break}
+   if(sameVisiblePage(snapshot,after)){ax=treeText;Object.assign(snapshot,after,{id:snapshot.id});base=describeSnapshot(snapshot);break}
    // Retry once against fresh DOM/geometry, not stale coordinates.
    if(attempt===1)return {text:base.text+'\nCapture discarded because viewport or element geometry did not settle.'};
    Object.assign(snapshot,after,{id:snapshot.id});base=describeSnapshot(snapshot);result=undefined;

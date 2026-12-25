@@ -1,5 +1,5 @@
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
-import {privateReadIntent,preparePrivateCloudRead,PRIVATE_CLOUD_VISION_KEY,readPrivateView} from './conversation-private-read';
+import {privateReadIntent,privateTaskIntent,preparePrivateCloudRead,PRIVATE_CLOUD_VISION_KEY,readPrivateView} from './conversation-private-read';
 import {captureNotificationRows} from './conversation-notifications';
 import {PAGE_CONTEXT_KEY,VISION_CONTEXT_KEY} from './conversation-perception';
 import {assertSiteAccess} from './page-access';
@@ -33,6 +33,12 @@ beforeEach(()=>{
 });
 afterEach(()=>vi.unstubAllGlobals());
 describe('explicit private-page cloud reads',()=>{
+ it('does not treat a navigation-only command or navigation to a different section as permission to capture the old feed',()=>{
+  expect(privateTaskIntent('Open X and go to notifications',url)).toBe(false);
+  expect(privateTaskIntent('Go to chats and tell me unread messages',url)).toBe(false);
+  expect(privateTaskIntent('Go to chats and tell me unread messages','https://social.example/messages')).toBe(true);
+  expect(privateTaskIntent('Open Boardy chat thread','https://social.example/messages')).toBe(true);
+ });
  it('scopes the new permission to read-only private content, not payment, credentials, login, or mutation',()=>{
   expect(privateReadIntent('Read my notifications',url)).toBe(true);
   expect(privateReadIntent('Tell me what the unread messages are about','https://social.example/messages')).toBe(true);
