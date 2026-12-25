@@ -7,14 +7,14 @@ const negation=/\b(?:do not|don't|never|instead of|without clicking)\b/i;
 const tabContext=/\b(?:in|on)\s+(?:a|the|another)\s+(?:new|fresh|separate|background)\b[^.;]{0,70}\btab\b/i;
 export const hasNavigationIntent=(goal:string)=>(explicit.test(goal)||tabContext.test(goal))&&!negation.test(goal);
 const searchIntent=(goal:string)=>/\b(?:search|find|look up|look for)\b/i.test(goal)&&!negation.test(goal);
-const words=(s:string)=>normalized(s).split(" ").filter(w=>w.length>2&&!["the","for","and","open","official","result","website","page","new","tab","background","documentation","docs","search","google","youtube","using","with"].includes(w));
+const words=(s:string)=>normalized(s).split(" ").filter(w=>w.length>2&&!["the","for","and","open","official","result","website","page","new","tab","background","documentation","docs","search","google","youtube","using","with","repositories","repos"].includes(w));
 export function namedSearchProvider(goal:string){
  const match=/\b(?:google search|search (?:on |in )?google|search using google)\b/i.test(goal);
  const youtube=/\b(?:youtube search|search (?:on |in )?youtube|search using youtube)\b/i.test(goal);
  return match&&!youtube?"google":youtube&&!match?"youtube":undefined;
 }
 export function matchesExplicitSearchQuery(goal:string,query:string){
- const subject=/\bsearch(?:\s+(?:google|youtube|on google|on youtube|using google|using youtube))?\s+for\s+(.+?)(?:\s+and\s+|\s+then\s+|[.!?]$|$)/i.exec(goal)?.[1];
+ const subject=/\bsearch(?:\s+(?:google|youtube|on google|on youtube|using google|using youtube))?\s+for\s+(.+?)(?:\s+and\s+|\s+then\s+|[,;]|[.!?]$|$)/i.exec(goal)?.[1];
  if(!subject)return true;
  const terms=words(subject),actual=normalized(query).split(' ');
  return !terms.length||terms.every(word=>actual.includes(word));

@@ -98,5 +98,8 @@ it('does not reuse the former search query after an explicit corrected query',as
  const {matchesExplicitSearchQuery}=await import('./conversation-authorization');
  expect(matchesExplicitSearchQuery('No, do Google search for agents-kart','chai aur code')).toBe(false);
  expect(matchesExplicitSearchQuery('Search for NestJS documentation and open official docs','NestJS documentation')).toBe(true);
+ expect(matchesExplicitSearchQuery('Open Google in a new tab, search for NestJS documentation, list the first three results, and open the second result.','NestJS documentation')).toBe(true);
+ expect(matchesExplicitSearchQuery('Open a new tab, search for React official documentation, open the official website, find the section about useEffect, and summarize it in five points.','React official documentation')).toBe(true);
+ expect(matchesExplicitSearchQuery('Open GitHub in a new tab, search for NestJS repositories, identify three repositories with the most stars among the results','NestJS')).toBe(true);
  expect(automaticallyNavigate('Search Google for agents-kart','https://www.google.com/search?q=agents-kart','navigate',false)).toBe(true);
 });
