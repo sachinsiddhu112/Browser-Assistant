@@ -66,3 +66,37 @@ it('withholds private navigation body and non-navigation controls',()=>{
  ]} satisfies PageSnapshot;
  const text=describeSnapshot(snap).text;expect(text).toContain('Home');expect(text).not.toContain('PRIVATE MESSAGE');expect(text).not.toContain('PRIVATE SECRET');expect(text).not.toContain('Alice');
 });
+
+it('does not request approvals for a verified search field or a relevant observed cross-origin search result',async()=>{
+ const {automaticallySearchInput,namedSearchProvider}=await import('./conversation-authorization');
+ const field={role:'searchbox',name:'Search',editable:true,searchField:true};
+ expect(automaticallySearchInput('Search YouTube for chai aur code',field,'chai aur code')).toBe(true);
+ expect(automaticallySearchInput('Search YouTube for chai aur code',field,'upgrad')).toBe(false);
+ expect(automaticallySearchInput('Search for example',{...field,searchField:false},'example')).toBe(false);
+ expect(automaticallyClick('Search NestJS documentation and open official documentation',{name:'Documentation | NestJS',role:'link',href:'https://docs.nestjs.com/'},'https://www.google.com/search?q=nestjs')).toBe(true);
+ expect(automaticallyClick('Open NestJS documentation',{name:'Delete account',role:'link',href:'https://docs.nestjs.com/delete'},'https://www.google.com/search?q=nestjs')).toBe(false);
+ expect(namedSearchProvider('No, do google search instead')).toBe('google');
+});
+it('can finalize a verified simple navigation without an extra provider call',async()=>{
+ const store:Record<string,unknown>={};
+ vi.stubGlobal('browser',{storage:{session:{get:async(key:string)=>({[key]:store[key]}),set:async(data:Record<string,unknown>)=>Object.assign(store,data),remove:async(key:string)=>delete store[key]}},tabs:{get:async()=>({windowId:1,active:false,incognito:false,url:'https://docs.nestjs.com/'})}});
+ const task=new ConversationTask(1);await task.start(crypto.randomUUID(),'Okay now open official docs');
+ const call={id:'click',name:'click' as const,args:{ref:'e1',snapshot:'s'}};
+ await task.before(call,5);await task.after(call,{id:call.id,status:'ok',observation:{text:'Link destination verified. {"url":"https://docs.nestjs.com/","title":"NestJS Documentation"}'}},5);
+ await task.interrupted('GLOBAL_LIMIT_REACHED',5);
+ expect(task.verifiedCompletion()).toContain('docs.nestjs.com');
+ expect(task.summary()).not.toContain('Say "continue"');
+});
+it('keeps a compound playback goal incomplete when only navigation was verified',async()=>{
+ const task=new ConversationTask(1);await task.start(crypto.randomUUID(),'Open YouTube and play the latest video');
+ const call={id:'open',name:'navigate' as const,args:{url:'https://www.youtube.com/'}};
+ await task.before(call,5);await task.after(call,{id:call.id,status:'ok',observation:{text:'Destination loaded.'}},5);
+ await task.interrupted('GLOBAL_LIMIT_REACHED',5);
+ expect(task.verifiedCompletion()).toBeUndefined();
+});
+it('does not reuse the former search query after an explicit corrected query',async()=>{
+ const {matchesExplicitSearchQuery}=await import('./conversation-authorization');
+ expect(matchesExplicitSearchQuery('No, do Google search for agents-kart','chai aur code')).toBe(false);
+ expect(matchesExplicitSearchQuery('Search for NestJS documentation and open official docs','NestJS documentation')).toBe(true);
+ expect(automaticallyNavigate('Search Google for agents-kart','https://www.google.com/search?q=agents-kart','navigate',false)).toBe(true);
+});

@@ -27,6 +27,8 @@ export async function boundScript<T,A extends unknown[]>(snapshot:PageSnapshot,f
 export class ConversationCollections{
  private records=new Map<string,Collection>();
  reset(){this.records.clear()}
+ isLatest(id:string){return this.records.get(id)?.kind==='youtube_latest'}
+ isVideo(id:string){return this.records.get(id)?.kind==='youtube'}
  private store(bound:PageSnapshot,kind:Kind,items:Item[],extra:Partial<Collection>={},missingPositions?:number[],observedCount?:number):CollectionResult{
   const id=crypto.randomUUID();
   this.records.set(id,{id,bound,kind,items,created:Date.now(),...extra});

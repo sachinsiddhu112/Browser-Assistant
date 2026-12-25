@@ -98,14 +98,15 @@ function servePanel(port:Port,trusted:Promise<boolean>){
  const localReasoner=new LocalReasoner();let localModelMode=false;
  let current:{id:string;controller:AbortController;toolRunning:boolean;local?:boolean;calls:number}|undefined;
  let pending:{review:Review;resolve:(allow:boolean)=>void}|undefined;
- let lostHistory=false,hasHistory=false,settling=false;
+ let lostHistory=false,hasHistory=false,settling=false,starting=0;
+ let queued:Extract<PanelInput,{type:'turn'}>|undefined,queueTimer:ReturnType<typeof setTimeout>|undefined;
  const emit=(event:PanelEvent)=>{if(!closed)try{port.postMessage(event)}catch{close()}};
  function finish(){
   if(pending){const old=pending;pending=undefined;old.resolve(false);emit({type:'review_closed'})}
   current=undefined;
  }
  function close(){
-  if(closed)return;closed=true;current?.controller.abort();finish();connection.close();
+  if(closed)return;closed=true;clearTimeout(queueTimer);queued=undefined;current?.controller.abort();finish();connection.close();
   if(windowId!==undefined)windows.delete(windowId);
  }
  function approve(review:Review,signal:AbortSignal){
@@ -144,12 +145,12 @@ function servePanel(port:Port,trusted:Promise<boolean>){
   }
   if(event.type==='done'){
    if(turn.toolRunning){turn.controller.abort();finish();connection.close();lostHistory=true;emit({type:'error',id:turn.id,message:'Completion arrived before the browser operation settled. Check the page.'});return}
-   hasHistory=true;settling=true;void (async()=>{await recovery?.clear();let text=event.text;if(journal?.hasPendingPlan()){await journal.interrupted('UNFINISHED_OBJECTIVES',turn.calls);text+='\n\n'+journal.summary()}else await journal?.clear();if(current===turn){finish();emit({...event,text})}settling=false})();return
+   hasHistory=true;settling=true;void (async()=>{await recovery?.clear();let text=event.text;if(journal?.hasPendingPlan(true)&&!journal.verifiedCompletion()){await journal.interrupted('UNFINISHED_OBJECTIVES',turn.calls);text+='\n\n'+journal.summary()}else await journal?.clear();if(current===turn){finish();emit({...event,text})}settling=false})();return
   }
   if(event.type==='partial'){
    turn.controller.abort();
    finish();hasHistory=true;settling=true;
-   void (async()=>{await journal?.interrupted(event.reason,event.calls);const summary=(journal?.summary()??'Task interrupted.')+(event.resetAt?'\nQuota resets at '+event.resetAt+'.':'');settling=false;emit({type:'done',id:turn.id,text:summary})})();
+   void (async()=>{await journal?.interrupted(event.reason,event.calls);const verified=journal?.verifiedCompletion();const summary=(verified??journal?.summary()??'Task interrupted.')+(event.resetAt?'\nCloud quota resets at '+new Date(event.resetAt).toLocaleString()+'.':'');if(verified)await journal?.clear();settling=false;emit({type:'done',id:turn.id,text:summary})})();
    return;
   }
   if(event.type==='error'||event.type==='cancelled'){turn.controller.abort();finish();if(event.type==='error'&&turn.calls>0){void journal?.interrupted('PROVIDER_UNAVAILABLE',turn.calls)}}
@@ -164,7 +165,7 @@ function servePanel(port:Port,trusted:Promise<boolean>){
   })();
  });
  port.onDisconnect.addListener(close);
- port.onMessage.addListener(raw=>{
+ function handle(raw:unknown){
   const parsed=panelInput.safeParse(raw);
   if(!parsed.success||closed)return;
   const event=parsed.data;
@@ -192,17 +193,38 @@ function servePanel(port:Port,trusted:Promise<boolean>){
   if(event.type==='reset'&&!current&&!settling){
    void recovery?.clear();void journal?.clear();executor.resetConversation();local?.reset();localReasoner.reset();localModelMode=false;lostHistory=false;hasHistory=false;connection.close();emit({type:'reset'});return;
   }
+  if(event.type==='cancel'&&queued){const old=queued;queued=undefined;clearTimeout(queueTimer);emit({type:'cancelled',id:old.id});return}
   if(event.type==='cancel'&&current){
    const old=current;old.controller.abort();void journal?.interrupted('CANCELLED',old.calls);
    if(old.toolRunning){if(!old.local){lostHistory=true;connection.close();}finish();emit({type:'cancelled',id:old.id});return}
    try{connection.send({type:'cancel',id:old.id})}catch{/* Connection may have been interrupted. */}
    finish();emit({type:'cancelled',id:old.id});return;
   }
-  if(event.type!=='turn'||current)return;
-  if(settling){emit({type:'error',id:event.id,message:'A cancelled operation is still settling. Check the page and wait before submitting another turn.'});return}
-  if(lostHistory&&!resumeRequest(event.text)&&!isTaskResume(event.text)){emit({type:'error',id:event.id,message:'Connection was interrupted and its conversation context was lost. Ask to resume the interrupted read, or start a new chat after verifying browser changes first.'});return}
+  if(event.type!=='turn')return;
+  if(current||settling||starting){
+   // A new turn supersedes the active task, but cannot race its dispatched
+   // operation or its journal writes. Only the newest queued request runs.
+   if(queued)emit({type:'cancelled',id:queued.id});
+   if(current)handle({type:'cancel'});
+   queued=event;emit({type:'state',message:'Previous task stopped; waiting for its browser operation to settle…'});
+   clearTimeout(queueTimer);
+   const deadline=Date.now()+90000;
+   const drain=()=>{
+    if(closed||queued!==event)return;
+    if(!current&&!settling&&!starting){queued=undefined;handle(event);return}
+    if(Date.now()>=deadline){queued=undefined;emit({type:'error',id:event.id,message:'The previous operation did not settle. Verify browser state before retrying.'});return}
+    queueTimer=setTimeout(drain,100);
+   };
+   queueTimer=setTimeout(drain,100);return;
+  }
+  if(lostHistory&&!resumeRequest(event.text)&&!isTaskResume(event.text)){
+   // Explicit fresh public objective supersedes interrupted work. No old
+   // mutations are replayed; the next turn observes the live task tab.
+   if(!/^(?:(?:no|ok(?:ay)?|yes|please|now|actually|i mean)[, ]+)*(?:open|search|do (?:a )?google search|go to|navigate|visit|find)\b/i.test(event.text.trim())){emit({type:'error',id:event.id,message:'Conversation context was lost. State a new objective or say continue to recover the previous task.'});return}
+   lostHistory=false;hasHistory=false;connection.close();
+  }
   const turn={id:event.id,controller:new AbortController(),toolRunning:false,local:false,calls:0};
-  current=turn;
+  current=turn;starting++;
   emit({type:'state',message:'Connecting and reading permitted browser context…'});
   void (async()=>{
    try{
@@ -273,7 +295,8 @@ function servePanel(port:Port,trusted:Promise<boolean>){
    }catch(error){
     if(current!==turn)return;
     finish();emit({type:'error',id:turn.id,message:error instanceof Error?error.message.slice(0,500):'Conversation unavailable.'});
-   }
+   }finally{starting--}
   })();
- });
+ }
+ port.onMessage.addListener(handle);
 }

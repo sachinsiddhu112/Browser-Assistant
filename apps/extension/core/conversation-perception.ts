@@ -6,7 +6,7 @@ import {maskCloudText} from './cloud-client';
 export const PAGE_CONTEXT_KEY='assistant.conversationPageContext';
 export const VISION_CONTEXT_KEY='assistant.conversationVisionContext';
 type Rect={x:number;y:number;width:number;height:number};
-export type PageElement={ref:string;name:string;role:string;rect:Rect;editable:boolean;destination?:string;href?:string;formDestination?:string;fingerprint:string;navigation?:boolean};
+export type PageElement={ref:string;name:string;role:string;rect:Rect;editable:boolean;destination?:string;href?:string;formDestination?:string;fingerprint:string;navigation?:boolean;searchField?:boolean;searchSubmit?:boolean};
 type Snapshot={revision:number;url:string;title:string;body:string;viewport:{width:number;height:number;scrollX:number;scrollY:number};elements:PageElement[];sensitive:boolean;focused?:string};
 type Command={type:'read'}|{type:'click'|'type';element:PageElement;text?:string}|{type:'scroll';direction:'up'|'down';pixels:number}|{type:'press';key:string;focus?:PageElement};
 type DocResult={snapshot:Snapshot;dispatched?:boolean;verified?:boolean;reason?:string};
@@ -41,10 +41,15 @@ export function inspectDocument(command:Command):DocResult{
   }
   const formControl=(el instanceof HTMLButtonElement||el instanceof HTMLInputElement)&&el.type==='submit'?el:undefined;
   const formDestination=formControl?.form?(formControl.hasAttribute('formaction')?formControl.formAction:formControl.form.action):undefined;
+  const searchName=(v:Element)=>v.getAttribute('role')==='searchbox'||(v instanceof HTMLInputElement&&v.type==='search')||/\bsearch\b/i.test([v.getAttribute('aria-label'),v.getAttribute('placeholder'),v.getAttribute('name')].join(' '));
+  const searchField=!!editable&&searchName(el)&&!sensitive;
+  const form=formControl?.form;
+  const searchSubmit=!!form&&form.method.toLowerCase()==='get'&&(!formControl?.hasAttribute('formmethod')||formControl.formMethod.toLowerCase()==='get')&&Array.from(form.querySelectorAll('input')).some(searchName)&&!Array.from(form.querySelectorAll('input')).some(f=>/password|email|file|tel/i.test(f.type))&&/\bsearch\b/i.test(name);
+
   let ref=state.ids.get(el);
   if(!ref){ref='e'+(++state.counter);state.ids.set(el,ref)}
-  const fingerprint=JSON.stringify([tag,role,name,destination,el instanceof HTMLAnchorElement?el.href:undefined,el.getAttribute('type'),el.getAttribute('disabled'),el.getAttribute('aria-disabled'),el.getAttribute('readonly'),el.getAttribute('aria-expanded'),el.getAttribute('aria-checked'),el.getAttribute('aria-pressed'),el instanceof HTMLInputElement?el.checked:undefined,(el instanceof HTMLButtonElement||el instanceof HTMLInputElement)?el.formAction:undefined,(el instanceof HTMLButtonElement||el instanceof HTMLInputElement)?el.form?.action:undefined]);
-  return {ref,name,role,rect:{x:Math.round(bounds.x),y:Math.round(bounds.y),width:Math.round(bounds.width),height:Math.round(bounds.height)},editable,navigation:!!el.closest('nav,[role=navigation]'),destination,href:el instanceof HTMLAnchorElement?el.href:undefined,formDestination,fingerprint};
+  const fingerprint=JSON.stringify([tag,role,name,destination,el instanceof HTMLAnchorElement?el.href:undefined,el.getAttribute('type'),el.getAttribute('disabled'),el.getAttribute('aria-disabled'),el.getAttribute('readonly'),el.getAttribute('aria-expanded'),el.getAttribute('aria-checked'),el.getAttribute('aria-pressed'),searchField,searchSubmit,el instanceof HTMLInputElement?el.checked:undefined,(el instanceof HTMLButtonElement||el instanceof HTMLInputElement)?el.formAction:undefined,(el instanceof HTMLButtonElement||el instanceof HTMLInputElement)?el.form?.action:undefined]);
+  return {ref,name,role,searchField,searchSubmit,rect:{x:Math.round(bounds.x),y:Math.round(bounds.y),width:Math.round(bounds.width),height:Math.round(bounds.height)},editable,navigation:!!el.closest('nav,[role=navigation]'),destination,href:el instanceof HTMLAnchorElement?el.href:undefined,formDestination,fingerprint};
  };
  let dispatched=false,verified=false,reason:string|undefined;
  if(command.type==='click'||command.type==='type'||command.type==='press'){
@@ -131,7 +136,7 @@ export function describeSnapshot(snapshot:PageSnapshot):Observation{
  const url=new URL(snapshot.url);
  const navigationOnly=privateNavigationSurface(snapshot.url);
  const projection={snapshot:snapshot.id,tab:snapshot.tabId,url:url.origin+maskCloudText(url.pathname).slice(0,800),title:navigationOnly?'Private navigation section':maskCloudText(snapshot.title).slice(0,300),revision:snapshot.revision,viewport:snapshot.viewport,focused:snapshot.focused,
-  elements:snapshot.elements.filter(element=>!navigationOnly||element.navigation&&['link','tab'].includes(element.role)).map(({fingerprint,href,formDestination,...element})=>({...element,role:element.role.slice(0,80),name:maskCloudText(element.name),destination:element.destination?.slice(0,600)})),body:navigationOnly?'Private content withheld; navigation only.':maskCloudText(snapshot.body).slice(0,14000)};
+  elements:snapshot.elements.filter(element=>!navigationOnly||element.navigation&&['link','tab'].includes(element.role)).map(({fingerprint,href,formDestination,...element})=>({...element,role:element.role.slice(0,80),name:maskCloudText(element.name),destination:element.destination?.slice(0,600)})),body:navigationOnly?'Private content withheld by extension privacy policy; navigation only. User-requested notification reads are handled locally.':maskCloudText(snapshot.body).slice(0,14000)};
  // Keep the contract valid even in large/hostile documents. Drop low-priority
  // trailing elements instead of truncating a serialized JSON object.
  let text=JSON.stringify(projection);
@@ -143,7 +148,7 @@ export async function performDocument(snapshot:PageSnapshot,command:Command,sign
 }
 type DebuggerApi={attach(target:{tabId:number},version:string):Promise<void>;detach(target:{tabId:number}):Promise<void>;sendCommand(target:{tabId:number},method:string,params?:object):Promise<unknown>};
 function sameVisiblePage(before:PageSnapshot,after:PageSnapshot){
- return before.documentId===after.documentId&&before.url===after.url&&before.viewport.scrollX===after.viewport.scrollX&&before.viewport.scrollY===after.viewport.scrollY&&before.viewport.width===after.viewport.width&&before.viewport.height===after.viewport.height&&before.body===after.body&&JSON.stringify(before.elements)===JSON.stringify(after.elements);
+ return before.documentId===after.documentId&&before.url===after.url&&before.viewport.scrollX===after.viewport.scrollX&&before.viewport.scrollY===after.viewport.scrollY&&before.viewport.width===after.viewport.width&&before.viewport.height===after.viewport.height&&JSON.stringify(before.elements.map(e=>[e.ref,e.rect]))===JSON.stringify(after.elements.map(e=>[e.ref,e.rect]));
 }
 export async function captureContext(snapshot:PageSnapshot,region?:Rect):Promise<Observation>{
  let base=describeSnapshot(snapshot);
@@ -151,7 +156,8 @@ export async function captureContext(snapshot:PageSnapshot,region?:Rect):Promise
  const settings=await browser.storage.local.get(VISION_CONTEXT_KEY);
  if(settings[VISION_CONTEXT_KEY]!==true)return {text:base.text+'\nVision is disabled in Website access.'};
  const fresh=await readSnapshot(snapshot.tabId);
- if(!sameVisiblePage(snapshot,fresh))return {text:base.text+'\nPage changed before capture. Observe again.'};
+ if(snapshot.documentId!==fresh.documentId||snapshot.url!==fresh.url)return {text:base.text+'\nPage changed before capture. Observe again.'};
+ Object.assign(snapshot,fresh,{id:snapshot.id});base=describeSnapshot(snapshot);
  const api=(globalThis as unknown as {chrome?:{debugger?:DebuggerApi}}).chrome?.debugger;
  if(!api)return {text:base.text+'\nDebugger capture unavailable.'};
  const target={tabId:snapshot.tabId};
@@ -174,8 +180,8 @@ export async function captureContext(snapshot:PageSnapshot,region?:Rect):Promise
    result=await api.sendCommand(target,'Page.captureScreenshot',{format:'jpeg',quality:65,fromSurface:true,captureBeyondViewport:false}) as {data?:string};
    let treeText='';
    try{
-    const tree=await api.sendCommand(target,'Accessibility.getFullAXTree',{depth:4}) as {nodes?:{ignored?:boolean;role?:{value?:unknown};name?:{value?:unknown}}[]};
-    treeText=JSON.stringify((tree.nodes??[]).filter(n=>!n.ignored).slice(0,60).map(n=>({role:String(n.role?.value??'').slice(0,80),name:String(n.name?.value??'').slice(0,180)}))).slice(0,5000);
+    const tree=await api.sendCommand(target,'Accessibility.getFullAXTree',{depth:7}) as {nodes?:{ignored?:boolean;role?:{value?:unknown};name?:{value?:unknown}}[]};
+    treeText=JSON.stringify((tree.nodes??[]).filter(n=>!n.ignored).slice(0,120).map(n=>({role:String(n.role?.value??'').slice(0,80),name:String(n.name?.value??'').slice(0,180)}))).slice(0,5000);
    }catch{/* DOM and screenshot remain useful. */}
    const after=await readSnapshot(snapshot.tabId),latest=await browser.storage.local.get(VISION_CONTEXT_KEY);
    if(latest[VISION_CONTEXT_KEY]!==true||after.documentId!==snapshot.documentId||after.url!==snapshot.url||after.body!==snapshot.body)
@@ -202,7 +208,7 @@ export async function captureContext(snapshot:PageSnapshot,region?:Rect):Promise
   if(permission[VISION_CONTEXT_KEY]!==true)return {text:base.text+'\nCapture discarded because permission changed.'};
   const image=result?.data?'data:image/jpeg;base64,'+result.data:undefined;
   if(!image||image.length>MAX_IMAGE_CHARS)return {text:base.text+'\nScreenshot exceeded the capture limit or was unavailable.'};
-  return {text:(base.text+'\nAccessibility tree (untrusted): '+maskCloudText(ax).slice(0,1400)+(region?'\nScreenshot region: '+JSON.stringify(region):'')).slice(0,36000),image};
+  return {text:(base.text+'\nAccessibility tree (untrusted): '+maskCloudText(ax).slice(0,4000)+(region?'\nScreenshot region: '+JSON.stringify(region):'')).slice(0,36000),image};
  }catch{return {text:base.text+'\nScreenshot unavailable (debugger may be busy or capture disabled).'}}
  finally{if(attached)await api.detach(target).catch(()=>{})}
 }

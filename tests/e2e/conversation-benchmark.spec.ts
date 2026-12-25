@@ -44,7 +44,10 @@ function driver(panel:Page,site:Page,peer:Peer){
    if(review){
     const reviewRegion=panel.getByRole('region',{name:'Browser action review'});
     await expect.poll(async()=>await reviewRegion.isVisible()||(await peer.events()).some(e=>e.type==='result'&&e.result.id===call.id),{timeout:15000}).toBe(true);
-    if(await reviewRegion.isVisible())await panel.getByRole('button',{name:'Approve',exact:true}).evaluate((b:HTMLButtonElement)=>b.click());
+    if(await reviewRegion.isVisible()){
+     expect(['undo_tab_change','draft_prompt','submit_prompt']).toContain(name);
+     await panel.getByRole('button',{name:'Approve',exact:true}).evaluate((b:HTMLButtonElement)=>b.click());
+    }
    }
    await expect.poll(async()=>(await peer.events()).some(e=>e.type==='result'&&e.result.id===call.id),{timeout:18000}).toBe(true);
    const result=(await peer.events()).filter((e):e is Extract<ClientEvent,{type:'result'}>=>e.type==='result').find(e=>e.result.id===call.id)!.result;
@@ -286,6 +289,13 @@ test('redirected background X task continues through Notifications and Chat with
   await d.tool('click',{ref:notifications.ref,snapshot:snapshot.snapshot});
   await expect(background).toHaveURL('https://x.com/notifications');
   await d.done('Notifications opened.');
+  const sent=(await peer.events()).filter(e=>e.type==='turn').length;
+  await submit(panel,site,'Read top 5 notifications and tell me what they are about');
+  await expect(panel.getByRole('log')).toContainText('Fixture Alex liked your post');
+  await expect(panel.getByRole('log')).toContainText('Fixture Rahul followed you');
+  expect((await peer.events()).filter(e=>e.type==='turn').length).toBe(sent);
+  await expect(panel.getByRole('region',{name:'Browser action review'})).not.toBeVisible();
+  await expect(panel.getByRole('button',{name:'Send',exact:true})).toBeVisible();
   await d.turn('Open Chat in it');
   const second=JSON.parse((await d.tool('observe',{})).split('\nAccessibility tree')[0]);
   expect(second.body).not.toContain('PRIVATE FIXTURE BODY');

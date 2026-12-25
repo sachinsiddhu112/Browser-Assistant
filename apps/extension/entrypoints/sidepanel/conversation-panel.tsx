@@ -131,7 +131,7 @@ export function ConversationPanel({usage,onUsage}:{usage:CloudUsage;onUsage:(nex
  useEffect(()=>{end.current?.scrollIntoView({block:'nearest'})},[messages,stream,review]);
  function submit(){
   const text=draft.trim();
-  if(!text||busy||!ready||listening||installing||active.current)return;
+  if(!text||!ready||listening||installing)return;
   voice.arm();speech.start(preference.current);
   const id=crypto.randomUUID();active.current=id;delta.current='';
   if(!send({type:'turn',id,text}))return;
@@ -232,11 +232,11 @@ export function ConversationPanel({usage,onUsage}:{usage:CloudUsage;onUsage:(nex
   <form className="card composer" onSubmit={event=>{event.preventDefault();submit()}}>
    <label htmlFor="conversation-draft">Message</label>
     {incomingDraft&&<div className="tool-stack" aria-label="Page message draft"><p className="muted">A page message draft is ready to review.</p><button className="secondary" type="button" disabled={busy||listening} onClick={()=>{setDraft(incomingDraft);setIncomingDraft(undefined)}}>Use draft</button><button className="quiet" type="button" onClick={()=>setIncomingDraft(undefined)}>Dismiss draft</button></div>}
-   <textarea id="conversation-draft" value={draft} maxLength={4000} onChange={event=>setDraft(event.target.value)} placeholder="Ask a question or give a browser task…" disabled={busy||listening}/>
+   <textarea id="conversation-draft" value={draft} maxLength={4000} onChange={event=>setDraft(event.target.value)} placeholder="Ask a question or give a browser task…" disabled={listening}/>
    <div className="composer-actions">
     <button type="button" className="secondary" aria-label={listening?'Stop listening':'Dictate locally (English)'} disabled={busy||installing||!ready} onClick={()=>void dictate()}>{listening?'Stop listening':'Dictate'}</button>
     <button type="button" className="secondary" aria-pressed={speaking} onClick={toggleSpeak}>Voice {speaking?'on':'off'}</button>
-    {busy?<button type="button" className="secondary" onClick={()=>{speech.cancel();send({type:'cancel'})}}>Stop</button>:<button className="primary" disabled={!ready||listening||installing||!draft.trim()} type="submit">Send</button>}
+    {busy&&<button type="button" className="secondary" onClick={()=>{speech.cancel();send({type:'cancel'})}}>Stop</button>}<button className="primary" disabled={!ready||listening||installing||!draft.trim()} type="submit">{busy?'Replace task':'Send'}</button>
    </div>
    {dictationNotice&&<p className="muted helper" role="status" aria-label="Dictation status">{dictationNotice}</p>}
    {micSetup&&<button type="button" className="secondary" disabled={busy||listening} onClick={()=>void openMicSetup()}>Open microphone setup</button>}

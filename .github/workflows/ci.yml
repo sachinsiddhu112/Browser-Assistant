@@ -47,13 +47,13 @@ jobs:
             tested-commit.txt
             pnpm-lock.yaml
 
-  # Informational until all ten live cases can be run with dedicated test
-  # accounts. A blocked site/account is a non-pass in the uploaded report.
+  # Public-only real website validation. Private-account cases stay in the controlled suite.
+  # Any blocked public site is a non-pass in the uploaded report.
   public-website-benchmark:
-    if: github.ref == 'refs/heads/feat/multimodal-conversational-agent' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    if: github.ref == 'refs/heads/feat/conversation-execution-recovery-v013' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
     timeout-minutes: 35
-    continue-on-error: true
+    continue-on-error: false
     steps:
       - uses: actions/checkout@v4
         with:
@@ -69,7 +69,8 @@ jobs:
       - name: Actual public websites (scripted tool selection, no LLM or private accounts)
         env:
           LIVE_BENCHMARK_MODE: public
-          LIVE_BENCHMARK_SKIP_PREVIOUSLY_BLOCKED: ${{ github.event_name == 'push' && '1' || '0' }}
+          LIVE_BENCHMARK_PUBLIC_SCOPE: '1'
+          LIVE_BENCHMARK_SKIP_PREVIOUSLY_BLOCKED: '0'
         run: |
           mkdir -p test-results
           set +e
@@ -91,11 +92,15 @@ jobs:
             test-results/tested-commit.txt
 
   live-provider-benchmark:
-    # Explicit opt-in, manually dispatched on the PR branch. No secret is
-    # exposed to an ordinary PR/push job or the production service.
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/feat/multimodal-conversational-agent' && vars.RUN_LIVE_LLM_BENCHMARK == 'true'
+    # Owner-requested live validation, only on this trusted feature branch.
+    # No secret is exposed to fork pull requests or production deployments.
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/feat/conversation-execution-recovery-v013'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        benchmark: [provider, combined]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -110,10 +115,11 @@ jobs:
       - run: node tests/e2e/prepare-extension.mjs
       - name: Actual Responses model and conversational WebSocket (controlled or opt-in public sites)
         env:
-          LIVE_BENCHMARK_MODE: ${{ vars.RUN_COMBINED_LIVE_BENCHMARK == 'true' && 'combined' || 'provider' }}
+          LIVE_BENCHMARK_MODE: ${{ matrix.benchmark }}
+          LIVE_BENCHMARK_PUBLIC_SCOPE: ${{ matrix.benchmark == 'combined' && '1' || '0' }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           OPENAI_MODEL: ${{ vars.OPENAI_MODEL }}
-          LIVE_BENCHMARK_MAX_CALLS: '160'
+          LIVE_BENCHMARK_MAX_CALLS: '240'
           LIVE_BENCHMARK_BUDGET_FILE: ${{ runner.temp }}/browser-assistant-provider-budget
         run: |
           test -n "$OPENAI_API_KEY" && test -n "$OPENAI_MODEL" || { echo 'Missing authorized benchmark model configuration'; exit 1; }
@@ -132,7 +138,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: live-provider-benchmark
+          name: live-provider-benchmark-${{ matrix.benchmark }}
           path: |
             test-results/provider-benchmark.json
             test-results/tested-commit.txt

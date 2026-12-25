@@ -1,3 +1,4 @@
+import {notificationReadRequest,captureNotificationRows,formatNotifications} from './conversation-notifications';
 import {privateInferenceIntent,privateInferenceSurface} from './agent/data-policy';
 import {applicationEvidenceCriteria,captureApplicationEvidence,captureMailPreviews,mailPreviewCount,privateMailbox,requestsOpenApplicationMessage,requestsVisibleApplicationThread,mailboxPage,approvesNextMailPage,sameApplicationMailbox,applicationMailboxAdvance,nextApplicationEvidencePage,reconcilesApplicationPage,requestsAmbiguousApplicationReview,requestsUnreadApplicationReview,captureUnreadApplicationReview,applicationReviewLabel,type ApplicationEvidence,type UnreadReview,type MailSearch} from './private-mail';
 import {pageTarget,assertSiteAccess,requireWebTab} from './page-access';
@@ -34,6 +35,7 @@ export class LocalConversation{
  constructor(private readonly windowId:number,private readonly approve:ReviewFn,private readonly selectTab:(id:number)=>void=()=>{}){}
  reset(){this.locked=false;this.lastMail=undefined;this.applicationScan=undefined;this.history=[]}
  async handles(text:string,tabId:number|undefined){
+  if((notificationReadRequest(text)||/\b(?:which|what|how many|show|tell)\b[^.;]{0,100}\bunread\b/i.test(text))&&tabId!==undefined)try{if(/(?:^|\/)notifications(?:\/|$)/i.test(new URL((await browser.tabs.get(tabId)).url??'').pathname))return true}catch{}
   if(this.locked||gmailOpen(text)||gmailApplicationOpen(text)||parseBackgroundProfileIntent(text)?.kind==='page'||privateInferenceIntent(text)||profileRequest(text)||mailPreviewCount(text)||searchRequest(text)||applicationEvidenceCriteria(text)||requestsOpenApplicationMessage(text)||requestsVisibleApplicationThread(text)||requestsAmbiguousApplicationReview(text)||requestsUnreadApplicationReview(text)||continuesApplicationScan(text))return true;
   if(tabId!==undefined)try{return !!privateInferenceSurface((await browser.tabs.get(tabId)).url)}catch{}
   return false;
@@ -71,6 +73,19 @@ export class LocalConversation{
   signal.throwIfAborted();return r.result as Awaited<T>|undefined;
  }
  async respond(text:string,tabId:number|undefined,signal:AbortSignal){
+  const request=notificationReadRequest(text)??(/\b(?:which|what|how many|show|tell)\b[^.;]{0,100}\bunread\b/i.test(text)?{count:5,unread:true}:undefined);
+  if(request&&tabId!==undefined){
+   const b=await this.bound(tabId);if(/(?:^|\/)notifications(?:\/|$)/i.test(new URL(b.url).pathname)){
+    let rows=await this.exec(b,captureNotificationRows,[b.url,20],signal);
+    for(let i=0;i<8&&!rows?.length;i++){await new Promise(r=>setTimeout(r,300));rows=await this.exec(b,captureNotificationRows,[b.url,20],signal)}
+    const answer=formatNotifications(rows??[],request);
+    // Local model is optional; never send private content to the cloud.
+    if(rows?.length&&!request.unread&&/\b(?:summari[sz]e|what.+about|tell me.+about)\b/i.test(text)){
+     try{return await reasonOverLocalEvidence(text,[{user:'Read the visible notifications',answer}],signal)??answer}catch{signal.throwIfAborted()}
+    }
+    return answer;
+   }
+  }
   let answer:string;
   try{answer=await this.run(text,tabId,signal)}catch(error){
    signal.throwIfAborted();
