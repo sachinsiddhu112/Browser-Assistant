@@ -5,8 +5,8 @@ import {verifiedDestination,safeNavigationUrl} from './conversation-navigation';
 import {privateInferenceIntent} from './agent/data-policy';
 
 const readOnly=new Set<ToolName>(['observe','capture','tabs','select_tab','read_section','video_results','list_items','rank_catalog','repositories','youtube_latest','task_plan','verify_response']);
-const receipt=z.object({id:z.string().max(160),name:toolNames,status:z.enum(['ok','blocked','stale','uncertain','error','running']),tab:z.number().optional(),execution:z.string().uuid(),signature:z.string().max(64).optional(),destination:z.string().max(2000).optional(),label:z.string().max(360),evidence:z.string().max(900).optional()}).strict();
-const journalSchema=z.object({task:z.string().uuid(),execution:z.string().uuid(),goal:z.string().max(4000),time:z.number(),remaining:z.array(z.string().max(180)).max(24),receipts:z.array(receipt).max(150),calls:z.number().int().min(0).max(MAX_STEPS),reason:z.string().max(80).optional(),tab:z.number().optional()}).strict();
+const receipt=z.object({id:z.string().max(160),name:toolNames,status:z.enum(['ok','blocked','stale','uncertain','error','running']),tab:z.number().optional(),execution:z.string().uuid(),signature:z.string().max(64).optional(),destination:z.string().max(2000).optional(),label:z.string().max(360),evidence:z.string().max(900).optional(),proof:z.string().max(400).optional(),placement:z.enum(['background','new','current']).optional()}).strict();
+const journalSchema=z.object({task:z.string().uuid(),execution:z.string().uuid(),goal:z.string().max(4000),time:z.number(),remaining:z.array(z.string().max(180)).max(24),planned:z.boolean().optional(),receipts:z.array(receipt).max(150),calls:z.number().int().min(0).max(MAX_STEPS),reason:z.string().max(80).optional(),tab:z.number().optional()}).strict();
 type Journal=z.infer<typeof journalSchema>;
 const clean=(value:string,limit:number)=>maskCloudText(value).replace(/\s+/g,' ').trim().slice(0,limit);
 const label=(call:ToolCall)=>{
@@ -26,6 +26,7 @@ function evidence(call:ToolCall,result:ToolResult){
  const text=result.observation.text;
  // Keep verified, small structured public result metadata, not page bodies,
  // screenshots, private text, arbitrary tool arguments, or raw model output.
+ if(call.name==='read_section'&&result.status==='ok')return 'Requested section text verified.';
  if(['video_results','list_items','youtube_latest','repositories','rank_catalog'].includes(call.name)){
   try{
    const v=JSON.parse(text),items=Array.isArray(v)?v:v.items;
@@ -36,6 +37,36 @@ function evidence(call:ToolCall,result:ToolResult){
   const prefix=text.split(/\n|\{/)[0];
   return clean(prefix,360);
  }
+ return undefined;
+}
+function receiptProves(step:string,r:z.infer<typeof receipt>){
+ if(r.status!=='ok')return false;
+ const s=step.toLowerCase(),proof=(r.label+' '+(r.evidence??'')+' '+(r.proof??'')).toLowerCase();
+ const navigation=['navigate','search','open_item','click'].includes(r.name)&&/destination (?:loaded|committed|verified)|link destination verified/i.test(r.evidence??'');
+ if(/\b(?:play|playback)\b/.test(s))return r.name==='media'&&/playback progress verified/i.test(proof);
+ if(/\b(?:pause|stop playback)\b/.test(s))return r.name==='media'&&/pause verified/i.test(proof);
+ if(/\b(?:new|background|another|blank)\b.*\btab\b/.test(s)&&! /\bsearch\b/.test(s)){
+  if(!r.placement||r.placement==='current'||/\bbackground\b/.test(s)&&r.placement!=='background')return false;
+  if(!navigation&&r.name!=='tab_action')return false;
+  // An unnamed new tab objective is satisfied by tab creation alone.
+  const named=s.replace(/\b(?:open|create|a|an|the|new|another|blank|background|browser|tab|in|to)\b/g,'').trim();
+  return !named||named.split(/\W+/).filter(Boolean).every(w=>proof.includes(w));
+ }
+ if(/\bsearch\b/.test(s))return r.name==='search'&&navigation&&s.replace(/\b(?:search|for|on|in|the|a|new|background|tab|using)\b/g,'').split(/\W+/).filter(Boolean).every(w=>proof.includes(w));
+ if(/\b(?:read|list|report|summari[sz]e|tell|compare|identify|find)\b/.test(s))return false; // content answers need a final synthesis, not merely navigation
+ if(/\b(?:open|go|navigate|visit|select)\b/.test(s)&&navigation){
+  if(/\blatest\b/.test(s))return r.name==='open_item'&&/latest verified/i.test(proof);
+  const terms=s.replace(/\b(?:open|go|navigate|visit|select|the|a|an|to|official|page|website|link|result|section)\b/g,'').split(/\W+/).filter(Boolean);
+  return terms.length>0&&terms.every(w=>proof.includes(w));
+ }
+ return false;
+}
+function verifiedProof(call:ToolCall,result:ToolResult){
+ if(result.status!=='ok')return undefined;
+ const text=result.observation.text;
+ const start=text.indexOf('{');
+ if(start>=0)try{const observed=JSON.parse(text.slice(start));if(typeof observed.url==='string'&&typeof observed.title==='string')return (safeUrl(observed.url)+' '+clean(observed.title,200)).slice(0,400)}catch{}
+ if(call.name==='navigate')return safeUrl((call.args as {url:string}).url);
  return undefined;
 }
 export function isTaskResume(text:string){return /^(?:(?:please|can you|could you)\s+)*(?:continue|resume)(?: (?:the |my |that )?(?:remaining|unfinished|interrupted|previous|last) (?:task|work|operation|steps|conversation))?[.!?]*$/i.test(text.trim())}
@@ -78,13 +109,39 @@ export class ConversationTask{
   if(result.reconciled){const prior=this.value.receipts.find(r=>r.id===result.reconciled&&r.status==='uncertain');if(prior){prior.status='ok';prior.evidence='Destination independently verified after dispatch.'}}
   if(call.name==='task_plan'&&result.status==='ok'){
    const a=call.args as {remaining:string[]};
-   this.value.remaining=a.remaining.map(x=>clean(x,180)).filter(Boolean);
+   if(a.remaining.length)this.value.planned=true;
+   // Preserve unverified objectives even if the model prematurely erases its plan.
+   const next=a.remaining.map(x=>clean(x,180)).filter(Boolean);
+   this.value.remaining=next.length?[...new Set([...this.value.remaining,...next])].slice(0,24):this.value.remaining.filter(step=>!this.value!.receipts.some(r=>receiptProves(step,r)));
+
   }
-  this.value.receipts[i]={...this.value.receipts[i],status:result.status,tab,evidence:evidence(call,result)};
+  const before=this.value.receipts[i];
+  let placement:'background'|'new'|'current'|undefined;
+  if(tab!==undefined&&tab!==before.tab&&['navigate','search','open_item','tab_action'].includes(call.name)){
+   try{const actual=await browser.tabs.get(tab);placement=actual.active===false?'background':actual.active===true?'new':undefined}catch{}
+  }
+  this.value.receipts[i]={...before,status:result.status,tab,evidence:evidence(call,result),proof:verifiedProof(call,result),placement};
+  this.value.remaining=this.value.remaining.filter(step=>!this.value!.receipts.some(r=>receiptProves(step,r)));
+
   this.value.tab=tab;
   await this.save();
  }
- hasPendingPlan(){return !!this.value?.remaining.length}
+ hasPendingPlan(finalResponse=false){
+  const v=this.value;if(!v)return false;
+  if(!finalResponse)return !!v.remaining.length;
+  return v.remaining.some(step=>{
+   if(!/\b(?:read|list|report|summari[sz]e|tell|compare|identify|find)\b/i.test(step))return true;
+   return !v.receipts.some(r=>r.status==='ok'&&['read_section','list_items','video_results','youtube_latest','repositories','rank_catalog'].includes(r.name)&&!!r.evidence);
+  });
+ }
+ verifiedCompletion(){
+  const v=this.value;if(!v||v.receipts.some(r=>!readOnly.has(r.name)&&['running','uncertain'].includes(r.status)))return undefined;
+  const receipts=v.receipts.filter(r=>r.status==='ok'&&!readOnly.has(r.name));
+  if(!receipts.length)return undefined;
+  const simple=/^(?:(?:okay|ok|yes|now|please)\s+)*(?:open|visit|go to|navigate to)\s+/i.test(v.goal)&&!/\b(?:and|then|search|read|tell|list|play|find|summari[sz]e|compare|check)\b/i.test(v.goal);
+  if(!((v.planned&&v.remaining.length===0)||(simple&&!v.remaining.length&&receipts.some(r=>['navigate','click','open_item'].includes(r.name)&&/destination (?:loaded|committed|verified)/i.test(r.evidence??'')))))return undefined;
+  return 'Done — verified browser operations:\n'+receipts.map(r=>'- '+r.label+(r.proof?' — '+r.proof:r.evidence?': '+r.evidence:'')).join('\n');
+ }
  async interrupted(reason:string,calls:number){
   if(!this.value)return;
   this.value.reason=reason;this.value.calls=Math.min(MAX_STEPS,Math.max(0,calls));await this.save();
@@ -116,9 +173,9 @@ export class ConversationTask{
   const v=this.value;if(!v)return 'The task was interrupted. Check any browser changes before continuing.';
   const complete=v.receipts.filter(r=>r.status==='ok'&&r.name!=='task_plan');
   const unknown=v.receipts.filter(r=>['running','uncertain'].includes(r.status)&&!readOnly.has(r.name));
-  return ['Task partially completed ('+(v.reason??'interrupted')+'). '+v.calls+'/'+MAX_STEPS+' cloud calls used.',
+  return ['Task partially completed ('+(v.reason==='GLOBAL_LIMIT_REACHED'?'shared daily LLM-call limit reached':v.reason==='DAILY_QUOTA_EXHAUSTED'?'account daily task limit reached':v.reason??'interrupted')+'). '+v.calls+'/'+MAX_STEPS+' cloud calls used.',
    complete.length?'Completed operations:\n'+complete.slice(-20).map(r=>'- '+r.label+(r.evidence?': '+r.evidence:'')).join('\n'):'No completed operations were verified.',
    v.remaining.length?'Last recorded plan (recheck unfinished objectives):\n'+v.remaining.map(step=>'- '+step).join('\n'):'Remaining work: reassess the original goal against the verified operations.',
-   unknown.length?'One or more mutations have an unknown outcome. Verify them before requesting only the remaining work.':'Say "continue" to resume with fresh browser evidence.'].join('\n\n');
+   unknown.length?'One or more mutations have an unknown outcome. Verify them before requesting only the remaining work.':(['GLOBAL_LIMIT_REACHED','DAILY_QUOTA_EXHAUSTED'].includes(v.reason??'')?'The daily cloud allowance is exhausted. Resume after the quota resets.':'Say "continue" to resume with fresh browser evidence.')].join('\n\n');
  }
 }

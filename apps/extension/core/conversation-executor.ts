@@ -12,7 +12,7 @@ import {inspectCatalogPage,nextCatalogPage,verifiesAdjacentCatalog} from './agen
 import {ConversationComposer,aiComposerSite} from './conversation-composer';
 import {publicSearchDestination} from './agent/public-search';
 import {verifiedDestination,waitForTabUpdate,matchesDestination} from './conversation-navigation';
-import {automaticallyNavigate,automaticallyClick,automaticallyMedia,automaticallyTab,requestsSameTab} from './conversation-authorization';
+import {automaticallyNavigate,automaticallyClick,automaticallyMedia,automaticallyTab,requestsSameTab,automaticallySearchInput,namedSearchProvider,latestVideoIntent,matchesExplicitSearchQuery} from './conversation-authorization';
 
 type TabReceipt={turn:number;tab:number;url:string;documentId:string;property:'mute'|'zoom';before:boolean|number;after:boolean|number};
 
@@ -26,6 +26,8 @@ export class ConversationExecutor{
  private uncertain=false;
  private pendingNavigation:{tab:number;url:string;from?:string;operationId:string}|undefined;
  private navigated=false;
+ private openedTaskTab=false;
+ private searchInput:{documentId:string;ref:string;value:string}|undefined;
  private reconciled:string|undefined;
  private mediaTarget:{tab:number;id:string;channelName?:string;channelUrl?:string}|undefined;
  private receipts:TabReceipt[]=[];
@@ -40,7 +42,7 @@ export class ConversationExecutor{
  constructor(private readonly windowId:number,private readonly approve:Approval){}
  async startTurn(useActive=false,goal=''){
   this.turn++;this.goal=goal;
-  this.snapshot=undefined;this.uncertain=false;this.pendingNavigation=undefined;this.reconciled=undefined;this.navigated=false;this.denied=false;this.seen.clear();this.dispatchedOperations.clear();
+  this.snapshot=undefined;this.uncertain=false;this.pendingNavigation=undefined;this.reconciled=undefined;this.navigated=false;this.openedTaskTab=false;this.searchInput=undefined;this.denied=false;this.seen.clear();this.dispatchedOperations.clear();
   if(useActive||this.tabId===undefined){
    const [tab]=await browser.tabs.query({windowId:this.windowId,active:true});
    this.tabId=tab?.id;
@@ -287,7 +289,7 @@ export class ConversationExecutor{
      if(r?.documentId===snapshot.documentId&&r.result)return reply(call.id,'ok','Video pause verified.');
     }else{
      let last:number|undefined,attempted=false;
-     for(let i=0;i<24;i++){
+     for(let i=0;i<48;i++){
       signal.throwIfAborted();if((await browser.tabs.get(tab)).url!==snapshot.url)break;
       const [r]=await browser.scripting.executeScript({target,func:inspectYouTubePlayer,args:expected?[id,!attempted,expected]:[id,!attempted]});
       if(r?.documentId!==snapshot.documentId)break;
@@ -309,7 +311,7 @@ export class ConversationExecutor{
      if(!await this.review(call,'Open a blank tab',background?'Background tab':'Active tab','Chrome',signal,automaticallyTab(this.goal,operation)))return reply(call.id,'blocked','User declined.');
      signal.throwIfAborted();dispatched=true;
      const created=await browser.tabs.create({windowId:this.windowId,active:!background});
-     this.tabId=created.id;this.snapshot=undefined;this.navigated=true;
+     this.tabId=created.id;this.snapshot=undefined;this.navigated=true;this.openedTaskTab=true;
      return reply(call.id,created.id===undefined?'uncertain':'ok','Blank tab created'+(background?' in background.':'.'));
     }
     const target=tab??await this.target();
@@ -360,12 +362,16 @@ export class ConversationExecutor{
     }else if(call.name==='search'){
      const search=conversationTools.search.parse(args.data);
      const query=search.query.trim();
+     const requestedProvider=namedSearchProvider(this.goal);
+     if(!matchesExplicitSearchQuery(this.goal,query))return reply(call.id,'blocked','Query differs from the latest explicitly requested search subject. Use the current user request.');
+     if(requestedProvider&&search.provider!==requestedProvider)return reply(call.id,'blocked','The latest user turn requires '+requestedProvider+' search. Use that provider, not the previous task.');
      if(!query||search.provider==='github'&&(!/^[\p{L}\p{M}\p{N}_.+#-]+(?: +[\p{L}\p{M}\p{N}_.+#-]+)*$/u.test(query)||/\b(?:or|and|not)\b/i.test(query)))throw Error('Use a plain public repository search query.');
      url=search.provider==='github'?'https://github.com/search?type=repositories&q='+encodeURIComponent(query+' is:public'):publicSearchDestination(search.provider,query).url;
      newTab=search.placement!=='current';background=search.placement==='background';
     }else{
      const item=conversationTools.open_item.parse(args.data);
      selected=item;
+     if(latestVideoIntent(this.goal)&&!this.collections.isLatest(item.collection)&&this.collections.isVideo(item.collection))return reply(call.id,'blocked','Search ranking is not channel upload order. Open the exact channel Videos page and use youtube_latest first.');
      mediaItem=await this.collections.resolve(item.collection,item.position,await this.target(),signal);url=mediaItem.url;
      newTab=!!item.placement&&item.placement!=='current';background=item.placement==='background';
     }
@@ -373,18 +379,22 @@ export class ConversationExecutor{
      if(requestsSameTab(this.goal))newTab=false;
      else if(/\b(?:new|another|background|separate|fresh)\s+(?:browser\s+)?tab\b/i.test(this.goal))newTab=true;
     }
+    if(this.openedTaskTab&&call.name!=='open_item')newTab=false;
     if(newTab&&/\bbackground\b/i.test(this.goal))background=true;
     else if(newTab&&/\b(?:new|another|separate|fresh)\s+(?:browser\s+)?tab\b/i.test(this.goal))background=false;
     const destination=new URL(url);
+    if(latestVideoIntent(this.goal)&&destination.origin==='https://www.youtube.com'&&destination.pathname==='/watch'&&(!selected||!this.collections.isLatest(selected.collection)))return reply(call.id,'blocked','A latest upload must be verified with youtube_latest on the channel Videos page before opening the video.');
     if(destination.protocol!=='https:'||destination.username||destination.password||privateInferenceSurface(url))throw new Error('Destination is not supported by the cloud agent.');
     await assertSiteAccess(url);
-    if(!await this.review(call,'Open website',destination.href,destination.origin,signal,automaticallyNavigate(this.goal,url,call.name,this.navigated,this.snapshot?.url)))return reply(call.id,'blocked','User declined the destination.');
+    const observed=call.name==='navigate'&&this.snapshot?.tabId===this.tabId&&this.snapshot?.elements.find(e=>e.href===url);
+    const permitted=automaticallyNavigate(this.goal,url,call.name,this.navigated,this.snapshot?.url)||!!(observed&&this.snapshot&&automaticallyClick(this.goal,observed,this.snapshot.url));
+    if(!await this.review(call,'Open website',destination.href,destination.origin,signal,permitted))return reply(call.id,'blocked','User declined the destination.');
     await assertSiteAccess(url);
     if(selected&&(await this.collections.resolve(selected.collection,selected.position,await this.target(),signal)).url!==url)return reply(call.id,'stale','The reviewed rank changed.');
     signal.throwIfAborted();
     let previousSource:string|undefined;
     if(!newTab&&this.tabId!==undefined)try{previousSource=(await readSnapshot(this.tabId)).url}catch{}
-    if(newTab||this.tabId===undefined){dispatched=true;const tab=await browser.tabs.create({windowId:this.windowId,url,active:!background});this.tabId=tab.id}
+    if(newTab||this.tabId===undefined){dispatched=true;const tab=await browser.tabs.create({windowId:this.windowId,url,active:!background});this.tabId=tab.id;this.openedTaskTab=true}
     else{const tab=await this.target();await assertTabOriginAllowed(await browser.tabs.get(tab),true);signal.throwIfAborted();dispatched=true;await browser.tabs.update(tab,{url})}
     this.snapshot=undefined;
     const target=await this.target();this.navigated=true;this.pendingNavigation={tab:target,url:destination.href,from:previousSource,operationId:call.id};
@@ -394,7 +404,7 @@ export class ConversationExecutor{
      const videoId=destination.origin==='https://www.youtube.com'&&destination.pathname==='/watch'?destination.searchParams.get('v'):null;
      this.mediaTarget=mediaItem&&videoId?{tab:target,id:videoId,channelName:mediaItem.channelName,channelUrl:mediaItem.channelUrl}:undefined;
      if(previousSource&&previousSource!==destination.href){this.previous.push({tab:target,from:previousSource,to:(await browser.tabs.get(target)).url??destination.href});this.previous=this.previous.slice(-24)}
-     const label=verified==='loaded'?'Destination loaded. ':'Exact destination committed; some resources may still be loading. ';
+     const label=(verified==='loaded'?'Destination loaded. ':'Exact destination committed; some resources may still be loading. ')+(selected&&this.collections.isLatest(selected.collection)?'Latest verified channel upload. ':'');
      try{return result({text:label+(await this.observe()).text})}
      catch{return result({text:label+'Page context is not available; do not claim any page actions.'})}
     }
@@ -413,6 +423,15 @@ export class ConversationExecutor{
     const {key}=conversationTools.press.parse(args.data);
     const focus=fresh.elements.find(el=>el.ref===fresh.focused);
     if(!focus)return reply(call.id,'stale','No supported focused element. Observe and select the control.');
+    if(key==='Enter'&&focus.searchField){
+     const input=this.searchInput,origin=new URL(fresh.url).origin;
+     const provider=origin==='https://www.google.com'?'google':origin==='https://www.youtube.com'?'youtube':undefined;
+     if(provider&&input?.documentId===fresh.documentId&&input.ref===focus.ref&&automaticallySearchInput(this.goal,focus,input.value)){
+      const search=await this.execute({id:call.id+'-search',name:'search',args:{provider,query:input.value,placement:'current'}},signal);
+      return {...search,id:call.id};
+     }
+     return reply(call.id,'blocked','Use the dedicated search tool for this query. No key was dispatched.');
+    }
     if(!await this.review(call,'Press '+key,focus.name,new URL(fresh.url).origin,signal))return reply(call.id,'blocked','User declined the keyboard operation.');
     dispatched=true;const action=await performDocument(fresh,{type:'press',key,focus},signal);
     if(!action.dispatched)return reply(call.id,'stale',action.reason??'Key was not dispatched.');
@@ -424,8 +443,10 @@ export class ConversationExecutor{
     this.snapshot=fresh;return result({text:'Snapshot is stale. Refresh using this observation:\n'+describeSnapshot(fresh).text},'stale');
    }
    const old=prior.elements.find(el=>el.ref===targetArgs.ref);
-   const element=fresh.elements.find(el=>el.ref===targetArgs.ref);
-   if(!old||!element||old.fingerprint!==element.fingerprint){
+   const exact=fresh.elements.find(el=>el.ref===targetArgs.ref&&el.fingerprint===old?.fingerprint);
+   const same=old?fresh.elements.filter(el=>el.fingerprint===old.fingerprint):[];
+   const element=exact??(old?.href&&same.length===1?same[0]:undefined);
+   if(!old||!element){
     this.snapshot=fresh;return result({text:'Element changed. Observe again:\n'+describeSnapshot(fresh).text},'stale');
    }
    const destinations=[element.href,element.formDestination].filter((value):value is string=>!!value);
@@ -436,17 +457,24 @@ export class ConversationExecutor{
    }
    if(aiComposerSite(fresh.url)&&(call.name==='type'||/\b(?:send|submit|generate)\b/i.test(element.name)))return reply(call.id,'blocked','Use the reviewed draft_prompt and submit_prompt tools on this AI composer.');
    if(privateNavigationSurface(fresh.url)&&!(call.name==='click'&&element.navigation&&['link','tab'].includes(element.role)))return reply(call.id,'blocked','Private section supports navigation only.');
+   if(call.name==='click'&&element.href&&latestVideoIntent(this.goal)){
+    const href=new URL(element.href);
+    if(href.origin==='https://www.youtube.com'&&href.pathname==='/watch')return reply(call.id,'blocked','Use the verified youtube_latest collection to open the latest channel video, not a search result click.');
+   }
    const value=call.name==='type'?conversationTools.type.parse(args.data).text:undefined;
    if(value!==undefined&&!element.editable)return reply(call.id,'error','Target is not editable.');
    const detail=element.role+' · '+element.name+(destinations.length?'\nDestination: '+destinations.join('\n'):'')+(value!==undefined?'\nText: '+value:'');
-   if(!await this.review(call,call.name==='type'?'Enter text':'Click control',detail,new URL(fresh.url).origin,signal,call.name==='click'&&automaticallyClick(this.goal,element,fresh.url)))return reply(call.id,'blocked','User declined the operation.');
+   const operationKey=JSON.stringify([fresh.documentId,element.href??element.ref,element.fingerprint,call.name,value]);
+   if(this.dispatchedOperations.has(operationKey))return reply(call.id,'blocked','This same mutation was already dispatched this turn. Verify the resulting page; do not repeat it.');
+   if(call.name==='click'&&element.searchSubmit&&(!this.searchInput||this.searchInput.documentId!==fresh.documentId||!matchesExplicitSearchQuery(this.goal,this.searchInput.value)))return reply(call.id,'blocked','No current-turn search value verified. Use the dedicated search tool for the requested query.');
+   const authorized=call.name==='click'?automaticallyClick(this.goal,element,fresh.url):automaticallySearchInput(this.goal,element,value);
+   if(!await this.review(call,call.name==='type'?'Enter text':'Click control',detail,new URL(fresh.url).origin,signal,authorized))return reply(call.id,'blocked','User declined the operation.');
    for(const destination of destinations)await assertSiteAccess(destination);
    signal.throwIfAborted();
-   const operationKey=JSON.stringify([fresh.documentId,element.ref,element.fingerprint,call.name,value]);
-   if(this.dispatchedOperations.has(operationKey))return reply(call.id,'blocked','This same mutation was already dispatched this turn. Verify the resulting page; do not repeat it.');
    this.dispatchedOperations.add(operationKey);
    dispatched=true;
-   const action=await performDocument(fresh,call.name==='type'?{type:'type',element,text:value}:{type:'click',element},signal);
+   const direct=call.name==='click'&&authorized&&element.href&&new URL(element.href).origin!==new URL(fresh.url).origin&&['link','tab'].includes(element.role)&&!element.formDestination;
+   const action=direct?(await browser.tabs.update(tabId,{url:element.href}),{dispatched:true,verified:false,reason:'Observed destination dispatched.'}):await performDocument(fresh,call.name==='type'?{type:'type',element,text:value}:{type:'click',element},signal);
    if(!action.dispatched){this.dispatchedOperations.delete(operationKey);dispatched=false;return reply(call.id,'stale',action.reason??'Target could not be reached; no action was dispatched. Observe again.')}
    const before=fresh;
    if(call.name==='click'&&element.href&&element.href!==fresh.url){
@@ -467,7 +495,7 @@ export class ConversationExecutor{
       JSON.stringify(after.elements.map(e=>[e.ref,e.fingerprint]))!==JSON.stringify(before.elements.map(e=>[e.ref,e.fingerprint]));
      // A verified local field write or meaningful document/control transition
      // can settle immediately; unrelated live text updates are not proof.
-     if(changed||call.name==='type'&&action.verified||after.body!==before.body)break;
+     if(changed||call.name==='type'&&action.verified||call.name==='click'&&element.searchField&&after.focused===element.ref||after.body!==before.body)break;
     }catch{signal.throwIfAborted()}
     // For generic buttons never retry the action. A bounded read-only wait.
     if(Date.now()<deadline)await waitForTabUpdate(tabId,signal);
@@ -475,8 +503,10 @@ export class ConversationExecutor{
    if(!after){this.uncertain=true;return reply(call.id,'uncertain','Operation dispatched; the page could not be inspected. Do not repeat it.')}
    this.snapshot=after;
    if(call.name==='type'&&action.verified&&before.documentId===after.documentId){
+    if(element.searchField&&value!==undefined&&authorized)this.searchInput={documentId:before.documentId,ref:element.ref,value};
     return result({text:'Field value matched immediately after input. Check the later page state before claiming submission.\n'+describeSnapshot(after).text});
    }
+   if(call.name==='click'&&element.searchField&&after.focused===element.ref)return result({text:'Search field focused. '+describeSnapshot(after).text});
    if(call.name==='click'&&(changed||after.body!==before.body))return result({text:'Click dispatched and page state changed. This is not proof of the requested outcome; verify the new state.\n'+describeSnapshot(after).text});
    this.uncertain=true;
    return result({text:'Operation was dispatched but no reliable effect was verified. Do not repeat it.\n'+describeSnapshot(after).text},'uncertain');

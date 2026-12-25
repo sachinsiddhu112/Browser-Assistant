@@ -113,3 +113,15 @@ describe('single conversational runtime',()=>{
   expect(MockSocket.instances).toHaveLength(0);
  });
 });
+
+it('acknowledges a newer task and does not let the former turn complete it',async()=>{
+ const port=await connect(),first=crypto.randomUUID(),second=crypto.randomUUID();
+ port.send({type:'turn',id:first,text:'Search YouTube for chai aur code'});
+ await vi.waitFor(()=>expect(MockSocket.instances[0]?.sent.some(e=>e.type==='turn'&&e.id===first)).toBe(true));
+ port.send({type:'turn',id:second,text:'No, search Google for agents-kart'});
+ await vi.waitFor(()=>expect(MockSocket.instances.flatMap(s=>s.sent).some(e=>e.type==='turn'&&e.id===second&&e.text==='No, search Google for agents-kart')).toBe(true));
+ expect(port.events).toContainEqual({type:'cancelled',id:first});
+ MockSocket.instances[0].receive({type:'done',id:first,text:'Old task'});
+ await new Promise(r=>setTimeout(r,30));
+ expect(port.events).not.toContainEqual({type:'done',id:first,text:'Old task'});
+});

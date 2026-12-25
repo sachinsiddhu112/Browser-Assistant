@@ -38,6 +38,7 @@ function serve(ws:WebSocket,ip:string){
  const fail=(value:Turn)=>{if(turn!==value)return;clear(value);send({type:'error',id:value.id,message:'The conversation could not finish. Check any browser changes before trying again.'})};
  const partial=(value:Turn,reason:Extract<ServerEvent,{type:'partial'}>['reason'],resetAt?:string)=>{
   if(turn!==value)return;
+  console.info(JSON.stringify({event:'conversation_partial',reason,admittedCalls:value.admitted}));
   value.controller.abort();clear(value);
   send({type:'partial',id:value.id,reason,calls:value.admitted,...(resetAt?{resetAt}:{})});
  };
@@ -49,7 +50,7 @@ function serve(ws:WebSocket,ip:string){
   }
  },5000);
  ws.on('error',()=>ws.terminate());
- ws.on('close',()=>{clearInterval(timer);if(turn){turn.controller.abort();clear(turn)}});
+ ws.on('close',(code)=>{clearInterval(timer);if(turn){console.info(JSON.stringify({event:'conversation_interrupted',closeCode:code,admittedCalls:turn.admitted}));turn.controller.abort();clear(turn)}});
  async function infer(value:Turn){
   try{
    if(turn!==value)return;

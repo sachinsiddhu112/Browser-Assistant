@@ -43,3 +43,5 @@ who can reach it can make requests. CORS is not an anti-abuse control.
 
 For local backend testing, set `PLANNER_BUDGET_DIR` to a writable absolute
 directory; no live inference is needed for the automated test suite.
+
+For the conversational v0.13 pilot, 100 account tasks/day is separate from the shared admitted-call ceiling. Set `PLANNER_DAILY_CALL_CAP=1000` only after release validation and review provider token spend; internal inference calls (including recovery and final synthesis) consume the shared ceiling. No quota migration is needed beyond 003.

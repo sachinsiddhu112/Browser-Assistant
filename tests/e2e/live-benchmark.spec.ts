@@ -46,7 +46,7 @@ async function submit(panel:Page,site:Page,text:string){
 }
 async function approve(panel:Page){await panel.getByRole('region',{name:'Browser action review'}).waitFor({timeout:12000});await panel.getByRole('button',{name:'Approve',exact:true}).evaluate((b:HTMLButtonElement)=>b.click())}
 async function tabState(worker:Worker,id:number){return worker.evaluate(async id=>({muted:(await chrome.tabs.get(id)).mutedInfo?.muted,zoom:await chrome.tabs.getZoom(id)}),id)}
-const reads=new Set(['observe','capture','tabs','read_section','video_results','list_items','repositories','rank_catalog','verify_response']);
+const reads=new Set(['task_plan','observe','capture','tabs','read_section','video_results','list_items','repositories','rank_catalog','verify_response']);
 function allowed(caseIndex:number,follow:boolean,call:ToolCall){
  if(reads.has(call.name))return true;
  const a=call.args as Record<string,unknown>;
@@ -120,7 +120,14 @@ async function runCase(i:number,variant:'original'|'alternate'){
   };
   const scriptedTool=async(name:ToolCall['name'],args:unknown,review=false)=>{
    const id='live-'+(++toolCalls);await peer!.send({type:'tool',id:turnId,call:{id,name,args}});
-   if(review)await approve(panel);
+   if(review){
+    const region=panel.getByRole('region',{name:'Browser action review'});
+    const outcome=await until(async()=>{if(await region.isVisible())return 'review';if((await peer!.events()).some(e=>e.type==='result'&&e.result.id===id))return 'result'},'tool_result_or_review_timeout',30000);
+    if(outcome==='review'){
+     if(!['undo_tab_change','draft_prompt','submit_prompt'].includes(name))throw Error('unexpected_low_risk_approval_'+name);
+     await approve(panel);
+    }
+   }
    const e=await until(async()=>(await peer!.events()).find(e=>e.type==='result'&&e.result.id===id),'tool_result_timeout',30000);
    if(e.type!=='result')throw Error('invalid_tool_result');
    if(e.result.status!=='ok'){
@@ -140,7 +147,7 @@ async function runCase(i:number,variant:'original'|'alternate'){
    }
    results.push(e.result);return e.result.observation.text;
   };
-  const finish=async()=>{await peer!.send({type:'done',id:turnId,text:'Benchmark operation completed.'});await expect(panel.getByRole('textbox',{name:'Message'})).toBeEnabled({timeout:10000})};
+  const finish=async()=>{await peer!.send({type:'done',id:turnId,text:'Benchmark operation completed.'});await expect(panel.getByRole('button',{name:'Send',exact:true})).toBeVisible({timeout:10000})};
   const infer=async(text:string,page:Page,follow:boolean)=>{
    const start=now();const before=await live!.events();
    await submit(panel,page,text);
@@ -190,11 +197,11 @@ async function runCase(i:number,variant:'original'|'alternate'){
        if((await live!.events()).sent.some(e=>e.type==='result'&&e.result.id===event.call.id))return 'result';
        if(await review.isVisible())return 'review';
       },'model_tool_result_or_review_timeout',30000);
-      if(outcome==='review')await approve(panel);
+      if(outcome==='review'){if(!['undo_tab_change','draft_prompt','submit_prompt'].includes(event.call.name))throw Error('unexpected_low_risk_approval_'+event.call.name);await approve(panel);}
      }
-     if(event.type==='error')throw Error('provider_or_socket_error');
+     if(event.type==='error'||event.type==='partial')throw Error('provider_or_socket_error');
      if(event.type==='done'){
-      await expect(panel.getByRole('textbox',{name:'Message'})).toBeEnabled({timeout:10000});
+      await expect(panel.getByRole('button',{name:'Send',exact:true})).toBeVisible({timeout:10000});
       const all=(await live!.events()).sent.filter((e):e is Extract<ClientEvent,{type:'result'}>=>e.type==='result');
       results.splice(0,results.length,...all.map(e=>e.result));
       return event.text;
@@ -329,7 +336,8 @@ async function runCase(i:number,variant:'original'|'alternate'){
  check(status==='passed',caseId+'_'+status+'_'+reason);
 }
 for(const variant of ['original','alternate'] as const)for(let i=0;i<exact.length;i++){
- // Public cases run twice too; credential-free blocked cases are explicitly recorded.
+ // Private-account workflows are not exercised against real production accounts.
+ if(!controlled&&process.env.LIVE_BENCHMARK_PUBLIC_SCOPE==='1'&&[5,6].includes(i))continue;
  test(mode+' BA-'+String(i+1).padStart(2,'0')+' '+variant,async()=>runCase(i,variant));
 }
 
