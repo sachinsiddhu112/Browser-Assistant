@@ -171,7 +171,7 @@ test('idle panel keeps its port alive and reconnects without replaying a draft',
   await expect(status).toContainText('Conversation context interrupted');
   expect((await stats()).turns).toBe(1);
   await send.click();
-  await expect(panel.getByRole('log')).toContainText('conversation context was lost');
+  await expect(panel.getByRole('log')).toContainText(/conversation context was lost/i);
   await panel.getByRole('button',{name:'New chat',exact:true}).click();
   await expect(status).toHaveText('Ready');
   await message.fill('Read my private email inbox');
