@@ -124,3 +124,9 @@ it('resumes a routine uncertain operation with the prior goal and evidence, not 
  expect(task.interruptedContext()).toContain('Read six items');
  expect(await task.resume(crypto.randomUUID())).toMatchObject({blocked:false,goal:'Read six items'});
 });
+
+it('authorizes navigation to an observed receipt when the goal is to review it, not publishing',()=>{
+ const link={name:'Application confirmation',role:'link',href:'https://example.org/account/thread'};
+ expect(automaticallyClick('Review one ambiguous application confirmation',link,'https://example.org/account')).toBe(true);
+ expect(automaticallyClick('Review one ambiguous application confirmation',{name:'Send message',role:'button'},'https://example.org/account')).toBe(false);
+});

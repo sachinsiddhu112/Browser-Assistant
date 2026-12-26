@@ -231,7 +231,7 @@ function servePanel(port:Port,trusted:Promise<boolean>){
   emit({type:'state',message:'Connecting and reading permitted browser context…'});
   void (async()=>{
    try{
-    const wantsResume=isTaskResume(event.text);
+    const wantsResume=isTaskResume(event.text)||resumeRequest(event.text);
     const resumed=wantsResume?await journal?.resume(turn.id):undefined;
     if(resumed?.blocked){finish();emit({type:'done',id:event.id,text:resumed.summary});return}
     if(resumed&&!resumed.blocked){lostHistory=false}

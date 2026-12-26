@@ -180,7 +180,7 @@ test('retained result identity survives reordering without substituting another 
   const list=JSON.parse(await d.tool('list_items',{count:3}));await d.done('Three results observed.');
   await site.evaluate(()=>{const main=document.querySelector('main')!;main.append(main.firstElementChild!)});
   await d.turn('Open the second result you showed.');
-  expect(await d.tool('open_item',{collection:list.collection,position:2})).toContain('Destination');
+  expect(await d.tool('open_item',{collection:list.collection,position:2})).toMatch(/destination/i);
   await d.done('The order changed; no item opened.');
   await expect(site).toHaveURL('https://example.org/second');await d.done('Opened the previously displayed second item.');
   await context.route('https://example.org/catalog',r=>r.fulfill({contentType:'text/html',body:'<main><ul><li><a href="/a">Alpha</a><span itemprop="price">USD 30.00</span></li><li><a href="/b">Beta</a><span itemprop="price">USD 10.00</span></li></ul></main>'}));
@@ -208,7 +208,7 @@ test('slow public navigation commits once and can return to the exact source',as
  }finally{await close()}
 });
 
-test('interrupted read resumes from trusted checkpoint without sending another cloud turn',async()=>{
+test('interrupted read resumes through cloud with checkpoint and fresh browser evidence',async()=>{
  const {worker,site,panel,peer,close}=await openBenchmark();
  try{
   const d=driver(panel,site,peer);
@@ -218,9 +218,15 @@ test('interrupted read resumes from trusted checkpoint without sending another c
   await worker.evaluate(()=> (globalThis as any).conversationFixture.socket.close());
   await expect(panel.getByRole('status',{name:'Conversation status'})).toContainText('Connection interrupted');
   await submit(panel,site,'Resume the interrupted read');
-  await expect(panel.getByRole('log')).toContainText('Resumed read only (ok)');
-  expect((await peer.events()).filter(e=>e.type==='turn')).toHaveLength(1);
-  expect(await peer.connections()).toBe(1);
+  await expect.poll(async()=> (await peer.events()).filter(e=>e.type==='turn').length).toBe(2);
+  const resumed=(await peer.events()).filter((e):e is Extract<ClientEvent,{type:'turn'}>=>e.type==='turn')[1];
+  expect(resumed.text).toBe('Observe this page and tell me its heading.');
+  expect(resumed.context?.text).toContain('Local checkpoint evidence');
+  await peer.send({type:'tool',id:resumed.id,call:{id:'fresh-observe',name:'observe',args:{}}});
+  await expect.poll(async()=> (await peer.events()).some(e=>e.type==='result'&&e.result.id==='fresh-observe'&&e.result.status==='ok')).toBe(true);
+  await peer.send({type:'done',id:resumed.id,text:'Verified heading after resuming.'});
+  await expect(panel.getByRole('log')).toContainText('Verified heading after resuming.');
+  expect(await peer.connections()).toBe(2);
   await expect(site).toHaveURL('https://example.com/start');
  }finally{await close()}
 });

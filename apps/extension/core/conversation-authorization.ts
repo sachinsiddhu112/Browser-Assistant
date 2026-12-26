@@ -7,7 +7,7 @@ const negation=/\b(?:do not|don't|never|instead of|without clicking)\b/i;
 const tabContext=/\b(?:in|on)\s+(?:a|the|another)\s+(?:new|fresh|separate|background)\b[^.;]{0,70}\btab\b/i;
 export const hasNavigationIntent=(goal:string)=>(explicit.test(goal)||tabContext.test(goal))&&!negation.test(goal);
 const compact=(s:string)=>normalized(s).replace(/ /g,'');
-const researchIntent=(goal:string)=>/\b(?:read|check|inspect|compare|research|list|summari[sz]e|tell|extract|identify|continue|next)\b/i.test(goal)&&!negation.test(goal);
+const researchIntent=(goal:string)=>/\b(?:read|check|inspect|review|compare|research|list|summari[sz]e|tell|extract|identify|continue|next)\b/i.test(goal)&&!negation.test(goal);
 const searchIntent=(goal:string)=>/\b(?:search|find|look up|look for)\b/i.test(goal)&&!negation.test(goal);
 const words=(s:string)=>normalized(s).split(" ").filter(w=>w.length>2&&!["the","for","and","open","official","result","website","page","new","tab","background","documentation","docs","search","google","youtube","using","with","repositories","repos"].includes(w));
 export function namedSearchProvider(goal:string){
