@@ -1,0 +1,219 @@
+name: v0.15.0 production backend diagnostic
+on:
+  push:
+    branches: ['diagnostics/v015-production-replay-20261226']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: v015-production-replay
+  cancel-in-progress: false
+jobs:
+  production-replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      BA_TEST_EXTENSION_PATH: ${{ vars.BA_TEST_EXTENSION_PATH }}
+    steps:
+      - name: Verify authorized test session and extension path (no provider key)
+        env:
+          BA_TEST_SESSION: ${{ secrets.BA_TEST_SESSION }}
+        run: |
+          python - <<'PY'
+          import os,hashlib,re,sys
+          token=os.getenv('BA_TEST_SESSION','')
+          path=os.getenv('BA_TEST_EXTENSION_PATH','')
+          if not re.fullmatch(r'[A-Za-z0-9_-]{43}',token): sys.exit('BLOCKED: valid temporary Browser Assistant test session required')
+          if not path.startswith('/home/') or os.path.normpath(path)!=path: sys.exit('BLOCKED: exact normalized /home/... unpacked extension directory required')
+          result=''.join(chr(ord('a')+int(c,16)) for c in hashlib.sha256(path.encode()).hexdigest()[:32])
+          if result!='eaicijfbeifbgaapcgbfjaglhfmefjgn': sys.exit('BLOCKED: provided extension path does not correspond to registered v0.15.0 ID')
+          print('Test session configured and extension path validated (credentials omitted).')
+          PY
+      - uses: actions/checkout@v4
+        with:
+          ref: df13c84fdf5156408fb4ba0482c738c8a3cfe21b
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@v4
+        with:
+          name: browser-assistant-chrome
+          run-id: 51908831587
+          github-token: ${{ github.token }}
+          path: exact-artifact
+      - name: Install exact v0.15.0 (no patched manifest or scripting fixture)
+        run: |
+          test "$(cat exact-artifact/tested-commit.txt)" = "340ecf0abe502a079e2f454621a0a3e9ba815a21"
+          echo '902455c694b40179818f9d1a037a5b2363aa06311414470e24f2aae6899a1059  exact-artifact/Browser-Assistant-v0.15.0-Chrome.zip' | sha256sum -c -
+          test ! -e "$BA_TEST_EXTENSION_PATH"
+          sudo install -d -o "$(id -u)" -g "$(id -g)" -- "$BA_TEST_EXTENSION_PATH"
+          unzip -q exact-artifact/Browser-Assistant-v0.15.0-Chrome.zip -d "$BA_TEST_EXTENSION_PATH"
+          pnpm exec playwright install --with-deps chromium
+      - name: Replay public commands against production Railway
+        env:
+          BA_TEST_SESSION: ${{ secrets.BA_TEST_SESSION }}
+        run: |
+          cat > playwright.production-replay.config.ts <<'CFG'
+          import {defineConfig} from '@playwright/test';
+          export default defineConfig({testDir:'./tests/e2e',testMatch:'**/v015-production-replay.spec.ts',workers:1,timeout:900000,retries:0,reporter:'line',use:{trace:'off',screenshot:'off',video:'off'}});
+          CFG
+          cat > tests/e2e/v015-production-replay.spec.ts <<'TEST'
+          import {test,chromium,type Page} from '@playwright/test';
+          import {mkdtemp,rm} from 'node:fs/promises';
+          import {tmpdir} from 'node:os';
+          import {resolve} from 'node:path';
+          const origin='https://browser-assistant-api-production.up.railway.app';
+          const extension=process.env.BA_TEST_EXTENSION_PATH!;
+          const expectedId='eaicijfbeifbgaapcgbfjaglhfmefjgn';
+          const token=process.env.BA_TEST_SESSION!;
+          const sleep=(ms:number)=>new Promise(r=>setTimeout(r,ms));
+          const diag=(value:unknown)=>console.log('LIVE_REPLAY '+JSON.stringify(value));
+          const redact=(s:string)=>s.replaceAll(token,'[redacted]').slice(0,1600);
+          const groups=[
+           {name:'x-public',site:'https://x.com/',commands:[
+           'open x in a new background tab and go to notifications and tell me what are the latest 5 notifications',
+           'okay now go to notifications','okay now go to chats','search for boardy in chats']},
+           {name:'youtube',site:'https://www.youtube.com/',commands:[
+           'Open background tab background new tab and in this open YouTube and in YouTube search for react Jets tutorial and tell me what search results you got',
+           'okay now search for reactjs tutorial','Okay now play the when which is from the channel child code','yes',
+           'can u skip it to time stamp 16:00','yes','increase the volume of the video','no, volumen is not increased, increase it . it is still on mute',
+           'okay now jump it forward to 16 minute','no, it is not','yes jump','pause the video']},
+           {name:'agents-kart',site:'https://www.google.com/',commands:[
+           'Open Google in a new background tab, search for agents-kart.com, open the official website, explore all available agents and give me their pricing, features and add-ons in a table.',
+           'now tell me all the agents present in agents-kart',
+           'give me pricing for all the agents provided by agents-kart']},
+           {name:'nestjs',site:'https://www.google.com/',commands:[
+           'Open a new background tab, search Google for NestJS documentation and open the official documentation page.',
+           'can u search for dependency injection topic in nestjs documentation',
+           'open the matchin page or topic came in search result','can u look for topic Property-based injection in the dependency inection page',
+           'yes can u give me it’s summary']},
+           {name:'upgrad',site:'https://www.youtube.com/',commands:[
+           'Open YouTube in a new background tab, find the official upGrad channel, go to its Videos section and play its latest uploaded video.']}
+          ];
+          async function until<T>(fn:()=>Promise<T|undefined>,ms:number){const end=Date.now()+ms;while(Date.now()<end){const v=await fn();if(v!==undefined)return v;await sleep(350)}return undefined}
+          for(const g of groups)test(g.name+' production replay',async()=>{
+           const profile=await mkdtemp(resolve(tmpdir(),'ba-v015-prod-'));
+           const ctx=await chromium.launchPersistentContext(profile,{channel:'chromium',headless:false,args:['--disable-extensions-except='+extension,'--load-extension='+extension],viewport:{width:1280,height:800}});
+           try{
+            const worker=ctx.serviceWorkers()[0]??await ctx.waitForEvent('serviceworker');
+            const actualId=new URL(worker.url()).host;
+            if(actualId!==expectedId)throw Error('Extension origin mismatch: '+actualId);
+            const manifest=await worker.evaluate(()=>chrome.runtime.getManifest().version);
+            if(manifest!=='0.15.0')throw Error('Unexpected release version');
+            const usage=await fetch(origin+'/accounts/usage',{headers:{authorization:'Bearer '+token}});
+            diag({group:g.name,type:'production_usage',status:usage.status,...(usage.ok?await usage.json():{})});
+            if(!usage.ok)throw Error('Production test account is not authenticated');
+            // Native socket remains responsible for every frame. No peer, no provider fixture, no mocked auth.
+            // Only sanitized metadata is retained; auth/session values and screenshot bytes are never captured.
+            await worker.evaluate(async({token,origin})=>{
+             await chrome.storage.session.set({'assistant.account.session':token});
+             await chrome.storage.local.set({'assistant.conversationPageContext':true,'assistant.conversationVisionContext':true,'assistant.websiteAccessSetupDone':true});
+             const native=globalThis.WebSocket;
+             const events:any[]=[];
+             const cleanUrl=(v:any)=>{try{const u=new URL(String(v));return u.origin+u.pathname}catch{return undefined}};
+             const summary=(o:any)=>{const t=String(o?.text??'');const start=t.indexOf('{');
+              let payload:any;try{payload=JSON.parse(t.slice(start))}catch{}
+              return {prefix:(start>=0?t.slice(0,start):t).slice(0,220),url:cleanUrl(payload?.url),
+                title:String(payload?.title??'').slice(0,180),elementCount:payload?.elements?.length,
+                rowCount:payload?.rows?.length,itemCount:payload?.items?.length,textLength:t.length,
+                bodyLength:payload?.body?.length??payload?.text?.length,image:!!o?.image};
+             };
+             const mark=(direction:string,value:any)=>{
+              if(!value||['auth','ping','pong','delta'].includes(value.type))return;
+              const e:any={at:new Date().toISOString(),direction,type:value.type,id:value.id};
+              if(value.type==='tool'){
+               const c=value.call??{},a=c.args??{};
+               e.callId=c.id;e.name=c.name;e.objectiveIds=c.objectiveIds;e.args={};
+               for(const k of ['operation','query','provider','placement','newTab','background','position','count','purpose','key','ref','snapshot','x','y','tab','tabId','objective','status','objectives','evidence','url'])if(a[k]!==undefined)e.args[k]=k==='url'?cleanUrl(a[k]):a[k];
+              }else if(value.type==='result'){
+               e.callId=value.result?.id;e.status=value.result?.status;e.reconciled=value.result?.reconciled;e.observation=summary(value.result?.observation);
+              }else if(value.type==='partial'){e.reason=value.reason;e.calls=value.calls;e.summary=String(value.summary??'').slice(0,1600)}
+              else if(value.type==='done'){e.completedPlan=value.completedPlan;e.text=String(value.text??'').slice(0,1600)}
+              else if(value.type==='error'){e.message=String(value.message??'').slice(0,300)}
+              events.push(e);if(events.length>2000)events.shift();
+             };
+             class TracedSocket extends native{
+              constructor(url:string|URL,protocols?:string|string[]){super(url,protocols);if(String(url).startsWith(origin.replace('https','wss'))){
+               this.addEventListener('message',ev=>{try{mark('recv',JSON.parse(String(ev.data)))}catch{}});
+               this.addEventListener('close',ev=>events.push({at:new Date().toISOString(),direction:'recv',type:'closed',code:ev.code}));
+              }}
+              send(data:string|ArrayBufferLike|Blob|ArrayBufferView){if(typeof data==='string')try{mark('sent',JSON.parse(data))}catch{}return super.send(data)}
+             }
+             Object.defineProperty(globalThis,'WebSocket',{configurable:true,value:TracedSocket});
+             (globalThis as any).__productionReplay=events;
+            },{token,origin});
+            const start=await ctx.newPage();await start.goto('https://example.com/',{waitUntil:'domcontentloaded',timeout:30000});
+            const panel=await ctx.newPage();await panel.goto('chrome-extension://'+actualId+'/sidepanel.html');
+            const status=panel.getByRole('status',{name:'Conversation status'});
+            await status.waitFor({timeout:25000});
+            let cursor=0,totalCalls=0;
+            const events=()=>worker.evaluate(()=>((globalThis as any).__productionReplay??[]) as any[]);
+            const dump=async()=>{const es=await events();for(const e of es.slice(cursor)){
+             if(g.name==='x-public'&&(e.text||e.summary)){delete e.text;delete e.summary}
+             if(e.type==='segment')totalCalls++;
+             console.log('LIVE_REPLAY '+redact(JSON.stringify({group:g.name,...e})));
+            }cursor=es.length;return es};
+            // Grant optional HTTPS access via the released extension's own UI. Native prompts are not bypassed.
+            if(!await worker.evaluate(()=>chrome.permissions.contains({origins:['https://*/*']}))){
+             try{await panel.getByRole('button',{name:'Website access',exact:true}).click({timeout:5000});
+              const allow=panel.getByRole('button',{name:'Allow all HTTPS sites',exact:true});
+              if(await allow.isVisible())await allow.click({timeout:5000});
+              await sleep(2500);
+              diag({group:g.name,type:'site_access',allHttps:await worker.evaluate(()=>chrome.permissions.contains({origins:['https://*/*']}))});
+              if(await panel.getByRole('button',{name:'Website access',exact:true}).isVisible())await panel.getByRole('button',{name:'Website access',exact:true}).click({timeout:3000}).catch(()=>{});
+             }catch{diag({group:g.name,type:'site_access',status:'not_granted_or_ui_unavailable'})}
+            }
+            for(let i=0;i<g.commands.length;i++){
+             const command=g.commands[i],before=await events(),started=Date.now();
+             if(totalCalls>=180){diag({group:g.name,type:'stopped',reason:'diagnostic_call_budget'});break}
+             const box=panel.getByRole('textbox',{name:'Message'});
+             await box.fill(command,{timeout:15000});
+             await start.bringToFront();await panel.evaluate(()=>document.querySelector<HTMLFormElement>('form.composer')?.requestSubmit());
+             diag({group:g.name,type:'command',index:i,command,at:new Date(started).toISOString()});
+             const turn=await until(async()=>{const e=(await events()).slice(before.length).find(e=>e.type==='turn');return e},20000);
+             if(!turn){await dump();diag({group:g.name,type:'blocked',reason:'no_production_turn',status:await status.innerText().catch(()=>'' )});break}
+             let reviewed=false,approvals=0;
+             const terminal=await until(async()=>{
+              const es=await dump();
+              const done=es.find(e=>e.id===turn.id&&['done','partial','error'].includes(e.type));if(done)return done;
+              const review=panel.getByRole('region',{name:'Browser action review'});
+              if(await review.isVisible()){
+               if(!reviewed){
+                reviewed=true;approvals++;
+                const currentTool=es.filter(e=>e.type==='tool'&&e.id===turn.id).at(-1);
+                const label=await review.innerText();const lower=label.toLowerCase();
+                // Never authorize write/send/publish/account actions in a public test profile.
+                const allowed=!!currentTool&&['navigate','search','click','pointer','type','press','media','tab_action','open_item','scroll'].includes(currentTool.name)&&
+                  currentTool.args?.purpose!=='write'&&!/\b(send|publish|post|comment|reply|buy|purchase|pay|sign in|sign up|password|delete|download|upload|subscribe|follow|report|block|authorize|accept|confirm)\b/i.test(lower);
+                diag({group:g.name,type:'approval',tool:currentTool?.name,label:label.slice(0,350),allowed});
+                await panel.getByRole('button',{name:allowed?'Approve':'Decline',exact:true}).evaluate((b:HTMLButtonElement)=>b.click());
+               }
+              }else reviewed=false;
+              return undefined;
+             },250000);
+             const all=await dump(),seq=all.filter(e=>e.id===turn.id);
+             const pages=await Promise.all(ctx.pages().filter(p=>/^https:/.test(p.url())).map(async p=>{
+              try{return await p.evaluate(()=>{
+               const v=document.querySelector('video');const u=new URL(location.href);return {url:u.origin+u.pathname+(u.hostname==='www.youtube.com'?u.search:''),title:document.title.slice(0,150),readyState:document.readyState,visibleTextLength:document.body?.innerText.length??0,
+                ...(v?{media:{time:v.currentTime,duration:Number.isFinite(v.duration)?v.duration:null,paused:v.paused,muted:v.muted,volume:v.volume}}:{})}
+              })}catch{return {url:p.url(),status:'state_unavailable'}}
+             }));
+             diag({group:g.name,type:'turn_outcome',index:i,turnId:turn.id,terminal:terminal?.type??'timeout',reason:terminal?.reason,calls:seq.filter(e=>e.type==='segment').length,approvals,elapsedMs:Date.now()-started,pages});
+             if(!terminal){await panel.getByRole('button',{name:'Stop',exact:true}).click({timeout:2000}).catch(()=>{});break}
+             if(terminal.reason&&/QUOTA|GLOBAL_LIMIT|RATE_LIMIT/.test(terminal.reason))break;
+             await sleep(700);
+            }
+           }finally{await ctx.close();await rm(profile,{recursive:true,force:true})}
+          });
+          TEST
+          mkdir -p test-results
+          set -o pipefail
+          xvfb-run -a pnpm exec playwright test -c playwright.production-replay.config.ts 2>&1 | tee test-results/v015-production-replay.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v015-production-replay-log
+          path: test-results/v015-production-replay.log
