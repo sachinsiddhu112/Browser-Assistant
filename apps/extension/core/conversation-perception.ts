@@ -5,8 +5,8 @@ import {maskCloudText} from './cloud-client';
 export const PAGE_CONTEXT_KEY='assistant.conversationPageContext';
 export const VISION_CONTEXT_KEY='assistant.conversationVisionContext';
 type Rect={x:number;y:number;width:number;height:number};
-export type PageElement={ref:string;name:string;role:string;rect:Rect;editable:boolean;destination?:string;href?:string;formDestination?:string;fingerprint:string;navigation?:boolean;searchField?:boolean;searchSubmit?:boolean;disclosure?:boolean};
-type Snapshot={revision:number;url:string;title:string;body:string;viewport:{width:number;height:number;scrollX:number;scrollY:number};elements:PageElement[];sensitive:boolean;focused?:string;frames?:string[]};
+export type PageElement={ref:string;name:string;role:string;rect:Rect;editable:boolean;destination?:string;href?:string;formDestination?:string;fingerprint:string;navigation?:boolean;searchField?:boolean;searchSubmit?:boolean;disclosure?:boolean;opensNewTab?:boolean};
+type Snapshot={revision:number;url:string;title:string;body:string;viewport:{width:number;height:number;scrollX:number;scrollY:number};elements:PageElement[];sensitive:boolean;focused?:string;frames?:string[];rows?:{text:string;role:string;label?:string;unread?:string;read?:string;selected?:string;weight:string;background:string}[]};
 type Command={type:'read'}|{type:'prepare';element:PageElement}|{type:'point';x:number;y:number}|{type:'click'|'type'|'verify_type';element:PageElement;text?:string}|{type:'scroll';direction:'up'|'down';pixels:number;x?:number;y?:number}|{type:'press';key:string;focus?:PageElement};
 type DocResult={snapshot:Snapshot;dispatched?:boolean;verified?:boolean;reason?:string;point?:{x:number;y:number};target?:PageElement};
 
@@ -48,8 +48,8 @@ export function inspectDocument(command:Command):DocResult{
   let ref=state.ids.get(el);
   if(!ref){ref='e'+(++state.counter);state.ids.set(el,ref)}
   const disclosure=el.hasAttribute('aria-expanded')||el.hasAttribute('aria-controls')&&['tab','combobox','button'].includes(role);
-  const fingerprint=JSON.stringify([tag,role,name,destination,el instanceof HTMLAnchorElement?el.href:undefined,el.getAttribute('type'),el.getAttribute('disabled'),el.getAttribute('aria-disabled'),el.getAttribute('readonly'),el.getAttribute('aria-expanded'),el.getAttribute('aria-checked'),el.getAttribute('aria-pressed'),searchField,searchSubmit,el instanceof HTMLInputElement?el.checked:undefined,(el instanceof HTMLButtonElement||el instanceof HTMLInputElement)?el.formAction:undefined,(el instanceof HTMLButtonElement||el instanceof HTMLInputElement)?el.form?.action:undefined]);
-  return {ref,name,role,searchField,searchSubmit,disclosure,rect:{x:Math.round(bounds.x),y:Math.round(bounds.y),width:Math.round(bounds.width),height:Math.round(bounds.height)},editable,navigation:!!el.closest('nav,[role=navigation]'),destination,href:el instanceof HTMLAnchorElement?el.href:undefined,formDestination,fingerprint};
+  const fingerprint=JSON.stringify([tag,role,name,destination,el instanceof HTMLAnchorElement?el.href:undefined,el.getAttribute('type'),el.getAttribute('target'),el.getAttribute('disabled'),el.getAttribute('aria-disabled'),el.getAttribute('readonly'),el.getAttribute('aria-expanded'),el.getAttribute('aria-checked'),el.getAttribute('aria-pressed'),searchField,searchSubmit,el instanceof HTMLInputElement?el.checked:undefined,(el instanceof HTMLButtonElement||el instanceof HTMLInputElement)?el.formAction:undefined,(el instanceof HTMLButtonElement||el instanceof HTMLInputElement)?el.form?.action:undefined]);
+  return {ref,name,role,searchField,searchSubmit,disclosure,opensNewTab:el instanceof HTMLAnchorElement&&el.target==='_blank',rect:{x:Math.round(bounds.x),y:Math.round(bounds.y),width:Math.round(bounds.width),height:Math.round(bounds.height)},editable,navigation:!!el.closest('nav,[role=navigation]'),destination,href:el instanceof HTMLAnchorElement?el.href:undefined,formDestination,fingerprint};
  };
  let dispatched=false,verified=false,reason:string|undefined,point:{x:number;y:number}|undefined,target:PageElement|undefined;
  if(command.type==='prepare'||command.type==='point'){
@@ -113,12 +113,13 @@ export function inspectDocument(command:Command):DocResult{
   if(item){state.nodes.set(item.ref,el);elements.push(item)}
   if(elements.length>=160)break;
  }
+ const rows=Array.from(document.querySelectorAll('article,li,tr,[role=row],[role=listitem],[data-unread],[data-read]')).filter(el=>{const r=el.getBoundingClientRect();return r.width>0&&r.height>0&&r.bottom>0&&r.top<innerHeight&&getComputedStyle(el).visibility==='visible'&&!el.closest('[hidden],[aria-hidden=true],[inert]')}).slice(0,45).map(el=>{const style=getComputedStyle(el);return {text:clean(el.textContent),role:el.getAttribute('role')??el.tagName.toLowerCase(),label:el.getAttribute('aria-label')??undefined,unread:el.getAttribute('data-unread')??undefined,read:el.getAttribute('data-read')??undefined,selected:el.getAttribute('aria-selected')??undefined,weight:style.fontWeight,background:style.backgroundColor}});
  const focused=document.activeElement;
  if(focused&&!elements.some(item=>state.nodes.get(item.ref)===focused)){
   const item=describe(focused);if(item){state.nodes.set(item.ref,focused);elements.push(item)}
  }
  return {snapshot:{revision:state.revision,url:location.href,title:document.title,body:(document.body?.innerText??'').slice(0,18000),
-  viewport:{width:innerWidth,height:innerHeight,scrollX,scrollY},elements,sensitive,frames:Array.from(document.querySelectorAll('iframe[src],frame[src]')).flatMap(el=>{try{const frame=el as HTMLIFrameElement;let url=frame.src;try{url=frame.contentWindow?.location.href??url}catch{}return /^https?:/.test(url)?[url]:[]}catch{return []}}),focused:focused?state.ids.get(focused):undefined},dispatched,verified,reason,point,target};
+  viewport:{width:innerWidth,height:innerHeight,scrollX,scrollY},elements,sensitive,rows,frames:Array.from(document.querySelectorAll('iframe[src],frame[src]')).flatMap(el=>{try{const frame=el as HTMLIFrameElement;let url=frame.src;try{url=frame.contentWindow?.location.href??url}catch{}return /^https?:/.test(url)?[url]:[]}catch{return []}}),focused:focused?state.ids.get(focused):undefined},dispatched,verified,reason,point,target};
 }
 
 export type PageSnapshot=Snapshot&{id:string;tabId:number;documentId:string};
@@ -153,11 +154,12 @@ export function privateNavigationSurface(raw:string){
 export function describeSnapshot(snapshot:PageSnapshot):Observation{
  const url=new URL(snapshot.url);
  const projection={snapshot:snapshot.id,tab:snapshot.tabId,url:url.origin+maskCloudText(url.pathname).slice(0,800),title:maskCloudText(snapshot.title).slice(0,300),revision:snapshot.revision,viewport:snapshot.viewport,focused:snapshot.focused,
-  elements:snapshot.elements.map(({fingerprint,href,formDestination,...element})=>({...element,role:element.role.slice(0,80),name:maskCloudText(element.name),destination:element.destination?.slice(0,600)})),body:maskCloudText(snapshot.body).slice(0,14000)};
+  elements:snapshot.elements.map(({fingerprint,href,formDestination,...element})=>({...element,role:element.role.slice(0,80),name:maskCloudText(element.name),destination:element.destination?.slice(0,600)})),rows:snapshot.rows?.map(row=>({...row,text:maskCloudText(row.text),label:row.label?maskCloudText(row.label):undefined})),body:maskCloudText(snapshot.body).slice(0,14000)};
  // Keep the contract valid even in large/hostile documents. Drop low-priority
  // trailing elements instead of truncating a serialized JSON object.
  let text=JSON.stringify(projection);
  while(text.length>34000&&projection.elements.length){projection.elements.pop();text=JSON.stringify(projection)}
+ while(text.length>34000&&projection.rows?.length){projection.rows.pop();text=JSON.stringify(projection)}
  return {text};
 }
 export async function performDocument(snapshot:PageSnapshot,command:Command,signal?:AbortSignal):Promise<DocResult>{
@@ -184,7 +186,9 @@ export async function performDocument(snapshot:PageSnapshot,command:Command,sign
     await cmd('Input.dispatchKeyEvent',{type:'rawKeyDown',key:'a',code:'KeyA',windowsVirtualKeyCode:65,modifiers:2,commands:['selectAll']});
     await cmd('Input.dispatchKeyEvent',{type:'keyUp',key:'a',code:'KeyA',windowsVirtualKeyCode:65,modifiers:2});
     await cmd('Input.insertText',{text:command.text??''});
-    const checked=(await readDocument(snapshot.tabId,{type:'verify_type',element:command.element,text:command.text},current,signal)).result;
+    const typed=await readSnapshot(snapshot.tabId),field=typed.elements.find(e=>e.ref===command.element.ref&&e.editable);
+    if(!field||typed.documentId!==snapshot.documentId)return {snapshot:typed,dispatched:true,verified:false,reason:'Field changed after input.'};
+    const checked=(await readDocument(snapshot.tabId,{type:'verify_type',element:field,text:command.text},typed,signal)).result;
     return {...checked,dispatched:true};
    }
   }else if(command.type==='scroll'){

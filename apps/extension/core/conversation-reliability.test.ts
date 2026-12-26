@@ -113,3 +113,14 @@ it('normalizes harmless search spacing without authorizing a different subject',
  expect(isTaskResume('yes give me the remaining pricing')).toBe(true);
  expect(isTaskResume('no search Google instead')).toBe(false);
 });
+
+it('resumes a routine uncertain operation with the prior goal and evidence, not a completed write',async()=>{
+ const store:Record<string,unknown>={};
+ vi.stubGlobal('browser',{storage:{session:{get:async(key:string)=>({[key]:store[key]}),set:async(data:Record<string,unknown>)=>Object.assign(store,data),remove:async(key:string)=>delete store[key]}},tabs:{get:async()=>({windowId:1,url:'https://example.org/home'})}});
+ const task=new ConversationTask(1);await task.start(crypto.randomUUID(),'Read six items');
+ const click={id:'nav',name:'click' as const,args:{ref:'e1',snapshot:'s1',purpose:'navigate'}};
+ await task.before(click,5);await task.after(click,{id:'nav',status:'uncertain',effect:'routine',observation:{text:'Check current page'}},5);
+ await task.interrupted('UNFINISHED_OBJECTIVES',7);
+ expect(task.interruptedContext()).toContain('Read six items');
+ expect(await task.resume(crypto.randomUUID())).toMatchObject({blocked:false,goal:'Read six items'});
+});

@@ -92,7 +92,7 @@ function servePanel(port:Port,trusted:Promise<boolean>){
  let windowId:number|undefined,executor:ConversationExecutor|undefined,initialized=false,closed=false;
  let recovery:ConversationRecovery|undefined;
  let journal:ConversationTask|undefined;
- let current:{id:string;controller:AbortController;toolRunning:boolean;local?:boolean;privateRead?:boolean;privateTask?:boolean;privateVerify?:()=>Promise<void>;calls:number}|undefined;
+ let current:{id:string;controller:AbortController;toolRunning:boolean;calls:number}|undefined;
  let pending:{review:Review;resolve:(allow:boolean)=>void}|undefined;
  let lostHistory=false,hasHistory=false,settling=false,starting=0,recoveredContext:string|undefined;
  let queued:Extract<PanelInput,{type:'turn'}>|undefined,queueTimer:ReturnType<typeof setTimeout>|undefined;
@@ -133,7 +133,6 @@ function servePanel(port:Port,trusted:Promise<boolean>){
   const turn=current;
   if(event.type==='segment'){turn.calls++;emit(event);return}
   if(event.type==='tool'){
-   if(turn.privateRead){turn.controller.abort();finish();connection.close();emit({type:'error',id:turn.id,message:'Private page analysis cannot operate browser tools.'});return}
    if(turn.toolRunning){turn.controller.abort();finish();connection.close();emit({type:'error',id:turn.id,message:'Unexpected parallel browser operations. Check any changes before retrying.'});return}
    turn.toolRunning=true;settling=true;emit({type:'segment',id:turn.id});emit({type:'state',message:'Browser operation: '+event.call.name});
    void (async()=>{const tab=await executor!.chosenTab().catch(()=>undefined);await recovery?.markTool(turn.id,event.call,tab);const allowed=await journal?.before(event.call,tab);turn.controller.signal.throwIfAborted();if(allowed===false)return {id:event.call.id,status:'blocked' as const,observation:{text:'This operation was already verified in the prior execution. Inspect the current state and continue remaining work without repeating it.'}};return executor!.execute(event.call,turn.controller.signal)})().then(async result=>{
@@ -150,28 +149,22 @@ function servePanel(port:Port,trusted:Promise<boolean>){
    return;
   }
   if(event.type==='done'){
-   if(turn.privateRead){
-    settling=true;void (async()=>{try{await turn.privateVerify?.();if(current===turn){finish();emit(event)}}catch{if(current===turn){finish();emit({type:'error',id:turn.id,message:'Private page access changed before the answer was delivered.'})}}finally{settling=false}})();return
-   }
    if(turn.toolRunning){turn.controller.abort();finish();connection.close();lostHistory=true;emit({type:'error',id:turn.id,message:'Completion arrived before the browser operation settled. Check the page.'});return}
    hasHistory=true;settling=true;void (async()=>{await recovery?.clear();const text=event.text;await journal?.clear();if(current===turn){finish();emit({...event,text})}settling=false})();return
   }
   if(event.type==='partial'){
-   if(turn.privateRead){turn.controller.abort();finish();emit({type:'done',id:turn.id,text:'Private page analysis could not finish ('+event.reason+'). No browser operation was dispatched.'+(event.resetAt?' Quota resets at '+new Date(event.resetAt).toLocaleString()+'.':'')});return}
    turn.controller.abort();
    finish();hasHistory=true;settling=true;
    void (async()=>{await journal?.interrupted(event.reason,event.calls);const verified=event.summary?undefined:journal?.verifiedCompletion();const summary=(verified??(event.summary?'Task partially completed ('+event.reason+'). '+event.calls+'/50 cloud calls used.\n\n'+event.summary:undefined)??journal?.summary()??('Task interrupted ('+event.reason+'). '+event.calls+'/50 cloud calls used.'))+(event.resetAt?'\nCloud quota resets at '+new Date(event.resetAt).toLocaleString()+'.':'');if(verified)await journal?.clear();settling=false;emit({type:'done',id:turn.id,text:summary})})();
    return;
   }
-  if(event.type==='error'||event.type==='cancelled'){turn.controller.abort();finish();if(event.type==='error'&&turn.calls>0&&!turn.privateRead){void journal?.interrupted('PROVIDER_UNAVAILABLE',turn.calls)}}
-  if(!(turn.privateRead&&event.type==='delta'))emit(event);
+  if(event.type==='error'||event.type==='cancelled'){turn.controller.abort();finish();if(event.type==='error'&&turn.calls>0){void journal?.interrupted('PROVIDER_UNAVAILABLE',turn.calls)}}
+  emit(event);
  },()=>{
-  if(current?.local){lostHistory=hasHistory;return}
   const interrupted=current,active=!!interrupted;interrupted?.controller.abort();finish();
-  if(interrupted?.privateRead){lostHistory=hasHistory;emit({type:'error',id:interrupted.id,message:'Private page analysis was interrupted. Request a fresh read.'});emit({type:'disconnected',active});return}
   lostHistory=hasHistory||active;
   void (async()=>{
-   if(interrupted&&!interrupted.local){await journal?.interrupted('CONNECTION_INTERRUPTED',interrupted.calls);emit({type:'done',id:interrupted.id,text:journal?.summary()??'Connection interrupted. Check browser changes before continuing.'})}
+   if(interrupted){await journal?.interrupted('CONNECTION_INTERRUPTED',interrupted.calls);emit({type:'done',id:interrupted.id,text:journal?.summary()??'Connection interrupted. Check browser changes before continuing.'})}
    emit({type:'disconnected',active})
   })();
  });
@@ -206,8 +199,8 @@ function servePanel(port:Port,trusted:Promise<boolean>){
   }
   if(event.type==='cancel'&&queued){const old=queued;queued=undefined;clearTimeout(queueTimer);emit({type:'cancelled',id:old.id});return}
   if(event.type==='cancel'&&current){
-   const old=current;old.controller.abort();if(!old.privateRead)void journal?.interrupted('CANCELLED',old.calls);
-   if(old.toolRunning){if(!old.local){lostHistory=true;connection.close();}finish();emit({type:'cancelled',id:old.id});return}
+   const old=current;old.controller.abort();void journal?.interrupted('CANCELLED',old.calls);
+   if(old.toolRunning){lostHistory=true;connection.close();finish();emit({type:'cancelled',id:old.id});return}
    try{connection.send({type:'cancel',id:old.id})}catch{/* Connection may have been interrupted. */}
    finish();emit({type:'cancelled',id:old.id});return;
   }
@@ -233,7 +226,7 @@ function servePanel(port:Port,trusted:Promise<boolean>){
    // mutations are replayed; the next turn observes the live task tab.
    recoveredContext=journal?.context();lostHistory=false;hasHistory=false;connection.close();
   }
-  const turn:{id:string;controller:AbortController;toolRunning:boolean;local:boolean;privateRead?:boolean;privateTask?:boolean;privateVerify?:()=>Promise<void>;calls:number}={id:event.id,controller:new AbortController(),toolRunning:false,local:false,calls:0};
+  const turn:{id:string;controller:AbortController;toolRunning:boolean;calls:number}={id:event.id,controller:new AbortController(),toolRunning:false,calls:0};
   current=turn;starting++;
   emit({type:'state',message:'Connecting and reading permitted browser context…'});
   void (async()=>{
@@ -244,6 +237,7 @@ function servePanel(port:Port,trusted:Promise<boolean>){
     if(resumed&&!resumed.blocked){lostHistory=false}
     // A new command is always interpreted by the cloud using the current task tab.
     if(lostHistory){recoveredContext=journal?.context();lostHistory=false;connection.close()}
+    if(!resumed&&!recoveredContext)recoveredContext=journal?.interruptedContext?.();
     const goal=resumed&&!resumed.blocked?resumed.goal:event.text;
     await executor!.startTurn(false,goal);
     if(resumed&&!resumed.blocked&&resumed.tab!==undefined)executor!.selectLocalTab(resumed.tab);
@@ -252,8 +246,8 @@ function servePanel(port:Port,trusted:Promise<boolean>){
     await connection.connect();
     turn.controller.signal.throwIfAborted();
     let context=await executor!.initialObservation();
-    if(recoveredContext&&!context?.private){context={text:(recoveredContext+'\nFresh observation:\n'+(context?.text??'Unavailable')).slice(0,36000),...(context?.image?{image:context.image}:{})};recoveredContext=undefined}
-    if(resumed&&!resumed.blocked&&!context?.private)context={text:(resumed.context+'\nFresh observation:\n'+(context?.text??'Unavailable')).slice(0,36000),...(context?.image?{image:context.image}:{})};
+    if(recoveredContext){context={text:(recoveredContext+'\nFresh observation:\n'+(context?.text??'Unavailable')).slice(0,36000),...(context?.image?{image:context.image}:{})};recoveredContext=undefined}
+    if(resumed&&!resumed.blocked)context={text:(resumed.context+'\nFresh observation:\n'+(context?.text??'Unavailable')).slice(0,36000),...(context?.image?{image:context.image}:{})};
     turn.controller.signal.throwIfAborted();
     if(current!==turn)return;
     await assertOriginAllowed(PLANNER_ORIGIN);

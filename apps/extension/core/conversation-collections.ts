@@ -152,8 +152,10 @@ export class ConversationCollections{
     }
    }
   }
-  const match=fresh.find(i=>i.position===position);
-  if(!match||JSON.stringify(match)!==JSON.stringify(item))throw Error('The exact presented item is no longer verified at that rank. Refresh the list.');
+  const ranked=record.kind==='youtube_latest'||record.kind==='ranking'||record.kind==='repositories'||record.kind==='pair';
+  const candidates=fresh.filter(i=>i.url===item.url&&i.title===item.title&&i.channelName===item.channelName&&i.channelUrl===item.channelUrl);
+  const match=ranked?fresh.find(i=>i.position===position):candidates.length===1?candidates[0]:undefined;
+  if(!match||(ranked&&JSON.stringify(match)!==JSON.stringify(item)))throw Error('The exact presented item is no longer verified. Refresh the list.');
   await assertSiteAccess(item.url);return item;
  }
 }

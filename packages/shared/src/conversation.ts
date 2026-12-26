@@ -55,7 +55,7 @@ export const observation=z.object({
  image:z.string().max(MAX_IMAGE_CHARS).regex(/^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/).optional(),
 }).strict();
 export type Observation=z.infer<typeof observation>;
-export const toolResult=z.object({id:z.string().min(1).max(160),status:z.enum(['ok','blocked','stale','uncertain','error']),observation,reconciled:z.string().min(1).max(160).optional()}).strict();
+export const toolResult=z.object({id:z.string().min(1).max(160),status:z.enum(['ok','blocked','stale','uncertain','error']),observation,effect:z.enum(['routine','reviewed']).optional(),reconciled:z.string().min(1).max(160).optional()}).strict();
 export type ToolResult=z.infer<typeof toolResult>;
 export const clientEvent=z.discriminatedUnion('type',[
  z.object({type:z.literal('auth'),version:z.literal(CONVERSATION_VERSION),token:z.string().regex(/^[A-Za-z0-9_-]{43}$/)}).strict(),
@@ -91,12 +91,12 @@ export const TOOL_DESCRIPTIONS:Record<ToolName,string>={
  tabs:'List accessible tabs in the current window, with tab numbers. Does not activate them.',
  tab_action:'Perform a user-authorized browser tab operation: open a blank tab, activate, mute, unmute, zoom in or out one step, reset zoom, or close the selected tab. Optional tab number chooses an observed tab; open can be background.',
  read_section:'Read a bounded excerpt of the selected page section by its exact observed heading; offset supports longer sections.',
- media:'Inspect playback, or perform explicitly requested play/pause on the single identified YouTube player. Verify actual playback progression.',
+ media:'Inspect playback, or perform explicitly requested play/pause on the single identified visible media player. Verify actual playback progression.',
  video_results:'Read ranked YouTube search result cards, with observed channel identity and exact video URLs.',
  youtube_latest:'On the verified requested YouTube channel Videos page, read the latest upload from verified Latest ordering and return a bound collection for open_item. Never use recommendations or guess the latest upload.',
  search:'Search Google, YouTube, or public GitHub repositories for the exact user query in the requested current, new active or background tab. Explicitly requested searches run without additional review.',
  list_items:'Read ordered Google organic results, YouTube video results, or a single rendered content collection. Preserve rank gaps; returns a collection ID and item ranks. For virtualized lists scroll and re-observe boundedly.',
- open_item:'Open the exact item in a previously observed collection and rank. Revalidates the same document and rank; never substitute a newly reordered item. Defaults to current tab.',
+ open_item:'Open the exact item in a previously observed collection and rank. Revalidates exact identity in the same document; retains the displayed item if results reordered. Ranked winners/latest still require rank verification. Defaults to current tab.',
  next_catalog_page:'Inspect and open the exact next page of a unique public catalog; verify its reciprocal Previous link and distinct items. Do not guess a pagination URL.',
  rank_catalog:'Compare exact visible prices or star counts in a stable rendered catalog; ties and missing evidence are not a unique winner.',
  repositories:'Compare the three highest exact star counts and descriptions on an observed public GitHub repository search page (or a pair when requested). Returns a ranked collection.',

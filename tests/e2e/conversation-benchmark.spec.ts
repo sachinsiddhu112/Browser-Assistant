@@ -171,7 +171,7 @@ for(const alternateWording of [false,true])for(let i=0;i<exact.length;i++){
  });
 }
 
-test('retained result identity refuses reordered rank and generic catalog returns a unique exact price',async()=>{
+test('retained result identity survives reordering without substituting another item and generic catalog returns unique exact price',async()=>{
  const {context,site,panel,peer,close}=await openBenchmark();
  try{
   const d=driver(panel,site,peer);
@@ -180,9 +180,9 @@ test('retained result identity refuses reordered rank and generic catalog return
   const list=JSON.parse(await d.tool('list_items',{count:3}));await d.done('Three results observed.');
   await site.evaluate(()=>{const main=document.querySelector('main')!;main.append(main.firstElementChild!)});
   await d.turn('Open the second result you showed.');
-  expect(await d.tool('open_item',{collection:list.collection,position:2},false,'error')).toContain('no longer verified');
+  expect(await d.tool('open_item',{collection:list.collection,position:2})).toContain('Destination');
   await d.done('The order changed; no item opened.');
-  await expect(site).toHaveURL('https://www.google.com/search?q=NestJS%20documentation');
+  await expect(site).toHaveURL('https://example.org/second');await d.done('Opened the previously displayed second item.');
   await context.route('https://example.org/catalog',r=>r.fulfill({contentType:'text/html',body:'<main><ul><li><a href="/a">Alpha</a><span itemprop="price">USD 30.00</span></li><li><a href="/b">Beta</a><span itemprop="price">USD 10.00</span></li></ul></main>'}));
   await site.goto('https://example.org/catalog');
   await d.turn('Which product has the lowest visible price?');

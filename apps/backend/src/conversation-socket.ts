@@ -42,6 +42,7 @@ function serve(ws:WebSocket,ip:string){
   console.info(JSON.stringify({event:'conversation_partial',reason,admittedCalls:value.admitted}));
   value.controller.abort();clear(value);
   const summary=value.privateSeen?undefined:value.plan.summary();
+  if(!value.privateSeen&&summary){history.push([{role:'user',content:value.goal},{role:'assistant',content:('Partial execution evidence: '+summary).slice(0,12000)}]);history=history.slice(-8)}
   send({type:'partial',id:value.id,reason,calls:value.admitted,...(resetAt?{resetAt}:{}),...(summary?{summary}:{})});
  };
  const timer=setInterval(()=>{
