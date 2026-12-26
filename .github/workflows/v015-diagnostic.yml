@@ -1,0 +1,167 @@
+name: v0.15.0 diagnostic - exact release and real provider
+on:
+  push:
+    branches: ['diagnostics/v015-live-repro-20261226']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  reproduce:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      OPENAI_MODEL: ${{ vars.OPENAI_MODEL }}
+      LIVE_BENCHMARK_MAX_CALLS: '140'
+      LIVE_BENCHMARK_BUDGET_FILE: ${{ runner.temp }}/v015-diagnostic-budget
+    steps:
+      - name: Check benchmark authorization
+        run: |
+          if [ -z "$OPENAI_API_KEY" ] || [ -z "$OPENAI_MODEL" ]; then
+            echo "BLOCKED: authorized repository benchmark credentials not configured"
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+        with:
+          ref: df13c84fdf5156408fb4ba0482c738c8a3cfe21b
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - uses: actions/download-artifact@v4
+        with:
+          name: browser-assistant-chrome
+          run-id: 51908831587
+          github-token: ${{ github.token }}
+          path: exact-artifact
+      - name: Verify the tested extension package
+        run: |
+          test "$(cat exact-artifact/tested-commit.txt)" = "340ecf0abe502a079e2f454621a0a3e9ba815a21"
+          echo '902455c694b40179818f9d1a037a5b2363aa06311414470e24f2aae6899a1059  exact-artifact/Browser-Assistant-v0.15.0-Chrome.zip' | sha256sum -c -
+          rm -rf apps/extension/.output/chrome-mv3
+          mkdir -p apps/extension/.output/chrome-mv3
+          unzip -q exact-artifact/Browser-Assistant-v0.15.0-Chrome.zip -d apps/extension/.output/chrome-mv3
+          node tests/e2e/prepare-extension.mjs
+          pnpm exec playwright install --with-deps chromium
+      - name: Run exact commands and record independent browser state
+        run: |
+          cat > playwright.diagnostic.config.ts <<'CFG'
+          import {defineConfig} from '@playwright/test';
+          export default defineConfig({testDir:'./tests/e2e',testMatch:'**/v015-repro.spec.ts',workers:1,timeout:1000000,retries:0,reporter:'line',use:{trace:'off',screenshot:'off',video:'off'}});
+          CFG
+          cat > tests/e2e/v015-repro.spec.ts <<'TEST'
+          import {test, chromium, type BrowserContext, type Page} from '@playwright/test';
+          import {resolve} from 'node:path';
+          import {mkdtemp,rm} from 'node:fs/promises';
+          import {tmpdir} from 'node:os';
+          import {installLiveProviderPeer} from './live-provider-peer';
+          import {isChallengePage} from '../../tools/live-site-classifier.mjs';
+          const groups=[
+            {name:'YouTube',commands:[
+              'Open background tab background new tab and in this open YouTube and in YouTube search for react Jets tutorial and tell me what search results you got',
+              'okay now search for reactjs tutorial',
+              'Okay now play the when which is from the channel child code',
+              'yes',
+              'can u skip it to time stamp 16:00',
+              'yes',
+              'increase the volume of the video',
+              'no, volumen is not increased, increase it . it is still on mute',
+              'okay now jump it forward to 16 minute',
+              'no, it is not',
+              'yes jump'
+            ]},
+            {name:'X',commands:[
+              'open x in a new background tab and go to notifications and tell me what are the latest 5 notifications',
+              'okay now go to notifications',
+              'okay now go to chats',
+              'search for boardy in chats'
+            ]}
+          ];
+          const wait=(ms:number)=>new Promise(r=>setTimeout(r,ms));
+          function log(x:unknown){console.log('DIAG '+JSON.stringify(x))}
+          async function truth(ctx:BrowserContext,site:string){
+            const pages=ctx.pages().filter(p=>site==='YouTube'?p.url().startsWith('https://www.youtube.com/'):p.url().startsWith('https://x.com/'));
+            return Promise.all(pages.map(async p=>{
+              try{return await p.evaluate((site)=>{
+                const v=document.querySelector('video');
+                const body=(document.body?.innerText??'').slice(0,1500);
+                const url=new URL(location.href);
+                return {url:url.origin+url.pathname+(site==='YouTube'&&url.pathname==='/watch'?'?v='+url.searchParams.get('v'):site==='YouTube'&&url.pathname==='/results'?'?search_query='+url.searchParams.get('search_query'):''),title:document.title,visibility:document.visibilityState,video:v?{time:v.currentTime,duration:Number.isFinite(v.duration)?v.duration:null,paused:v.paused,muted:v.muted,volume:v.volume,readyState:v.readyState,channel:document.querySelector('#owner #channel-name')?.textContent?.trim()}:null,results:document.querySelectorAll('ytd-video-renderer').length,signIn: /sign in to (?:confirm|continue)|log in to x|join x today|verify (?:that|you) are human|unusual traffic/i.test(body)};
+              },site)}catch{return {url:p.url(),unavailable:true}}
+            }));
+          }
+          for(const group of groups)test(group.name+' exact release replay',async()=>{
+            const dir=await mkdtemp(resolve(tmpdir(),'ba-v015-diag-'));
+            const extension=resolve('apps/extension/.output/chrome-mv3-test');
+            let ctx:BrowserContext|undefined, peer:Awaited<ReturnType<typeof installLiveProviderPeer>>|undefined;
+            let providerCalls=0,denial:number|undefined;
+            try{
+              ctx=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:false,args:['--disable-extensions-except='+extension,'--load-extension='+extension],viewport:{width:1280,height:800}});
+              const context=ctx;
+              ctx.on('response',r=>{
+                if(r.request().isNavigationRequest()&&r.request().resourceType()==='document'&&[401,403,429,503].includes(r.status())&&(group.name==='YouTube'?r.url().startsWith('https://www.youtube.com/'):r.url().startsWith('https://x.com/'))){denial=r.status();log({type:'site_http_denial',site:group.name,status:denial})}
+              });
+              await ctx.route('https://example.com/start',r=>r.fulfill({contentType:'text/html',body:'<main><h1>Diagnostic starting page</h1></main>'}));
+              const worker=ctx.serviceWorkers()[0]??await ctx.waitForEvent('serviceworker');
+              const source=await ctx.newPage();await source.goto('https://example.com/start');
+              peer=await installLiveProviderPeer(worker);
+              const panel=await ctx.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+              await panel.getByRole('status',{name:'Conversation status'}).waitFor({timeout:15000});
+              const live=peer;let received=0, sent=0;
+              for(const [index,command] of group.commands.entries()){
+                if(denial){log({type:'remaining_blocked',site:group.name,reason:'site_denied',status:denial,remaining:group.commands.length-index});break}
+                const before=await truth(context,group.name);
+                log({type:'turn_start',site:group.name,index,command,before});
+                const started=Date.now();let finished=false, lastTool:any, reviewed=new Set<string>();
+                await panel.getByRole('textbox',{name:'Message'}).fill(command);
+                await source.bringToFront();
+                await panel.evaluate(()=>document.querySelector<HTMLFormElement>('form.composer')?.requestSubmit());
+                while(Date.now()-started<240000&&!finished){
+                  const events=await live.events();
+                  for(;received<events.received.length;received++){
+                    const e=events.received[received];
+                    if(e.type==='tool'){lastTool=e.call;log({type:'tool_call',site:group.name,index,id:e.call.id,name:e.call.name,objectiveIds:e.call.objectiveIds,args:e.call.name==='type'?{length:String((e.call.args as any).text??'').length}:e.call.args});}
+                    if(e.type==='done'||e.type==='partial'||e.type==='error'||e.type==='cancelled'){
+                      log({type:'turn_result',site:group.name,index,event:e.type,reason:e.type==='partial'?e.reason:undefined,calls:e.type==='partial'?e.calls:undefined,answer:e.type==='done'?e.text.slice(0,3000):e.type==='partial'?e.summary?.slice(0,3000):undefined,elapsedMs:Date.now()-started,truth:await truth(context,group.name)});
+                      finished=true;
+                    }
+                  }
+                  for(;sent<events.sent.length;sent++){
+                    const e=events.sent[sent];
+                    if(e.type==='result'){log({type:'tool_result',site:group.name,index,id:e.result.id,status:e.result.status,text:e.result.observation.text.slice(0,650),hasImage:!!e.result.observation.image,truth:await truth(context,group.name)})}
+                  }
+                  if(finished)break;
+                  if(denial){log({type:'stop_on_site_denial',site:group.name,index,status:denial});break}
+                  const review=panel.getByRole('region',{name:'Browser action review'});
+                  if(await review.isVisible()&&lastTool&&!reviewed.has(lastTool.id)){
+                    reviewed.add(lastTool.id);
+                    const label=(await review.innerText()).slice(0,700);
+                    // Only explicitly requested routine read/navigation/media in a disposable PUBLIC browser.
+                    // Never approve a message, publication, submit, purchase, credential, or account operation.
+                    const routine=group.name==='YouTube'&&['click','pointer','media','navigate','search','open_item','tab_action','press','type'].includes(lastTool.name)&&!/send|publish|post|purchase|password|subscribe|sign in|sign up|delete|upload|download|grant|payment/i.test(label)&&!(lastTool.args as any).purpose?.includes('write');
+                    log({type:'approval_requested',site:group.name,index,tool:lastTool.name,label,decision:routine?'approve routine diagnostic action':'decline'});
+                    await panel.getByRole('button',{name:routine?'Approve':'Decline',exact:true}).evaluate((b:HTMLButtonElement)=>b.click());
+                  }
+                  await wait(120);
+                }
+                const measurements=live.measurements;
+                log({type:'model_measurements',site:group.name,index,calls:measurements.length-providerCalls,measurements:measurements.slice(providerCalls).map(m=>({ms:m.ms,status:m.status,inputTokens:m.inputTokens,outputTokens:m.outputTokens}))});
+                providerCalls=measurements.length;
+                const states=await truth(context,group.name);
+                if(states.some((p:any)=>p.signIn)){log({type:'remaining_blocked',site:group.name,reason:'sign_in_or_challenge',remaining:group.commands.length-index-1});break}
+                if(!finished){log({type:'turn_incomplete',site:group.name,index,reason:denial?'site_denied':'timeout'});break}
+              }
+            }finally{await peer?.close();await ctx?.close();await rm(dir,{recursive:true,force:true})}
+          });
+          TEST
+          mkdir -p test-results
+          set -o pipefail
+          xvfb-run -a pnpm exec playwright test -c playwright.diagnostic.config.ts 2>&1 | tee test-results/v015-diagnostic.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v015-diagnostic-trace
+          path: test-results/v015-diagnostic.log
