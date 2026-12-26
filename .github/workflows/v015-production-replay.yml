@@ -8,7 +8,7 @@ permissions:
   actions: read
 concurrency:
   group: v015-production-replay
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   production-replay:
     runs-on: ubuntu-24.04
@@ -176,6 +176,7 @@ jobs:
            let worker;const deadline=Date.now()+30000;
            while(Date.now()<deadline&&!worker){for(const w of ctx.serviceWorkers()){if(new URL(w.url()).host!==ID)continue;try{if(await w.evaluate(()=>globalThis.chrome?.runtime?.id==='ihfapdfhnnclegaiflhdfolmmpilkmog')){worker=w;break}}catch{}}if(!worker)await sleep(250)}
            if(!worker)throw Error('Extension worker not initialized for origin verification');
+           const panel=await ctx.newPage();await panel.goto('chrome-extension://'+ID+'/sidepanel.html');
            const end=Date.now()+900000;
            while(Date.now()<end){
              const ok=await panel.evaluate(async token=>new Promise(resolve=>{let done=false;const ws=new WebSocket('wss://browser-assistant-api-production.up.railway.app/conversation/v2');function finish(v){if(done)return;done=true;try{ws.close()}catch{}resolve(v)}const timer=setTimeout(()=>finish(false),7000);ws.onopen=()=>ws.send(JSON.stringify({type:'auth',version:2,token}));ws.onmessage=e=>{try{if(JSON.parse(e.data).type==='ready'){clearTimeout(timer);finish(true)}}catch{}};ws.onerror=()=>{clearTimeout(timer);finish(false)};ws.onclose=()=>{clearTimeout(timer);finish(false)};}),token).catch(()=>false);
