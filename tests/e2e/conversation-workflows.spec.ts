@@ -44,7 +44,7 @@ async function contactFixture(){
   return {args:['--host-resolver-rules=MAP example.org 127.0.0.1:'+port,'--no-proxy-server','--ignore-certificate-errors-spki-list='+pin],requests:()=>requests,close:async()=>{server.closeAllConnections();await new Promise<void>((resolve,reject)=>server.close(e=>e?reject(e):resolve()));await rm(dir,{recursive:true,force:true})}};
  }catch(e){await rm(dir,{recursive:true,force:true});throw e}
 }
-test('conversation reads Gmail previews and keeps private follow-ups off the cloud socket',async()=>{
+test('conversation reads permitted Gmail previews and follow-ups on the same cloud socket',async()=>{
  const {context,close}=await launch();
  try{
   const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
@@ -54,11 +54,14 @@ test('conversation reads Gmail previews and keeps private follow-ups off the clo
   const peer=await installConversationFixture(worker);
   await expect(panel.getByRole('status',{name:'Conversation status'})).toHaveText('Ready');
   await submit(panel,site,'Read 1 email in my inbox');
+  await expect.poll(async()=> (await peer.events()).filter(e=>e.type==='turn').length).toBe(1);
+  const first=(await peer.events()).find((e):e is Extract<ClientEvent,{type:'turn'}>=>e.type==='turn')!;
+  expect(first.context?.text).toContain('Private receipt');
+  await peer.send({type:'done',id:first.id,text:'Private receipt'});
   await expect(panel.getByRole('log')).toContainText('Private receipt');
-  expect(await peer.connections()).toBe(0);
   await submit(panel,site,'Tell me more about those');
-  await expect(panel.getByRole('log')).toContainText('protected private information');
-  expect(await peer.connections()).toBe(0);
+  await expect.poll(async()=> (await peer.events()).filter(e=>e.type==='turn').length).toBe(2);
+  expect(await peer.connections()).toBe(1);
  }finally{await close()}
 });
 for(const replaced of [false,true]){
@@ -77,22 +80,25 @@ for(const replaced of [false,true]){
    const peer=await installConversationFixture(worker);
    await expect(panel.getByRole('status',{name:'Conversation status'})).toHaveText('Ready');
    await submit(panel,site,'Open '+url+' in the background and fill the form using my saved details');
-   await expect(panel.getByRole('heading',{name:'Open website locally'})).toBeVisible();
-   await panel.getByRole('button',{name:'Approve',exact:true}).evaluate((b:HTMLButtonElement)=>b.click());
-   await expect.poll(()=>fixture.requests(),{message:'The newly bound tab must navigate to the controlled HTTPS form fixture',timeout:15000}).toBeGreaterThan(0);
-   await expect(panel.getByRole('heading',{name:'Fill saved contact details locally'}),await panel.getByRole('log').innerText()).toBeVisible({timeout:10000});
-   await expect.poll(()=>context.pages().some(page=>page.url()===url)).toBe(true);
+   await expect.poll(async()=> (await peer.events()).filter(e=>e.type==='turn').length).toBe(1);
+   const turn=(await peer.events()).find((e):e is Extract<ClientEvent,{type:'turn'}>=>e.type==='turn')!;
+   await peer.send({type:'tool',id:turn.id,call:{id:'open',name:'navigate',args:{url,newTab:true,background:true}}});
+   await expect.poll(()=>fixture.requests(),{timeout:15000}).toBeGreaterThan(0);
+   await expect.poll(async()=> (await peer.events()).some(e=>e.type==='result'&&e.result.id==='open'&&e.result.status==='ok')).toBe(true);
    const form=context.pages().find(page=>page.url()===url)!;
-   expect(form).toBeTruthy();
+   await peer.send({type:'tool',id:turn.id,call:{id:'fill',name:'fill_saved_profile',args:{}}});
+   await expect(panel.getByRole('heading',{name:'Fill saved contact details'})).toBeVisible({timeout:10000});
    await expect(form.getByLabel('First name')).toHaveValue('');
    if(replaced)await form.reload();
    await panel.getByRole('button',{name:'Approve',exact:true}).evaluate((b:HTMLButtonElement)=>b.click());
-   await expect(panel.getByRole('button',{name:'Send',exact:true})).toBeVisible();
+   await expect.poll(async()=> (await peer.events()).some(e=>e.type==='result'&&e.result.id==='fill')).toBe(true);
+   const result=(await peer.events()).find((e):e is Extract<ClientEvent,{type:'result'}>=>e.type==='result'&&e.result.id==='fill')!.result;
+   expect(result.status=== 'ok').toBe(!replaced);
    await expect(form.getByLabel('First name')).toHaveValue(replaced?'':'Casey');
    await expect(form.getByLabel('Email')).toHaveValue(replaced?'':'casey@example.com');
    expect(await form.evaluate(()=>Boolean((window as any).submitted))).toBe(false);
-   if(!replaced)await expect(panel.getByRole('log')).toContainText('filled and verified 2 contact fields locally');
-   expect(await peer.connections()).toBe(0);
+   expect(JSON.stringify(await peer.events())).not.toContain('casey@example.com');
+   expect(await peer.connections()).toBe(1);
    expect(await worker.evaluate(async()=> (await chrome.tabs.query({active:true,lastFocusedWindow:true}))[0]?.url)).toBe(site.url());
   }finally{try{await browser?.close()}finally{await fixture.close()}}
  });

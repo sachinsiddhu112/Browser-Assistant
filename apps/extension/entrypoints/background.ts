@@ -1,6 +1,6 @@
 import {registerConversationRuntime} from '../core/conversation-runtime';
 import {companionDraftKey,type CompanionDraft} from '../core/companion-draft';
-import {assertTabOriginAllowed,BLOCKED_ORIGINS_KEY} from '../core/blocked-origins';
+import {assertTabOriginAllowed,BLOCKED_ORIGINS_KEY,matchesBlockedRule} from '../core/blocked-origins';
 import {pageTarget,requireWebTab} from '../core/page-access';
 import {PanelUtilityRequest} from '@browser-assistant/shared';
 export default defineBackground(()=>{
@@ -54,7 +54,7 @@ export default defineBackground(()=>{
  browser.storage.onChanged.addListener((changes,area)=>{
   if(area!=='local'||!(BLOCKED_ORIGINS_KEY in changes))return;
   const blocked:unknown=changes[BLOCKED_ORIGINS_KEY]?.newValue;
-  void removeCompanions(async tab=>!Array.isArray(blocked)||!!tab.url&&blocked.includes(new URL(tab.url).origin)).catch(()=>{});
+  void removeCompanions(async tab=>!Array.isArray(blocked)||!!tab.url&&blocked.some(rule=>typeof rule==='string'&&matchesBlockedRule(rule,tab.url!))).catch(()=>{});
  });
  browser.windows.onRemoved.addListener(windowId=>{void serial(()=>browser.storage.session.remove(companionDraftKey(windowId))).catch(()=>{})});
  // Chrome's automatic side-panel toggle intentionally skips the activeTab grant.

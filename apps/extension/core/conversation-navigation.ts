@@ -1,12 +1,12 @@
 import {sameYouTubeDestination} from './youtube';
 import {assertSiteAccess} from './page-access';
-import {privateInferenceSurface} from './agent/data-policy';
+import {paymentUrl} from './page-access';
 
-const hazardous=/(?:^|[/_.-])(?:logout|signout|delete|remove|purchase|unsubscribe|checkout|cancel|submit|download|publish|send|transfer|billing|admin)(?:[/_.-]|$)/i;
+const hazardous=/(?:^|[/_.-])(?:logout|signout|delete|remove|purchase|unsubscribe|checkout|cancel|submit|download|publish|send|transfer)(?:[/_.-]|$)/i;
 export function safeNavigationUrl(value:string){
  try{
   const u=new URL(value);
-  return u.protocol==='https:'&&!u.username&&!u.password&&!u.port&&!privateInferenceSurface(u.href)&&!hazardous.test(decodeURIComponent(u.pathname))&&!/\.(?:exe|zip|msi|dmg|apk)$/i.test(u.pathname);
+  return u.protocol==='https:'&&!u.username&&!u.password&&!u.port&&!paymentUrl(u.href)&&!hazardous.test(decodeURIComponent(u.pathname))&&!/\.(?:exe|zip|msi|dmg|apk)$/i.test(u.pathname);
  }catch{return false}
 }
 /** Canonical redirects may satisfy a site-opening goal, not a specific resource.

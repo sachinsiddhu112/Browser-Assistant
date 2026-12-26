@@ -33,6 +33,6 @@ test('production conversation socket round trip with synthetic provider and brow
   expect(result?.type==='result'&&result.result.status).toBe('ok');
   expect(result?.type==='result'&&result.result.observation.text).toContain('Socket observation fixture');
   const turn=events.sent.find(e=>e.type==='turn');
-  expect(turn?.type==='turn'&&turn.context?.image?.startsWith('data:image/jpeg;base64,')).toBe(true);
+  expect(turn?.type==='turn'&&turn.context?.image===undefined).toBe(true);
  }finally{await context.close();await peer?.close();await rm(dir,{recursive:true,force:true})}
 });

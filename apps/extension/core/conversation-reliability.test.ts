@@ -59,12 +59,12 @@ it('speaks plain finalized text without markdown or html entities',()=>{
  expect(speechResponse('**Notifications**\n- Open [the tab](https://x.com) &amp; check it.')).toBe('Notifications Open the tab & check it.');
  expect(speechResponse('\\*\\*Hello\\*\\* &#x1F600;')).toBe('Hello 😀');
 });
-it('withholds private navigation body and non-navigation controls',()=>{
+it('includes allowed account page body and non-navigation controls',()=>{
  const snap={id:'s',tabId:1,documentId:'d',url:'https://x.com/messages',title:'Private DM from Alice',body:'PRIVATE SECRET',viewport:{width:800,height:600,scrollX:0,scrollY:0},revision:1,sensitive:false,elements:[
   {ref:'e1',name:'Home',role:'link',navigation:true,fingerprint:'f',editable:false,rect:{x:0,y:0,width:10,height:10}},
   {ref:'e2',name:'PRIVATE MESSAGE',role:'link',fingerprint:'f',editable:false,rect:{x:0,y:0,width:10,height:10}}
  ]} satisfies PageSnapshot;
- const text=describeSnapshot(snap).text;expect(text).toContain('Home');expect(text).not.toContain('PRIVATE MESSAGE');expect(text).not.toContain('PRIVATE SECRET');expect(text).not.toContain('Alice');
+ const text=describeSnapshot(snap).text;expect(text).toContain('Home');expect(text).toContain('PRIVATE MESSAGE');expect(text).toContain('PRIVATE SECRET');expect(text).toContain('Alice');
 });
 
 it('does not request approvals for a verified search field or a relevant observed cross-origin search result',async()=>{

@@ -2,10 +2,9 @@ import {z} from 'zod';
 import {type ToolCall,type ToolResult,type ToolName,toolNames,MAX_STEPS} from '@browser-assistant/shared';
 import {maskCloudText} from './cloud-client';
 import {verifiedDestination,safeNavigationUrl} from './conversation-navigation';
-import {privateInferenceIntent} from './agent/data-policy';
 
-const readOnly=new Set<ToolName>(['observe','capture','tabs','select_tab','read_section','video_results','list_items','rank_catalog','repositories','youtube_latest','task_plan','task_progress','verify_response']);
-const receipt=z.object({id:z.string().max(160),name:toolNames,status:z.enum(['ok','blocked','stale','uncertain','error','running']),tab:z.number().optional(),execution:z.string().uuid(),signature:z.string().max(64).optional(),destination:z.string().max(2000).optional(),label:z.string().max(360),evidence:z.string().max(900).optional(),proof:z.string().max(400).optional(),placement:z.enum(['background','new','current']).optional()}).strict();
+const readOnly=new Set<ToolName>(['observe','capture','tabs','select_tab','read_section','read_page','inspect_links','video_results','list_items','rank_catalog','repositories','youtube_latest','task_plan','task_progress','verify_response']);
+const receipt=z.object({id:z.string().max(160),name:toolNames,status:z.enum(['ok','blocked','stale','uncertain','error','running']),tab:z.number().optional(),execution:z.string().uuid(),signature:z.string().max(64).optional(),destination:z.string().max(2000).optional(),label:z.string().max(360),evidence:z.string().max(12000).optional(),proof:z.string().max(400).optional(),placement:z.enum(['background','new','current']).optional()}).strict();
 const journalSchema=z.object({task:z.string().uuid(),execution:z.string().uuid(),goal:z.string().max(4000),time:z.number(),remaining:z.array(z.string().max(180)).max(24),planned:z.boolean().optional(),results:z.array(z.object({objective:z.string().max(180),result:z.string().max(1500),status:z.enum(['completed','blocked'])})).max(24).optional(),receipts:z.array(receipt).max(150),calls:z.number().int().min(0).max(MAX_STEPS),reason:z.string().max(80).optional(),tab:z.number().optional()}).strict();
 type Journal=z.infer<typeof journalSchema>;
 const clean=(value:string,limit:number)=>maskCloudText(value).replace(/\s+/g,' ').trim().slice(0,limit);
@@ -27,6 +26,7 @@ function evidence(call:ToolCall,result:ToolResult){
  // Keep verified, small structured public result metadata, not page bodies,
  // screenshots, private text, arbitrary tool arguments, or raw model output.
  if(result.observation.private)return undefined;
+ if((call.name==='read_page'||call.name==='inspect_links')&&result.status==='ok'){try{const data=JSON.parse(text);return clean(JSON.stringify(data.pages??{url:data.url,title:data.title,text:data.text}),12000)}catch{}}
  if(call.name==='read_section'&&result.status==='ok')return 'Requested section text verified: '+clean(result.observation.text,600);
  if(['video_results','list_items','youtube_latest','repositories','rank_catalog'].includes(call.name)){
   try{
@@ -87,8 +87,8 @@ export class ConversationTask{
  async lastTab(){const v=this.value??await this.load();return v?.tab}
  async clear(){this.value=undefined;try{await browser.storage.session.remove(this.key)}catch{}}
  async start(execution:string,goal:string){
-  // Only retain explicitly public, sanitized task prompts in session storage.
-  if(privateInferenceIntent(goal)||/\b(?:password|token|secret|otp|pin|email)\b/i.test(goal)&&maskCloudText(goal)!==goal){await this.clear();return}
+  // Retain sanitized task goal and bounded receipts in session storage; never images.
+  if(/\b(?:password|token|secret|otp|pin|email)\b/i.test(goal)&&maskCloudText(goal)!==goal){await this.clear();return}
   this.value={task:execution,execution,goal:maskCloudText(goal).slice(0,4000),time:Date.now(),remaining:[],receipts:[],calls:0};
   await this.save();
  }
@@ -106,15 +106,15 @@ export class ConversationTask{
  }
  async after(call:ToolCall,result:ToolResult,tab?:number){
   if(!this.value)return;
-  if(result.observation.private){await this.clear();return}
   let i=this.value.receipts.length-1;while(i>=0&&(this.value.receipts[i].id!==call.id||this.value.receipts[i].status!=='running'))i--;
   if(i===-1)return;
   if(result.reconciled){const prior=this.value.receipts.find(r=>r.id===result.reconciled&&r.status==='uncertain');if(prior){prior.status='ok';prior.evidence='Destination independently verified after dispatch.'}}
   if(call.name==='task_plan'&&result.status==='ok'){
-   const a=call.args as {remaining:string[]};
-   if(a.remaining.length)this.value.planned=true;
+   const a=call.args as {remaining?:string[];objectives?:{id:string;label:string}[]};
+   const labels=a.remaining??a.objectives?.map(o=>o.label)??[];
+   if(labels.length)this.value.planned=true;
    // Preserve unverified objectives even if the model prematurely erases its plan.
-   const next=a.remaining.map(x=>clean(x,180)).filter(x=>!!x&&!this.value!.results?.some(r=>r.objective===x&&r.status==='completed'));
+   const next=labels.map(x=>clean(x,180)).filter(x=>!!x&&!this.value!.results?.some(r=>r.objective===x&&r.status==='completed'));
    this.value.remaining=next.length?[...new Set([...this.value.remaining,...next])].slice(0,24):this.value.remaining.filter(step=>!this.value!.receipts.some(r=>receiptProves(step,r)));
 
   }
@@ -170,6 +170,7 @@ export class ConversationTask{
      if(tab.windowId===this.windowId&&!tab.incognito&&!tab.pendingUrl&&tab.url&&await verifiedDestination(r.destination,tab.url)){r.status='ok';r.evidence='Destination reconciled from current tab.';continue}
     }catch{}
    }
+   if(['navigate','search','open_item','scroll','return_to_previous','tab_action'].includes(r.name))continue;
    return {blocked:true as const,summary:this.summary()};
   }
   if(v.tab!==undefined)try{const tab=await browser.tabs.get(v.tab);if(tab.incognito||tab.windowId!==this.windowId)throw Error('Unavailable')}catch{return {blocked:true as const,summary:this.summary()}}
@@ -178,7 +179,7 @@ export class ConversationTask{
  }
  context(){
   const v=this.value;if(!v)return '';
-  return 'Local checkpoint evidence (do not replay completed actions): '+JSON.stringify({completed:v.receipts.filter(r=>r.status==='ok'&&r.name!=='task_plan').slice(-30).map(r=>({operation:r.label,evidence:r.evidence,tab:r.tab})),remainingPlan:v.remaining,verifiedResults:v.results??[],unverified:v.receipts.filter(r=>r.status!=='ok').slice(-10).map(r=>({operation:r.label,status:r.status}))}).slice(0,12000);
+  return 'Local checkpoint evidence (do not replay completed actions): '+JSON.stringify({completed:v.receipts.filter(r=>r.status==='ok'&&r.name!=='task_plan').slice(-30).map(r=>({operation:r.label,evidence:r.evidence,tab:r.tab})),remainingPlan:v.remaining,verifiedResults:v.results??[],unverified:v.receipts.filter(r=>r.status!=='ok').slice(-10).map(r=>({operation:r.label,status:r.status}))}).slice(0,30000);
  }
  summary(){
   const v=this.value;if(!v)return 'The task was interrupted. Check any browser changes before continuing.';

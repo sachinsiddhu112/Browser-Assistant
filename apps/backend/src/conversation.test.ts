@@ -28,7 +28,7 @@ test('provider streams text and safely recovers malformed tool arguments',async(
  assert.deepEqual(chunks,['Hello ','there.']);assert.equal(response.text,'Hello there.');
  const invalid=await streamConversation([],new AbortController().signal,()=>{},async()=>sse([{type:'function_call',call_id:'c1',name:'click',arguments:'{"ref":123}'}]));
  assert.equal(invalid.invalidCall?.id,'c1');assert.equal(invalid.call,undefined);
- await assert.rejects(()=>streamConversation([],new AbortController().signal,()=>{},async()=>new Response(event({type:'response.output_text.delta',delta:'partial'}))),/before completion/);
+ await assert.rejects(()=>streamConversation([],new AbortController().signal,()=>{},async()=>new Response(event({type:'response.output_text.delta',delta:'partial'}))),/PROVIDER_INVALID_RESPONSE/);
 });
 
 test('authenticated WebSocket streams a tool turn, retains follow-up context, rejects wrong origins',async()=>{
@@ -184,6 +184,6 @@ test('orchestrator continues after premature answer, retains item evidence and c
    ws.send(JSON.stringify({type:'result',id,result:{id:expected,status:'ok',observation:{text:expected==='alpha'?'Pricing: $15':expected==='beta'?'Pricing: $20':'Recorded'}}}));
   }
   const done=await until('done');assert.deepEqual(done,{type:'done',id,text:'Alpha $15; Beta $20',completedPlan:true});assert.equal(calls,7);
-  assert.match(JSON.stringify(inputs[4]),/Pending objectives.*Price Beta/);
+  assert.match(JSON.stringify(inputs[4]),/unfinished objectives.*Price Beta/);
  }finally{ws.terminate();for(const client of wss.clients)client.terminate();await new Promise<void>(resolve=>server.close(()=>resolve()));globalThis.fetch=originalFetch}
 });

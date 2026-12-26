@@ -33,3 +33,23 @@ test('blocked result cannot silently become completed or erase another pending o
  plan.record({id:'p2',name:'task_plan',args:{remaining:[]}},result('p2'));
  assert.equal(plan.pending[0].label,'B');assert.equal(plan.blocked[0].label,'A');
 });
+
+test('a single tagged background search completes tab and search without bookkeeping calls',()=>{
+ const plan=new TaskOrchestrator();
+ plan.record({id:'p',name:'task_plan',args:{objectives:[{id:'tab',label:'Open background tab',kind:'tab'},{id:'search',label:'Search docs',kind:'search'},{id:'results',label:'Read results',kind:'read'}]}},result('p'));
+ const search:ToolCall={id:'s',name:'search',args:{provider:'google',query:'docs',placement:'background'},objectiveIds:['tab','search']};
+ plan.record(search,{id:'s',status:'ok',observation:{text:'Destination loaded. {"url":"https://example.org/search","title":"Results"}'}});
+ assert.deepEqual(plan.pending.map(o=>o.label),['Read results']);
+ plan.record({id:'p2',name:'task_plan',args:{objectives:[{id:'search',label:'Verify query',kind:'search'}]}},result('p2'));
+ assert.equal(plan.pending.length,1);
+ plan.record({id:'r',name:'read_page',args:{},objectiveIds:['results']},{id:'r',status:'ok',observation:{text:'Observed result'}});
+ assert.equal(plan.pending.length,0);
+ assert.match(plan.summary()!,/Observed result/);
+});
+test('batch failure retains successful collected pages and does not mark the full objective completed',()=>{
+ const plan=new TaskOrchestrator();
+ plan.record({id:'p',name:'task_plan',args:{objectives:[{id:'all',label:'Read all plans',kind:'read'}]}},result('p'));
+ const call:ToolCall={id:'batch',name:'inspect_links',args:{snapshot:'s',urls:['https://example.org/a','https://example.org/b']},objectiveIds:['all']};
+ plan.record(call,{id:'batch',status:'ok',observation:{text:JSON.stringify({pages:[{url:'https://example.org/a',status:'ok',text:'Alpha $15'},{url:'https://example.org/b',status:'error'}]})}});
+ assert.equal(plan.pending.length,1);assert.match(plan.summary()!,/Alpha \$15/);
+});

@@ -8,7 +8,7 @@ vi.mock('./conversation-perception',()=>({
  describeSnapshot:(value:PageSnapshot)=>({text:JSON.stringify({snapshot:value.id,elements:value.elements})}),
  captureContext:async(value:PageSnapshot)=>({text:JSON.stringify({snapshot:value.id,elements:value.elements})}),
 }));
-vi.mock('./page-access',()=>({assertSiteAccess:async()=>{}}));
+vi.mock('./page-access',()=>({assertSiteAccess:async()=>{},paymentUrl:()=>false}));
 vi.mock('./agent/data-policy',()=>({privateInferenceSurface:()=>false}));
 vi.mock('./blocked-origins',()=>({assertTabOriginAllowed:async()=>{}}));
 import {ConversationExecutor} from './conversation-executor';

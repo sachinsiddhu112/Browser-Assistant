@@ -1,8 +1,9 @@
+import {z} from 'zod';
+import {inspectProfileForm,matchSavedDetails,Profile,ProfileTarget,ProfileValuesKey} from './profile';
 import {conversationTools,type ToolCall,type ToolResult,type Observation} from '@browser-assistant/shared';
-import {allowedConversationTab,captureContext,describeSnapshot,performDocument,readSnapshot,privateNavigationSurface,type PageSnapshot} from './conversation-perception';
-import {preparePrivateTaskContext,privateTaskIntent,verifyPrivateTaskAccess} from './conversation-private-read';
+import {allowedConversationTab,captureContext,describeSnapshot,performDocument,readSnapshot,pointTarget,nativePointer,sameVisiblePage,type PageSnapshot} from './conversation-perception';
+import {readRenderedPage} from './conversation-research';
 import {pageTarget,assertSiteAccess} from './page-access';
-import {privateInferenceSurface} from './agent/data-policy';
 import {assertTabOriginAllowed} from './blocked-origins';
 import {nextZoom} from './tab-operations';
 import {readConversationSection,pauseConversationVideo} from './conversation-public';
@@ -13,7 +14,7 @@ import {inspectCatalogPage,nextCatalogPage,verifiesAdjacentCatalog} from './agen
 import {ConversationComposer,aiComposerSite} from './conversation-composer';
 import {publicSearchDestination} from './agent/public-search';
 import {verifiedDestination,waitForTabUpdate,matchesDestination,safeNavigationUrl} from './conversation-navigation';
-import {automaticallyNavigate,automaticallyClick,automaticallyMedia,automaticallyTab,requestsSameTab,automaticallySearchInput,namedSearchProvider,latestVideoIntent,matchesExplicitSearchQuery} from './conversation-authorization';
+import {automaticallyNavigate,automaticallyClick,automaticallyMedia,automaticallyTab,requestsSameTab,automaticallySearchInput,namedSearchProvider,matchesExplicitSearchQuery} from './conversation-authorization';
 
 type TabReceipt={turn:number;tab:number;url:string;documentId:string;property:'mute'|'zoom';before:boolean|number;after:boolean|number};
 
@@ -25,6 +26,7 @@ export class ConversationExecutor{
  private tabId:number|undefined;
  private snapshot:PageSnapshot|undefined;
  private uncertain=false;
+ private uncertainWrite=false;
  private pendingNavigation:{tab:number;url:string;from?:string;operationId:string}|undefined;
  private navigated=false;
  private openedTaskTab=false;
@@ -40,38 +42,37 @@ export class ConversationExecutor{
  private previous:{tab:number;from:string;to:string}[]=[];
  private denied=false;
  private seen=new Set<string>();
- private privateObserved=false;
+ private visual:{snapshot:PageSnapshot;full:boolean}|undefined;
+ private researchSources=new Map<string,{snapshot:PageSnapshot;urls:Set<string>}>();
  private dispatchedOperations=new Set<string>();
  constructor(private readonly windowId:number,private readonly approve:Approval){}
  async startTurn(useActive=false,goal=''){
-  this.turn++;this.goal=goal;this.privateObserved=false;this.replyDraft=undefined;
-  this.snapshot=undefined;this.uncertain=false;this.pendingNavigation=undefined;this.reconciled=undefined;this.navigated=false;this.openedTaskTab=false;this.searchInput=undefined;this.denied=false;this.seen.clear();this.dispatchedOperations.clear();
+  this.turn++;this.goal=goal;this.visual=undefined;this.replyDraft=undefined;
+  this.snapshot=undefined;this.uncertain=false;this.uncertainWrite=false;this.pendingNavigation=undefined;this.reconciled=undefined;this.navigated=false;this.openedTaskTab=false;this.searchInput=undefined;this.denied=false;this.seen.clear();this.dispatchedOperations.clear();
   if(useActive||this.tabId===undefined){
    const [tab]=await browser.tabs.query({windowId:this.windowId,active:true});
    this.tabId=tab?.id;
   }
  }
  resetTarget(){this.tabId=undefined;this.snapshot=undefined}
- resetConversation(){this.resetTarget();this.receipts=[];this.previous=[];this.collections.reset();this.composer.reset();this.mediaTarget=undefined}
+ resetConversation(){this.resetTarget();this.receipts=[];this.previous=[];this.collections.reset();this.researchSources.clear();this.composer.reset();this.mediaTarget=undefined}
  async chosenTab(){return this.target()}
- async verifyPrivateEvidence(signal:AbortSignal){if(!this.snapshot||!this.privateObserved)throw Error('No bound private observation.');await verifyPrivateTaskAccess(this.goal,this.snapshot,this.windowId,signal)}
- async isPrivateTask(){try{const url=(await browser.tabs.get(await this.target())).url;return !!url&&(privateNavigationSurface(url)||privateInferenceSurface(url))}catch{return false}}
+ async checkObservationAccess(){if(this.snapshot)await allowedConversationTab(this.snapshot.tabId)}
  publicCheckpoint(){
-  const safe=(url:string)=>safeNavigationUrl(url)&&!privateInferenceSurface(url)&&!privateNavigationSurface(url);
+  const safe=(url:string)=>safeNavigationUrl(url);
   return {tab:this.tabId,previous:this.previous.filter(p=>safe(p.from)&&safe(p.to)).slice(-12)};
  }
  async restorePublicCheckpoint(value:{tab?:number;previous:{tab:number;from:string;to:string}[]}){
   if(value.tab===undefined)return;
-  try{const tab=await allowedConversationTab(value.tab);if(tab.windowId!==this.windowId||privateNavigationSurface(tab.url??''))return;
+  try{const tab=await allowedConversationTab(value.tab);if(tab.windowId!==this.windowId)return;
    this.tabId=value.tab;
-   this.previous=value.previous.filter(p=>p.tab===value.tab&&safeNavigationUrl(p.from)&&safeNavigationUrl(p.to)&&!privateNavigationSurface(p.from)&&!privateNavigationSurface(p.to)&&!privateInferenceSurface(p.from)&&!privateInferenceSurface(p.to));
+   this.previous=value.previous.filter(p=>p.tab===value.tab&&safeNavigationUrl(p.from)&&safeNavigationUrl(p.to));
   }catch{/* Fresh observation required. */}
  }
 
  selectLocalTab(id:number){this.tabId=id;this.snapshot=undefined}
  private async boundPublic(){
   const tab=await this.target(),snapshot=await readSnapshot(tab);
-  if(privateNavigationSurface(snapshot.url))throw Error('Private content remains local; only navigation is supported on this section.');
   const target=await pageTarget({tabId:tab,documentIds:[snapshot.documentId]});
   return {tab,snapshot,target};
  }
@@ -84,17 +85,14 @@ export class ConversationExecutor{
  }
  private async observe(vision=false,region?:{x:number;y:number;width:number;height:number},signal=new AbortController().signal):Promise<Observation>{
   const tab=await this.target();
-  this.snapshot=await readSnapshot(tab);this.privateObserved=false;
+  this.snapshot=await readSnapshot(tab);this.visual=undefined;
   if(this.pendingNavigation?.tab===tab&&await verifiedDestination(this.pendingNavigation.url,this.snapshot.url)){
    const pending=this.pendingNavigation;
    this.pendingNavigation=undefined;this.uncertain=false;this.reconciled=pending.operationId;
    if(pending.from&&pending.from!==this.snapshot.url)this.previous.push({tab,from:pending.from,to:this.snapshot.url});
   }
-  if(privateNavigationSurface(this.snapshot.url)&&privateTaskIntent(this.goal,this.snapshot.url)){
-   const context=await preparePrivateTaskContext(this.goal,this.snapshot,this.windowId,signal);
-   if(context){this.privateObserved=true;return context}
-  }
-  return vision?captureContext(this.snapshot,region):describeSnapshot(this.snapshot);
+  if(!vision)return describeSnapshot(this.snapshot);
+  const context=await captureContext(this.snapshot,region);if(context.image)this.visual={snapshot:this.snapshot,full:!region};return context;
  }
  // tabs.update acknowledges dispatch, not commit. Large public sites may
  // keep the load event pending for several seconds after the exact document
@@ -120,7 +118,8 @@ export class ConversationExecutor{
   }
  }
  async initialObservation():Promise<Observation|undefined>{
-  try{return await this.observe(true)}catch(error){if(await this.isPrivateTask())throw error;return undefined}
+  if(/\b(?:new|another|background|separate|fresh)\s+(?:browser\s+)?tab\b/i.test(this.goal)&&!requestsSameTab(this.goal))return undefined;
+  try{return await this.observe(false)}catch{return undefined}
  }
  private async review(call:ToolCall,title:string,detail:string,site:string,signal:AbortSignal,authorized=false){
   if(authorized){signal.throwIfAborted();return true}
@@ -149,10 +148,10 @@ export class ConversationExecutor{
     const tabs=await browser.tabs.query({windowId:this.windowId});
     const visible=[];
     for(const tab of tabs.slice(0,30)){
-     if(tab.id===undefined||!tab.url||!tab.url.startsWith('https://')||tab.incognito||privateInferenceSurface(tab.url))continue;
+     if(tab.id===undefined||!tab.url||!tab.url.startsWith('https://')||tab.incognito)continue;
      try{
       await allowedConversationTab(tab.id);
-      visible.push({tab:tab.id,origin:new URL(tab.url).origin,title:privateNavigationSurface(tab.url)?'Private navigation section':maskCloudText(tab.title??''),active:tab.active,task:tab.id===this.tabId});
+      visible.push({tab:tab.id,origin:new URL(tab.url).origin,title:maskCloudText(tab.title??''),active:tab.active,task:tab.id===this.tabId});
      }catch{/* Do not disclose ungranted destinations. */}
     }
     return result({text:JSON.stringify(visible)});
@@ -163,6 +162,43 @@ export class ConversationExecutor{
     if(target.windowId!==this.windowId)throw new Error('Tab is outside this conversation window.');
     this.tabId=tab;this.snapshot=undefined;
     return result(await this.observe());
+   }
+   if(call.name==='read_page'){
+    const {snapshot}=await this.boundPublic();
+    const page=await readRenderedPage(snapshot);
+    this.researchSources.set(snapshot.id,{snapshot,urls:new Set(page.links.map(l=>l.url))});
+    if(this.researchSources.size>12)this.researchSources.delete(this.researchSources.keys().next().value!);
+    // The complete URL list stays in the source registry; bound the model payload.
+    const projection={snapshot:snapshot.id,...page};
+    while(JSON.stringify(projection).length>35000&&projection.links.length)projection.links.pop();
+    return result({text:JSON.stringify(projection)});
+   }
+   if(call.name==='inspect_links'){
+    const {snapshot,urls}=conversationTools.inspect_links.parse(args.data),source=this.researchSources.get(snapshot);
+    if(!source||source.snapshot.tabId!==await this.target())return reply(call.id,'stale','Read the source page again before opening its links.');
+    const current=await readSnapshot(source.snapshot.tabId);
+    if(current.documentId!==source.snapshot.documentId||current.url!==source.snapshot.url)return reply(call.id,'stale','Source page changed; read the source again.');
+    const fresh=await readRenderedPage(current),currentUrls=new Set(fresh.links.map(l=>l.url));
+    if(urls.some(url=>!source.urls.has(url)||!currentUrls.has(url)||!safeNavigationUrl(url)))return reply(call.id,'blocked','Only exact current observed read-only links may be inspected.');
+    const pages:{url:string;status:string;title?:string;text?:string;headings?:string[];reason?:string}[]=[];
+    let temporary:number|undefined;
+    try{
+     for(const url of [...new Set(urls)]){
+      signal.throwIfAborted();
+      try{
+       await assertSiteAccess(url);
+       if(temporary===undefined){const tab=await browser.tabs.create({windowId:this.windowId,url,active:false});temporary=tab.id}
+       else {await assertTabOriginAllowed(await browser.tabs.get(temporary),true);await browser.tabs.update(temporary,{url})}
+       if(temporary===undefined||!await this.waitForDestination(temporary,url,signal))throw Error('Destination not verified.');
+       const page=await readRenderedPage(await readSnapshot(temporary),Math.floor(26000/urls.length));
+       pages.push({url:page.url,status:'ok',title:page.title,text:page.text,headings:page.headings.slice(0,16)});
+      }catch(error){signal.throwIfAborted();pages.push({url,status:'error',reason:message(error)})}
+     }
+    }finally{if(temporary!==undefined)await browser.tabs.remove(temporary).catch(()=>{});this.snapshot=current}
+    for(const page of pages)if(page.status==='ok')try{await assertSiteAccess(page.url)}catch{page.status='blocked';delete page.text;delete page.headings;delete page.title}
+    let serialized=JSON.stringify({pages});
+    while(serialized.length>35000){const largest=pages.filter(p=>p.text?.length).sort((a,b)=>(b.text?.length??0)-(a.text?.length??0))[0];if(!largest){for(const p of pages)delete p.headings;break}largest.text=largest.text!.slice(0,Math.floor(largest.text!.length*.8));serialized=JSON.stringify({pages})}
+    return result({text:JSON.stringify({pages})});
    }
    if(call.name==='read_section'||call.name==='video_results'||call.name==='media'&&conversationTools.media.parse(args.data).operation==='inspect'){
     const {tab,snapshot,target}=await this.boundPublic();
@@ -201,10 +237,27 @@ export class ConversationExecutor{
     const proof=await this.composer.verify(await this.target(),signal);
     return reply(call.id,proof.status,proof.text);
    }
-   if(this.uncertain&&this.pendingNavigation){
-    try{await this.observe()}catch{/* Wait for independently verified destination. */}
+   if(this.uncertain){
+    try{await this.observe();this.uncertain=false;this.pendingNavigation=undefined}catch{return reply(call.id,'stale','Page is still transitioning. Observe again before acting.')}
    }
-   if(this.denied||this.uncertain)return reply(call.id,'blocked',this.denied?'A review was declined. Do not attempt another mutation this turn.':'An earlier mutation has an uncertain outcome. Observe or ask the user; do not dispatch another mutation this turn.');
+   if(this.denied||this.uncertainWrite)return reply(call.id,'blocked',this.denied?'A review was declined. Do not attempt another mutation this turn.':'An earlier mutation has an uncertain outcome. Observe or ask the user; do not dispatch another mutation this turn.');
+   if(call.name==='fill_saved_profile'){
+    if(!/\b(?:fill|complete|populate)\b/i.test(this.goal)||! /\b(?:saved|profile|my details)\b/i.test(this.goal))return reply(call.id,'blocked','The user has not requested saved contact details.');
+    const {snapshot,target}=await this.boundPublic();
+    const parsed=Profile.safeParse((await browser.storage.local.get(ProfileValuesKey))[ProfileValuesKey]);
+    if(!parsed.success||!Object.values(parsed.data).some(Boolean))return reply(call.id,'blocked','No saved contact details are configured.');
+    const [capture]=await browser.scripting.executeScript({target,func:inspectProfileForm,args:[null,'write',snapshot.url]});
+    const fields=capture?.result?.kind==='profile-fields'?z.array(ProfileTarget).safeParse(capture.result.fields):undefined;
+    const items=fields?.success?matchSavedDetails(parsed.data,fields.data):[];
+    if(!items.length)return reply(call.id,'blocked','No unique eligible contact fields were found.');
+    if(!await this.review(call,'Fill saved contact details',items.map(i=>i.label+': '+i.value).join('\n')+'\nThis does not submit the form.',new URL(snapshot.url).origin,signal))return reply(call.id,'blocked','User declined.');
+    await pageTarget(target);signal.throwIfAborted();
+    dispatched=true;this.uncertainWrite=true;
+    const [write]=await browser.scripting.executeScript({target,func:inspectProfileForm,args:[items,'write',snapshot.url]});
+    const [verify]=await browser.scripting.executeScript({target,func:inspectProfileForm,args:[items,'verify',snapshot.url]});
+    if(write?.result?.kind==='profile-filled'&&verify?.result?.kind==='profile-verified'&&write.result.count===items.length&&verify.result.count===items.length){this.uncertainWrite=false;return reply(call.id,'ok','Filled and verified '+items.length+' contact fields. Form was not submitted.')}
+    return reply(call.id,'uncertain','Approved fields could not all be verified. Check the form before retrying.');
+   }
    if(call.name==='draft_prompt'||call.name==='submit_prompt'){
     const {snapshot}=await this.boundPublic();
     const site=new URL(snapshot.url).origin;
@@ -217,7 +270,7 @@ export class ConversationExecutor{
     const response=call.name==='draft_prompt'?
      await this.composer.prepare(snapshot,conversationTools.draft_prompt.parse(args.data).text,this.goal,()=>approval('Enter prompt without sending',conversationTools.draft_prompt.parse(args.data).text),signal):
      await this.composer.submit(snapshot,text=>approval('Submit exact prompt',text),signal);
-    if(response.status==='uncertain')this.uncertain=true;
+    if(response.status==='uncertain'){this.uncertain=true;this.uncertainWrite=true};
     return reply(call.id,response.status,response.text);
    }
    if(call.name==='undo_tab_change'){
@@ -267,7 +320,7 @@ export class ConversationExecutor{
     const verified=await this.waitForDestination(previous.tab,previous.from,signal);
     if(verified){
      const label=verified==='loaded'?'Previous page loaded. ':'Previous destination committed; some resources may still be loading. ';
-     try{const observation=await this.observe(/\b(?:read|check|compare|research|inspect|summari[sz]e|tell|pricing|latest)\b/i.test(this.goal),undefined,signal);return result({...observation,text:label+observation.text})}catch{return result({text:label+'Page context is not available.'})}
+     try{const observation=await this.observe(false,undefined,signal);return result({...observation,text:label+observation.text})}catch{return result({text:label+'Page context is not available.'})}
     }
     this.uncertain=true;return reply(call.id,'uncertain','Return dispatched, destination not verified.');
    }
@@ -393,7 +446,6 @@ export class ConversationExecutor{
     }else{
      const item=conversationTools.open_item.parse(args.data);
      selected=item;
-     if(latestVideoIntent(this.goal)&&!this.collections.isLatest(item.collection)&&this.collections.isVideo(item.collection))return reply(call.id,'blocked','Search ranking is not channel upload order. Open the exact channel Videos page and use youtube_latest first.');
      mediaItem=await this.collections.resolve(item.collection,item.position,await this.target(),signal);url=mediaItem.url;
      newTab=!!item.placement&&item.placement!=='current';background=item.placement==='background';
     }
@@ -405,8 +457,9 @@ export class ConversationExecutor{
     if(newTab&&/\bbackground\b/i.test(this.goal))background=true;
     else if(newTab&&/\b(?:new|another|separate|fresh)\s+(?:browser\s+)?tab\b/i.test(this.goal))background=false;
     const destination=new URL(url);
-    if(latestVideoIntent(this.goal)&&destination.origin==='https://www.youtube.com'&&destination.pathname==='/watch'&&(!selected||!this.collections.isLatest(selected.collection)))return reply(call.id,'blocked','A latest upload must be verified with youtube_latest on the channel Videos page before opening the video.');
-    if(destination.protocol!=='https:'||destination.username||destination.password||privateInferenceSurface(url))throw new Error('Destination is not supported by the cloud agent.');
+    if(destination.protocol!=='https:'||destination.username||destination.password)throw new Error('Destination is not supported by the cloud agent.');
+    const navigationKey=JSON.stringify(['navigation',this.tabId,destination.href,newTab]);
+    if(this.dispatchedOperations.has(navigationKey))return reply(call.id,'blocked','This navigation already dispatched. Observe its current outcome.');
     await assertSiteAccess(url);
     const observed=call.name==='navigate'&&this.snapshot?.tabId===this.tabId&&this.snapshot?.elements.find(e=>e.href===url);
     const permitted=automaticallyNavigate(this.goal,url,call.name,this.navigated,this.snapshot?.url)||!!(observed&&this.snapshot&&automaticallyClick(this.goal,observed,this.snapshot.url));
@@ -414,6 +467,7 @@ export class ConversationExecutor{
     await assertSiteAccess(url);
     if(selected&&(await this.collections.resolve(selected.collection,selected.position,await this.target(),signal)).url!==url)return reply(call.id,'stale','The reviewed rank changed.');
     signal.throwIfAborted();
+    this.dispatchedOperations.add(navigationKey);
     let previousSource:string|undefined;
     if(!newTab&&this.tabId!==undefined)try{previousSource=(await readSnapshot(this.tabId)).url}catch{}
     if(newTab||this.tabId===undefined){dispatched=true;const tab=await browser.tabs.create({windowId:this.windowId,url,active:!background});this.tabId=tab.id;this.openedTaskTab=true}
@@ -427,17 +481,40 @@ export class ConversationExecutor{
      this.mediaTarget=mediaItem&&videoId?{tab:target,id:videoId,channelName:mediaItem.channelName,channelUrl:mediaItem.channelUrl}:undefined;
      if(previousSource&&previousSource!==destination.href){this.previous.push({tab:target,from:previousSource,to:(await browser.tabs.get(target)).url??destination.href});this.previous=this.previous.slice(-24)}
      const label=(verified==='loaded'?'Destination loaded. ':'Exact destination committed; some resources may still be loading. ')+(selected&&this.collections.isLatest(selected.collection)?'Latest verified channel upload. ':'');
-     try{const observation=await this.observe(/\b(?:read|check|compare|research|inspect|summari[sz]e|tell|pricing|latest)\b/i.test(this.goal),undefined,signal);return result({...observation,text:label+observation.text})}
+     try{const observation=await this.observe(false,undefined,signal);return result({...observation,text:label+observation.text})}
      catch{return result({text:label+'Page context is not available; do not claim any page actions.'})}
     }
     this.uncertain=true;return reply(call.id,'uncertain','Navigation was dispatched; the exact requested destination was not verified. Observe before any further action.');
+   }
+   if(call.name==='pointer'){
+    const {snapshot,x,y,purpose}=conversationTools.pointer.parse(args.data),visual=this.visual;
+    if(!visual?.full||visual.snapshot.id!==snapshot||visual.snapshot.tabId!==await this.target())return reply(call.id,'stale','Capture a fresh full screenshot of the task tab first.');
+    const v=visual.snapshot;this.visual=undefined;
+    if(x>=v.viewport.width||y>=v.viewport.height)return reply(call.id,'stale','Point is outside the captured viewport.');
+    const current=await readSnapshot(v.tabId);
+    // Coordinates are re-checked again after debugger attachment.
+    if(current.documentId!==v.documentId||current.url!==v.url)return reply(call.id,'stale','Page changed; capture again.');
+    const point=await pointTarget(current,x,y,signal),element=point.target;
+    if(!point.verified||!element)return reply(call.id,'stale','Target no longer reachable. Capture again.');
+    for(const url of [element.href,element.formDestination])if(url)await assertSiteAccess(url);
+    const authorized=automaticallyClick(this.goal,{...element,purpose},current.url);
+    if(!await this.review(call,'Click visual control',element.role+' · '+element.name,new URL(v.url).origin,signal,authorized))return reply(call.id,'blocked','User declined.');
+    const key=JSON.stringify([v.documentId,'pointer',x,y,element.fingerprint]);
+    if(this.dispatchedOperations.has(key))return reply(call.id,'blocked','The same visual input was already dispatched; inspect the result.');
+    this.dispatchedOperations.add(key);dispatched=true;if(!authorized)this.uncertainWrite=true;
+    if(!await nativePointer(v,x,y,element,signal)){dispatched=false;this.dispatchedOperations.delete(key);this.uncertainWrite=false;return reply(call.id,'stale','Visual geometry changed; capture again.')}
+    await waitForTabUpdate(v.tabId,signal,400);
+    const after=await readSnapshot(v.tabId);this.snapshot=after;
+    if(after.url!==v.url){this.uncertainWrite=false;return result({text:'Link destination verified. '+describeSnapshot(after).text})}
+    if(!sameVisiblePage(v,after)||after.body!==v.body){this.uncertainWrite=false;return result({text:'Native click dispatched and page changed. Verify requested effect. '+describeSnapshot(after).text})}
+    return result({text:'Native click dispatched; requested effect not verified. '+describeSnapshot(after).text},'uncertain');
    }
    const tabId=await this.target();
    const prior=this.snapshot;
    const fresh=await readSnapshot(tabId);
    if(call.name==='scroll'){
-    const {direction,pixels}=conversationTools.scroll.parse(args.data);
-    dispatched=true;const actual=await performDocument(fresh,{type:'scroll',direction,pixels:pixels??Math.round(fresh.viewport.height*.75)},signal);
+    const {direction,pixels,x,y}=conversationTools.scroll.parse(args.data);
+    dispatched=true;const actual=await performDocument(fresh,{type:'scroll',direction,pixels:pixels??Math.round(fresh.viewport.height*.75),x,y},signal);
     const current=await this.observe();
     return result({...current,text:(actual.reason??'Scroll sent.')+'\n'+current.text},actual.dispatched?'ok':'stale');
    }
@@ -452,12 +529,12 @@ export class ConversationExecutor{
       const search=await this.execute({id:call.id+'-search',name:'search',args:{provider,query:input.value,placement:'current'}},signal);
       return {...search,id:call.id};
      }
-     return reply(call.id,'blocked','Use the dedicated search tool for this query. No key was dispatched.');
+     if(!input||input.documentId!==fresh.documentId||!automaticallySearchInput(this.goal,focus,input.value))return reply(call.id,'blocked','No current search input verified.');
     }
-    if(!await this.review(call,'Press '+key,focus.name,new URL(fresh.url).origin,signal))return reply(call.id,'blocked','User declined the keyboard operation.');
+    if(!await this.review(call,'Press '+key,focus.name,new URL(fresh.url).origin,signal,key!=='Enter'||!!focus.searchField))return reply(call.id,'blocked','User declined the keyboard operation.');
     dispatched=true;const action=await performDocument(fresh,{type:'press',key,focus},signal);
     if(!action.dispatched)return reply(call.id,'stale',action.reason??'Key was not dispatched.');
-    this.uncertain=true;return reply(call.id,'uncertain',action.reason??'Key event dispatched but its effect was not verified.');
+    await waitForTabUpdate(tabId,signal,400);const after=await this.observe(false,undefined,signal);return result({text:'Key dispatched. Verify resulting state. '+after.text},'ok');
    }
    if(call.name!=='click'&&call.name!=='type')return reply(call.id,'error','Unsupported operation.');
    const targetArgs=call.name==='click'?conversationTools.click.parse(args.data):conversationTools.type.parse(args.data);
@@ -474,24 +551,10 @@ export class ConversationExecutor{
    const destinations=[element.href,element.formDestination].filter((value):value is string=>!!value);
    for(const destination of destinations){
     const url=new URL(destination);
-    if(url.protocol!=='https:'||url.username||url.password||privateInferenceSurface(destination))throw new Error('Control destination is not supported.');
+    if(url.protocol!=='https:'||url.username||url.password)throw new Error('Control destination is not supported.');
     await assertSiteAccess(destination);
    }
    if(aiComposerSite(fresh.url)&&(call.name==='type'||/\b(?:send|submit|generate)\b/i.test(element.name)))return reply(call.id,'blocked','Use the reviewed draft_prompt and submit_prompt tools on this AI composer.');
-   const privatePage=privateNavigationSurface(fresh.url);
-   const privateAction=privatePage&&this.privateObserved&&privateTaskIntent(this.goal,fresh.url);
-   if(privateAction)await verifyPrivateTaskAccess(this.goal,fresh,this.windowId,signal);
-   if(privatePage&&!privateAction&&!(call.name==='click'&&element.navigation&&['link','tab'].includes(element.role)))return reply(call.id,'blocked','Private thread access requires an explicitly requested task and enabled private cloud vision.');
-   // Private writes and ambiguous controls retain explicit user review.
-   const namedThread=/\b(?:open|select|find)\b/i.test(this.goal)&&element.name.split(/[^\p{L}\p{N}]+/u).some(w=>w.length>=4&&!/^(?:open|chat|thread|conversation|select|find|message|latest|read|unread|please)$/i.test(w)&&this.goal.toLowerCase().includes(w.toLowerCase()))&&['row','listitem','option'].includes(element.role);
-   const contextualPrivateRead=privateAction&&call.name==='click'&&!element.editable&&!element.formDestination&&((['link','tab'].includes(element.role)&&element.href&&new URL(element.href).origin===new URL(fresh.url).origin&&privateNavigationSurface(element.href))||namedThread)&&!/\b(?:send|submit|delete|archive|mark|block|report|publish|follow|like|share|reply)\b/i.test(element.name);
-   if(privatePage&&call.name==='type'&&!/\b(?:reply|draft|send|write|compose)\b/i.test(this.goal))return reply(call.id,'blocked','No explicit private drafting intent.');
-   if(privatePage&&call.name==='click'&&/\b(?:send|publish|post|submit)\b/i.test(element.name)&&!/\b(?:reply|send|publish|post)\b/i.test(this.goal))return reply(call.id,'blocked','No explicit publication intent.');
-
-   if(call.name==='click'&&element.href&&latestVideoIntent(this.goal)){
-    const href=new URL(element.href);
-    if(href.origin==='https://www.youtube.com'&&href.pathname==='/watch')return reply(call.id,'blocked','Use the verified youtube_latest collection to open the latest channel video, not a search result click.');
-   }
    const value=call.name==='type'?conversationTools.type.parse(args.data).text:undefined;
    if(value!==undefined&&!element.editable)return reply(call.id,'error','Target is not editable.');
    const draftIntent=/\b(?:reply|draft|compose|write|comment|message)\b/i.test(this.goal);
@@ -507,23 +570,23 @@ export class ConversationExecutor{
    const operationKey=JSON.stringify([fresh.documentId,element.href??element.ref,element.fingerprint,call.name,value]);
    if(this.dispatchedOperations.has(operationKey))return reply(call.id,'blocked','This same mutation was already dispatched this turn. Verify the resulting page; do not repeat it.');
    if(call.name==='click'&&element.searchSubmit&&(!this.searchInput||this.searchInput.documentId!==fresh.documentId||!matchesExplicitSearchQuery(this.goal,this.searchInput.value)))return reply(call.id,'blocked','No current-turn search value verified. Use the dedicated search tool for the requested query.');
-   const authorized=publication?false:draftField?true:privatePage?!!contextualPrivateRead||call.name==='click'&&element.navigation===true&&automaticallyClick(this.goal,element,fresh.url):call.name==='click'?automaticallyClick(this.goal,element,fresh.url):automaticallySearchInput(this.goal,element,value);
+   const authorized=publication?false:draftField?true:call.name==='click'?automaticallyClick(this.goal,{...element,purpose:call.name==='click'?conversationTools.click.parse(args.data).purpose:undefined},fresh.url):automaticallySearchInput(this.goal,element,value);
    if(!await this.review(call,call.name==='type'?'Enter text':'Click control',detail,new URL(fresh.url).origin,signal,authorized))return reply(call.id,'blocked','User declined the operation.');
    for(const destination of destinations)await assertSiteAccess(destination);
-   if(privateAction)await verifyPrivateTaskAccess(this.goal,fresh,this.windowId,signal);
    if(publication&&!await verifyDraft())return reply(call.id,'stale','Draft changed during publication review.');
    signal.throwIfAborted();
    this.dispatchedOperations.add(operationKey);
    if(publication)this.replyDraft=undefined;
+   if(!authorized&&call.name==='click')this.uncertainWrite=true;
    dispatched=true;
    const direct=call.name==='click'&&authorized&&element.href&&new URL(element.href).origin!==new URL(fresh.url).origin&&['link','tab'].includes(element.role)&&!element.formDestination;
    const action=direct?(await browser.tabs.update(tabId,{url:element.href}),{dispatched:true,verified:false,reason:'Observed destination dispatched.'}):await performDocument(fresh,call.name==='type'?{type:'type',element,text:value}:{type:'click',element},signal);
-   if(!action.dispatched){this.dispatchedOperations.delete(operationKey);dispatched=false;return reply(call.id,'stale',action.reason??'Target could not be reached; no action was dispatched. Observe again.')}
+   if(!action.dispatched){this.dispatchedOperations.delete(operationKey);dispatched=false;this.uncertainWrite=false;return reply(call.id,'stale',action.reason??'Target could not be reached; no action was dispatched. Observe again.')}
    const before=fresh;
    if(call.name==='click'&&element.href&&element.href!==fresh.url){
     this.pendingNavigation={tab:tabId,url:element.href,from:fresh.url,operationId:call.id};
     if(await this.waitForDestination(tabId,element.href,signal)){
-     this.pendingNavigation=undefined;this.previous.push({tab:tabId,from:fresh.url,to:(await browser.tabs.get(tabId)).url??element.href});
+     this.pendingNavigation=undefined;this.uncertainWrite=false;this.previous.push({tab:tabId,from:fresh.url,to:(await browser.tabs.get(tabId)).url??element.href});
      try{const observation=await this.observe(false,undefined,signal);return result({...observation,text:'Link destination verified. '+observation.text})}catch{return reply(call.id,'ok','Link destination verified; page context unavailable.')}
     }
     this.uncertain=true;return reply(call.id,'uncertain','Link dispatched; destination not yet verified. Observe before continuing; do not repeat it.');
@@ -552,7 +615,8 @@ export class ConversationExecutor{
    }
    if(call.name==='click'&&element.searchField&&after.focused===element.ref)return result({text:'Search field focused. '+describeSnapshot(after).text});
    if(call.name==='click'&&(changed||after.body!==before.body)){
-    const observation=privateAction?await this.observe(false,undefined,signal):describeSnapshot(after);
+    this.uncertainWrite=false;
+    const observation=describeSnapshot(after);
     return result({...observation,text:'Click dispatched and page state changed. Verify the new state.\n'+observation.text});
    }
    this.uncertain=true;

@@ -67,18 +67,18 @@ for(const alternateWording of [false,true])for(let i=0;i<exact.length;i++){
    const tabId=await worker.evaluate(async()=> (await chrome.tabs.query({url:'https://example.com/start'}))[0].id!);
    let added=0;
    if(i===5){
-    await submit(panel,site,goal);
-    await expect(panel.getByRole('heading',{name:'Open website locally'})).toBeVisible();
-    await panel.getByRole('button',{name:'Approve',exact:true}).evaluate((b:HTMLButtonElement)=>b.click());
-    await expect(panel.getByRole('heading',{name:'Read the next Gmail application page'})).toBeVisible({timeout:16000});
-    await panel.getByRole('button',{name:'Approve',exact:true}).evaluate((b:HTMLButtonElement)=>b.click());
-    await expect(panel.getByRole('log')).toContainText('Alpha Labs, Beta Corp',{timeout:16000});
-    await expect(panel.getByRole('log')).not.toContainText('Old Company');
-    await expect(panel.getByRole('log')).toContainText('2 page(s)');
-    await expect(panel.getByRole('textbox',{name:'Message'})).toBeEnabled();
-    await submit(panel,site,'Read 1 email in my inbox');
-    await expect(panel.getByRole('log')).toContainText('Local Gmail previews');
-    expect(await peer.connections()).toBe(0);added=1;
+    await d.turn(goal);
+    await d.tool('navigate',{url:'https://mail.google.com/mail/u/0/#inbox',newTab:true,background:true},true);added=1;
+    const inbox=await awaitPage(context,'https://mail.google.com/mail/u/0/#inbox');
+    const first=await d.tool('observe',{});expect(first).toContain('Alpha Labs');
+    const mailbox=JSON.parse(first);const older=mailbox.elements.find((e:any)=>e.name==='Older');
+    await d.tool('click',{ref:older.ref,snapshot:mailbox.snapshot});
+    expect(await d.tool('observe',{})).toContain('Beta Corp');
+    await d.done('Alpha Labs and Beta Corp application receipts.');
+    await d.turn('Read 1 email in my inbox',inbox);
+    expect(await d.tool('observe',{})).toContain('Beta Corp');
+    await d.done('Beta Corp application receipt.');
+    expect(await peer.connections()).toBe(1);
    }else{
     await d.turn(goal);
     if(i===0){
@@ -244,19 +244,22 @@ test('virtualized collection retains exact position and navigates only an observ
  }finally{await close()}
 });
 
-test('reviewed ambiguous Gmail receipt opens exact thread and reads company locally',async()=>{
+test('allowed Gmail receipt opens exact thread and reads via cloud tool loop',async()=>{
  const {context,site,panel,peer,close}=await openBenchmark();
  try{
   const url='https://mail.google.com/mail/u/0/#inbox',thread=url+'/ambiguous0001';
   const body='<main><h2 class="hP">Application confirmation</h2><article data-message-id="m1"><time datetime="'+today()+'">Today</time><div class="a3s aiL"><p>Your job application to <strong>Gamma Works</strong> was successfully submitted.</p></div></article></main>';
   await context.route('https://mail.google.com/**',r=>r.fulfill({contentType:'text/html',body:'<main><table><tr class="zA zE"><td><a href="#inbox/ambiguous0001"><span class="bog">Application confirmation</span></a><span class="y2">Thank you for your application.</span><span class="xW"><time datetime="'+today()+'">Today</time></span></td></tr></table></main><script>document.querySelector("a").onclick=()=>setTimeout(()=>document.querySelector("main").outerHTML='+JSON.stringify(body)+',50)</script>'}));
   await site.goto(url);
-  await submit(panel,site,'Review one ambiguous Gmail application confirmation');
-  await expect(panel.getByRole('heading',{name:'Open Gmail application confirmation locally'})).toBeVisible();
-  await panel.getByRole('button',{name:'Approve',exact:true}).evaluate((b:HTMLButtonElement)=>b.click());
+  const d=driver(panel,site,peer);await d.turn('Review one ambiguous Gmail application confirmation');
+  const observation=JSON.parse(await d.tool('observe',{}));
+  const link=observation.elements.find((e:any)=>e.name==='Application confirmation');
+  await d.tool('click',{ref:link.ref,snapshot:observation.snapshot});
   await expect(site).toHaveURL(thread);
-  await expect(panel.getByRole('log')).toContainText('Gamma Works',{timeout:10000});
-  expect(await peer.connections()).toBe(0);
+  await expect.poll(async()=>site.locator('main').innerText()).toContain('Gamma Works');
+  expect(await d.tool('observe',{})).toContain('Gamma Works');
+  await d.done('Gamma Works application confirmation.');
+  expect(await peer.connections()).toBe(1);
  }finally{await close()}
 });
 
@@ -289,15 +292,12 @@ test('redirected background X task continues through Notifications and Chat with
   await d.tool('click',{ref:notifications.ref,snapshot:snapshot.snapshot});
   await expect(background).toHaveURL('https://x.com/notifications');
   await d.done('Notifications opened.');
-  const sent=(await peer.events()).filter(e=>e.type==='turn').length;
-  await submit(panel,site,'Read top 5 notifications and tell me what they are about');
-  await expect(panel.getByRole('log')).toContainText('Enable private-page cloud vision');
-  expect((await peer.events()).filter(e=>e.type==='turn').length).toBe(sent);
-  await expect(panel.getByRole('region',{name:'Browser action review'})).not.toBeVisible();
-  await expect(panel.getByRole('button',{name:'Send',exact:true})).toBeVisible();
+  await d.turn('Read top 5 notifications and tell me what they are about');
+  expect(await d.tool('observe',{})).toContain('PRIVATE FIXTURE BODY');
+  await d.done('The notifications are visible.');
   await d.turn('Open Chat in it');
   const second=JSON.parse((await d.tool('observe',{})).split('\nAccessibility tree')[0]);
-  expect(second.body).not.toContain('PRIVATE FIXTURE BODY');
+  expect(second.body).toContain('PRIVATE FIXTURE BODY');
   const chat=second.elements.find((e:any)=>e.name==='Chat');
   await d.tool('click',{ref:chat.ref,snapshot:second.snapshot});
   await expect(background).toHaveURL('https://x.com/messages');
@@ -337,12 +337,14 @@ test('opted-in private notification read sends the selected background screensho
   await d.done('Notifications opened.');
   // Synthetic content only. Ensure the actual Chrome viewport has a clear feed.
   await background.locator('main').evaluate(el=>{(el as HTMLElement).style.minHeight='300px';(el as HTMLElement).style.background='#09c'});
-  await worker.evaluate(async()=>chrome.storage.local.set({'assistant.conversationPageContext':true,'assistant.conversationVisionContext':true,'assistant.conversationPrivateCloudVision':true}));
+  await worker.evaluate(async()=>chrome.storage.local.set({'assistant.conversationPageContext':true,'assistant.conversationVisionContext':true}));
   const read=await d.turn('Tell me which notifications are unread');
-  expect(read.mode).toBeUndefined();expect(read.context?.private).toBe(true);
+  expect(read.mode).toBeUndefined();expect(read.context?.private).toBeUndefined();
   expect(read.context?.text).toContain('Fixture Alex liked your post');
-  expect(read.context?.text).toContain('unknown');
-  expect(read.context?.image).toMatch(/^data:image\/jpeg;base64,/);
+  expect(read.context?.image).toBeUndefined();
+  await d.tool('capture',{});
+  const captured=(await peer.events()).filter(e=>e.type==='result').at(-1);
+  expect(captured?.type==='result'&&captured.result.observation.image).toMatch(/^data:image\/jpeg;base64,/);
   const backgroundId=await worker.evaluate(async()=>(await chrome.tabs.query({url:'https://x.com/notifications'}))[0].id!);
   expect(await worker.evaluate(async id=>(await chrome.tabs.get(id)).active,backgroundId)).toBe(false);
   await expect(panel.getByRole('region',{name:'Browser action review'})).not.toBeVisible();
@@ -363,10 +365,47 @@ test('opted-in private notification read sends the selected background screensho
   await expect(background).toHaveURL('https://x.com/messages/boardy');
   expect(await d.tool('observe',{})).toContain('Fixture Boardy message');
   await d.done('Fixture Boardy message is visible.');
-  const count=(await peer.events()).filter(e=>e.type==='turn').length;
-  await worker.evaluate(async()=>chrome.storage.local.set({'assistant.blockedOrigins':['https://x.com']}));
-  await submit(panel,site,'Read top 5 notifications');
-  await expect(panel.getByRole('log')).toContainText('blocked');
-  expect((await peer.events()).filter(e=>e.type==='turn').length).toBe(count);
+  await worker.evaluate(async()=>chrome.storage.local.set({'assistant.blockedOrigins':['https://x.com/messages']}));
+  const blocked=await d.turn('Read this chat');
+  expect(blocked.context).toBeUndefined();
+  await d.tool('observe',{},false,'error');
+  await d.done('This chat path is blocked.');
+ }finally{await close()}
+});
+
+test('generic catalog batch reads six item prices, features and add-ons in the source background tab workflow',async()=>{
+ const {context,worker,site,panel,peer,close}=await openBenchmark();
+ try{
+  const d=driver(panel,site,peer);
+  await d.turn('Open https://example.org/catalog in a new background tab and collect all agents pricing, features and add-ons');
+  await d.tool('navigate',{url:'https://example.org/catalog',newTab:true,background:true});
+  const source=await awaitPage(context,'https://example.org/catalog');
+  const page=JSON.parse(await d.tool('read_page',{}));
+  expect(page.links).toHaveLength(6);
+  const batch=JSON.parse(await d.tool('inspect_links',{snapshot:page.snapshot,urls:page.links.map((l:any)=>l.url)}));
+  expect(batch.pages).toHaveLength(6);
+  for(let i=0;i<6;i++)expect(batch.pages[i]).toMatchObject({status:'ok',text:expect.stringContaining('Monthly price: $'+((i+1)*10))});
+  expect(batch.pages.every((p:any)=>p.text.includes('Features')&&p.text.includes('Add-ons'))).toBe(true);
+  await expect(source).toHaveURL('https://example.org/catalog');
+  expect(await worker.evaluate(async()=> (await chrome.tabs.query({url:'https://example.org/catalog/item-*'})).length)).toBe(0);
+  await d.done('Collected six agent plans.');
+ }finally{await close()}
+});
+
+test('fresh screenshot coordinates dispatch trusted native browser input and verify changed state',async()=>{
+ const {context,worker,site,panel,peer,close}=await openBenchmark();
+ try{
+  await worker.evaluate(()=>chrome.storage.local.set({'assistant.conversationVisionContext':true}));
+  const d=driver(panel,site,peer);await d.turn('Open https://example.org/visual in a new background tab and open details');
+  await d.tool('navigate',{url:'https://example.org/visual',newTab:true,background:true});
+  const target=await awaitPage(context,'https://example.org/visual');
+  const captured=await d.tool('capture',{});
+  const projection=JSON.parse(captured.split('\nAccessibility tree')[0]);
+  const button=projection.elements.find((e:any)=>e.name==='Open details');
+  const x=Math.round(button.rect.x+button.rect.width/2),y=Math.round(button.rect.y+button.rect.height/2);
+  await d.tool('pointer',{snapshot:projection.snapshot,x,y,purpose:'navigate'});
+  await expect(target.locator('h1')).toHaveText('Details opened');
+  expect(await target.evaluate(()=>Boolean((window as any).trusted))).toBe(true);
+  await d.done('Details opened.');
  }finally{await close()}
 });
