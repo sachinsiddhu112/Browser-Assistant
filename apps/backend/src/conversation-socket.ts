@@ -42,6 +42,7 @@ function serve(ws:WebSocket,ip:string){
   console.info(JSON.stringify({event:'conversation_partial',reason,admittedCalls:value.admitted}));
   value.controller.abort();clear(value);
   const summary=value.privateSeen?undefined:value.plan.summary();
+  if(!value.privateSeen&&summary){history.push([{role:'user',content:value.goal},{role:'assistant',content:('Partial execution evidence: '+summary).slice(0,12000)}]);history=history.slice(-8)}
   send({type:'partial',id:value.id,reason,calls:value.admitted,...(resetAt?{resetAt}:{}),...(summary?{summary}:{})});
  };
  const timer=setInterval(()=>{
@@ -70,7 +71,7 @@ function serve(ws:WebSocket,ip:string){
    value.admitted++;
    value.controller.signal.throwIfAborted();
    send({type:'segment',id:value.id});
-   const reply=await streamConversation([...(value.privateSeen?[]:history.flat()),...value.input],value.controller.signal,delta=>{
+   const reply=await streamConversation([...(value.privateSeen?[]:history.flat()),...compactInput(value.input)],value.controller.signal,delta=>{
     if(turn===value&&!value.plan.pending.length&&!value.privateSeen)send({type:'delta',id:value.id,text:delta});
    },fetch,value.privateRead);
    if(turn!==value)return;
@@ -87,7 +88,7 @@ function serve(ws:WebSocket,ip:string){
     value.waiting=reply.call.id;value.waitingCall=reply.call;
     send({type:'tool',id:value.id,call:reply.call});return;
    }
-   if(!reply.text)throw new ProviderFailure('PROVIDER_INVALID_RESPONSE',false);
+   if(!reply.text)throw new ProviderFailure('PROVIDER_INVALID_RESPONSE',true);
    if(value.plan.pending.length){
     const continuation=value.plan.continuation();
     if(continuation){value.input.push({role:'user',content:continuation});await infer(value);return}
@@ -153,11 +154,22 @@ function serve(ws:WebSocket,ip:string){
     if(event.result.status==='ok')current.plan.complete(current.waitingCall);
     current.waitingCall=undefined;
    }
-   current.input.push({type:'function_call_output',call_id:event.result.id,output:JSON.stringify({status:event.result.status,text:event.result.observation.text,...(event.result.reconciled?{reconciled:event.result.reconciled}:{})})});
+   current.input.push({type:'function_call_output',call_id:event.result.id,output:JSON.stringify({id:event.result.id,status:event.result.status,text:event.result.observation.text,objectives:current.plan.state(),...(event.result.reconciled?{reconciled:event.result.reconciled}:{})})});
    if(event.result.observation.image)current.input.push(observationMessage({text:'Screenshot corresponding to the preceding tool result.',image:event.result.observation.image}));
    void infer(current);return;
   }
   if(event.type==='result'&&recentTurns.has(event.id)&&turn?.id!==event.id)return;
   ws.close(1008,'Unexpected conversation event');
+ });
+}
+
+// Older images are never needed for new coordinate actions. Keep call/output pairing
+// and bounded extracted tool evidence; latest observations retain full detail.
+export function compactInput(input:ProviderItem[]):ProviderItem[]{
+ return input.map((item,i)=>{
+  if(i>=input.length-8)return item;
+  if(Array.isArray(item.content))return {...item,content:item.content.filter((p:any)=>p.type!=='input_image')};
+  if(item.type==='function_call_output'&&typeof item.output==='string'&&item.output.length>12000)return {...item,output:item.output.slice(0,12000)+' [older observation shortened; refresh if needed]'};
+  return item;
  });
 }

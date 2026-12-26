@@ -59,12 +59,12 @@ it('speaks plain finalized text without markdown or html entities',()=>{
  expect(speechResponse('**Notifications**\n- Open [the tab](https://x.com) &amp; check it.')).toBe('Notifications Open the tab & check it.');
  expect(speechResponse('\\*\\*Hello\\*\\* &#x1F600;')).toBe('Hello 😀');
 });
-it('withholds private navigation body and non-navigation controls',()=>{
+it('includes allowed account page body and non-navigation controls',()=>{
  const snap={id:'s',tabId:1,documentId:'d',url:'https://x.com/messages',title:'Private DM from Alice',body:'PRIVATE SECRET',viewport:{width:800,height:600,scrollX:0,scrollY:0},revision:1,sensitive:false,elements:[
   {ref:'e1',name:'Home',role:'link',navigation:true,fingerprint:'f',editable:false,rect:{x:0,y:0,width:10,height:10}},
   {ref:'e2',name:'PRIVATE MESSAGE',role:'link',fingerprint:'f',editable:false,rect:{x:0,y:0,width:10,height:10}}
  ]} satisfies PageSnapshot;
- const text=describeSnapshot(snap).text;expect(text).toContain('Home');expect(text).not.toContain('PRIVATE MESSAGE');expect(text).not.toContain('PRIVATE SECRET');expect(text).not.toContain('Alice');
+ const text=describeSnapshot(snap).text;expect(text).toContain('Home');expect(text).toContain('PRIVATE MESSAGE');expect(text).toContain('PRIVATE SECRET');expect(text).toContain('Alice');
 });
 
 it('does not request approvals for a verified search field or a relevant observed cross-origin search result',async()=>{
@@ -112,4 +112,21 @@ it('normalizes harmless search spacing without authorizing a different subject',
  expect(matchesExplicitSearchQuery(goal,'upgrad')).toBe(false);
  expect(isTaskResume('yes give me the remaining pricing')).toBe(true);
  expect(isTaskResume('no search Google instead')).toBe(false);
+});
+
+it('resumes a routine uncertain operation with the prior goal and evidence, not a completed write',async()=>{
+ const store:Record<string,unknown>={};
+ vi.stubGlobal('browser',{storage:{session:{get:async(key:string)=>({[key]:store[key]}),set:async(data:Record<string,unknown>)=>Object.assign(store,data),remove:async(key:string)=>delete store[key]}},tabs:{get:async()=>({windowId:1,url:'https://example.org/home'})}});
+ const task=new ConversationTask(1);await task.start(crypto.randomUUID(),'Read six items');
+ const click={id:'nav',name:'click' as const,args:{ref:'e1',snapshot:'s1',purpose:'navigate'}};
+ await task.before(click,5);await task.after(click,{id:'nav',status:'uncertain',effect:'routine',observation:{text:'Check current page'}},5);
+ await task.interrupted('UNFINISHED_OBJECTIVES',7);
+ expect(task.interruptedContext()).toContain('Read six items');
+ expect(await task.resume(crypto.randomUUID())).toMatchObject({blocked:false,goal:'Read six items'});
+});
+
+it('authorizes navigation to an observed receipt when the goal is to review it, not publishing',()=>{
+ const link={name:'Application confirmation',role:'link',href:'https://example.org/account/thread'};
+ expect(automaticallyClick('Review one ambiguous application confirmation',link,'https://example.org/account')).toBe(true);
+ expect(automaticallyClick('Review one ambiguous application confirmation',{name:'Send message',role:'button'},'https://example.org/account')).toBe(false);
 });

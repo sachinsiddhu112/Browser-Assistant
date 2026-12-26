@@ -9,10 +9,16 @@ export const MAX_IMAGE_CHARS=1_500_000;
 const id=z.string().uuid();
 const text=z.string().min(1).max(4000);
 const ref=z.string().min(1).max(100);
+const objectiveId=z.string().regex(/^[a-zA-Z0-9_-]{1,40}$/);
+const objectiveKind=z.enum(['tab','navigation','search','read','media','write','verify']);
 const region=z.object({x:z.number().int().min(0).max(10000),y:z.number().int().min(0).max(10000),width:z.number().int().positive().max(4000),height:z.number().int().positive().max(4000)}).strict();
 export const conversationTools={
- task_plan:z.object({remaining:z.array(z.string().min(1).max(180)).max(24)}).strict(),
+ task_plan:z.object({remaining:z.array(z.string().min(1).max(180)).max(24).optional(),objectives:z.array(z.object({id:objectiveId,label:z.string().min(1).max(180),kind:objectiveKind}).strict()).max(24).optional()}).strict(),
  task_progress:z.object({objective:z.string().min(1).max(180),evidence:z.array(z.string().min(1).max(160)).min(1).max(8),result:z.string().min(1).max(1500),status:z.enum(['completed','blocked'])}).strict(),
+ fill_saved_profile:z.object({}).strict(),
+ read_page:z.object({}).strict(),
+ inspect_links:z.object({snapshot:ref,urls:z.array(z.string().url().max(2000)).min(1).max(8)}).strict(),
+ pointer:z.object({snapshot:ref,x:z.number().int().min(0).max(10000),y:z.number().int().min(0).max(10000),purpose:z.enum(['navigate','read','write','media'])}).strict(),
  observe:z.object({}).strict(),
  capture:z.object({region:region.optional()}).strict(),
  tabs:z.object({}).strict(),
@@ -34,14 +40,14 @@ export const conversationTools={
  return_to_previous:z.object({}).strict(),
  select_tab:z.object({tab:z.number().int().positive()}).strict(),
  navigate:z.object({url:z.string().url().max(2000),newTab:z.boolean().optional(),background:z.boolean().optional()}).strict(),
- click:z.object({ref,snapshot:ref}).strict(),
+ click:z.object({ref,snapshot:ref,purpose:z.enum(['navigate','read','write','media']).optional()}).strict(),
  type:z.object({ref,snapshot:ref,text}).strict(),
- scroll:z.object({direction:z.enum(['up','down']),pixels:z.number().int().min(1).max(2000).optional()}).strict(),
+ scroll:z.object({direction:z.enum(['up','down']),pixels:z.number().int().min(1).max(2000).optional(),x:z.number().int().min(0).max(10000).optional(),y:z.number().int().min(0).max(10000).optional()}).strict(),
  press:z.object({key:z.enum(['Enter','Escape','Tab','ArrowDown','ArrowUp','PageUp','PageDown','Home','End'])}).strict(),
 } as const;
 export const toolNames=z.enum(Object.keys(conversationTools) as [keyof typeof conversationTools,...(keyof typeof conversationTools)[]]);
 export type ToolName=z.infer<typeof toolNames>;
-export const toolCall=z.object({id:z.string().min(1).max(160),name:toolNames,args:z.unknown()}).strict();
+export const toolCall=z.object({id:z.string().min(1).max(160),name:toolNames,args:z.unknown(),objectiveIds:z.array(objectiveId).max(8).optional()}).strict();
 export type ToolCall=z.infer<typeof toolCall>;
 export const observation=z.object({
  text:z.string().max(36_000),
@@ -49,7 +55,7 @@ export const observation=z.object({
  image:z.string().max(MAX_IMAGE_CHARS).regex(/^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/).optional(),
 }).strict();
 export type Observation=z.infer<typeof observation>;
-export const toolResult=z.object({id:z.string().min(1).max(160),status:z.enum(['ok','blocked','stale','uncertain','error']),observation,reconciled:z.string().min(1).max(160).optional()}).strict();
+export const toolResult=z.object({id:z.string().min(1).max(160),status:z.enum(['ok','blocked','stale','uncertain','error']),observation,effect:z.enum(['routine','reviewed']).optional(),reconciled:z.string().min(1).max(160).optional()}).strict();
 export type ToolResult=z.infer<typeof toolResult>;
 export const clientEvent=z.discriminatedUnion('type',[
  z.object({type:z.literal('auth'),version:z.literal(CONVERSATION_VERSION),token:z.string().regex(/^[A-Za-z0-9_-]{43}$/)}).strict(),
@@ -74,19 +80,23 @@ export const serverEvent=z.discriminatedUnion('type',[
 ]);
 export type ServerEvent=z.infer<typeof serverEvent>;
 export const TOOL_DESCRIPTIONS:Record<ToolName,string>={
- task_plan:'Record concrete independently verifiable objectives for a complex task. For a discovered collection add one objective per item with a unique label. Plans cannot erase pending work.',
- task_progress:'Complete or block exactly one recorded objective with specific successful (or blocked) browser tool result IDs and a concise extracted result. Each item needs its own evidence. Keep working until all pending objectives are exhausted.',
+ task_plan:'For a complex task record stable objectives with id, label and kind once. Tag subsequent successful browser tools with objectiveIds; the engine tracks verified evidence automatically. Add only genuinely new item objectives, never duplicate or rephrase existing ones.',
+ fill_saved_profile:'Fill saved contact details in the selected form with exact local user review. Values stay on-device; does not submit.',
+ read_page:'Read rendered page text, headings and exact observed HTTPS links (including below fold). Returns snapshot ID. Prefer once per page for broad research.',
+ inspect_links:'Inspect up to eight exact links from read_page in an inactive temporary task tab, read each independently, preserve source and return per-link text and status. Select only links relevant to user goal. Never guess URLs.',
+ pointer:'Fallback for a visible control not represented in DOM. Use the latest full screenshot snapshot and CSS viewport coordinates, state purpose. Coordinates are revalidated before browser-native input. Write or ambiguous effects require review.',
+ task_progress:'Optional manual reconciliation using actual tool result IDs when automatic evidence is insufficient. Never call merely to restate a completed objective.',
  observe:'Read the current task tab: fresh visible DOM, stable element references, and page state.',
  capture:'Capture a fresh screenshot of the current task tab (optional region in viewport CSS pixels), if the user has enabled vision.',
- tabs:'List accessible public tabs in the current window, with tab numbers. Does not activate them.',
+ tabs:'List accessible tabs in the current window, with tab numbers. Does not activate them.',
  tab_action:'Perform a user-authorized browser tab operation: open a blank tab, activate, mute, unmute, zoom in or out one step, reset zoom, or close the selected tab. Optional tab number chooses an observed tab; open can be background.',
  read_section:'Read a bounded excerpt of the selected page section by its exact observed heading; offset supports longer sections.',
- media:'Inspect playback, or perform explicitly requested play/pause on the single identified YouTube player. Verify actual playback progression.',
+ media:'Inspect playback, or perform explicitly requested play/pause on the single identified visible media player. Verify actual playback progression.',
  video_results:'Read ranked YouTube search result cards, with observed channel identity and exact video URLs.',
  youtube_latest:'On the verified requested YouTube channel Videos page, read the latest upload from verified Latest ordering and return a bound collection for open_item. Never use recommendations or guess the latest upload.',
  search:'Search Google, YouTube, or public GitHub repositories for the exact user query in the requested current, new active or background tab. Explicitly requested searches run without additional review.',
  list_items:'Read ordered Google organic results, YouTube video results, or a single rendered content collection. Preserve rank gaps; returns a collection ID and item ranks. For virtualized lists scroll and re-observe boundedly.',
- open_item:'Open the exact item in a previously observed collection and rank. Revalidates the same document and rank; never substitute a newly reordered item. Defaults to current tab.',
+ open_item:'Open the exact item in a previously observed collection and rank. Revalidates exact identity in the same document; retains the displayed item if results reordered. Ranked winners/latest still require rank verification. Defaults to current tab.',
  next_catalog_page:'Inspect and open the exact next page of a unique public catalog; verify its reciprocal Previous link and distinct items. Do not guess a pagination URL.',
  rank_catalog:'Compare exact visible prices or star counts in a stable rendered catalog; ties and missing evidence are not a unique winner.',
  repositories:'Compare the three highest exact star counts and descriptions on an observed public GitHub repository search page (or a pair when requested). Returns a ranked collection.',
@@ -100,7 +110,7 @@ export const TOOL_DESCRIPTIONS:Record<ToolName,string>={
  click:'Click a visible DOM element using its ref and snapshot from a fresh observation. Requires review for consequential or out-of-scope actions.',
  type:'Replace the text of an editable field using its ref and snapshot. Requires review for consequential or out-of-scope actions.',
  scroll:'Scroll the task tab viewport.',
- press:'Press one supported key on the focused element. Requires review.',
+ press:'Press one supported key on the focused element with native browser input. Search submission, navigation and scrolling do not require review; sending and other consequential effects do.',
 };
 
 // Panel utilities can only open the page launcher or take an unsubmitted draft.

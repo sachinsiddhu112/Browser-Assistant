@@ -2,14 +2,13 @@ import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import {CONVERSATION_PORT,registerConversationRuntime,type PanelEvent,type PanelInput} from './conversation-runtime';
 import type {ClientEvent,ServerEvent} from '@browser-assistant/shared';
 
-const privateRead=vi.hoisted(()=>({prepare:vi.fn()}));
-vi.mock('./conversation-private-read',()=>({preparePrivateCloudRead:privateRead.prepare}));
+const fixture=vi.hoisted(()=>({observe:vi.fn(),access:vi.fn()}));
 vi.mock('./cloud-account',()=>({plannerHeaders:async()=>({Authorization:'Bearer '+'a'.repeat(43)})}));
-vi.mock('./blocked-origins',()=>({assertOriginAllowed:async()=>{}}));
+vi.mock('./blocked-origins',()=>({assertOriginAllowed:fixture.access}));
 vi.mock('./conversation-executor',()=>({ConversationExecutor:class{
  async startTurn(){}
  async chosenTab(){return 5}
- async initialObservation(){return {text:'Public fixture'}}
+ async initialObservation(){return fixture.observe()}
  resetTarget(){}
  resetConversation(){}
  async execute(){return {id:'tool1',status:'ok',observation:{text:'Verified'}}}
@@ -39,7 +38,7 @@ class Port{
 let accept:(port:Port)=>void;
 let ports:Port[]=[];
 beforeEach(()=>{
- MockSocket.instances=[];ports=[];privateRead.prepare.mockReset().mockResolvedValue(undefined);
+ MockSocket.instances=[];ports=[];fixture.observe.mockReset().mockResolvedValue({text:'Public fixture'});fixture.access.mockReset().mockResolvedValue(undefined);
  vi.stubGlobal('WebSocket',MockSocket);
  vi.stubGlobal('browser',{
   runtime:{id:'a'.repeat(32),getURL:(path:string)=>origin+path,onConnect:{addListener:(listener:typeof accept)=>{accept=listener}}},
@@ -66,31 +65,27 @@ describe('single conversational runtime',()=>{
   await vi.waitFor(()=>expect(socket.sent).toContainEqual({type:'turn',id:second,text:'What did you find?',context:{text:'Public fixture'}}));
   expect(MockSocket.instances).toHaveLength(1);
  });
- it('sends opted-in private evidence in the read-only cloud lane without a local model',async()=>{
-  const verify=vi.fn(async()=>{});
-  const context={text:'Private fixture row',image:'data:image/jpeg;base64,YWJj'};
-  privateRead.prepare.mockResolvedValueOnce({kind:'cloud',context,verify});
+ it('uses the same cloud tool loop for allowed account content',async()=>{
+  const context={text:'Private fixture row'};
+  fixture.observe.mockResolvedValueOnce(context);
   const port=await connect(),id=crypto.randomUUID();
   port.send({type:'turn',id,text:'Read my notifications'});
-  await vi.waitFor(()=>expect(MockSocket.instances[0]?.sent).toContainEqual({type:'turn',mode:'private_read',id,text:'Read my notifications',context}));
-  expect(verify).toHaveBeenCalledTimes(1);
+  await vi.waitFor(()=>expect(MockSocket.instances[0]?.sent).toContainEqual({type:'turn',id,text:'Read my notifications',context}));
+  MockSocket.instances[0].receive({type:'tool',id,call:{id:'tool1',name:'observe',args:{}}});
+  await vi.waitFor(()=>expect(MockSocket.instances[0]?.sent).toContainEqual({type:'result',id,result:{id:'tool1',status:'ok',observation:{text:'Verified'}}}));
   MockSocket.instances[0].receive({type:'done',id,text:'Fixture notification read.'});
   await vi.waitFor(()=>expect(port.events).toContainEqual({type:'done',id,text:'Fixture notification read.'}));
-  expect(verify).toHaveBeenCalledTimes(2);
  });
- it('does not send private evidence if the site becomes blocked before transmission',async()=>{
-  privateRead.prepare.mockResolvedValueOnce({kind:'cloud',context:{text:'Private fixture row',image:'data:image/jpeg;base64,YWJj'},verify:vi.fn(async()=>{throw Error('Website blocked')})});
+ it('does not forward an observation when the backend origin is blocked',async()=>{
+  fixture.access.mockRejectedValue(Error('Website blocked'));
   const port=await connect(),id=crypto.randomUUID();port.send({type:'turn',id,text:'Read notifications'});
   await vi.waitFor(()=>expect(port.events).toContainEqual({type:'error',id,message:'Website blocked'}));
-  expect(MockSocket.instances[0]?.sent.filter(e=>e.type==='turn')).toEqual([]);
+  expect(MockSocket.instances.flatMap(s=>s.sent).filter(e=>e.type==='turn')).toEqual([]);
  });
- it('reports a protected request in conversation without opening a fallback or cloud socket',async()=>{
+ it('passes a requested inbox read to the cloud, not a local keyword handler',async()=>{
   const port=await connect(),id=crypto.randomUUID();
   port.send({type:'turn',id,text:'Read my private email inbox'});
-  await vi.waitFor(()=>expect(port.events).toContainEqual({type:'error',id,message:expect.stringContaining('protected private information')}));
-  port.send({type:'turn',id:crypto.randomUUID(),text:'What about those?'});
-  await vi.waitFor(()=>expect(port.events.filter(e=>e.type==='error')).toHaveLength(2));
-  expect(MockSocket.instances).toHaveLength(0);
+  await vi.waitFor(()=>expect(MockSocket.instances[0]?.sent).toContainEqual({type:'turn',id,text:'Read my private email inbox',context:{text:'Public fixture'}}));
  });
  it('accepts idle panel heartbeats without opening a socket or creating a turn',async()=>{
   const port=await connect();
@@ -116,15 +111,9 @@ describe('single conversational runtime',()=>{
   next.send({type:'keepalive'});
   const followup=crypto.randomUUID();
   next.send({type:'turn',id:followup,text:'What did you find?'});
-  expect(next.events).toContainEqual({type:'error',id:followup,message:expect.stringContaining('context was lost')});
-  expect(MockSocket.instances).toHaveLength(1);
-  next.send({type:'reset'});
-  expect(next.events).toContainEqual({type:'reset'});
-  const fresh=crypto.randomUUID();
-  next.send({type:'turn',id:fresh,text:'Inspect this page'});
-  await vi.waitFor(()=>expect(MockSocket.instances[1]?.sent.filter(e=>e.type==='turn')).toEqual([
-   {type:'turn',id:fresh,text:'Inspect this page',context:{text:'Public fixture'}},
-  ]));
+  await vi.waitFor(()=>expect(MockSocket.instances[1]?.sent).toContainEqual({type:'turn',id:followup,text:'What did you find?',context:{text:'Public fixture'}}));
+  expect(MockSocket.instances[1].sent.filter(e=>e.type==='turn')).toHaveLength(1);
+
  });
  it('does not accept an old port or an untrusted page as a conversation host',()=>{
   const legacy=new Port();legacy.name='assistant.command';accept(legacy);

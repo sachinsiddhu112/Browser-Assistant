@@ -26,3 +26,17 @@ export function pauseConversationVideo(expectedVideo:string){
  const video=player.querySelector<HTMLVideoElement>('video.html5-main-video,video');
  if(!video)return false;video.pause();return video.paused;
 }
+
+/** Page-native media operation for a unique visible HTML player, no site assumptions. */
+export async function inspectVisibleMedia(operation:'inspect'|'play'|'pause'){
+ const media=[...document.querySelectorAll('video,audio')].filter(el=>{
+  const r=el.getBoundingClientRect();return r.width>0&&r.height>0&&r.bottom>0&&r.top<innerHeight&&getComputedStyle(el).visibility==='visible';
+ }) as HTMLMediaElement[];
+ if(media.length!==1)return {state:'ambiguous' as const,count:media.length};
+ const player=media[0];
+ try{
+  if(operation==='play'&&player.paused)await Promise.race([player.play(),new Promise((_,reject)=>setTimeout(()=>reject(Error('Playback pending')),1200))]);
+  if(operation==='pause')player.pause();
+ }catch{return {state:'blocked' as const}}
+ return {state:'observed' as const,paused:player.paused,time:player.currentTime,muted:player.muted};
+}

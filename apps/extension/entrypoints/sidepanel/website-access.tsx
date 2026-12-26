@@ -2,20 +2,19 @@ import React,{useEffect,useState} from 'react';
 import {BLOCKED_ORIGINS_KEY,BLOCKED_ORIGIN_LIMIT,originFromInput,readBlockedOrigins} from '../../core/blocked-origins';
 import {HTTPS_ACCESS} from '../../core/page-access';
 import {PAGE_CONTEXT_KEY,VISION_CONTEXT_KEY} from '../../core/conversation-perception';
-import {PRIVATE_CLOUD_VISION_KEY} from '../../core/conversation-private-read';
 
 const ACCESS_SETUP_KEY='assistant.websiteAccessSetupDone';
 
 export function WebsiteAccess({disabled}:{disabled:boolean}){
- const [pageContext,setPageContext]=useState(false),[vision,setVision]=useState(false),[savingCapture,setSavingCapture]=useState(false),[privateVision,setPrivateVision]=useState(false);
- useEffect(()=>{let live=true;void browser.storage.local.get([PAGE_CONTEXT_KEY,VISION_CONTEXT_KEY,PRIVATE_CLOUD_VISION_KEY]).then(value=>{if(live){setPageContext(value[PAGE_CONTEXT_KEY]===true);setVision(value[VISION_CONTEXT_KEY]===true);setPrivateVision(value[PRIVATE_CLOUD_VISION_KEY]===true)}},()=>{});return()=>{live=false}},[]);
+ const [pageContext,setPageContext]=useState(false),[vision,setVision]=useState(false),[savingCapture,setSavingCapture]=useState(false);
+ useEffect(()=>{let live=true;void browser.storage.local.get([PAGE_CONTEXT_KEY,VISION_CONTEXT_KEY]).then(value=>{if(live){setPageContext(value[PAGE_CONTEXT_KEY]===true);setVision(value[VISION_CONTEXT_KEY]===true)}},()=>{});return()=>{live=false}},[]);
  async function changeCapture(key:string,enabled:boolean){
-  const oldPage=pageContext,oldVision=vision,oldPrivate=privateVision;
+  const oldPage=pageContext,oldVision=vision;
   setSavingCapture(true);
-  if(key===PAGE_CONTEXT_KEY){setPageContext(enabled);if(!enabled){setVision(false);setPrivateVision(false)}}else if(key===VISION_CONTEXT_KEY){setVision(enabled);if(!enabled)setPrivateVision(false)}else setPrivateVision(enabled);
+  if(key===PAGE_CONTEXT_KEY){setPageContext(enabled);if(!enabled){setVision(false)}}else setVision(enabled);
   try{
-   await browser.storage.local.set(key===PAGE_CONTEXT_KEY&&!enabled?{[PAGE_CONTEXT_KEY]:false,[VISION_CONTEXT_KEY]:false,[PRIVATE_CLOUD_VISION_KEY]:false}:key===VISION_CONTEXT_KEY&&!enabled?{[VISION_CONTEXT_KEY]:false,[PRIVATE_CLOUD_VISION_KEY]:false}:{[key]:enabled});
-  }catch{setPageContext(oldPage);setVision(oldVision);setPrivateVision(oldPrivate);setMessage('Could not save the page context setting.')}
+   await browser.storage.local.set(key===PAGE_CONTEXT_KEY&&!enabled?{[PAGE_CONTEXT_KEY]:false,[VISION_CONTEXT_KEY]:false}:key===VISION_CONTEXT_KEY&&!enabled?{[VISION_CONTEXT_KEY]:false}:{[key]:enabled});
+  }catch{setPageContext(oldPage);setVision(oldVision);setMessage('Could not save the page context setting.')}
   finally{setSavingCapture(false)}
  }
  const [granted,setGranted]=useState<boolean|null>(null);
@@ -95,7 +94,7 @@ export function WebsiteAccess({disabled}:{disabled:boolean}){
    <p className="muted"><strong>All HTTPS sites:</strong> Approve once in Chrome. Run tasks on supported sites without granting access one by one.</p>
    <p className="muted"><strong>Individual websites:</strong> Grant persistent access through Chrome’s extension site-access settings before asking the assistant to inspect those sites.</p>
    <p className="muted">Change this anytime here or in Chrome. The assistant blocks banking and payment pages it detects, but Chrome’s all-sites grant does not exclude those pages.</p>
-   <p className="muted">This does not approve a destination, form fill, or payment. Existing reviews still apply.</p>
+   <p className="muted">Routine task navigation and search do not need additional review. Sending, publishing and other consequential actions still require review.</p>
    <button type="button" className="secondary" disabled={disabled||working||granted===null} onClick={()=>void toggle()}>
     {granted?'Turn off all-sites access':'Allow all HTTPS sites'}
    </button>
@@ -106,15 +105,14 @@ export function WebsiteAccess({disabled}:{disabled:boolean}){
     <p className="muted">This applies to future conversational turns, including a selected background tab. Blocked websites, banking, payment and sign-in pages remain excluded.</p>
     <label><input type="checkbox" checked={vision} disabled={disabled||savingCapture||!pageContext} onChange={e=>void changeCapture(VISION_CONTEXT_KEY,e.target.checked)}/> Allow screenshots and accessibility context on permitted websites</label>
     <p className="muted">Approve once; screenshots may be sent to the configured cloud model. Chrome shows a debugger warning when a capture is active. You can turn capture off here at any time.</p>
-    <label><input type="checkbox" checked={privateVision} disabled={disabled||savingCapture||!pageContext||!vision} onChange={e=>void changeCapture(PRIVATE_CLOUD_VISION_KEY,e.target.checked)}/> Include private notification, message and inbox pages in cloud vision</label>
-    <p className="muted">When you explicitly ask to read or navigate within a permitted private conversation, visible text, actionable controls or a screenshot may be sent to the backend and configured cloud model. The app does not save screenshots; the provider may apply its own retention policy. This is an ongoing opt-in, not a per-navigation approval. Block any website you want excluded or turn this off. Authentication, payment and detected sensitive forms stay excluded.</p>
+    <p className="muted">The same settings apply to messages, notifications and other signed-in pages. During a requested task, visible content and screenshots from the task tab can be sent to the cloud model. Screenshots are not saved by the app; the configured provider may apply its own retention policy. Block a website or URL path to exclude it. Payment and detected credential forms stay excluded.</p>
    </section>
    <section className="blocked-websites" aria-labelledby="blocked-websites-title">
     <h2 id="blocked-websites-title">Blocked websites</h2>
     <p>The assistant won’t open, read, or act on these addresses, even with All HTTPS sites enabled. This does not block your own browsing.</p>
-    <p>Each entry covers the exact scheme, hostname and port. For example, blocking https://example.com does not block https://www.example.com. Add each separately.</p>
+    <p>Block an entire origin or a URL path and its descendants (e.g. https://example.com/messages). Scheme, hostname and port must match exactly.</p>
     <form className="block-form" noValidate onSubmit={e=>{e.preventDefault();if(!disabled&&!savingBlock&&blocked)void changeBlock(entry)}}>
-     <label htmlFor="blocked-origin">Website address</label>
+     <label htmlFor="blocked-origin">Website or URL path</label>
      <input id="blocked-origin" type="text" maxLength={2048} placeholder="https://example.com" value={entry} disabled={disabled||savingBlock||blocked===null} onChange={e=>setEntry(e.target.value)}/>
      <button className="secondary" type="submit" disabled={disabled||savingBlock||blocked===null||!entry.trim()}>Block website</button>
     </form>

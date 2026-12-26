@@ -51,7 +51,7 @@ test('conversation captures a background tab, preserves task scope and reviews m
   await expect.poll(async()=> (await events()).some(event=>event.type==='turn')).toBe(true);
   const first=(await events()).find(event=>event.type==='turn');
   expect(first.context.text).toContain('Foreground fixture');
-  expect(first.context.image).toMatch(/^data:image\/jpeg;base64,/);
+  expect(first.context.image).toBeUndefined();
   const backgroundId=await worker.evaluate(()=> (globalThis as any).conversationFixture.background);
   const send=(event:unknown)=>worker.evaluate(event=> (globalThis as any).conversationFixture.socket.receive(event),event);
   await send({type:'tool',id:first.id,call:{id:'select1',name:'select_tab',args:{tab:backgroundId}}});
@@ -91,12 +91,13 @@ test('conversation captures a background tab, preserves task scope and reviews m
   expect(await worker.evaluate(async()=> (await chrome.tabs.get((globalThis as any).conversationFixture.background)).active)).toBe(false);
   await send({type:'done',id:second.id,text:'Background fixture.'});
   await expect(panel.getByRole('log')).toContainText('Background fixture.');
-  // Protected requests stay in this interface and never fall back to the
-  // retired planner, nor are they forwarded to the cloud socket.
+  // Account reads use the same cloud tool loop, without keyword routing.
   await panel.getByRole('textbox',{name:'Message'}).fill('Read my private email inbox');
   await panel.getByRole('button',{name:'Send',exact:true}).click();
-  await expect(panel.getByRole('log')).toContainText('protected private information');
-  expect((await events()).filter(event=>event.type==='turn')).toHaveLength(2);
+  await expect.poll(async()=> (await events()).filter(event=>event.type==='turn').length).toBe(3);
+  const third=(await events()).filter(event=>event.type==='turn')[2];
+  await send({type:'done',id:third.id,text:'Select the relevant inbox tab.'});
+  await expect(panel.getByRole('log')).toContainText('Select the relevant inbox tab.');
   await panel.getByRole('button',{name:'New chat',exact:true}).click();
   await expect(panel.getByRole('log')).not.toContainText('Background fixture was inspected.');
   await expect(panel.getByRole('status',{name:'Conversation status'})).toHaveText('Ready');
@@ -137,6 +138,8 @@ test('idle panel keeps its port alive and reconnects without replaying a draft',
     return port;
    }) as typeof chrome.runtime.connect;
   });
+  const {installConversationFixture}=await import('./conversation-fixture');
+  await installConversationFixture(worker,{answer:'Fixture response.'});
   await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
   await panel.bringToFront();
   const status=panel.getByRole('status',{name:'Conversation status'});
@@ -159,7 +162,7 @@ test('idle panel keeps its port alive and reconnects without replaying a draft',
   await expect(send).toBeEnabled();
   expect((await stats()).turns).toBe(0);
   await send.click();
-  await expect(panel.getByRole('log')).toContainText('protected private information');
+  await expect(panel.getByRole('log')).toContainText('Fixture response.');
   expect((await stats()).turns).toBe(1);
   await message.fill('What about those?');
   await drop();
@@ -171,13 +174,13 @@ test('idle panel keeps its port alive and reconnects without replaying a draft',
   await expect(status).toContainText('Conversation context interrupted');
   expect((await stats()).turns).toBe(1);
   await send.click();
-  await expect(panel.getByRole('log')).toContainText(/conversation context was lost/i);
+  await expect(panel.getByRole('log')).toContainText('Fixture response.');
   await panel.getByRole('button',{name:'New chat',exact:true}).click();
   await expect(status).toHaveText('Ready');
   await message.fill('Read my private email inbox');
   await expect(send).toBeEnabled();
   await send.click();
-  await expect(panel.getByRole('log')).toContainText('protected private information');
+  await expect(panel.getByRole('log')).toContainText('Fixture response.');
   expect((await stats()).turns).toBe(3);
  }finally{await context.close();await rm(dir,{recursive:true,force:true})}
 });

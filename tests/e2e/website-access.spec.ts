@@ -84,10 +84,10 @@ test('blocked origins override site access and reviewed navigation in conversati
   await panel.getByRole('button',{name:'Website access',exact:true}).click();
   const settings=panel.getByRole('region',{name:'Blocked websites'});
   const status=settings.getByRole('status',{name:'Blocked website status'});
-  await settings.getByRole('textbox',{name:'Website address'}).fill('https://EXAMPLE.ORG/blocked-resource?ignore=path');
+  await settings.getByRole('textbox',{name:'Website or URL path'}).fill('https://EXAMPLE.ORG/blocked-resource');
   await settings.getByRole('button',{name:'Block website'}).click();
   await expect(status).toContainText('is blocked.');
-  await expect(settings.getByText('https://example.org',{exact:true})).toBeVisible();
+  await expect(settings.getByText('https://example.org/blocked-resource',{exact:true})).toBeVisible();
   await submit(panel,site,'Open https://example.org/blocked-resource');
   await expect.poll(async()=> (await peer.events()).some(e=>e.type==='turn')).toBe(true);
   const first=(await peer.events()).find(e=>e.type==='turn');
@@ -98,14 +98,14 @@ test('blocked origins override site access and reviewed navigation in conversati
   await expect(panel.getByRole('region',{name:'Browser action review'})).toHaveCount(0);
   await peer.send({type:'done',id:first.id,text:'This website is blocked.'});
   await expect(panel.getByRole('log')).toContainText('This website is blocked.');
-  await site.goto('https://example.org/manual'); // manual browsing is unaffected
+  await site.goto('https://example.org/blocked-resource'); // manual browsing is unaffected
   await submit(panel,site,'What is shown here?');
   await expect.poll(async()=> (await peer.events()).filter(e=>e.type==='turn').length).toBe(2);
   const second=(await peer.events()).filter((e):e is Extract<ClientEvent,{type:'turn'}>=>e.type==='turn')[1];
   expect(second.context).toBeUndefined();
   await peer.send({type:'done',id:second.id,text:'Page context is blocked.'});
   await expect(panel.getByRole('log')).toContainText('Page context is blocked.');
-  await settings.getByRole('button',{name:'Remove https://example.org from blocked websites'}).click();
+  await settings.getByRole('button',{name:'Remove https://example.org/blocked-resource from blocked websites'}).click();
   await expect(status).toContainText('removed');
   await submit(panel,site,'Inspect this page now');
   await expect.poll(async()=> (await peer.events()).filter(e=>e.type==='turn').length).toBe(3);

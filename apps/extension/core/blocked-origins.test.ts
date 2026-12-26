@@ -1,13 +1,13 @@
 import {afterEach,describe,expect,it,vi} from 'vitest';
-import {assertOriginAllowed,assertTabOriginAllowed,BLOCKED_ORIGINS_KEY,originFromInput,readBlockedOrigins} from './blocked-origins';
+import {assertOriginAllowed,assertTabOriginAllowed,BLOCKED_ORIGINS_KEY,originFromInput,readBlockedOrigins,matchesBlockedRule} from './blocked-origins';
 import {pageTarget} from './page-access';
 
 const origin='https://example.com';
 afterEach(()=>vi.unstubAllGlobals());
 describe('blocked websites policy',()=>{
  it('normalizes exact origins without confusing similar domains or schemes',()=>{
-  expect(originFromInput('EXAMPLE.com./some/path')).toBe(origin);
-  expect(originFromInput('HTTPS://EXAMPLE.com:443/secret?token=discard')).toBe(origin);
+  expect(originFromInput('EXAMPLE.com./some/path')).toBe(origin+'/some/path');
+  expect(originFromInput('HTTPS://EXAMPLE.com:443/secret?token=discard')).toBe(origin+'/secret?token=discard');
   expect(originFromInput('example.com:8080/')).toBe('https://example.com:8080');
   for(const input of ['','https://user:pass@example.com','chrome://extensions','ftp://example.com','*.example.com','http:\\example.com','example .com']){
    expect(originFromInput(input)).toBeNull();
@@ -26,4 +26,11 @@ describe('blocked websites policy',()=>{
   get.mockResolvedValue({[BLOCKED_ORIGINS_KEY]:['bad origin']});
   await expect(readBlockedOrigins()).rejects.toThrow(/Could not verify/);
  });
+});
+
+it('blocks only a selected path and its descendants, not its siblings',()=>{
+ expect(matchesBlockedRule('https://example.com/chats','https://example.com/chats/one')).toBe(true);
+ expect(matchesBlockedRule('https://example.com/chats','https://example.com/chats2')).toBe(false);
+ expect(matchesBlockedRule('https://example.com/chats','https://example.com/home')).toBe(false);
+ expect(matchesBlockedRule('https://example.com/chats','https://example.com/%63hats/one')).toBe(true);
 });
