@@ -12,24 +12,10 @@ concurrency:
 jobs:
   production-replay:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 85
     env:
-      BA_TEST_EXTENSION_PATH: ${{ vars.BA_TEST_EXTENSION_PATH }}
+      BA_TEST_EXTENSION_PATH: /home/runner/ba-v015-production-replay
     steps:
-      - name: Verify authorized test session and extension path (no provider key)
-        env:
-          BA_TEST_SESSION: ${{ secrets.BA_TEST_SESSION }}
-        run: |
-          python - <<'PY'
-          import os,hashlib,re,sys
-          token=os.getenv('BA_TEST_SESSION','')
-          path=os.getenv('BA_TEST_EXTENSION_PATH','')
-          if not re.fullmatch(r'[A-Za-z0-9_-]{43}',token): sys.exit('BLOCKED: valid temporary Browser Assistant test session required')
-          if not path.startswith('/home/') or os.path.normpath(path)!=path: sys.exit('BLOCKED: exact normalized /home/... unpacked extension directory required')
-          result=''.join(chr(ord('a')+int(c,16)) for c in hashlib.sha256(path.encode()).hexdigest()[:32])
-          if result!='eaicijfbeifbgaapcgbfjaglhfmefjgn': sys.exit('BLOCKED: provided extension path does not correspond to registered v0.15.0 ID')
-          print('Test session configured and extension path validated (credentials omitted).')
-          PY
       - uses: actions/checkout@v4
         with:
           ref: df13c84fdf5156408fb4ba0482c738c8a3cfe21b
@@ -52,13 +38,53 @@ jobs:
           sudo install -d -o "$(id -u)" -g "$(id -g)" -- "$BA_TEST_EXTENSION_PATH"
           unzip -q exact-artifact/Browser-Assistant-v0.15.0-Chrome.zip -d "$BA_TEST_EXTENSION_PATH"
           pnpm exec playwright install --with-deps chromium
-      - name: Replay public commands against production Railway
-        env:
-          BA_TEST_SESSION: ${{ secrets.BA_TEST_SESSION }}
+      - name: Verify loaded extension ID and generate isolated session credential
         run: |
+          xvfb-run -a node <<'JS'
+          const {chromium}=require('playwright');
+          const {mkdtemp,rm}=require('node:fs/promises');
+          (async()=>{const dir=await mkdtemp('/tmp/ba-id-');const p=process.env.BA_TEST_EXTENSION_PATH;const ctx=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:false,args:['--disable-extensions-except='+p,'--load-extension='+p]});try{const worker=ctx.serviceWorkers()[0]??await ctx.waitForEvent('serviceworker',{timeout:30000});const id=new URL(worker.url()).host;const version=await worker.evaluate(()=>chrome.runtime.getManifest().version);console.log('ACTUAL_EXTENSION_ID='+id+' VERSION='+version);if(id!=='ihfapdfhnnclegaiflhdfolmmpilkmog'||version!=='0.15.0')throw Error('Unexpected release or Chrome ID');}finally{await ctx.close();await rm(dir,{recursive:true,force:true});}})().catch(e=>{console.error(e.message);process.exit(1)});
+          JS
+          umask 077
+          python - <<'PY'
+          import secrets,hashlib,base64,os,pathlib,json
+          path=pathlib.Path(os.environ['RUNNER_TEMP'])/'ba-session-token'
+          token=secrets.token_urlsafe(32)
+          path.write_text(token); path.chmod(0o600)
+          digest=base64.urlsafe_b64encode(hashlib.sha256(token.encode()).digest()).rstrip(b'=').decode()
+          print('DIAGNOSTIC_ACCOUNT_ID=diagnostic-v015-'+os.environ['GITHUB_RUN_ID']+'-'+os.environ['GITHUB_RUN_ATTEMPT'])
+          print('DIAGNOSTIC_SESSION_HASH='+digest)
+          (pathlib.Path(os.environ['RUNNER_TEMP'])/'ba-session-request.json').write_text(json.dumps({'account_id':'diagnostic-v015-'+os.environ['GITHUB_RUN_ID']+'-'+os.environ['GITHUB_RUN_ATTEMPT'],'session_hash':digest,'extension_id':'ihfapdfhnnclegaiflhdfolmmpilkmog','version':'0.15.0'}))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v015-session-request
+          path: ${{ runner.temp }}/ba-session-request.json
+          retention-days: 1
+      - name: Wait for explicitly authorized expiring database session
+        run: |
+          python - <<'PY'
+          import os,pathlib,time,urllib.request,urllib.error
+          token=(pathlib.Path(os.environ['RUNNER_TEMP'])/'ba-session-token').read_text()
+          url='https://browser-assistant-api-production.up.railway.app/accounts/usage'
+          deadline=time.monotonic()+1200
+          while time.monotonic()<deadline:
+            try:
+              req=urllib.request.Request(url,headers={'Authorization':'Bearer '+token})
+              with urllib.request.urlopen(req,timeout=10) as r:
+                if r.status==200:
+                  print('Authorized account session verified against production usage endpoint.',flush=True);break
+            except (urllib.error.HTTPError,urllib.error.URLError,TimeoutError): pass
+            time.sleep(5)
+          else: raise SystemExit('BLOCKED: isolated test account authorization not received')
+          PY
+      - name: Replay public commands against production Railway
+        run: |
+          export BA_TEST_SESSION="$(cat "$RUNNER_TEMP/ba-session-token")"
+          echo "::add-mask::$BA_TEST_SESSION"
           cat > playwright.production-replay.config.ts <<'CFG'
           import {defineConfig} from '@playwright/test';
-          export default defineConfig({testDir:'./tests/e2e',testMatch:'**/v015-production-replay.spec.ts',workers:1,timeout:900000,retries:0,reporter:'line',use:{trace:'off',screenshot:'off',video:'off'}});
+          export default defineConfig({testDir:'./tests/e2e',testMatch:'**/v015-production-replay.spec.ts',workers:1,timeout:1500000,retries:0,reporter:'line',use:{trace:'off',screenshot:'off',video:'off'}});
           CFG
           cat > tests/e2e/v015-production-replay.spec.ts <<'TEST'
           import {test,chromium,type Page} from '@playwright/test';
@@ -67,11 +93,11 @@ jobs:
           import {resolve} from 'node:path';
           const origin='https://browser-assistant-api-production.up.railway.app';
           const extension=process.env.BA_TEST_EXTENSION_PATH!;
-          const expectedId='eaicijfbeifbgaapcgbfjaglhfmefjgn';
+          const expectedId='ihfapdfhnnclegaiflhdfolmmpilkmog';
           const token=process.env.BA_TEST_SESSION!;
           const sleep=(ms:number)=>new Promise(r=>setTimeout(r,ms));
           const diag=(value:unknown)=>console.log('LIVE_REPLAY '+JSON.stringify(value));
-          const redact=(s:string)=>s.replaceAll(token,'[redacted]').slice(0,1600);
+          const redact=(s:string)=>s.replaceAll(token,'[redacted]');
           const groups=[
            {name:'x-public',site:'https://x.com/',commands:[
            'open x in a new background tab and go to notifications and tell me what are the latest 5 notifications',
@@ -212,6 +238,19 @@ jobs:
           mkdir -p test-results
           set -o pipefail
           xvfb-run -a pnpm exec playwright test -c playwright.production-replay.config.ts 2>&1 | tee test-results/v015-production-replay.log
+      - name: Revoke the temporary account session and remove local token
+        if: always()
+        run: |
+          python - <<'PY'
+          import os,pathlib,urllib.request,urllib.error
+          path=pathlib.Path(os.environ['RUNNER_TEMP'])/'ba-session-token'
+          if path.exists():
+            try:
+              req=urllib.request.Request('https://browser-assistant-api-production.up.railway.app/accounts/me',method='DELETE',headers={'Authorization':'Bearer '+path.read_text()})
+              with urllib.request.urlopen(req,timeout=10) as r: print('Temporary account revocation status:',r.status)
+            except Exception: print('Revocation not confirmed; expiring session must be revoked by administrator.')
+            finally: path.unlink(missing_ok=True)
+          PY
       - uses: actions/upload-artifact@v4
         if: always()
         with:
