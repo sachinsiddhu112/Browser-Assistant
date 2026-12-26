@@ -181,7 +181,6 @@ test('retained result identity survives reordering without substituting another 
   await site.evaluate(()=>{const main=document.querySelector('main')!;main.append(main.firstElementChild!)});
   await d.turn('Open the second result you showed.');
   expect(await d.tool('open_item',{collection:list.collection,position:2})).toMatch(/destination/i);
-  await d.done('The order changed; no item opened.');
   await expect(site).toHaveURL('https://example.org/second');await d.done('Opened the previously displayed second item.');
   await context.route('https://example.org/catalog',r=>r.fulfill({contentType:'text/html',body:'<main><ul><li><a href="/a">Alpha</a><span itemprop="price">USD 30.00</span></li><li><a href="/b">Beta</a><span itemprop="price">USD 10.00</span></li></ul></main>'}));
   await site.goto('https://example.org/catalog');
