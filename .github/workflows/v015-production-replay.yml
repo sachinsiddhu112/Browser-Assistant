@@ -104,16 +104,18 @@ jobs:
             if((await proof(worker)).allHttps)return;
             await sleep(800);
             execFileSync('import',['-window','root',screenshot],{stdio:'ignore'});
-            const tsv=execFileSync('tesseract',[screenshot,'stdout','tsv'],{encoding:'utf8',stdio:['ignore','pipe','ignore']});
+            const crop=path.join(process.env.RUNNER_TEMP,'permission-dialog-crop.png'),left=420,top=85;
+            execFileSync('convert',[screenshot,'-crop','470x230+'+left+'+'+top,'+repage',crop],{stdio:'ignore'});
+            const tsv=execFileSync('tesseract',[crop,'stdout','--psm','6','tsv'],{encoding:'utf8',stdio:['ignore','pipe','ignore']});
             const rows=tsv.split('\n').slice(1).map(r=>r.split('\t')).filter(r=>r.length>=12&&r[0]==='5'&&r[11].trim());
             const grouped=new Map();for(const r of rows){const k=r.slice(1,5).join(':');(grouped.get(k)??(grouped.set(k,[]),grouped.get(k))).push(r)}
             const lines=[...grouped.values()].map(rs=>({text:rs.map(r=>r[11]).join(' '),left:Math.min(...rs.map(r=>+r[6])),top:Math.min(...rs.map(r=>+r[7])),right:Math.max(...rs.map(r=>+r[6]+ +r[8])),bottom:Math.max(...rs.map(r=>+r[7]+ +r[9]))}));
             const full=lines.map(l=>l.text).join(' ');
             const allow=lines.filter(l=>/^Allow$/i.test(l.text.trim()));
-            const other=lines.some(l=>/^(Cancel|Deny|Don.t allow|Not now)$/i.test(l.text.trim()));
+            const prompt=/Browser Assistant[\s\S]*has requested[\s\S]*additional permissions/i.test(full);
             const warning=/read (?:and|&) change|read and modify|read your data|access your data|read and change your data/i.test(full);
             console.log('PERMISSION_DIALOG_OCR lines='+JSON.stringify(lines.map(l=>l.text).slice(0,35)));
-            if(allow.length===1&&other&&warning){const b=allow[0];execFileSync('xdotool',['mousemove','--sync',String(Math.round((b.left+b.right)/2)),String(Math.round((b.top+b.bottom)/2)),'click','1']);await sleep(500)}
+            if(allow.length===1&&prompt&&warning){const b=allow[0];execFileSync('xdotool',['mousemove','--sync',String(left+Math.round((b.left+b.right)/2)),String(top+Math.round((b.top+b.bottom)/2)),'click','1']);await sleep(800)}
            }
            if(!(await proof(worker)).allHttps)throw Error('Native Chrome HTTPS permission was not granted; no model commands will be submitted.');
           }
