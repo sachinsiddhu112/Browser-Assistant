@@ -14,7 +14,7 @@ jobs:
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
       OPENAI_MODEL: ${{ vars.OPENAI_MODEL }}
       LIVE_BENCHMARK_MAX_CALLS: '140'
-      LIVE_BENCHMARK_BUDGET_FILE: ${{ runner.temp }}/v015-diagnostic-budget
+      LIVE_BENCHMARK_BUDGET_FILE: /tmp/v015-diagnostic-budget
     steps:
       - name: Check benchmark authorization
         run: |
