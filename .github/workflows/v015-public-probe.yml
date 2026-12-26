@@ -1,0 +1,136 @@
+name: v0.15.0 executor-only public browser probe
+on:
+  push:
+    branches: ['diagnostics/v015-live-repro-20261226']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: df13c84fdf5156408fb4ba0482c738c8a3cfe21b
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@v4
+        with:
+          name: browser-assistant-chrome
+          run-id: 51908831587
+          github-token: ${{ github.token }}
+          path: exact-artifact
+      - name: Prepare exact release with isolated auth and scripted tool peer
+        run: |
+          test "$(cat exact-artifact/tested-commit.txt)" = "340ecf0abe502a079e2f454621a0a3e9ba815a21"
+          echo '902455c694b40179818f9d1a037a5b2363aa06311414470e24f2aae6899a1059  exact-artifact/Browser-Assistant-v0.15.0-Chrome.zip' | sha256sum -c -
+          mkdir -p apps/extension/.output/chrome-mv3
+          unzip -q exact-artifact/Browser-Assistant-v0.15.0-Chrome.zip -d apps/extension/.output/chrome-mv3
+          node tests/e2e/prepare-extension.mjs
+          pnpm exec playwright install --with-deps chromium
+      - name: Scripted tools against actual public websites (no LLM)
+        run: |
+          cat > playwright.public-probe.config.ts <<'CFG'
+          import {defineConfig} from '@playwright/test';
+          export default defineConfig({testDir:'./tests/e2e',testMatch:'**/v015-public-probe.spec.ts',workers:1,timeout:240000,retries:0,reporter:'line',use:{trace:'off',screenshot:'off',video:'off'}});
+          CFG
+          cat > tests/e2e/v015-public-probe.spec.ts <<'TEST'
+          import {test,chromium,type Page} from '@playwright/test';
+          import {resolve} from 'node:path';
+          import {mkdtemp,rm} from 'node:fs/promises';
+          import {tmpdir} from 'node:os';
+          import {installConversationFixture} from './conversation-fixture';
+          import {isChallengePage} from '../../tools/live-site-classifier.mjs';
+          const sleep=(ms:number)=>new Promise(r=>setTimeout(r,ms));
+          const log=(x:unknown)=>console.log('PROBE '+JSON.stringify(x));
+          const ext=resolve('apps/extension/.output/chrome-mv3-test');
+          async function until<T>(fn:()=>Promise<T|undefined>,ms=30000){const deadline=Date.now()+ms;while(Date.now()<deadline){const v=await fn();if(v!==undefined)return v;await sleep(120)}throw Error('timeout')}
+          for(const site of ['YouTube','X'])test(site+' public executor-only',async()=>{
+            const profile=await mkdtemp(resolve(tmpdir(),'ba-v015-public-'));
+            const ctx=await chromium.launchPersistentContext(profile,{channel:'chromium',headless:false,args:['--disable-extensions-except='+ext,'--load-extension='+ext],viewport:{width:1280,height:800}});
+            try{
+              let denied:number|undefined;
+              ctx.on('response',r=>{if(r.request().isNavigationRequest()&&r.request().resourceType()==='document'&&[401,403,429,503].includes(r.status())&&(site==='YouTube'?r.url().startsWith('https://www.youtube.com/'):r.url().startsWith('https://x.com/'))){denied=r.status();log({site,type:'site_denied',status:denied})}});
+              const worker=ctx.serviceWorkers()[0]??await ctx.waitForEvent('serviceworker');
+              log({site,type:'manifest',version:await worker.evaluate(()=>chrome.runtime.getManifest().version)});
+              await ctx.route('https://example.com/start',r=>r.fulfill({contentType:'text/html',body:'<h1>Diagnostic starting page</h1>'}));
+              const start=await ctx.newPage();await start.goto('https://example.com/start');
+              const peer=await installConversationFixture(worker,{vision:true});
+              const panel=await ctx.newPage();await panel.goto('chrome-extension://'+new URL(worker.url()).host+'/sidepanel.html');
+              await panel.getByRole('status',{name:'Conversation status'}).waitFor({timeout:15000});
+              let n=0,turnId='',seenTurns=0;
+              const begin=async(command:string)=>{await panel.getByRole('textbox',{name:'Message'}).fill(command);await start.bringToFront();await panel.evaluate(()=>document.querySelector<HTMLFormElement>('form.composer')?.requestSubmit());const event=await until(async()=>{const turns=(await peer.events()).filter(e=>e.type==='turn');return turns.length>seenTurns?turns[seenTurns]:undefined});seenTurns++;if(event.type!=='turn')throw Error('expected turn');turnId=event.id;log({site,type:'command',command})};
+              const op=async(name:string,args:any)=>{
+                const id='probe-'+(++n);await peer.send({type:'tool',id:turnId,call:{id,name,args} as any});
+                let approved=false;
+                const result=await until(async()=>{
+                  const event=(await peer.events()).find(e=>e.type==='result'&&e.result.id===id);
+                  if(event?.type==='result')return event.result;
+                  const review=panel.getByRole('region',{name:'Browser action review'});
+                  if(!approved&&await review.isVisible()){approved=true;const label=(await review.innerText()).slice(0,500);log({site,type:'review',name,label});const safe=!/send|publish|post|buy|purchase|sign in|sign up|password|delete|download|upload|payment/i.test(label);await panel.getByRole('button',{name:safe?'Approve':'Decline',exact:true}).evaluate((b:HTMLButtonElement)=>b.click())}
+                  return undefined;
+                });
+                log({site,type:'tool_result',name,status:result.status,text:result.observation.text.slice(0,800),hasImage:!!result.observation.image});return result;
+              };
+              const end=async()=>{await peer.send({type:'done',id:turnId,text:'Executor-only diagnostic turn ended.'});await panel.getByRole('button',{name:'Send',exact:true}).waitFor({timeout:5000})};
+              const find=()=>ctx.pages().filter(p=>site==='YouTube'?p.url().startsWith('https://www.youtube.com/'):p.url().startsWith('https://x.com/')).at(-1);
+              const access=async()=>{
+                if(denied)return false;const p=find();if(!p)return false;
+                await p.waitForLoadState('domcontentloaded',{timeout:15000}).catch(()=>{});
+                const s=await p.evaluate(()=>({url:location.href,title:document.title,body:(document.body?.innerText??'').slice(0,12001),challengeForm:!!document.querySelector('form#challenge-form,iframe[src*="recaptcha"]')}));
+                const blocked=isChallengePage(s)||/sign in to (?:confirm|continue)|log in to x|join x today/i.test(s.body.slice(0,1000));log({site,type:'page',url:s.url,title:s.title,challenge:blocked});
+                return !denied&&!blocked;
+              };
+              if(site==='X'){
+                await begin('open x in a new background tab and go to notifications and tell me what are the latest 5 notifications');
+                await op('navigate',{url:'https://x.com/',newTab:true,background:true});
+                if(!await access()){log({site,type:'blocked',reason:denied?'http_'+denied:'signed_out_or_unavailable'});return}
+                // Only public, signed-out browser; never send a DM.
+                const o=await op('observe',{});
+                let snap:any;try{snap=JSON.parse(o.observation.text)}catch{}
+                const item=snap?.elements?.find((x:any)=>x.name==='Notifications');
+                if(!item){log({site,type:'blocked',reason:'notification_link_not_present_in_signed_out_browser'});return}
+                await op('click',{snapshot:snap.snapshot,ref:item.ref,purpose:'navigate'});
+                await op('read_page',{});await end();return;
+              }
+              await begin('Open background tab background new tab and in this open YouTube and in YouTube search for react Jets tutorial and tell me what search results you got');
+              await op('navigate',{url:'https://www.youtube.com/',newTab:true,background:true});
+              if(!await access()){log({site,type:'blocked',reason:denied?'http_'+denied:'site_unavailable'});return}
+              await op('search',{provider:'youtube',query:'react Jets tutorial',placement:'current'});
+              if(!await access()){log({site,type:'blocked',reason:denied?'http_'+denied:'site_unavailable'});return}
+              await op('list_items',{count:5});await end();
+              await begin('okay now search for reactjs tutorial');await op('search',{provider:'youtube',query:'reactjs tutorial',placement:'current'});
+              if(!await access()){log({site,type:'blocked',reason:denied?'http_'+denied:'site_unavailable'});return}
+              const lr=await op('list_items',{count:24});await end();
+              let list:any;try{list=JSON.parse(lr.observation.text)}catch{}
+              const selected=list?.items?.find((i:any)=>/chai aur code/i.test(i.channelName??'')&&/react/i.test(i.title??''));
+              if(!selected){log({site,type:'blocked',reason:'exact_channel_not_observed'});return}
+              await begin('Okay now play the when which is from the channel child code');
+              await op('open_item',{collection:list.collection,position:selected.position});if(!await access()){log({site,type:'blocked',reason:'video_page_unavailable'});return}
+              await op('media',{operation:'play'});await end();
+              const p=find()!;
+              const media=()=>p.evaluate(()=>{const v=document.querySelector('video');return v?{time:v.currentTime,duration:v.duration,muted:v.muted,volume:v.volume,paused:v.paused}:null});
+              const before=await media();log({site,type:'independent_media',stage:'before_seek',value:before});
+              await begin('can u skip it to time stamp 16:00');
+              const capture=await op('capture',{});
+              let obs:any;try{obs=JSON.parse(capture.observation.text)}catch{}
+              const point=await p.evaluate(()=>{const v=document.querySelector('video');const bar=document.querySelector('.ytp-progress-bar');if(!v||!bar||!Number.isFinite(v.duration)||v.duration<960)return null;const b=bar.getBoundingClientRect();return b.width>0&&b.height>0?{x:Math.round(b.left+b.width*(960/v.duration)),y:Math.round(b.top+b.height/2)}:null});
+              if(point&&obs?.snapshot&&capture.observation.image)await op('pointer',{snapshot:obs.snapshot,...point,purpose:'media'});
+              await op('media',{operation:'inspect'});log({site,type:'independent_media',stage:'after_seek',value:await media()});await end();
+              await begin('increase the volume of the video');await op('media',{operation:'inspect'});log({site,type:'independent_media',stage:'volume_check_only',value:await media(),reason:'released media tool lacks a volume action'});await end();
+            }finally{await ctx.close();await rm(profile,{recursive:true,force:true})}
+          });
+          TEST
+          mkdir -p test-results
+          set -o pipefail
+          xvfb-run -a pnpm exec playwright test -c playwright.public-probe.config.ts 2>&1 | tee test-results/v015-public-probe.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v015-public-executor-probe
+          path: test-results/v015-public-probe.log
