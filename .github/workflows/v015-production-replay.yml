@@ -41,7 +41,7 @@ jobs:
       - name: Verify loaded extension ID and generate isolated session credential
         run: |
           xvfb-run -a node <<'JS'
-          const {chromium}=require('playwright');
+          const {chromium}=require('@playwright/test');
           const {mkdtemp,rm}=require('node:fs/promises');
           (async()=>{const dir=await mkdtemp('/tmp/ba-id-');const p=process.env.BA_TEST_EXTENSION_PATH;const ctx=await chromium.launchPersistentContext(dir,{channel:'chromium',headless:false,args:['--disable-extensions-except='+p,'--load-extension='+p]});try{const worker=ctx.serviceWorkers()[0]??await ctx.waitForEvent('serviceworker',{timeout:30000});const id=new URL(worker.url()).host;const version=await worker.evaluate(()=>chrome.runtime.getManifest().version);console.log('ACTUAL_EXTENSION_ID='+id+' VERSION='+version);if(id!=='ihfapdfhnnclegaiflhdfolmmpilkmog'||version!=='0.15.0')throw Error('Unexpected release or Chrome ID');}finally{await ctx.close();await rm(dir,{recursive:true,force:true});}})().catch(e=>{console.error(e.message);process.exit(1)});
           JS
