@@ -12,9 +12,10 @@ concurrency:
 jobs:
   production-replay:
     runs-on: ubuntu-24.04
-    timeout-minutes: 85
+    timeout-minutes: 95
     env:
       BA_TEST_EXTENSION_PATH: /home/runner/ba-v015-production-replay
+      BA_TEST_PROFILE: /tmp/ba-v015-permission-profile
     steps:
       - uses: actions/checkout@v4
         with:
@@ -38,6 +39,7 @@ jobs:
           sudo install -d -o "$(id -u)" -g "$(id -g)" -- "$BA_TEST_EXTENSION_PATH"
           unzip -q exact-artifact/Browser-Assistant-v0.15.0-Chrome.zip -d "$BA_TEST_EXTENSION_PATH"
           pnpm exec playwright install --with-deps chromium
+          sudo apt-get update -qq && sudo apt-get install -y -qq xdotool imagemagick tesseract-ocr
       - name: Verify loaded extension ID and generate isolated session credential
         run: |
           xvfb-run -a node <<'JS'
@@ -78,6 +80,112 @@ jobs:
             time.sleep(5)
           else: raise SystemExit('BLOCKED: isolated test account authorization not received')
           PY
+      - name: Enable and independently verify all website access permissions
+        run: |
+          cat > permission-preflight.cjs <<'JS'
+          const {chromium}=require('@playwright/test');
+          const {execFileSync}=require('node:child_process');
+          const {readFileSync,writeFileSync}=require('node:fs');
+          const path=require('node:path');
+          const EXT=process.env.BA_TEST_EXTENSION_PATH, ID='ihfapdfhnnclegaiflhdfolmmpilkmog', PROFILE=process.env.BA_TEST_PROFILE;
+          const token=readFileSync(path.join(process.env.RUNNER_TEMP,'ba-session-token'),'utf8');
+          const proofFile=path.join(process.env.RUNNER_TEMP,'ba-permissions-proof.json');
+          const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+          async function validWorker(ctx){
+           const start=Date.now();while(Date.now()-start<30000){for(const w of ctx.serviceWorkers()){if(new URL(w.url()).host!==ID)continue;try{if(await w.evaluate(()=>globalThis.chrome?.runtime?.getManifest?.()?.version==='0.15.0'))return w}catch{}}await sleep(300)}
+           throw Error('Exact released extension service worker did not initialize.');
+          }
+          async function proof(w){return w.evaluate(async()=>{const v=await chrome.storage.local.get(['assistant.conversationPageContext','assistant.conversationVisionContext']);
+          return {extensionId:chrome.runtime.id,version:chrome.runtime.getManifest().version,allHttps:await chrome.permissions.contains({origins:['https://*/*']}),pageContext:v['assistant.conversationPageContext']===true,vision:v['assistant.conversationVisionContext']===true,origins:(await chrome.permissions.getAll()).origins}})}
+          const opts={channel:'chromium',headless:false,args:['--disable-extensions-except='+EXT,'--load-extension='+EXT,'--window-size=1280,900'],viewport:{width:1280,height:800}};
+          async function nativeGrant(worker){
+           const screenshot=path.join(process.env.RUNNER_TEMP,'permission-dialog.png');
+           for(let i=0;i<8;i++){
+            if((await proof(worker)).allHttps)return;
+            await sleep(800);
+            execFileSync('import',['-window','root',screenshot],{stdio:'ignore'});
+            const tsv=execFileSync('tesseract',[screenshot,'stdout','tsv'],{encoding:'utf8',stdio:['ignore','pipe','ignore']});
+            const rows=tsv.split('\n').slice(1).map(r=>r.split('\t')).filter(r=>r.length>=12&&r[0]==='5'&&r[11].trim());
+            const grouped=new Map();for(const r of rows){const k=r.slice(1,5).join(':');(grouped.get(k)??(grouped.set(k,[]),grouped.get(k))).push(r)}
+            const lines=[...grouped.values()].map(rs=>({text:rs.map(r=>r[11]).join(' '),left:Math.min(...rs.map(r=>+r[6])),top:Math.min(...rs.map(r=>+r[7])),right:Math.max(...rs.map(r=>+r[6]+ +r[8])),bottom:Math.max(...rs.map(r=>+r[7]+ +r[9]))}));
+            const full=lines.map(l=>l.text).join(' ');
+            const allow=lines.filter(l=>/^Allow$/i.test(l.text.trim()));
+            const other=lines.some(l=>/^(Cancel|Deny|Don.t allow|Not now)$/i.test(l.text.trim()));
+            const warning=/read (?:and|&) change|read and modify|read your data|access your data|read and change your data/i.test(full);
+            console.log('PERMISSION_DIALOG_OCR lines='+JSON.stringify(lines.map(l=>l.text).slice(0,35)));
+            if(allow.length===1&&other&&warning){const b=allow[0];execFileSync('xdotool',['mousemove','--sync',String(Math.round((b.left+b.right)/2)),String(Math.round((b.top+b.bottom)/2)),'click','1']);await sleep(500)}
+           }
+           if(!(await proof(worker)).allHttps)throw Error('Native Chrome HTTPS permission was not granted; no model commands will be submitted.');
+          }
+          (async()=>{
+           let ctx;
+           try{
+            ctx=await chromium.launchPersistentContext(PROFILE,opts);
+            const w=await validWorker(ctx);
+            await w.evaluate(async token=>{await chrome.storage.session.set({'assistant.account.session':token});},token);
+            const panel=await ctx.newPage();await panel.goto('chrome-extension://'+ID+'/sidepanel.html');
+            const settings=panel.getByRole('button',{name:'Website access',exact:true});
+            await settings.waitFor({timeout:30000});await panel.bringToFront();
+            await settings.click();
+            const page=panel.getByRole('checkbox',{name:/Share visible page context/});
+            const vision=panel.getByRole('checkbox',{name:/Allow screenshots and accessibility context/});
+            await page.waitFor({timeout:15000});if(!await page.isChecked())await page.check();
+            if(!await vision.isChecked())await vision.check();
+            if(!(await proof(w)).allHttps){
+             const grant=panel.getByRole('button',{name:'Allow all HTTPS sites',exact:true});
+             await grant.waitFor({timeout:15000});
+             await panel.bringToFront();await grant.click({timeout:10000});await nativeGrant(w);
+            }
+            const access=await proof(w);
+            const checked={page:await page.isChecked(),vision:await vision.isChecked(),allSitesButton:await panel.getByRole('button',{name:'Turn off all-sites access',exact:true}).isVisible()};
+            if(!access.allHttps||!access.pageContext||!access.vision||!checked.page||!checked.vision||!checked.allSitesButton)throw Error('Permission preflight verification failed.');
+            console.log('PERMISSION_UI_VERIFIED '+JSON.stringify({access,checked}));
+            await ctx.close();ctx=undefined;
+            // Verify persistence in the same isolated profile after a clean restart.
+            ctx=await chromium.launchPersistentContext(PROFILE,opts);const w2=await validWorker(ctx);const persisted=await proof(w2);
+            if(!persisted.allHttps||!persisted.pageContext||!persisted.vision)throw Error('Chrome website access did not persist after restart.');
+            await ctx.close();ctx=undefined;
+            writeFileSync(proofFile,JSON.stringify({runId:process.env.GITHUB_RUN_ID,runAttempt:process.env.GITHUB_RUN_ATTEMPT,access,checked,persisted},null,2));
+            console.log('PERMISSION_PERSISTENCE_VERIFIED '+JSON.stringify(persisted));
+           }finally{if(ctx)await ctx.close()}
+          })().catch(e=>{console.error('PREFLIGHT_FAILED: '+e.message);process.exitCode=1});
+          JS
+          xvfb-run -a -s "-screen 0 1600x1000x24" node permission-preflight.cjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v015-permissions-proof
+          path: ${{ runner.temp }}/ba-permissions-proof.json
+          retention-days: 1
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: permission-dialog-diagnostic
+          path: ${{ runner.temp }}/permission-dialog.png
+          retention-days: 1
+      - name: Wait for production origin authorization (no model calls)
+        run: |
+          cat > origin-gate.cjs <<'JS'
+          const {chromium}=require('@playwright/test');
+          const {readFileSync}=require('node:fs');
+          const {join}=require('node:path');
+          const EXT=process.env.BA_TEST_EXTENSION_PATH, ID='ihfapdfhnnclegaiflhdfolmmpilkmog', PROFILE=process.env.BA_TEST_PROFILE;
+          const token=readFileSync(join(process.env.RUNNER_TEMP,'ba-session-token'),'utf8');
+          const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+          (async()=>{const ctx=await chromium.launchPersistentContext(PROFILE,{channel:'chromium',headless:false,args:['--disable-extensions-except='+EXT,'--load-extension='+EXT]});
+          try{
+           let worker;const deadline=Date.now()+30000;
+           while(Date.now()<deadline&&!worker){for(const w of ctx.serviceWorkers()){if(new URL(w.url()).host!==ID)continue;try{if(await w.evaluate(()=>globalThis.chrome?.runtime?.id==='ihfapdfhnnclegaiflhdfolmmpilkmog')){worker=w;break}}catch{}}if(!worker)await sleep(250)}
+           if(!worker)throw Error('Extension worker not initialized for origin verification');
+           const end=Date.now()+900000;
+           while(Date.now()<end){
+             const ok=await panel.evaluate(async token=>new Promise(resolve=>{let done=false;const ws=new WebSocket('wss://browser-assistant-api-production.up.railway.app/conversation/v2');function finish(v){if(done)return;done=true;try{ws.close()}catch{}resolve(v)}const timer=setTimeout(()=>finish(false),7000);ws.onopen=()=>ws.send(JSON.stringify({type:'auth',version:2,token}));ws.onmessage=e=>{try{if(JSON.parse(e.data).type==='ready'){clearTimeout(timer);finish(true)}}catch{}};ws.onerror=()=>{clearTimeout(timer);finish(false)};ws.onclose=()=>{clearTimeout(timer);finish(false)};}),token).catch(()=>false);
+             if(ok){console.log('PRODUCTION_SOCKET_ORIGIN_VERIFIED');return}
+             await sleep(5000)
+           }
+           throw Error('Production extension origin was not authorized before the deadline.');
+          }finally{await ctx.close()}})().catch(e=>{console.error(e.message);process.exitCode=1});
+          JS
+          xvfb-run -a node origin-gate.cjs
       - name: Replay public commands against production Railway
         run: |
           export BA_TEST_SESSION="$(cat "$RUNNER_TEMP/ba-session-token")"
@@ -121,10 +229,12 @@ jobs:
           ];
           async function until<T>(fn:()=>Promise<T|undefined>,ms:number){const end=Date.now()+ms;while(Date.now()<end){const v=await fn();if(v!==undefined)return v;await sleep(350)}return undefined}
           for(const g of groups)test(g.name+' production replay',async()=>{
-           const profile=await mkdtemp(resolve(tmpdir(),'ba-v015-prod-'));
+           const profile=process.env.BA_TEST_PROFILE!;
            const ctx=await chromium.launchPersistentContext(profile,{channel:'chromium',headless:false,args:['--disable-extensions-except='+extension,'--load-extension='+extension],viewport:{width:1280,height:800}});
            try{
-            const worker=ctx.serviceWorkers()[0]??await ctx.waitForEvent('serviceworker');
+            let worker:any;const readyUntil=Date.now()+30000;
+            while(!worker&&Date.now()<readyUntil){for(const w of ctx.serviceWorkers()){if(new URL(w.url()).host!==expectedId)continue;try{if(await w.evaluate(()=>globalThis.chrome?.runtime?.getManifest?.()?.version==='0.15.0')){worker=w;break}}catch{}}if(!worker)await sleep(250)}
+            if(!worker)throw Error('Release worker not initialized (no model calls made)');
             const actualId=new URL(worker.url()).host;
             if(actualId!==expectedId)throw Error('Extension origin mismatch: '+actualId);
             const manifest=await worker.evaluate(()=>chrome.runtime.getManifest().version);
@@ -136,7 +246,7 @@ jobs:
             // Only sanitized metadata is retained; auth/session values and screenshot bytes are never captured.
             await worker.evaluate(async({token,origin})=>{
              await chrome.storage.session.set({'assistant.account.session':token});
-             await chrome.storage.local.set({'assistant.conversationPageContext':true,'assistant.conversationVisionContext':true,'assistant.websiteAccessSetupDone':true});
+             const settings=await chrome.storage.local.get(['assistant.conversationPageContext','assistant.conversationVisionContext']);if(settings['assistant.conversationPageContext']!==true||settings['assistant.conversationVisionContext']!==true||!await chrome.permissions.contains({origins:['https://*/*']}))throw Error('Verified permission settings missing; refusing model calls.');
              const native=globalThis.WebSocket;
              const events:any[]=[];
              const cleanUrl=(v:any)=>{try{const u=new URL(String(v));return u.origin+u.pathname}catch{return undefined}};
@@ -171,7 +281,7 @@ jobs:
              Object.defineProperty(globalThis,'WebSocket',{configurable:true,value:TracedSocket});
              (globalThis as any).__productionReplay=events;
             },{token,origin});
-            const start=await ctx.newPage();await start.goto('https://example.com/',{waitUntil:'domcontentloaded',timeout:30000});
+            const start=await ctx.newPage();for(const old of ctx.pages())if(old!==start)await old.close().catch(()=>{});await start.goto('https://example.com/',{waitUntil:'domcontentloaded',timeout:30000});
             const panel=await ctx.newPage();await panel.goto('chrome-extension://'+actualId+'/sidepanel.html');
             const status=panel.getByRole('status',{name:'Conversation status'});
             await status.waitFor({timeout:25000});
@@ -182,16 +292,9 @@ jobs:
              if(e.type==='segment')totalCalls++;
              console.log('LIVE_REPLAY '+redact(JSON.stringify({group:g.name,...e})));
             }cursor=es.length;return es};
-            // Grant optional HTTPS access via the released extension's own UI. Native prompts are not bypassed.
-            if(!await worker.evaluate(()=>chrome.permissions.contains({origins:['https://*/*']}))){
-             try{await panel.getByRole('button',{name:'Website access',exact:true}).click({timeout:5000});
-              const allow=panel.getByRole('button',{name:'Allow all HTTPS sites',exact:true});
-              if(await allow.isVisible())await allow.click({timeout:5000});
-              await sleep(2500);
-              diag({group:g.name,type:'site_access',allHttps:await worker.evaluate(()=>chrome.permissions.contains({origins:['https://*/*']}))});
-              if(await panel.getByRole('button',{name:'Website access',exact:true}).isVisible())await panel.getByRole('button',{name:'Website access',exact:true}).click({timeout:3000}).catch(()=>{});
-             }catch{diag({group:g.name,type:'site_access',status:'not_granted_or_ui_unavailable'})}
-            }
+            const permissions=await worker.evaluate(async()=>{const x=await chrome.storage.local.get(['assistant.conversationPageContext','assistant.conversationVisionContext']);return {allHttps:await chrome.permissions.contains({origins:['https://*/*']}),pageContext:x['assistant.conversationPageContext']===true,vision:x['assistant.conversationVisionContext']===true}});
+            diag({group:g.name,type:'site_access_verified',...permissions});
+            if(!permissions.allHttps||!permissions.pageContext||!permissions.vision)throw Error('All website-access settings must be verified before the first model call.');
             for(let i=0;i<g.commands.length;i++){
              const command=g.commands[i],before=await events(),started=Date.now();
              if(totalCalls>=180){diag({group:g.name,type:'stopped',reason:'diagnostic_call_budget'});break}
@@ -232,7 +335,7 @@ jobs:
              if(terminal.reason&&/QUOTA|GLOBAL_LIMIT|RATE_LIMIT/.test(terminal.reason))break;
              await sleep(700);
             }
-           }finally{await ctx.close();await rm(profile,{recursive:true,force:true})}
+           }finally{await ctx.close()}
           });
           TEST
           mkdir -p test-results
